@@ -22,6 +22,11 @@
 /* The one suite the channel offers and takes. */
 #define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS1_3_AES_128_GCM_SHA256
 
+/* The host name a dial names goes into its hello (RFC 6066 section 3), as zenoh-pico's dial sends it
+ * over the stock configuration, which defines this: without it the name is still checked against
+ * the certificate and never sent, so a server that picks its certificate by name cannot. */
+#define MBEDTLS_SSL_SERVER_NAME_INDICATION
+
 #define MBEDTLS_X509_USE_C
 #define MBEDTLS_X509_CRT_PARSE_C
 #define MBEDTLS_X509_CREATE_C

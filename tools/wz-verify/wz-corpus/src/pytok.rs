@@ -4,7 +4,9 @@
 //! escapes decoded, f-strings already split into their literal pieces and replacement fields
 //! (PEP 701: a field's expression is tokenized here, recursively, so a nested string may reuse the
 //! enclosing quote), operators, and the NEWLINE / INDENT / DEDENT structure of the lines. Every
-//! token carries the line it starts on, which is all of a position the planner reads.
+//! token carries its [`Span`] in `ast`'s sense (UTF-8 byte columns), so a node's position is
+//! CPython's. The comments, which no node holds, are read apart by [`comments`], in
+//! `tokenize`'s sense (character columns).
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
@@ -24,31 +26,53 @@ pub enum Tok {
     End,
 }
 
+/// Where a token or a node lies: `lineno`, `col_offset`, `end_lineno`, `end_col_offset` as
+/// `ast` gives them, lines from 1 and columns in UTF-8 bytes from the start of their line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Token {
     pub tok: Tok,
-    pub line: u32,
+    /// empty, where the line structure is, for NEWLINE, INDENT, DEDENT and the end
+    pub span: Span,
 }
 
-/// A piece of an f-string: literal text from the line it starts on, or a replacement field.
+/// A comment as `tokenize` gives its COMMENT token: the text from the `#` to the end of the
+/// line, without the line end, and where it starts and ends as (line, column), the column
+/// counted in characters of the line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    pub text: String,
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+}
+
+/// A piece of an f-string: literal text and where it is written, or a replacement field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FPart {
-    Lit { text: String, line: u32 },
+    Lit { text: String, span: Span },
     Field(Field),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
-    /// the line of its `{`
-    pub line: u32,
-    /// `{x = }`: the source text from after the brace through the `=` and the space after it
-    pub debug: Option<String>,
+    /// from its `{` through its `}`
+    pub span: Span,
+    /// `{x = }`: the source text from after the brace through the `=` and the space after it,
+    /// and where that text is
+    pub debug: Option<(String, Span)>,
     /// the expression's tokens, ended by `End`
     pub tokens: Vec<Token>,
     /// `ast.FormattedValue.conversion`: -1, or the code of `s`, `r`, `a`
     pub conversion: i32,
-    /// the format spec's pieces and the line of its `:`
-    pub spec: Option<(Vec<FPart>, u32)>,
+    /// the format spec's pieces, and its span from the `:` up to the field's `}`
+    pub spec: Option<(Vec<FPart>, Span)>,
 }
 
 const OPS: [&str; 47] = [
@@ -98,11 +122,26 @@ struct Lexer {
     s: Vec<char>,
     i: usize,
     line: u32,
+    /// the index in `s` where each line starts
+    starts: Vec<usize>,
+    /// the UTF-8 offset of each index of `s`, and of its end
+    offsets: Vec<u32>,
+    comments: Vec<Comment>,
 }
 
 /// The tokens of a module's text, as `ast.parse` of that `str` reads it: CR LF and CR end a line
 /// as LF does, a NUL refuses the text, and a BOM is the invalid character CPython says it is.
 pub fn tokenize(text: &str) -> R<Vec<Token>> {
+    lex(text).map(|(tokens, _)| tokens)
+}
+
+/// The comments of a module's text, in their order: `tokenize`'s COMMENT tokens, read by the
+/// tokenizer `ast.parse` uses, so Err when that refuses the text.
+pub fn comments(text: &str) -> R<Vec<Comment>> {
+    lex(text).map(|(_, comments)| comments)
+}
+
+fn lex(text: &str) -> R<(Vec<Token>, Vec<Comment>)> {
     if text.contains('\0') {
         return Err("source code string cannot contain null bytes".into());
     }
@@ -110,15 +149,76 @@ pub fn tokenize(text: &str) -> R<Vec<Token>> {
     if !norm.ends_with('\n') {
         norm.push('\n');
     }
+    let s: Vec<char> = norm.chars().collect();
+    let mut starts = vec![0];
+    let mut offsets = Vec::with_capacity(s.len() + 1);
+    let mut offset = 0u32;
+    for (k, &c) in s.iter().enumerate() {
+        offsets.push(offset);
+        offset += c.len_utf8() as u32;
+        if c == '\n' {
+            starts.push(k + 1);
+        }
+    }
+    offsets.push(offset);
     let mut lexer = Lexer {
-        s: norm.chars().collect(),
+        s,
         i: 0,
         line: 1,
+        starts,
+        offsets,
+        comments: Vec::new(),
     };
-    lexer.file()
+    let tokens = lexer.file()?;
+    Ok((tokens, lexer.comments))
 }
 
 impl Lexer {
+    /// The line of index `i` of the text, and its column there in UTF-8 bytes and in characters.
+    fn place(&self, i: usize) -> (u32, u32, u32) {
+        let row = self.starts.partition_point(|&start| start <= i);
+        let start = self.starts[row - 1];
+        (
+            row as u32,
+            self.offsets[i] - self.offsets[start],
+            (i - start) as u32,
+        )
+    }
+
+    fn span(&self, from: usize, to: usize) -> Span {
+        let (line, col, _) = self.place(from);
+        let (end_line, end_col, _) = self.place(to);
+        Span {
+            line,
+            col,
+            end_line,
+            end_col,
+        }
+    }
+
+    /// A token of the line structure, where the reading is.
+    fn mark(&self, tok: Tok) -> Token {
+        Token {
+            tok,
+            span: self.span(self.i, self.i),
+        }
+    }
+
+    /// Reads the comment at the reading's `#` up to the end of its line, which it leaves.
+    fn comment(&mut self) {
+        let from = self.i;
+        while self.peek().is_some_and(|c| c != '\n') {
+            self.i += 1;
+        }
+        let (line, _, col) = self.place(from);
+        let (end_line, _, end_col) = self.place(self.i);
+        self.comments.push(Comment {
+            text: self.s[from..self.i].iter().collect(),
+            start: (line, col),
+            end: (end_line, end_col),
+        });
+    }
+
     fn peek(&self) -> Option<char> {
         self.s.get(self.i).copied()
     }
@@ -151,8 +251,8 @@ impl Lexer {
                 match self.peek() {
                     None => break,
                     Some('#') | Some('\n') => {
-                        while self.peek().is_some_and(|c| c != '\n') {
-                            self.i += 1;
+                        if self.peek() == Some('#') {
+                            self.comment();
                         }
                         self.i += 1;
                         self.line += 1;
@@ -168,17 +268,11 @@ impl Lexer {
                 let top = *indents.last().unwrap_or(&0);
                 if col > top {
                     indents.push(col);
-                    out.push(Token {
-                        tok: Tok::Indent,
-                        line: self.line,
-                    });
+                    out.push(self.mark(Tok::Indent));
                 } else {
                     while col < *indents.last().unwrap_or(&0) {
                         indents.pop();
-                        out.push(Token {
-                            tok: Tok::Dedent,
-                            line: self.line,
-                        });
+                        out.push(self.mark(Tok::Dedent));
                     }
                     if col != *indents.last().unwrap_or(&0) {
                         return Err(self.err("unindent does not match any outer indentation level"));
@@ -193,9 +287,7 @@ impl Lexer {
                     continue;
                 }
                 Some('#') => {
-                    while self.peek().is_some_and(|c| c != '\n') {
-                        self.i += 1;
-                    }
+                    self.comment();
                     continue;
                 }
                 Some('\\') if self.peek_at(1) == Some('\n') => {
@@ -205,10 +297,7 @@ impl Lexer {
                 }
                 Some('\n') => {
                     if depth == 0 {
-                        out.push(Token {
-                            tok: Tok::Newline,
-                            line: self.line,
-                        });
+                        out.push(self.mark(Tok::Newline));
                         line_start = true;
                     }
                     self.i += 1;
@@ -235,21 +324,23 @@ impl Lexer {
             return Err(self.err("unexpected EOF: a bracket is not closed"));
         }
         for _ in 1..indents.len() {
-            out.push(Token {
-                tok: Tok::Dedent,
-                line: self.line,
-            });
+            out.push(self.mark(Tok::Dedent));
         }
-        out.push(Token {
-            tok: Tok::End,
-            line: self.line,
-        });
+        out.push(self.mark(Tok::End));
         Ok(out)
     }
 
     /// One token that is no line structure: a name, a number, a string, an operator.
     fn token(&mut self) -> R<Token> {
-        let line = self.line;
+        let from = self.i;
+        let tok = self.scan()?;
+        Ok(Token {
+            tok,
+            span: self.span(from, self.i),
+        })
+    }
+
+    fn scan(&mut self) -> R<Tok> {
         let Some(c) = self.peek() else {
             return Err(self.err("unexpected EOF"));
         };
@@ -260,21 +351,15 @@ impl Lexer {
             }
             let name: String = self.s[start..self.i].iter().collect();
             if matches!(self.peek(), Some('"' | '\'')) && is_prefix(&name) {
-                return self.string(&name.to_ascii_lowercase(), line);
+                return self.string(&name.to_ascii_lowercase());
             }
-            return Ok(Token {
-                tok: Tok::Name(name),
-                line,
-            });
+            return Ok(Tok::Name(name));
         }
         if c.is_ascii_digit() || (c == '.' && self.peek_at(1).is_some_and(|d| d.is_ascii_digit())) {
-            return Ok(Token {
-                tok: Tok::Number(self.number()),
-                line,
-            });
+            return Ok(Tok::Number(self.number()));
         }
         if c == '"' || c == '\'' {
-            return self.string("", line);
+            return self.string("");
         }
         for op in OPS {
             let n = op.chars().count();
@@ -284,18 +369,12 @@ impl Lexer {
                 .all(|(k, oc)| self.peek_at(k) == Some(oc))
             {
                 self.i += n;
-                return Ok(Token {
-                    tok: Tok::Op(op),
-                    line,
-                });
+                return Ok(Tok::Op(op));
             }
         }
         if c == '!' {
             self.i += 1;
-            return Ok(Token {
-                tok: Tok::Op(BANG),
-                line,
-            });
+            return Ok(Tok::Op(BANG));
         }
         Err(self.err(&format!("invalid character {c:?}")))
     }
@@ -343,18 +422,14 @@ impl Lexer {
             && (!triple || (self.peek_at(1) == Some(q) && self.peek_at(2) == Some(q)))
     }
 
-    fn string(&mut self, prefix: &str, line: u32) -> R<Token> {
+    fn string(&mut self, prefix: &str) -> R<Tok> {
         let raw = prefix.contains('r');
         let bytes = prefix.contains('b');
         let q = self.peek().unwrap_or('"');
         let triple = self.peek_at(1) == Some(q) && self.peek_at(2) == Some(q);
         self.i += if triple { 3 } else { 1 };
         if prefix.contains('f') {
-            let parts = self.fstring_body(q, triple, raw, false)?;
-            return Ok(Token {
-                tok: Tok::FStr(parts),
-                line,
-            });
+            return Ok(Tok::FStr(self.fstring_body(q, triple, raw, false)?));
         }
         let mut value = String::new();
         loop {
@@ -382,10 +457,7 @@ impl Lexer {
                 }
             }
         }
-        Ok(Token {
-            tok: Tok::Str { bytes, value },
-            line,
-        })
+        Ok(Tok::Str { bytes, value })
     }
 
     /// A backslash of a raw literal: kept, and it keeps the quote or backslash after it from
@@ -482,7 +554,8 @@ impl Lexer {
     fn fstring_body(&mut self, q: char, triple: bool, raw: bool, in_spec: bool) -> R<Vec<FPart>> {
         let mut parts = Vec::new();
         let mut lit = String::new();
-        let mut lit_line = self.line;
+        let mut lit_from = self.i;
+        let lit_to;
         loop {
             let Some(c) = self.peek() else {
                 return Err(self.err("unterminated f-string"));
@@ -491,6 +564,7 @@ impl Lexer {
                 if in_spec {
                     return Err(self.err("f-string: expecting '}'"));
                 }
+                lit_to = self.i;
                 self.i += if triple { 3 } else { 1 };
                 break;
             }
@@ -503,13 +577,16 @@ impl Lexer {
                     if !lit.is_empty() {
                         parts.push(FPart::Lit {
                             text: std::mem::take(&mut lit),
-                            line: lit_line,
+                            span: self.span(lit_from, self.i),
                         });
                     }
                     parts.push(FPart::Field(self.field(q, triple, raw)?));
-                    lit_line = self.line;
+                    lit_from = self.i;
                 }
-                '}' if in_spec => break,
+                '}' if in_spec => {
+                    lit_to = self.i;
+                    break;
+                }
                 '}' if self.peek_at(1) == Some('}') => {
                     lit.push('}');
                     self.i += 2;
@@ -534,14 +611,14 @@ impl Lexer {
         if !lit.is_empty() {
             parts.push(FPart::Lit {
                 text: lit,
-                line: lit_line,
+                span: self.span(lit_from, lit_to),
             });
         }
         Ok(parts)
     }
 
     fn field(&mut self, q: char, triple: bool, raw: bool) -> R<Field> {
-        let line = self.line;
+        let open = self.i;
         self.i += 1;
         let expr_start = self.i;
         let mut tokens = Vec::new();
@@ -564,9 +641,7 @@ impl Lexer {
                     continue;
                 }
                 Some('#') => {
-                    while self.peek().is_some_and(|c| c != '\n') {
-                        self.i += 1;
-                    }
+                    self.comment();
                     continue;
                 }
                 Some(c)
@@ -600,12 +675,12 @@ impl Lexer {
             })
         ) {
             tokens.pop();
-            debug = Some(self.s[expr_start..self.i].iter().collect::<String>());
+            debug = Some((
+                self.s[expr_start..self.i].iter().collect::<String>(),
+                self.span(expr_start, self.i),
+            ));
         }
-        tokens.push(Token {
-            tok: Tok::End,
-            line: self.line,
-        });
+        tokens.push(self.mark(Tok::End));
         let mut conversion = -1;
         if self.peek() == Some('!') {
             self.i += 1;
@@ -619,9 +694,10 @@ impl Lexer {
         }
         let mut spec = None;
         if self.peek() == Some(':') {
-            let spec_line = self.line;
+            let colon = self.i;
             self.i += 1;
-            spec = Some((self.fstring_body(q, triple, raw, true)?, spec_line));
+            let parts = self.fstring_body(q, triple, raw, true)?;
+            spec = Some((parts, self.span(colon, self.i)));
         }
         if self.peek() != Some('}') {
             return Err(self.err("f-string: expecting '}'"));
@@ -631,7 +707,7 @@ impl Lexer {
             conversion = 114;
         }
         Ok(Field {
-            line,
+            span: self.span(open, self.i),
             debug,
             tokens,
             conversion,
@@ -654,8 +730,8 @@ mod tests {
         let shape: Vec<String> = toks
             .iter()
             .map(|t| match &t.tok {
-                Tok::Name(n) => format!("{n}@{}", t.line),
-                Tok::Number(n) => format!("#{n}@{}", t.line),
+                Tok::Name(n) => format!("{n}@{}", t.span.line),
+                Tok::Number(n) => format!("#{n}@{}", t.span.line),
                 Tok::Op(o) => o.to_string(),
                 other => format!("{other:?}"),
             })
@@ -694,11 +770,17 @@ mod tests {
             parts[0],
             FPart::Lit {
                 text: "a{b".into(),
-                line: 1
+                span: Span {
+                    line: 1,
+                    col: 2,
+                    end_line: 1,
+                    end_col: 6
+                }
             }
         );
         let FPart::Field(f) = &parts[1] else { panic!() };
-        assert_eq!((f.debug.as_deref(), f.conversion), (Some("x="), 114));
+        let debug = f.debug.as_ref().map(|(text, _)| text.as_str());
+        assert_eq!((debug, f.conversion), (Some("x="), 114));
         let FPart::Field(g) = &parts[3] else { panic!() };
         assert_eq!(g.conversion, 114);
         let (spec, _) = g.spec.as_ref().unwrap();
@@ -711,7 +793,12 @@ mod tests {
             f.spec.as_ref().unwrap().0,
             vec![FPart::Lit {
                 text: "=5".into(),
-                line: 1
+                span: Span {
+                    line: 1,
+                    col: 5,
+                    end_line: 1,
+                    end_col: 7
+                }
             }]
         );
         let FPart::Field(g) = &parts[1] else { panic!() };
@@ -720,5 +807,75 @@ mod tests {
             panic!()
         };
         assert_eq!(parts.len(), 1);
+    }
+
+    fn at(line: u32, col: u32, end_line: u32, end_col: u32) -> Span {
+        Span {
+            line,
+            col,
+            end_line,
+            end_col,
+        }
+    }
+
+    #[test]
+    fn pytok_a_token_spans_its_text_in_utf8_bytes() {
+        let toks = tokenize("\u{e9} = '\u{e9}'  # c\nf(\n  x)\n").unwrap();
+        let spans: Vec<(String, Span)> = toks
+            .iter()
+            .filter(|t| !matches!(t.tok, Tok::Newline | Tok::End))
+            .map(|t| (format!("{:?}", t.tok), t.span))
+            .collect();
+        assert_eq!(spans[0].1, at(1, 0, 1, 2));
+        assert_eq!(spans[1].1, at(1, 3, 1, 4));
+        assert_eq!(spans[2].1, at(1, 5, 1, 9));
+        assert_eq!(spans[5].1, at(3, 2, 3, 3));
+        assert_eq!(spans[6].1, at(3, 3, 3, 4));
+        let multi = tokenize("x = '''a\nbc'''\n").unwrap();
+        assert_eq!(multi[2].span, at(1, 4, 2, 5));
+    }
+
+    #[test]
+    fn pytok_an_fstring_field_spans_its_braces_and_its_spec_the_colon_on() {
+        let Tok::FStr(parts) = &kinds(r#"f"a{x=}{y:>{w}}""#)[0] else {
+            panic!()
+        };
+        let FPart::Field(x) = &parts[1] else { panic!() };
+        assert_eq!(x.span, at(1, 3, 1, 7));
+        assert_eq!(x.debug, Some(("x=".to_string(), at(1, 4, 1, 6))));
+        let FPart::Field(y) = &parts[2] else { panic!() };
+        assert_eq!(y.span, at(1, 7, 1, 15));
+        assert_eq!(y.spec.as_ref().unwrap().1, at(1, 9, 1, 14));
+        assert_eq!(y.tokens[0].span, at(1, 8, 1, 9));
+    }
+
+    fn comment(text: &str, start: (u32, u32), end: (u32, u32)) -> Comment {
+        Comment {
+            text: text.into(),
+            start,
+            end,
+        }
+    }
+
+    #[test]
+    fn pytok_comments_are_tokenizes_comment_tokens() {
+        let text = "x = 1  # c\r\n# top\n  # in\ny = (1, # \u{fc}\n 2)\nz = f'''{\nx # f\n}'''\n#";
+        assert_eq!(
+            comments(text).unwrap(),
+            [
+                comment("# c", (1, 7), (1, 10)),
+                comment("# top", (2, 0), (2, 5)),
+                comment("# in", (3, 2), (3, 6)),
+                comment("# \u{fc}", (4, 8), (4, 11)),
+                comment("# f", (7, 2), (7, 5)),
+                comment("#", (9, 0), (9, 1)),
+            ]
+        );
+        assert_eq!(
+            comments("s = '# no comment'\n").unwrap(),
+            Vec::<Comment>::new()
+        );
+        assert!(comments("x = 1 # c\0\n").is_err());
+        assert!(comments("x = (\n# c\n").is_err());
     }
 }

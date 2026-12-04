@@ -156,6 +156,8 @@ type Features = Vec<(String, Vec<String>)>;
 
 /// One configuration: its label and its features.
 type Set = (String, Vec<String>);
+/// A configuration's label and its arguments; none for a set that builds no test.
+type Configurations = Vec<(String, Option<Vec<String>>)>;
 
 /// Python's truth of a value read from JSON.
 fn truthy(value: Option<&J>) -> bool {
@@ -465,7 +467,7 @@ fn test_selectors(targets: &[String]) -> Option<Vec<String>> {
 
 /// `[(label, cargo test arguments)]`, one per largest configuration; none for a set that
 /// builds no test.
-fn test_arguments(package: &J) -> Result<Vec<(String, Option<Vec<String>>)>, String> {
+fn test_arguments(package: &J) -> Result<Configurations, String> {
     let targets = declared_targets(package)?;
     Ok(cargo_arguments(package)?
         .into_iter()
@@ -664,12 +666,8 @@ enum Mode {
     Tests,
 }
 
-fn configurations(
-    mode: Mode,
-    package: &J,
-    corpus: &Corpus,
-) -> Result<Vec<(String, Option<Vec<String>>)>, String> {
-    let some = |sets: Vec<Set>| -> Vec<(String, Option<Vec<String>>)> {
+fn configurations(mode: Mode, package: &J, corpus: &Corpus) -> Result<Configurations, String> {
+    let some = |sets: Vec<Set>| -> Configurations {
         sets.into_iter().map(|(l, a)| (l, Some(a))).collect()
     };
     Ok(match mode {

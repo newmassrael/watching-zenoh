@@ -271,13 +271,38 @@ pub unsafe extern "C" fn zext_transfer_sender_options_default(
     crate::sized_options::write_default(this_, &zext_transfer_sender_options_t::default());
 }
 
+/// The options `options` states (null: the defaults); `ZEXT_ERR_UNSUPPORTED` for a reserved byte
+/// set, so a later field can take those bytes without a program's stray byte meaning it.
+///
+/// # Safety
+/// `options` is null or a struct of its `struct_size`.
+unsafe fn sender_options(
+    options: *const zext_transfer_sender_options_t,
+) -> Result<zext_transfer_sender_options_t, ZResult> {
+    let options = if options.is_null() {
+        zext_transfer_sender_options_t::default()
+    } else {
+        crate::sized_in::read_in(options)?
+    };
+    if options
+        .reserved_size
+        .iter()
+        .chain(&options.reserved)
+        .any(|byte| *byte != 0)
+    {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
+    Ok(options)
+}
+
 /// Make a sender that cuts each message into segments of `segment_bytes` as `segment_profile_json`
 /// describes, with the program's fields in `values_json`, and protects each on the options' stream of
 /// `protection`, which it takes on every path. `this_` holds the gravestone on every error.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `this_` or text, or a null or dropped protection;
 /// `Z_EINVAL` for text that is not UTF-8, options short of their struct or a rollover this library
-/// does not know; `Z_ERR_CONFIG_INVALID_VALUE` for a segment profile or values refused, or a sender
+/// does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved byte of the options set;
+/// `Z_ERR_CONFIG_INVALID_VALUE` for a segment profile or values refused, or a sender
 /// its parts cannot carry (a segment of 0 bytes or of another size than the profile's, a stream
 /// the protection does not keep, a frame its length field cannot state), `refusal` saying why.
 ///
@@ -312,12 +337,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
         else {
             return Z_EINVAL;
         };
-        let read = if options.is_null() {
-            Ok(zext_transfer_sender_options_t::default())
-        } else {
-            crate::sized_in::read_in(options)
-        };
-        let options = match read {
+        let options = match sender_options(options) {
             Ok(options) => options,
             Err(code) => return code,
         };
@@ -1102,6 +1122,27 @@ mod tests {
             };
             zext_internal_transfer_sender_null(&mut owned);
             assert!(owned.handle.is_null());
+        }
+    }
+
+    /// Every reserved byte this target has is refused set, and the defaults are taken. Turned red
+    /// by a reading that leaves `reserved` or `reserved_size` unread.
+    #[test]
+    fn a_reserved_byte_set_is_refused() {
+        let read = |options: &zext_transfer_sender_options_t| {
+            // SAFETY: a live struct of this build's size.
+            unsafe { sender_options(options) }.map_or_else(|code| code, |_| Z_OK)
+        };
+        let defaults = zext_transfer_sender_options_t::default();
+        assert_eq!(read(&defaults), Z_OK);
+        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved[at - defaults.reserved_size.len()] = 1;
+            }
+            assert_eq!(read(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
         }
     }
 }

@@ -51,7 +51,13 @@ DERIVED: every tracked `crates/**/*.rs` line carrying an `_anyke` literal, and
 whether that line sits in a test module or a comment. The population is the
 repository's, so a new copy joins it by existing.
 
-DECLARED: the two owner files. That is a baseline rather than a derivation, on
+Both readings now live in ONE file: `wz-session-core`'s `selector_params.rs` holds
+zenoh's split and, since b0692ad8e2 moved the judging of reply keys into the
+session, pico's byte scan too (`has_bare_flag`), which `wz-capi-pico`'s
+`parameters_has_anyke` calls with `ANYKE_PARAM` rather than spelling the literal
+again. One file holding two readings is still two readers, each named below.
+
+DECLARED: the owner file and the readings it holds. That is a baseline rather than a derivation, on
 R2301's rule -- deriving the baseline too would make the check unable to fail.
 It bites from BOTH sides: an owner that stops holding a reader is a stale
 baseline and fails, and a literal outside the owners fails. A third rule-set
@@ -67,12 +73,11 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
 #: The files allowed to hold an `_anyke` reader, and the implementation each
-#: one mirrors. A file here MUST carry the literal (a stale entry fails) and
-#: MUST name its reference near it, so "why is this one allowed" is written
-#: where the reader is.
-OWNERS: dict[str, str] = {
-    "crates/wz-session-core/src/selector_params.rs": "zenoh",
-    "crates/wz-capi-pico/src/reply_keyexpr.rs": "pico",
+#: reading in it mirrors. A file here MUST carry the literal (a stale entry
+#: fails) and MUST name each reference, so "why is this one allowed" is written
+#: where the reader is. pico's reading moved beside zenoh's in b0692ad8e2.
+OWNERS: dict[str, tuple[str, ...]] = {
+    "crates/wz-session-core/src/selector_params.rs": ("zenoh", "pico"),
 }
 
 #: The literal, in both spellings Rust admits for it.
@@ -204,16 +209,18 @@ def findings() -> list[str]:
             )
             continue
         body = (REPO / name).read_text(encoding="utf-8")
-        if reference not in body:
-            out.append(
-                f"{name} is declared as mirroring {reference!r}, and the word does not "
-                f"occur in it. A reader that does not say which implementation it "
-                f"follows is the one that drifts."
-            )
+        for ref in reference:
+            if ref not in body:
+                out.append(
+                    f"{name} is declared as mirroring {ref!r}, and the word does not "
+                    f"occur in it. A reader that does not say which implementation it "
+                    f"follows is the one that drifts."
+                )
 
-    if len(OWNERS) != 2:
+    readers = sum(len(refs) for refs in OWNERS.values())
+    if readers != 2:
         out.append(
-            f"{len(OWNERS)} declared reader(s), not 2. zenoh and pico disagree about "
+            f"{readers} declared reader(s), not 2. zenoh and pico disagree about "
             f"`_anyke=true`, which is why there are two; a third needs a third "
             f"reference implementation named here."
         )
@@ -320,8 +327,9 @@ def main() -> int:
         for line in problems:
             print(f"    - {line}", file=sys.stderr)
         return 1
-    owners = ", ".join(f"{k} ({v})" for k, v in OWNERS.items())
-    print(f"  anyke-reader-gate: {len(OWNERS)} reader(s) and no fourth copy -- {owners}")
+    owners = ", ".join(f"{k} ({', '.join(v)})" for k, v in OWNERS.items())
+    readers = sum(len(refs) for refs in OWNERS.values())
+    print(f"  anyke-reader-gate: {readers} reader(s) and no fourth copy -- {owners}")
     return 0
 
 

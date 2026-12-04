@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
-use crate::gate::{list_findings, list_holds, Context, Gate, Report, Site};
+use crate::gate::{list_findings, list_holds, Arg, Cli, Context, Gate, Report, Site};
 use crate::text::{captures_not_after, is_word, py_list, py_str_list, py_tuple};
 
 /// The generated module, relative to the root: it defines the build defaults.
@@ -373,12 +373,32 @@ pub fn check(corpus: &Corpus, allowed: &[Site]) -> Result<(Vec<String>, usize), 
     Ok((findings, found.len()))
 }
 
+/// The script's argparse, its strings as `main` gives them.
+const CLI: Cli = Cli {
+    description: Some(
+        "R4517 (no register item) -- a machine reads a policy from the snapshot it is \
+         handed, never",
+    ),
+    args: &[
+        Arg::flag(&["--check"], "check").help("hold the crates to ALLOWED"),
+        Arg::flag(&["--selftest"], "selftest").help("drive every rule over a fixture tree"),
+    ],
+    groups: &[],
+    epilog: None,
+    add_help: true,
+    raw_description: false,
+};
+
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &PolicyRead;
 
 impl Gate for PolicyRead {
     fn python(&self) -> &'static str {
         "scripts/lib/policy_read_gate.py"
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -481,9 +501,7 @@ fn fixture() -> Corpus {
         ),
         (
             "crates/a/tests/it.rs",
-            concat!(
-                "fn t() { let _ = SessionPolicy::from_build(); }\n",
-            ),
+            "fn t() { let _ = SessionPolicy::from_build(); }\n",
         ),
     ])
 }
@@ -733,6 +751,16 @@ mod tests {
         assert_eq!(
             super::list_findings("allowed", ALLOWED),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn policy_read_cli_prints_the_scripts_help() {
+        use crate::gate::prog;
+        let help = super::GATE.cli().help_at(prog(super::GATE), 78);
+        assert_eq!(
+            help,
+            "usage: policy_read_gate.py [-h] [--check] [--selftest]\n\nR4517 (no register item) -- a machine reads a policy from the snapshot it is\nhanded, never\n\noptions:\n  -h, --help  show this help message and exit\n  --check     hold the crates to ALLOWED\n  --selftest  drive every rule over a fixture tree\n"
         );
     }
 }

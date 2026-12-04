@@ -49,8 +49,8 @@ pub enum Refusal {
     KeyOutsideSet,
     /// The session's key gate admits no local declaration of the entity's kind on its key: the key
     /// is of the image's closed key set, and the image declares no entity of that kind on it.
-    /// Nothing of the entity was declared or told. The kind is the declaring call's own.
-    KeyRoleNotDeclared,
+    /// Nothing of the entity was declared or told.
+    KeyRoleUndeclared,
     /// A get reached more groups than its row counts the members' Finals of: the bound of groups
     /// a session joins at once (the cooperative engine's `GROUP_FACES`), past which no group is
     /// asked.
@@ -62,15 +62,13 @@ pub enum Refusal {
     Cancelled,
 }
 
-/// A local declaration the session's key gate refused, as one cause of the refusal's one byte: the
-/// gate's reason carries the kind it was asked about, which a second cause with a field would hold
-/// in a byte of its own beside the statement's (P10). A local declaration is refused for its key
-/// alone or for its role; a peer's reason, which the gate answers only of a peer's key, is of a key
-/// of the set and reads as its role.
+/// A key the gate refused is named by its cause alone, of the two a caller can act on: the gate's
+/// own reason (the role it was asked in, a peer's row) is counted by the gate, and carrying it here
+/// would take a byte of its own beside the statement's (`docs/c-abi-architecture.md`, P10).
 impl From<wz_session_core::key_gate::Refusal> for Refusal {
     fn from(reason: wz_session_core::key_gate::Refusal) -> Self {
         if reason.key_is_of_set() {
-            Self::KeyRoleNotDeclared
+            Self::KeyRoleUndeclared
         } else {
             Self::KeyOutsideSet
         }
@@ -119,8 +117,8 @@ impl core::fmt::Display for Refusal {
             Self::KeyHoldsFull => "a declaration the key names has no room for one more holder",
             Self::NoRoom => "no place was lent for what the call keeps",
             Self::Unavailable => "no link took what the call sends",
+            Self::KeyRoleUndeclared => "the image declares no entity of this kind on the key",
             Self::KeyOutsideSet => "the key is outside the image's key set",
-            Self::KeyRoleNotDeclared => "the image declares no entity of this kind on the key",
             Self::GroupsPastBound => "the get reached more groups than the session joins at once",
             Self::Cancelled => "the get's cancellation token was cancelled before it was asked",
         })
@@ -150,7 +148,7 @@ mod tests {
             Refusal::NoRoom,
             Refusal::Unavailable,
             Refusal::KeyOutsideSet,
-            Refusal::KeyRoleNotDeclared,
+            Refusal::KeyRoleUndeclared,
             Refusal::GroupsPastBound,
             Refusal::Cancelled,
         ];

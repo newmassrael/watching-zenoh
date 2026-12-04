@@ -793,30 +793,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         // A face whose peer is told only what its kept Interests ask is told it where they do.
         #[cfg(feature = "interest-answer")]
         {
-            let mut took = 0;
-            for (at, held) in faces.placed_mut() {
-                let Some(wire) = held
-                    .face
-                    .up(held.row)
-                    .filter(|_| emits_now(held.face, held.row, place, links))
-                else {
-                    continue;
-                };
-                let asked = asked_by(asks, held.face.facts.as_ref(), held.row);
-                let told = tell_face(
-                    legs,
-                    at,
-                    wire,
-                    Some(declared),
-                    &value,
-                    &mut entry,
-                    asked.map(|peer| (peer, tables)),
-                );
-                if told == Telling::Told(Some(true)) {
-                    took += 1;
-                }
-            }
-            Ok(took)
+            Ok(faces
+                .placed_mut()
+                .map(|(at, held)| {
+                    let Some(wire) = held
+                        .face
+                        .up(held.row)
+                        .filter(|_| emits_now(held.face, held.row, place, links))
+                    else {
+                        return false;
+                    };
+                    let asked = asked_by(asks, held.face.facts.as_ref(), held.row);
+                    tell_face(
+                        legs,
+                        at,
+                        wire,
+                        Some(declared),
+                        &value,
+                        &mut entry,
+                        asked.map(|peer| (peer, tables)),
+                    ) == Telling::Told(Some(true))
+                })
+                .filter(|told| *told)
+                .count())
         }
     }
 
@@ -1004,13 +1003,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EngineHalf<L, C> 
         let link = link_sets::face_link(&*held.row);
         let done = transfer_rows::<C, L>(
             tables,
-            face.link.wire(),
-            at,
-            link,
+            TransferTo {
+                wire: face.link.wire(),
+                at,
+                link,
+                #[cfg(feature = "interest-answer")]
+                asked: asked_by(asks, face.facts.as_ref(), held.row),
+            },
             turn.places.clone(),
             turn.end,
-            #[cfg(feature = "interest-answer")]
-            asked_by(asks, face.facts.as_ref(), held.row),
             legs,
         );
         face.replay
@@ -1602,7 +1603,18 @@ enum Place {
     Gone(usize),
 }
 
-/// Tell the peer of the face at place `at` the declarations at `places` in the replay's order,
+/// The face a transfer tells ([`transfer_rows`]): its place `at`, its `wire`, the `link` a
+/// declaration's links are asked to admit, and, where a peer is told only what its kept Interests
+/// ask, what it `asked`.
+struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
+    wire: Option<&'a super::FaceLink<C, L>>,
+    at: usize,
+    link: FaceLink,
+    #[cfg(feature = "interest-answer")]
+    asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
+}
+
+/// Tell the peer of the face `to` the declarations at `places` in the replay's order,
 /// then `end` when there is one, through the face's `wire` and `legs` ([`Legs::tell`]), each
 /// read off its row in `tables` as it is told: the one loop of every transfer, a lap's of the
 /// whole sequence and a paced turn's of its burst alike, over the tables in [`ORDER`] ([`Scan`]),
@@ -1616,16 +1628,18 @@ enum Place {
 /// send.
 fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static>(
     tables: &super::CoopTables,
-    wire: Option<&super::FaceLink<C, L>>,
-    at: usize,
-    link: FaceLink,
+    to: TransferTo<'_, C, L>,
     places: Range<usize>,
     mut end: Option<Delta<'static>>,
-    #[cfg(feature = "interest-answer")] mut asked: Option<
-        wz_session_core::table_view::TableViewMut<'_, SubscriberPeer<crate::FacePolicy>>,
-    >,
     legs: &mut Legs<'_, C, L>,
 ) -> Transferred {
+    let TransferTo {
+        wire,
+        at,
+        link,
+        #[cfg(feature = "interest-answer")]
+        mut asked,
+    } = to;
     let Some(wire) = wire.filter(|_| !legs.lends_no_link()) else {
         return Transferred {
             told: false,

@@ -406,7 +406,8 @@ def findings(repo: pathlib.Path = REPO) -> tuple[list[str], dict[str, int]]:
         out.append(
             f"EVERY builder in {BUILDER_FILE} stamps `ext_qos`. Upstream leaves it "
             f"at DEFAULT on six of its seven api-level Interests "
-            f"(`api/session.rs`), so a uniform wz is a wz that diverges -- the "
+            f"(`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::DEFAULT`), "
+            f"so a uniform wz is a wz that diverges -- the "
             f"stamp has been applied a layer too low."
         )
 
@@ -480,7 +481,9 @@ def findings(repo: pathlib.Path = REPO) -> tuple[list[str], dict[str, int]]:
                 out.append(
                     f"{key}:{line} calls `{ROUTER_PLANE_BUILDER}` from an api-plane "
                     f"file. Upstream's api plane leaves `ext_qos` at DEFAULT on six "
-                    f"of seven sites (`api/session.rs`); stamping here makes wz "
+                    f"of seven sites "
+                    f"(`zenoh/src/api/session.rs` @ `ext_qos: interest::ext::QoSType::DEFAULT`); "
+                    f"stamping here makes wz "
                     f"uniform where upstream is not."
                 )
 

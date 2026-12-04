@@ -34,6 +34,7 @@ promises those levels will be held to.
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01 |
+| `transport/` | 4, generated, with its own manifest | The proposed transport chart's model as SCE writes it, and the contract modules of its two seams (`transport_seam`, stacked on SCE's `link_tx`, and `session_seam`); its README says what each run checks, the bounds and why they suffice |
 | `DeclarationReplicaService.tla` | 1, promise | What a peer reached through a face or a group may rely on of a session's declarations: told the state once while its destination is up, then every change of a row its link set admits; with the exclusion switch, a told peer holds exactly that state and never an entity without its key expression |
 | `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/d4-declarations-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
 | `DeclarationReplicas*.cfg` | bounded exploration | Two destinations, one key expression, two entities (one limited to one destination), five operations; one configuration per part taken out |
@@ -356,9 +357,54 @@ at `2ce0c67a4d`. None is verified by a test or a run; each is a lead for the cod
   (`docs/design/d3-one-call-path.md` section 11.7): the join is the engine's alone, and its form
   inside a callback is `delivers_here`'s.
 
+Of these four (D-a to D-d, in this order), three are paid in code by the landing filed as ledger
+Round 4924 (merge `20bc4b4e2d`, ledger commit `50cc2d814f`), and one is not:
+
+- D-a: the C door answers an undeclaration with what it found, UNKNOWN for a gravestone and
+  CLOSED for what a close ended (`1904ee5517`, `ce479d0c08`; an entity declared on a closed
+  session, `57b9fe4be0`; the advanced subscriber, `7f41afdeac` and `f1ce650a10`).
+- D-b: `undeclare_row` waits for the call and the drop of a row the close took, then answers
+  CLOSED (`2394a6e5fd`); a declaration on a closing session is refused (`53af604a28`, decision 3).
+- D-c: section 8.5 of `docs/c-abi-architecture.md` now states the form `InsideWaits = FALSE` that
+  the code keeps (`43970545ba`, decision 1), with a test that ends another row from inside a
+  callback (`7f02beaf1c`).
+- D-d is open: `wait_at_most` in `crates/wz-capi-pico/src/ffi.rs` still returns on
+  `InCallback::here()`, a callback of any session, and that landing touched neither `ffi.rs` nor
+  `session.rs`; section 8.5 as amended speaks of a callback of the session closed.
+
 Not modelled: a query a queryable keeps, a background declaration, matching and connectivity
 listeners and the advanced entities (whose rows keep the same promise), a get's cancellation, two
 sessions, the samples and replies themselves.
+
+### The transport chart and its seams (2026-12-04)
+
+`transport/` holds the first model SCE generates of a wz document, the proposed transport chart
+(`sources/session/proposed/transport.scxml`, `docs/c-abi-migration/transport-l2.md` section 6.8),
+and the contract modules of the two seams beside it: `transport_seam`, the frames and the life of
+the link, with SCE's standard `link_tx` imported below it (SCE ADR 0170, the amendment for the
+first seam written above another), and `session_seam`, what the session keeps of the row. Every
+`<sce:action>` of the chart is named as an operation of one of them; the close reason is the
+chart's own data. Its README states the bounds of each run and why they suffice.
+
+No seams manifest (`seams.json`) is written: it names a body of each seam and the statecharts the
+repository runs, and no Rust body is written against either contract yet (`transport_tx.rs` in
+wz-session-core implements no generated interface), while the chart is proposed and runs nowhere.
+
+Carried:
+
+- Import both seams and call them (sends as `sce:seam` invokes) when SCE order step 8 lets
+  `model` translate a seam invoke (ADR 0170, the amendment of order step 6, item 12). The
+  transport seam's header states, for each send, which state handles `dropped` and how.
+- Send every timer to `#_internal` when `model` translates a delayed send to the internal
+  queue: at SCE b0b41618233 it refuses one (`sce-build/src/formal/document_model.rs`, "a delay to
+  the internal queue"), though `generate` advises it and SCXML 6.2.4 delivers it when due.
+- The timed run of the chart, its deadlines judged on digital clocks, follows the landing of SCE's
+  per-document timed module; the runs declared now are untimed.
+- Run the manifest with `--record` once SCE's `Values.tla` parses again (SCE landing queue item
+  697): no run of it has been made.
+- SCE's `link_tx` writes its frame as `bytes[64]`, so the limit `frame_max` moves the transport
+  seam's frame and not the frame below it; and its world counts no frames, so that a send hands the
+  link one frame is not stated. Both are with the SCE session.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 

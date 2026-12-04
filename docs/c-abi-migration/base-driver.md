@@ -275,7 +275,8 @@ the zenoh-pico preset, on in the host profiles).
 | `tcp/127.0.0.256:7447` | refused for good (`BadAddress`) | handed to the resolver, which answers no address: the refusal of a link the other end did not take, as a name of no address is |
 | `tcp/localhost:7447` | handed to the resolver | the same |
 | no port, port 0 or past 65535, no host, a host past `HOST_NAME_MAX` or with a 0 byte, `?` or `#` | refused before the resolver | the same |
-| `tls/` or `ws/` and a name | refused (`PeerNamedByAddress`) | the same, a name told by its last label as before |
+| `tls/localhost:7447` | handed to the resolver; the secure channel checks the certificate against the name written, at each address it answers | the same |
+| `ws/` and a name | refused (`PeerNamedByAddress`): a request names the address it dials as its host | the same, a name told by its last label as before |
 | a network without a resolver (lwIP, Zephyr, the MCU links) | wz's reader | the same |
 
 The choice is made where the dial's plan is made: `LinkPlan::new` (always inlined into

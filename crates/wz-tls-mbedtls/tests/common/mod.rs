@@ -177,6 +177,51 @@ pub fn serve(config: Arc<ServerConfig>) -> (u16, Served) {
     (port, served)
 }
 
+/// A listener that reads the first ClientHello a dial sends it and ends the connection, with no
+/// handshake: the host name the hello's `server_name` extension carries (RFC 6066 section 3), or
+/// `None` when it carries none. What a server reads of the name a client sends, before any
+/// library on the server's side judges it.
+pub fn hello_reader() -> (u16, thread::JoinHandle<Option<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let port = listener.local_addr().expect("its port").port();
+    let read = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().expect("the dial connects");
+        let mut header = [0u8; 5];
+        tcp.read_exact(&mut header).expect("a record header");
+        assert_eq!(header[0], 22, "a handshake record");
+        let mut hello = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+        tcp.read_exact(&mut hello).expect("the ClientHello");
+        server_name_of(&hello)
+    });
+    (port, read)
+}
+
+/// The host name of a ClientHello's `server_name` extension (RFC 8446 section 4.1.2, RFC 6066
+/// section 3), or `None` when it has none.
+fn server_name_of(hello: &[u8]) -> Option<String> {
+    let u16_at = |at: usize| usize::from(u16::from_be_bytes([hello[at], hello[at + 1]]));
+    assert_eq!(hello[0], 1, "a ClientHello");
+    // The message type and length (4), the legacy version (2) and the random (32).
+    let mut at = 4 + 2 + 32;
+    at += 1 + usize::from(hello[at]);
+    at += 2 + u16_at(at);
+    at += 1 + usize::from(hello[at]);
+    let end = at + 2 + u16_at(at);
+    at += 2;
+    while at + 4 <= end {
+        let (kind, len) = (u16_at(at), u16_at(at + 2));
+        let body = &hello[at + 4..at + 4 + len];
+        if kind == 0 {
+            // The list's length (2), the name's type (1, host_name is 0) and length (2).
+            assert_eq!(body[2], 0, "a host_name");
+            let name = &body[5..5 + usize::from(u16::from_be_bytes([body[3], body[4]]))];
+            return Some(String::from_utf8(name.to_vec()).expect("a host name is ASCII"));
+        }
+        at += 4 + len;
+    }
+    None
+}
+
 /// rustls as zenohd configures it: TLS 1.3, `own` as the server's chain, and a client verifier
 /// over `client_roots` when mutual TLS is on.
 pub fn server_config(own: &End, client_roots: Option<&Authority>) -> Arc<ServerConfig> {

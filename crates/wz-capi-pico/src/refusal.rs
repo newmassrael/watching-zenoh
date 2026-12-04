@@ -68,7 +68,7 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     // zenoh-pico has no closed key set, so neither refusal of it has a pico code at any door.
     match refusal {
         Refusal::KeyOutsideSet => return ZEXT_ERR_KEY_OUTSIDE_SET,
-        Refusal::KeyRoleNotDeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
+        Refusal::KeyRoleUndeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
         _ => {}
     }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
@@ -229,17 +229,17 @@ mod tests {
     #[test]
     fn a_closed_key_sets_refusals_answer_wzs_codes() {
         for door in [
-            Door::MatchingListener,
-            Door::WriteFilter,
-            Door::Keyexpr,
             Door::Entity,
+            Door::Keyexpr,
+            Door::WriteFilter,
+            Door::MatchingListener,
         ] {
             assert_eq!(
                 refusal_code(Refusal::KeyOutsideSet, door),
                 ZEXT_ERR_KEY_OUTSIDE_SET
             );
             assert_eq!(
-                refusal_code(Refusal::KeyRoleNotDeclared, door),
+                refusal_code(Refusal::KeyRoleUndeclared, door),
                 ZEXT_ERR_KEY_ROLE_UNDECLARED
             );
         }

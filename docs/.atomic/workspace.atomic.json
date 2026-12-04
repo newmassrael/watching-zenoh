@@ -13433,6 +13433,208 @@
         "policy 로 바뀐 behaviour(local-subscriber, local-queryable, interest-*, scout-wildcard-ask)를 릴리스 프로필에 싣는 결정은 Windows 크기 측정과 W07 문장 개정을 함께 하는 라운드의 몫",
         "wz-runtime-tokio-multicast-tests 는 local-subscriber 수정 뒤 재실행이 남음"
       ]
+    },
+    "Round 4941": {
+      "decision_summary": "Restack the transport's seams on SCE main now that ADR 0170 stacked seams, call enums and named limits have landed: transport_seam.scxml replaces transport_tx.scxml and imports the standard sce:std/link/link_tx seam below it instead of restating it, with the frame bound a named limit (frame_max) and its results imported enums; session_seam.scxml declares what the transport asks of its session, so that every host effect of the chart is a seam operation with a contract. transport.scxml claims the accept-side role SCE reserves its Accepting states for, writes the close reason as chart data, and names each host effect as its seam operation, without importing the seams yet: SCE's model refuses a seam invoke until its order step 8, and a chart that keeps its model is worth more now than the import, which then becomes a mechanical switch. The chart's model and both seams' contract modules are declared in docs/formal/transport/models.json.",
+      "changes_bullets": [
+        "sources/session/proposed: transport_seam.scxml (stacked on link_tx), session_seam.scxml, transport.scxml accept-side and seam op names; transport_tx.scxml removed",
+        "docs/formal/transport: generated models and contract modules, models.json and its bounds"
+      ],
+      "verification_bullets": [
+        "sce-codegen at SCE main b0b41618233: check, model (with the transport's seven features and in the committed form), generate -l rust on transport.scxml; check, contract-module and generate -l rust on both seams: rc 0 each, the committed modules byte-equal to a fresh run. Gate 2f (Rust port) passes on the branch. No TLC run yet: SCE's Values.tla parse error at that commit is fixed by its landing item 697."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "Import both seams and call them when SCE order step 8 translates a seam invoke; move the 18 timers to target #_internal when SCE translates a delayed internal send; add the timed run when SCE writes a per-document timed module; first formal models --record run after SCE item 697. D-d (wait_at_most in crates/wz-capi-pico/src/ffi.rs returns on any session's callback) is still open."
+      ]
+    },
+    "Round 4942": {
+      "decision_summary": "A refusal of the engine port stays one byte in every build (P10). With key-set-closed built, as the release profiles build it, KeyNotDeclared carried the key gate's reason, a second one-byte payload beside the statement NotHonoured carries, so the port's size assertion failed to compile and no Windows release package was built. A key refusal is now named by its cause alone, KeyOutsideSet or KeyRoleUndeclared, the two the C ABI answers (ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED); the gate's own reason stays counted by the gate. The same round clears the clippy reds of wz-capi-pico's default build: reannounce's interest-answer arm counted with arithmetic, transfer_rows took eight arguments there, and erased_socket's lend pointer type was too complex.",
+      "changes_bullets": [
+        "wz-capi-port Refusal: KeyNotDeclared(key_gate::Refusal) becomes KeyOutsideSet and KeyRoleUndeclared, with From<key_gate::Refusal>; Display and the cause test cover both",
+        "wz-capi-coop and wz-capi-core admit_declared map the gate's refusal with Refusal::from",
+        "wz-capi-pico refusal_code answers the two causes directly; its test reads them at four doors",
+        "wz-capi-coop tests::key_set match the two causes",
+        "wz-capi-coop replay: reannounce counts the faces that took it with filter/count; transfer_rows takes the face it tells as TransferTo",
+        "wz-runtime-coop erased_socket: type LendRecv for the lend pointer",
+        "docs/c-abi-architecture.md P10 and docs/design/zext-key-routes.md say how the byte holds"
+      ],
+      "verification_bullets": [
+        "cargo test -p wz-capi-port --lib refusal: 4 passed",
+        "cargo test -p wz-capi-coop --features key-set-closed --lib tests::key_set::: 2 passed (compiles the port with the closed key set, where the size assertion failed before)",
+        "cargo test -p wz-capi-pico --features key-set-closed --lib refusal: 32 passed",
+        "cargo check -p wz-capi-core --features key-set-closed --tests: rc 0",
+        "cargo test -p wz-capi-coop --features interest-answer --lib -- replay link_sets interest reannounce: 40 passed",
+        "cargo clippy -D warnings, --all-targets: wz-capi-port, wz-runtime-coop, wz-capi-coop, wz-capi-core, wz-capi-pico (red before at replay.rs:816 and :1617); wz-capi-coop --features interest-answer,key-set-closed: all rc 0",
+        "prose_named_identifier_gate --check: OK"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows release package build is rerun on the Windows host at the landed SHA (x64 then x86, both release profiles)",
+        "No lane compiled wz-capi-port with key-set-closed per landing: the coop key_set leg does, run by digest only; a release-profile cargo check per landing would have caught the assertion"
+      ]
+    },
+    "Round 4943": {
+      "decision_summary": "Repay the Layer C0 and C1 reds that no live lane owned on main 39f216f248, each at its cause rather than at its symptom.\n\n- framing_refusal_reachability_gate read only a `LostCause::` literal and searched past the refusal's own braces. Since e44aa3b8bd the io arms of poll_framed derive their cause through `lost_of_io`, so the gate took the next arm's PeerClosed. It now reads the cause inside the refusal's own literal and resolves a derived cause through a declared deriver whose body it checks.\n- anyke_reader_gate declared reply_keyexpr.rs as pico's reader. b0692ad8e2 moved pico's reading beside zenoh's in session-core's selector_params.rs. The owner table now maps one file to the two readings it holds.\n- The transfer sender left its options' reserved bytes unread (pico_option_field_reader). It now refuses a set reserved byte with ZEXT_ERR_UNSUPPORTED, as the e2e sender does, so a later field can take those bytes.\n- The ticker test that stops a job on another host thread (17d52d8b71) cannot run in the simulated world, which is bound to one thread. It takes a system row.\n- script_exercise_census did not read `timeout <d> <cmd>` or `if <cmd>` as invocations, so it called scripts/qemu-arm.sh unexercised. Reading them also showed that provision-zephyr.sh is run by kit-lane.sh, so its DECLARED row went stale.\n- qemu_guest_clock_gate cites its round, and it and its Rust port exempt the port's own fixtures.\n- prose_dep_graph: D3-7's sentence now states wz-platform's dependency in ticked roles. The wz-plan port table row is declared as no package claim.\n- Count guards: C1af shm_buffer 8 -> 10 and shm_auth_segment 24 -> 25 / 27 -> 28, C1co tls os-host 4 -> 7, C1l layer3_reassembly_rx 4 -> 3 on both arms. Each was printed by its own command.\n- The merge with main kept two LendRecv aliases, because main's 75119f1d08 named the same type. This branch's copy is dropped.",
+      "changes_bullets": [
+        "scripts/lib/framing_refusal_reachability_gate.py: the cause is read inside the refusal's literal, DERIVED maps lost_of_io to OsError and is checked against the deriver's body, and the selftest gains a mutated deriver.",
+        "scripts/lib/anyke_reader_gate.py: OWNERS maps a file to a tuple of readings, and the reader count is the sum.",
+        "crates/wz-capi-pico/src/transfer_sender.rs and crates/wz-capi-core/include/zext/transfer.h: sender_options refuses set reserved bytes, documented in both, with the test a_reserved_byte_set_is_refused.",
+        "docs/deterministic-tests/system-layer.tsv and crates/wz-capi-coop/src/tests/ticker.rs: a system row and a module doc that names the exception.",
+        "scripts/lib/script_exercise_census.py: the `timeout` prefix and `if` are read as command starts, with selftest fixtures for both, and provision-zephyr.sh's stale DECLARED row is dropped.",
+        "scripts/lib/qemu_guest_clock_gate.py and tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs: an R4906 citation and an EXEMPT row for the Rust port.",
+        "docs/design/d3-one-call-path.md and scripts/lib/prose_dep_graph_gate.py: the D3-7 sentence and one UNRESOLVED_DECLARED row.",
+        "scripts/run-ci.sh: five count guards."
+      ],
+      "verification_bullets": [
+        "These gates were run on the branch head and passed. Where a gate has a selftest, it was run too and passed.",
+        "framing_refusal_reachability_gate: check and selftest, 6 of 6 mutations red.",
+        "anyke_reader_gate: check and selftest.",
+        "pico_option_field_reader_gate: check.",
+        "deterministic_test_layer_gate: check.",
+        "script_exercise_census: check, and selftest 69 of 69 arms.",
+        "gate_provenance_lint: 318 of 318 gates.",
+        "qemu_guest_clock_gate: check and selftest.",
+        "prose_dep_graph_gate: check and selftest.",
+        "cargo test -p wz-capi-pico --features transfer-sender --lib transfer_sender: 12 passed.",
+        "cargo clippy -p wz-capi-pico --features transfer-sender --all-targets -D warnings: clean.",
+        "cargo test -p wz-verify qemu_guest_clock: 5 passed.",
+        "Before this branch merged main, run-ci --layer C1af passed (rc 0) and clippy -p wz-runtime-coop --all-targets was clean. After the merge, erased_socket.rs is main's file byte for byte.",
+        "cargo fmt --check passed for wz-capi-pico and wz-capi-coop. count_guard_lint passed after the guard changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1bz: 58 broken doc links across 11 crates on 90e89497d3 (a link to a private item, or an unresolved one), not repaid here.",
+        "wz-session-core's OAM arm calls transport_read_hook in builds that do not define it (wz-tls-mbedtls slot set). The fix-maybe-1204 lane holds a fix (cf182dcc60).",
+        "The wz-verify lanes port gates from the Python. The framing refusal port reads the cause the old way and will need the same change."
+      ]
+    },
+    "Round 4944": {
+      "decision_summary": "W15: the tls/ link of the cooperative engine reads a locator as zenoh-pico reads it. A dial target is a name or an address; a name is resolved by the platform resolver through the one reading point the dial and dial-address-reader share, and the name goes to the TLS server-name extension and to the certificate's name check. The name is sent whether or not it is checked, as zenoh-pico sends it (its config builds Mbed TLS with server name indication, which ours now does too); an address dial sends none and is checked against the certificate's IP entries. A dial's TLS material is found by the row of the session's endpoints it dials, so two locators of one address, and two that differ only in their keys, each take their own. The slot dial hands its endpoint down by the same path.",
+      "changes_bullets": [
+        "wz-runtime-coop: DialPeer (endpoint text and row) handed down every dial, slot dial included; StreamDial::dial_for, Bind::bind_in_for",
+        "wz-tls-mbedtls: server name from the endpoint's host name; SNI always set for a name, verify_peer forgives a name mismatch only when the name is not checked; MBEDTLS_SSL_SERVER_NAME_INDICATION in both configs",
+        "wz-capi-coop and wz-platform: TLS material keyed by the dial row and its text",
+        "wz-capi-pico: tls_coop_roundtrip 12 tests; device_requires names a platform without a resolver",
+        "run-ci.sh C1co count 12, nondefault-tests-gate SKIPS names each test; release-proof W15 and E36 rows"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico C1co shape (tls-mbedtls,peer,multi-thread,link-udp,object-pool): tls_coop_roundtrip 12 passed, tls_config tests 10 passed",
+        "wz-tls-mbedtls --features vendored: 52 passed",
+        "wz-runtime-coop alloc,session-unicast,listen,link-settings --lib: 478 passed",
+        "wz-capi-coop --features tls-mbedtls --lib: 441 passed",
+        "wz-platform --lib: 27 passed",
+        "cargo clippy -D warnings --all-targets: wz-tls-mbedtls, wz-runtime-coop, wz-capi-coop (tls-mbedtls), wz-capi-pico (default and C1co shape), wz-platform, wz-session-mcu (session-slot,dial): all rc 0",
+        "release-proof, tree-citation, upstream-citation-anchor, prose-name, nondefault legs, feature census, run-ci leg ledger, reason citation, fmt: rc 0"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine still finds an endpoint's dial by its text (crates/wz-capi-core/src/drive.rs open_endpoint): two locators differing only in their keys share the first's material there; no release DLL links it",
+        "SNI support enlarges images that carry Mbed TLS: size budgets (Windows W04, Zephyr fit) are read at the next size round",
+        "L22/L23 witnesses (tls_verify.sh, routed.sh TLS arm) have not run on the library yet"
+      ]
+    },
+    "Round 4945": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 10 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. gate_reason_claims, the costliest gate measured (408 s of CPU in Python), is among them. no_allocator_link_gate, verify_plan, capi_bound_names, changed_gate_selftests, sce_autoroll and artifact_filenames drive builds or tools and are not ported.",
+      "changes_bullets": [
+        "wz-verify: 10 gates ported, claude_md_upstream_pin_gate, decline_arming_gate, gate_reason_claims, hook_script_reference_gate, multicast_stop_wiring_gate, payload_measurement_lint and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 10 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4946": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 13 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. relicense_spdx --apply rewrites tracked files and stays in Python: a gate reads the tree and never writes it; the rewrite becomes a declared bx action. debt_plane_census drives mnemosyne-cli and is not ported; coverage_floor_gate, dissect_label_census and nostd_workspace_members wait for the corpus views (bytes JSON, submodules, cargo tree).",
+      "changes_bullets": [
+        "wz-verify: 13 gates ported, anyke_reader_gate, armed_skip_guard, attachment_capacity_witness_gate, dissect_name_census, duplicate_module_lint, gate_test_pin_lint and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 13 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4947": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 15 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. hosted_cancelled_kind drives gh api and is not ported; serde_format_surface_gate, reason_citation_gate and python_floor_lint wait for the upstream view, the store inventory view and a grammar-version parser. ext_identity_gate reads whole files on the linear engine because pyre still turns a backtrack-limit error into no match; the shared fix to pyre comes in its own change.",
+      "changes_bullets": [
+        "wz-verify: 15 gates ported, artifact_root_lint, census_shard_plan, differential_literal_gate, ext_identity_gate, grading_pin_ratchet, hook_graded_surface_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 15 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4948": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 16 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. fuzz_seeds, lane_decline_read, link_policy_table and zenoh_stats_golden are ported in their pure modes only (--selftest, --audit, --header); their writing and driving modes refuse and stay in Python. footprint_attribution and admin_tls_probe drive nm and a live node; deploy_sessions waits for the XML view.",
+      "changes_bullets": [
+        "wz-verify: 16 gates ported, capi_replay_vocabulary, census_arm_gate_lint, deny_diagnostic_gate, deterministic_test_layer_gate, dissect_feature_census, doc_merge_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 16 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4949": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 14 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. sce_feature_model --write writes the tree and stays in Python. offline_build, install_zenoh_c_inputs_selftest and capi_c_config_surface drive a sandbox, a shell script and a cdylib; replication_fingerprint_recipe_gate and platform_trigger_paths_gate wait for the upstream view and the cargo tree view.",
+      "changes_bullets": [
+        "wz-verify: 14 gates ported, build_evidence_lint, doc_revision_consumer_pin, framing_refusal_reachability_gate, home_path_range_gate, job_budget_binding, link_drop_disposition_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 14 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4950": {
+      "decision_summary": "Land the remaining Rust gate port batches as one integration, verified once: the ported static gates of batches 1, 4 to 8 and h, the shared corpus views they read, and the wiring of the upstream citation anchor gate and the store reason citation gate through the one entry point scripts/wz-verify.sh, whose Python modules shrink to what their importers use. The Python regex engine port (pyre) is made fail-closed and exact at scale: \\w and \\d are held to the Unicode version CPython 3.12 carries, word boundaries and one-character look-arounds run on the automata, and the backtracking VM runs anchored only where a relaxed form of the pattern starts, so its backtrack budget is spent per start and no longer grows with the text.",
+      "changes_bullets": [
+        "tools/wz-verify: ported gates, corpus views (argparse table, xml, yaml float repr), pyre automata paths",
+        "scripts/wz-verify.sh and its call sites in pre-push, run-ci.sh and append-round.sh",
+        "scripts/lib: the anchor gate reduced to its importers' surface; store_reason_citation_gate.py removed"
+      ],
+      "verification_bullets": [
+        "On the integration tip through bx: wz-verify build, cargo test of wz-corpus (107), wz-verify (834) and wz-plan, clippy -D warnings of wz-corpus and wz-verify, cargo fmt --check, wz-verify parity --all (114 of 114 gates equal to their scripts, the last two after following main's moves), upstream_citation_anchor_gate and store_reason_citation_gate --check and --selftest through scripts/wz-verify.sh: rc 0 each."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Wire the remaining parity-proven gates through scripts/wz-verify.sh; a ported gate whose script still runs drifts when main moves the script (two did here). pyre: CPython 3.12 (?i)i also matches dotless and dotted capital I, which the regex crate does not; a case-folding difference in both the automata and the VM paths, not yet reproduced."
+      ]
     }
   },
   "inventory_entries": {

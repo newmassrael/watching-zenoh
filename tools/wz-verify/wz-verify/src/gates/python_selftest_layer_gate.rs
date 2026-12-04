@@ -23,7 +23,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-use wz_corpus::ast::{Ctx, Id, Tree, C, K};
+use wz_corpus::argparse::{Arg, Cli, Group};
+use wz_corpus::ast::{Ctx, Id, Span, Tree, C, K};
 use wz_corpus::py::{splitlines, strip};
 use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, Re};
@@ -225,7 +226,7 @@ impl Script {
             Ok(tree) => (tree, None),
             Err(e) => {
                 let mut tree = Tree::default();
-                tree.root = tree.add(K::Module { body: Vec::new() }, 0);
+                tree.root = tree.add(K::Module { body: Vec::new() }, Span::default());
                 (tree, Some(e))
             }
         };
@@ -1476,7 +1477,18 @@ pub struct PythonSelftestLayerGate;
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &PythonSelftestLayerGate;
 
-const USAGE: &str = "usage: python_selftest_layer_gate.py [-h] (--check | --selftest | --rows)";
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+    Arg::flag(&["--rows"], "rows").help("print the row of each reaching script the table lacks"),
+])
+.description("R4745 (no register item) -- a Python selftest reaches no wall clock, no host socket, no thread")
+.groups(&[
+    Group {
+        dests: &["check", "selftest", "rows"],
+        required: true,
+    },
+]);
 
 impl Gate for PythonSelftestLayerGate {
     fn python(&self) -> &'static str {
@@ -1494,108 +1506,26 @@ impl Gate for PythonSelftestLayerGate {
         selftest()
     }
 
-    /// The script's argparse: one of `--check`, `--selftest` and `--rows`, required.
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let options = ["--check", "--selftest", "--rows", "--help"];
-        let mut chosen: Option<&str> = None;
-        let mut unknown: Vec<&str> = Vec::new();
-        for arg in argv {
-            let (flag, value) = match arg.split_once('=') {
-                Some((flag, value)) if arg.starts_with("--") => (flag, Some(value)),
-                _ => (arg.as_str(), None),
-            };
-            let matches: Vec<&str> = if flag == "-h" {
-                vec!["--help"]
-            } else if flag.len() > 2 && flag.starts_with("--") {
-                match options.iter().find(|o| **o == flag) {
-                    Some(exact) => vec![*exact],
-                    None => options
-                        .iter()
-                        .copied()
-                        .filter(|o| o.starts_with(flag))
-                        .collect(),
-                }
-            } else {
-                Vec::new()
-            };
-            let option = match matches.as_slice() {
-                [] => {
-                    unknown.push(arg);
-                    continue;
-                }
-                [one] => *one,
-                many => {
-                    return Report::usage_error(
-                        USAGE,
-                        prog,
-                        &format!("ambiguous option: {flag} could match {}", many.join(", ")),
-                    )
-                }
-            };
-            if let Some(value) = value {
-                let name = if option == "--help" {
-                    "-h/--help"
-                } else {
-                    option
-                };
-                return Report::usage_error(
-                    USAGE,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                );
-            }
-            if option == "--help" {
-                let mut report = Report::default();
-                for line in [
-                    USAGE,
-                    "",
-                    "R4745 (no register item) -- a Python selftest reaches no wall clock, no host",
-                    "socket, no thread",
-                    "",
-                    "options:",
-                    "  -h, --help  show this help message and exit",
-                    "  --check",
-                    "  --selftest",
-                    "  --rows      print the row of each reaching script the table lacks",
-                ] {
-                    report.out(line);
-                }
-                return report;
-            }
-            match chosen {
-                Some(first) if first != option => {
-                    return Report::usage_error(
-                        USAGE,
-                        prog,
-                        &format!("argument {option}: not allowed with argument {first}"),
-                    )
-                }
-                _ => chosen = Some(option),
-            }
-        }
-        let Some(chosen) = chosen else {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                "one of the arguments --check --selftest --rows is required",
-            );
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        if !unknown.is_empty() {
-            return Report::usage_error(
-                USAGE,
-                prog,
-                &format!("unrecognized arguments: {}", unknown.join(" ")),
-            );
+        if args.flag("selftest") {
+            return self.selftest(cx);
         }
-        match chosen {
-            "--selftest" => self.selftest(cx),
-            "--rows" => match cx.corpus() {
+        if args.flag("rows") {
+            return match cx.corpus() {
                 Ok(corpus) => rows(corpus),
                 Err(e) => Report::refused(format!("python-selftest-layer: FAIL -- {e}")),
-            },
-            _ => self.check(cx),
+            };
         }
+        self.check(cx)
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
     }
 }
 

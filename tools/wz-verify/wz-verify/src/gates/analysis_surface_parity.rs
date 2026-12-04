@@ -1583,10 +1583,13 @@ fn scope_axis(
     (findings, accounting)
 }
 
+/// A table's rows: per row (a key, or an index), the strings of the row.
+type Rows = Vec<(String, Vec<&'static str>)>;
+
 /// Every table that carries strings, in the order the script's `sorted(dir(module))` visits
-/// them: its name and, per row (a key, or an index), the strings of the row.
-fn tables() -> Vec<(&'static str, Vec<(String, Vec<&'static str>)>)> {
-    let one_sided = |table: &[OneSided]| -> Vec<(String, Vec<&'static str>)> {
+/// them: its name and its rows.
+fn tables() -> Vec<(&'static str, Rows)> {
+    let one_sided = |table: &[OneSided]| -> Rows {
         table
             .iter()
             .map(|row| (row.name.to_string(), vec![row.handle, row.reason]))

@@ -2,14 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `wz-verify parity`: a gate against the script it ports, on the same tree and the same
-//! arguments. The script runs as `python3 -I <script> ARGS` in the root; the gate runs in this
-//! process. Their stdout, their stderr and their exit codes are compared byte for byte, and the
+//! arguments. The script runs as the wiring runs it, `python3 <script> ARGS` in the root (as
+//! `scripts/run-ci.sh` calls it), so a sibling module of `scripts/lib` imports as it does there;
+//! the gate runs in this process. Their stdout, their stderr and their exit codes are compared byte for byte, and the
 //! first line where each stream differs is printed.
 //!
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...]
 //!     wz-verify [--root DIR] parity --all
 //!
-//! Without ARGS a gate runs with [`Gate::check_args`]; `--all` runs every registered gate so.
+//! Without ARGS a gate runs with [`Gate::check_args`]; `--all` runs every registered gate so, but
+//! a [`Gate::wired`] one, whose script is no longer a gate. Naming a wired gate is refused.
 //! The scripts run side by side on the machine's cores while the gates run here, one after
 //! another, over the one corpus. Exit 0 when every pair agrees, 1 when one does not, 2 for a
 //! command line it refuses.
@@ -31,10 +33,9 @@ pub struct Run {
     pub code: Option<i32>,
 }
 
-/// The script `script` (relative to `root`) as `python3 -I` runs it in `root`.
+/// The script `script` (relative to `root`) as the wiring runs it: `python3 <script>` in `root`.
 pub fn python(root: &Path, script: &str, args: &[String]) -> Run {
     let done = Command::new("python3")
-        .arg("-I")
         .arg(script)
         .args(args)
         .current_dir(root)
@@ -64,12 +65,12 @@ pub fn rust(gate: &dyn Gate, cx: &Context, args: &[String]) -> Run {
     }
 }
 
-/// The first line where `a` and `b` differ: its 1-based number and each side's line, its end of
-/// line kept (none where that side has ended); none when the bytes are equal.
-pub fn first_difference<'a>(
-    a: &'a [u8],
-    b: &'a [u8],
-) -> Option<(usize, Option<&'a [u8]>, Option<&'a [u8]>)> {
+/// One side's line at a difference, its end of line kept; none where that side has ended.
+pub type Line<'a> = Option<&'a [u8]>;
+
+/// The first line where `a` and `b` differ: its 1-based number and each side's line; none
+/// when the bytes are equal.
+pub fn first_difference<'a>(a: &'a [u8], b: &'a [u8]) -> Option<(usize, Line<'a>, Line<'a>)> {
     if a == b {
         return None;
     }
@@ -128,11 +129,11 @@ fn code(code: Option<i32>) -> String {
     code.map_or_else(|| "(a signal)".to_string(), |code| code.to_string())
 }
 
+/// Gates, each with the arguments it is run with.
+pub type Pairs = Vec<(&'static dyn Gate, Vec<String>)>;
+
 /// The pairs `parity`'s arguments name, or the message of a usage error.
-pub fn pairs(
-    all: &'static [&'static dyn Gate],
-    args: &[String],
-) -> Result<Vec<(&'static dyn Gate, Vec<String>)>, String> {
+pub fn pairs(all: &'static [&'static dyn Gate], args: &[String]) -> Result<Pairs, String> {
     let defaults = |gate: &'static dyn Gate| {
         let args = gate
             .check_args()
@@ -143,7 +144,12 @@ pub fn pairs(
     };
     match args {
         [] => Err("name a gate, or --all".to_string()),
-        [flag] if flag == "--all" => Ok(all.iter().copied().map(defaults).collect()),
+        [flag] if flag == "--all" => Ok(all
+            .iter()
+            .copied()
+            .filter(|gate| !gate.wired())
+            .map(defaults)
+            .collect()),
         [flag, ..] if flag == "--all" => Err("--all takes no other argument".to_string()),
         [name, rest @ ..] => {
             let gate = all
@@ -151,6 +157,13 @@ pub fn pairs(
                 .copied()
                 .find(|gate| gate.name() == name.as_str())
                 .ok_or_else(|| format!("no gate is called {name}"))?;
+            if gate.wired() {
+                return Err(format!(
+                    "{name} is wired: {} is no longer a gate, so there is nothing to compare it \
+                     with",
+                    gate.python()
+                ));
+            }
             match rest {
                 [] => Ok(vec![defaults(gate)]),
                 [dashes, given @ ..] if dashes == "--" => Ok(vec![(gate, given.to_vec())]),
@@ -217,14 +230,18 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
 
 #[cfg(test)]
 mod tests {
-    use super::{compare, first_difference, pairs, Run};
+    use super::{compare, first_difference, pairs, python, Run};
     use crate::gate::{Context, Gate, Report};
 
-    struct Named(&'static str);
+    struct Named(&'static str, bool);
 
     impl Gate for Named {
         fn python(&self) -> &'static str {
             self.0
+        }
+
+        fn wired(&self) -> bool {
+            self.1
         }
 
         fn check(&self, _cx: &Context) -> Report {
@@ -237,8 +254,9 @@ mod tests {
     }
 
     static ALL: &[&dyn Gate] = &[
-        &Named("scripts/lib/a_gate.py"),
-        &Named("scripts/lib/b_gate.py"),
+        &Named("scripts/lib/a_gate.py", false),
+        &Named("scripts/lib/b_gate.py", false),
+        &Named("scripts/lib/w_gate.py", true),
     ];
 
     fn run(stdout: &str, stderr: &str, code: i32) -> Run {
@@ -289,6 +307,31 @@ mod tests {
     }
 
     #[test]
+    fn a_script_runs_as_the_wiring_runs_it_and_imports_its_sibling() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-parity-").unwrap();
+        let lib = dir.path.join("scripts/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("sibling_helper.py"), "WORD = 'from the sibling'\n").unwrap();
+        std::fs::write(
+            lib.join("a_gate.py"),
+            "import os, sys\nimport sibling_helper\nprint(sibling_helper.WORD, sys.argv[1:])\nprint(os.getcwd() == os.path.realpath(sys.argv[2]))\nsys.exit(3)\n",
+        )
+        .unwrap();
+        let root = dir.path.to_string_lossy().into_owned();
+        let ran = python(
+            &dir.path,
+            "scripts/lib/a_gate.py",
+            &strings(&["--check", &root]),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            format!("from the sibling ['--check', '{root}']\nTrue\n")
+        );
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+        assert_eq!(ran.code, Some(3));
+    }
+
+    #[test]
     fn parity_names_its_pairs_or_refuses_the_command_line() {
         let named: Vec<(&str, Vec<String>)> = pairs(ALL, &strings(&["--all"]))
             .unwrap()
@@ -315,5 +358,22 @@ mod tests {
         assert!(pairs(ALL, &strings(&["--all", "x"])).is_err());
         assert!(pairs(ALL, &strings(&["c_gate"])).is_err());
         assert!(pairs(ALL, &strings(&["a_gate", "--check"])).is_err());
+    }
+
+    #[test]
+    fn a_wired_gate_is_left_out_of_all_and_refused_by_name() {
+        let all = pairs(ALL, &strings(&["--all"])).unwrap();
+        assert!(all.iter().all(|(gate, _)| gate.name() != "w_gate"));
+        assert_eq!(all.len(), 2);
+        for args in [&["w_gate"][..], &["w_gate", "--", "--check"][..]] {
+            let refused = pairs(ALL, &strings(args)).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some(
+                    "w_gate is wired: scripts/lib/w_gate.py is no longer a gate, so there is \
+                     nothing to compare it with"
+                )
+            );
+        }
     }
 }
