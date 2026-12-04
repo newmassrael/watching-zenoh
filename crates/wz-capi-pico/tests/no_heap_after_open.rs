@@ -4729,9 +4729,10 @@ impl TimeBasePair {
         assert!(
             ended,
             "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
-             program time {} ns",
+             sends carried nowhere {:?}, program time {} ns",
             pipe.paired(),
             self.links_up(),
+            pipe.swallowed(),
             PROGRAM_NS.load(Ordering::SeqCst)
         );
         std::thread::sleep(EXPIRY_TAIL);

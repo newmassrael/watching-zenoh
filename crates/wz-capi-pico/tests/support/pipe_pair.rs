@@ -266,6 +266,8 @@ pub(crate) struct Pipe {
     /// lets a test have each side's lease of the other expire, which a side that still heard the
     /// other's keepalive would not.
     muted: AtomicBool,
+    /// The sends taken while muted, by each side.
+    swallowed: [AtomicUsize; 2],
     /// The transports whose drop has run.
     drops: AtomicUsize,
 }
@@ -327,6 +329,14 @@ impl Pipe {
     /// Carry no send from now on when `mute`, each taken whole, or carry them again.
     pub(crate) fn mute(&self, mute: bool) {
         self.muted.store(mute, Ordering::SeqCst);
+    }
+
+    /// The sends taken while muted, the listening side's and the dialling side's.
+    pub(crate) fn swallowed(&self) -> [usize; 2] {
+        [
+            self.swallowed[0].load(Ordering::SeqCst),
+            self.swallowed[1].load(Ordering::SeqCst),
+        ]
     }
 
     /// Whether the two ends are paired: no side has closed its end since the last dial.
@@ -424,6 +434,7 @@ unsafe extern "C" fn on_send(
         return ZEXT_LINK_CLOSED;
     }
     if pipe.muted.load(Ordering::SeqCst) {
+        pipe.swallowed[side.index()].fetch_add(1, Ordering::SeqCst);
         *written = len;
         return ZEXT_LINK_OK;
     }
