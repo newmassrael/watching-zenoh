@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_time_base_*` and `zext_config_time_base`: a time base the program supplies, which
+//! `zext_time_base_*` and `zext_config_set_time_base`: a time base the program supplies, which
 //! the timers of a session opened from a config naming it run on in place of the system's
 //! monotonic clock.
 //!
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn zext_time_base_new(
 /// # Safety
 /// `config` is null or a loaned config; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_time_base(
+pub unsafe extern "C" fn zext_config_set_time_base(
     config: *mut z_loaned_config_t,
     time_base: *const zext_loaned_time_base_t,
 ) -> ZResult {
@@ -250,18 +250,84 @@ pub unsafe extern "C" fn zext_internal_time_base_check(
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
 }
 
+/// Another hold of the time base `time_base` lends, written to `out`: the extension interface's
+/// `zext_interface_time_base_hold`, for a door of the additional features that reads the time
+/// for as long as it lives. `out` holds the gravestone on every error.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
+pub(crate) unsafe fn hold_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut zext_owned_time_base_t,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    *out = zext_owned_time_base_t::null_value();
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = zext_owned_time_base_t {
+        handle: Box::into_raw(Box::new(hold.clone())) as *mut c_void,
+    };
+    Z_OK
+}
+
+/// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
+/// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
+/// 32 bits reads, derived here so that every reader of one time base judges one time.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
+pub(crate) unsafe fn now_ms32_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut u32,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = hold.now_ms32();
+    Z_OK
+}
+
 /// The clock a session of the cooperative engine runs on: the host's, or the time base the
 /// program supplies. Every timer of the engine reads it (its runtime's timer queue, its sessions'
 /// deadlines, its own handshake, redial and get deadlines).
+///
+/// A copy, holding no time base: every generic body of the engine copies and drops its clock,
+/// and a hold's count and its last drop would be linked into each of them. A session on a time
+/// base holds it through the room its word is watched from ([`clock_moves`]), which its engine
+/// keeps for as long as it runs; the clock reads past every deadline once no hold remains.
 #[cfg(not(feature = "engine-tokio"))]
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) enum SessionClock {
     Host(crate::coop_host::Clock),
-    Program(TimeBaseHold),
+    Program(wz_node_time::time_base::TimeBaseRef),
 }
 
 #[cfg(not(feature = "engine-tokio"))]
 impl wz_capi_coop::ClockSource for SessionClock {
+    // One body for every read: inlined, the match is linked into each timer of the engine.
+    #[inline(never)]
     fn now_us(&self) -> u64 {
         match self {
             Self::Host(clock) => wz_capi_coop::ClockSource::now_us(clock),
@@ -271,11 +337,11 @@ impl wz_capi_coop::ClockSource for SessionClock {
 }
 
 /// The clock of a cooperative session the config gave `time_base`, or the host's when it gave
-/// none.
+/// none. It reads the time base while a hold of it remains ([`SessionClock`]).
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) fn session_clock(time_base: Option<TimeBaseHold>) -> SessionClock {
+pub(crate) fn session_clock(time_base: Option<&TimeBaseHold>) -> SessionClock {
     match time_base {
-        Some(time_base) => SessionClock::Program(time_base),
+        Some(time_base) => SessionClock::Program(time_base.time()),
         None => SessionClock::Host(crate::coop_host::clock()),
     }
 }
@@ -286,6 +352,7 @@ pub(crate) fn session_clock(time_base: Option<TimeBaseHold>) -> SessionClock {
 #[cfg(not(feature = "engine-tokio"))]
 struct TimeBaseMoves {
     watch: wz_platform::sync::Lock<Option<wz_node_time::time_base::MoveWatch>>,
+    /// The slot of the watch, and the session's hold of its time base, which its clock reads.
     room: wz_node_time::time_base::TimeBaseRoom,
 }
 
@@ -348,17 +415,17 @@ impl wz_capi_coop::app_link::OpenSleep for TimeBaseOpenSleep {
     }
 }
 
-/// What bounds an open over the program's transport for a cooperative session on `clock`: the one
-/// sleep of its time base its opens arm, for a session on one; none for one on the host's clock,
-/// whose open waits the wall clock's bound.
+/// What bounds an open over the program's transport for a cooperative session on `time_base`: the
+/// one sleep of it its opens arm, for a session on one; none for one on the host's clock, whose
+/// open waits the wall clock's bound.
 ///
 /// The slot of that sleep is set aside in the time base here, at the open, as the watch of
 /// [`clock_moves`] is; `NoMemory` when the heap refuses it, which refuses the open.
 #[cfg(all(feature = "app-transport", not(feature = "engine-tokio")))]
 pub(crate) fn open_bound(
-    clock: &SessionClock,
+    time_base: Option<&TimeBaseHold>,
 ) -> Result<Option<wz_capi_coop::app_link::OpenBound>, wz_node_time::time_base::RoomRefused> {
-    let SessionClock::Program(time_base) = clock else {
+    let Some(time_base) = time_base else {
         return Ok(None);
     };
     let bound: wz_capi_coop::app_link::OpenBound = alloc::sync::Arc::new(TimeBaseOpenSleep {
@@ -369,20 +436,21 @@ pub(crate) fn open_bound(
     Ok(Some(bound))
 }
 
-/// What tells a read of a cooperative session on `clock` that its clock moved on: the program's
-/// word, for a session on a time base; none for one on the host's clock, which moves by itself.
+/// What tells a read of a cooperative session on `time_base` that its clock moved on: the
+/// program's word, for a session on a time base; none for one on the host's clock, which moves by
+/// itself. The room the word is watched from is the session's hold of its time base.
 ///
 /// The one watch the open makes of it (`wz_capi_coop::ClockMoves::watch`) is set aside in the
 /// time base here, at the open, so no word of the program's after it takes memory; `NoMemory` when
 /// the heap refuses that room, which refuses the open.
 #[cfg(not(feature = "engine-tokio"))]
 pub(crate) fn clock_moves(
-    clock: &SessionClock,
+    time_base: Option<&TimeBaseHold>,
 ) -> Result<
     Option<alloc::sync::Arc<dyn wz_capi_coop::ClockMoves>>,
     wz_node_time::time_base::RoomRefused,
 > {
-    let SessionClock::Program(time_base) = clock else {
+    let Some(time_base) = time_base else {
         return Ok(None);
     };
     let moves: alloc::sync::Arc<dyn wz_capi_coop::ClockMoves> =
@@ -498,11 +566,11 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
+                zext_config_set_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&gravestone)
                 ),
@@ -528,7 +596,7 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&time_base)
                 ),
@@ -580,7 +648,7 @@ mod tests {
         );
         if let Some(time_base) = time_base {
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(time_base)
                 ),
@@ -678,18 +746,18 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = session_clock(Some(time_base));
+        let clock = session_clock(Some(&time_base));
         assert_eq!(clock.now_us(), 7_000);
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(clock.now_us(), 7_000, "the wall clock moved it");
         assert!(
-            matches!(clock_moves(&clock), Ok(Some(_))),
+            matches!(clock_moves(Some(&time_base)), Ok(Some(_))),
             "a session on a time base waits for the program's word"
         );
 
         let host = session_clock(None);
         assert!(
-            matches!(clock_moves(&host), Ok(None)),
+            matches!(clock_moves(None), Ok(None)),
             "the host's clock moves by itself"
         );
         let before = host.now_us();
@@ -697,6 +765,48 @@ mod tests {
         assert!(
             host.now_us() >= before + 20_000,
             "CONTROL: without a time base the host's clock runs"
+        );
+    }
+
+    /// A cooperative session's clock holds no time base: the room its word is watched from is the
+    /// session's hold of it, so the clock reads the program's time after every other hold is gone,
+    /// and past every deadline once that room goes too, when the program's drop runs. CONTROL: the
+    /// clock reads the program's time while the program's own hold stands. Turned red by a word
+    /// whose room holds no time base, or a clock that holds one itself.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn the_word_of_a_session_on_a_time_base_is_its_hold_of_it() {
+        use wz_capi_coop::ClockSource;
+        let program = Program::default();
+        program.now_ns.store(3_000_000, Ordering::SeqCst);
+        let context = &program as *const Program as *mut c_void;
+        // SAFETY: `program` outlives the clock and every hold of its time base.
+        let time_base =
+            unsafe { wz_node_time::time_base::over_calls(context, read, Some(dropped)) };
+        let clock = session_clock(Some(&time_base));
+        let moves = clock_moves(Some(&time_base))
+            .expect("the heap gives the room of the word")
+            .expect("a session on a time base has the program's word");
+        assert_eq!(clock.now_us(), 3_000, "CONTROL: the program's hold stands");
+
+        drop(time_base);
+        assert_eq!(
+            clock.now_us(),
+            3_000,
+            "the session's word holds its time base"
+        );
+        assert_eq!(program.drops.load(Ordering::SeqCst), 0);
+
+        drop(moves);
+        assert_eq!(
+            program.drops.load(Ordering::SeqCst),
+            1,
+            "the word's room was the last hold"
+        );
+        assert_eq!(
+            clock.now_us(),
+            u64::MAX / 1_000,
+            "a clock no hold keeps reads past every deadline"
         );
     }
 
@@ -721,8 +831,7 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = session_clock(Some(time_base.clone()));
-        let bound = open_bound(&clock)
+        let bound = open_bound(Some(&time_base))
             .expect("the heap gives the slot of the sleep")
             .expect("a session on a time base bounds its opens by it");
         let woken = std::sync::Arc::new(Woken(AtomicUsize::new(0)));
@@ -803,8 +912,7 @@ mod tests {
         let context = &program as *const Program as *mut c_void;
         // SAFETY: `program` outlives the clock and every hold of its time base.
         let time_base = unsafe { wz_node_time::time_base::over_calls(context, read, None) };
-        let clock = session_clock(Some(time_base.clone()));
-        let moves = clock_moves(&clock)
+        let moves = clock_moves(Some(&time_base))
             .expect("the heap gives the room of the word")
             .expect("a session on a time base has the program's word");
         let (first, first_waker) = counted();

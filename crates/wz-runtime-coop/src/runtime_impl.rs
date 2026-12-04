@@ -277,9 +277,9 @@ impl<C: ClockSource> CoopRuntime<C> {
         )
     }
 
-    /// [`Self::try_reserved`] for a runtime that hosts no task ([`RuntimeForm::Taskless`]): its
-    /// owner steps its links itself. It holds no cell, whatever `rows.tasks` says: a spawn is
-    /// refused, counted, and a pass walks nothing. `None` as [`Self::try_reserved`] answers it.
+    /// [`Self::try_reserved`] for a runtime that hosts no task: its owner steps its links itself.
+    /// It holds no cell, whatever `rows.tasks` says: a spawn is refused, counted, and a pass walks
+    /// nothing. `None` as [`Self::try_reserved`] answers it.
     #[cfg(not(feature = "session-slot"))]
     #[inline(always)]
     pub fn try_taskless(clock: C, rows: RuntimeRows) -> Option<Self> {
@@ -291,47 +291,19 @@ impl<C: ClockSource> CoopRuntime<C> {
         )
     }
 
-    /// The runtime [`Self::try_reserved`], [`Self::try_reserved_for_one`], [`Self::try_taskless`] or
-    /// [`Self::try_opening`] makes, as `form` says, with its local set: the heap's twin of
+    /// The runtime [`Self::try_taskless`] makes, with its local set: the heap's twin of
     /// [`Self::placed`], for an engine whose state takes its memory of the allocator rather than of
     /// an arena reserved at its open. `None`, having kept nothing of the heap, when the heap has no
-    /// room for the runtime or for its set. Always inlined, as the other makings: a maker that
-    /// states its form as a constant links only the making of that form.
+    /// room for the runtime or for its set. Always inlined, as the other makings.
     #[cfg(not(feature = "session-slot"))]
     #[inline(always)]
-    pub fn try_formed(
+    pub fn try_unplaced(
         clock: C,
         rows: RuntimeRows,
-        form: RuntimeForm,
     ) -> Option<(Self, crate::local::CoopLocalSet<C>)> {
-        let runtime = match form {
-            RuntimeForm::Reserved => Self::try_reserved(clock, rows),
-            RuntimeForm::ForOne => Self::try_reserved_for_one(clock, rows),
-            RuntimeForm::Taskless => Self::try_taskless(clock, rows),
-            RuntimeForm::Opening { added } => Self::try_opening(clock, rows, added),
-        }?;
+        let runtime = Self::try_taskless(clock, rows)?;
         let local = crate::local::CoopLocalSet::try_new(&runtime)?;
         Some((runtime, local))
-    }
-
-    /// [`Self::try_reserved`] for an engine whose open spawns tasks it cannot size before it opens
-    /// (a group's session): beside the `rows.tasks` cells it holds `added` cells with no bytes
-    /// yet, and until [`Self::seal`] a task that no free cell fits takes one of those and bytes of
-    /// its own size, kept for the next task it fits, so what the open spawns is placed while it
-    /// opens and a task spawned again after it finds its cell. The table never holds more than
-    /// `rows.tasks + added` cells: a spawn past them is refused, counted, as one past a reserved
-    /// table's rows is. Once sealed the runtime is a reserved one: no spawn and no sleep
-    /// allocates. `None` as [`Self::try_reserved`] answers it, and when the heap has no room for
-    /// the added cells' table.
-    #[cfg(not(feature = "session-slot"))]
-    #[inline(always)]
-    pub fn try_opening(clock: C, rows: RuntimeRows, added: usize) -> Option<Self> {
-        Self::try_over(
-            clock,
-            ExecutorState::try_opening(rows.tasks, rows.task_bytes, added)?,
-            TimerQueue::of_rows(rows.timers),
-            rows.tasks.saturating_add(added),
-        )
     }
 
     /// The runtime over `executor` and `timers`, its state on the heap, holding `sessions` held
@@ -361,29 +333,6 @@ impl<C: ClockSource> CoopRuntime<C> {
             driver: PhantomData,
         })
     }
-}
-
-/// Which table a runtime placed in a span holds ([`CoopRuntime::placed`]): the one
-/// [`CoopRuntime::try_reserved`] holds, the one cell [`CoopRuntime::try_reserved_for_one`] holds, no
-/// cell ([`RuntimeForm::Taskless`]), or the cells [`CoopRuntime::try_opening`] holds with its count
-/// of cells added while the open lasts, which take their bytes of the heap.
-#[cfg(not(feature = "session-slot"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuntimeForm {
-    /// Every cell reserved, a table of any count of them.
-    Reserved,
-    /// One cell at most.
-    ForOne,
-    /// No cell, whatever the rows' count of tasks: the runtime of an engine whose owner steps its
-    /// links itself and spawns nothing on it. A spawn is refused, counted, as a table of one cell
-    /// that holds none refuses it, and a pass walks nothing, so a build whose runtimes are all of
-    /// this form links nothing that polls, settles or drops a task.
-    Taskless,
-    /// The cells reserved and `added` bare cells beside them while the open lasts.
-    Opening {
-        /// The bare cells.
-        added: usize,
-    },
 }
 
 /// A span a runtime's state is placed in ([`CoopRuntime::placed`]), and the count that keeps the
@@ -426,19 +375,13 @@ struct PlacedParts {
 
 #[cfg(not(feature = "session-slot"))]
 impl PlacedParts {
-    /// The parts of a runtime of `rows` and `form` on the clock `C`, one after another; `None`
-    /// past the address space. The one reckoning of the span, for its size and for its placing.
+    /// The parts of a runtime of `rows` on the clock `C`, one after another; `None` past the
+    /// address space. The one reckoning of the span, for its size and for its placing.
     #[inline(always)]
-    const fn of<C: ClockSource>(rows: RuntimeRows, form: RuntimeForm) -> Option<Self> {
-        let laid = match form {
-            RuntimeForm::ForOne => StoreLayout::of::<true>(rows.tasks, Some(rows.task_bytes)),
-            // Laid as a table of one cell that holds none, so a runtime of no task spans what one
-            // made for one task of none did.
-            RuntimeForm::Taskless => StoreLayout::of::<true>(0, Some(rows.task_bytes)),
-            RuntimeForm::Reserved | RuntimeForm::Opening { .. } => {
-                StoreLayout::of::<false>(rows.tasks, Some(rows.task_bytes))
-            }
-        };
+    const fn of<C: ClockSource>(rows: RuntimeRows) -> Option<Self> {
+        // Laid as a table of one cell that holds none, as the heap's taskless table is
+        // (`ExecutorState::try_taskless`), whatever the rows' count of tasks.
+        let laid = StoreLayout::of::<true>(0, Some(rows.task_bytes));
         let layout = kept::Shared::<RuntimeInner<C>>::layout();
         let Some((layout, store)) =
             const_layout::extend(layout, kept::Shared::<TaskStore>::layout())
@@ -473,33 +416,30 @@ impl PlacedParts {
 
 #[cfg(not(feature = "session-slot"))]
 impl<C: ClockSource> CoopRuntime<C> {
-    /// The bytes of the span [`Self::placed`] places a runtime of `rows` and `form` in, and the
-    /// alignment it starts on; `None` past the address space. A `const fn`, so a plan of a session
-    /// laid out when the build is compiled holds the span.
+    /// The bytes of the span [`Self::placed`] places a runtime of `rows` in, and the alignment it
+    /// starts on; `None` past the address space. A `const fn`, so a plan of a session laid out
+    /// when the build is compiled holds the span.
     #[inline(always)]
-    pub const fn placed_layout(rows: RuntimeRows, form: RuntimeForm) -> Option<Layout> {
-        match PlacedParts::of::<C>(rows, form) {
+    pub const fn placed_layout(rows: RuntimeRows) -> Option<Layout> {
+        match PlacedParts::of::<C>(rows) {
             Some(parts) => Some(parts.layout),
             None => None,
         }
     }
 
-    /// The runtime [`Self::try_reserved`], [`Self::try_reserved_for_one`] or [`Self::try_opening`] makes,
-    /// as `form` says, with its state, its task table and its timer table placed in `place`
-    /// rather than on the heap, and its local set, whose shared owner lies there too: nothing
-    /// allocates, and the memory of the span is kept until the runtime's last holder lets go.
-    /// `None`, having placed nothing, for a span shorter than [`Self::placed_layout`] or not on
-    /// its alignment, and for an open that adds cells ([`RuntimeForm::Opening`]) whose table of
-    /// them the heap refuses. Always inlined, as the other makings: a maker that states its form
-    /// and its timers as constants links only the making of those.
+    /// The runtime [`Self::try_taskless`] makes, hosting no task, with its state, its table of no
+    /// cell and its timer table placed in `place` rather than on the heap, and its local set,
+    /// whose shared owner lies there too: nothing allocates, and the memory of the span is kept
+    /// until the runtime's last holder lets go. `None`, having placed nothing, for a span shorter
+    /// than [`Self::placed_layout`] or not on its alignment. Always inlined, as the other makings:
+    /// a maker that states its timers as a constant links only the making of those.
     #[inline(always)]
     pub fn placed(
         clock: C,
         rows: RuntimeRows,
-        form: RuntimeForm,
         place: RuntimePlace,
     ) -> Option<(Self, crate::local::CoopLocalSet<C>)> {
-        let parts = PlacedParts::of::<C>(rows, form)?;
+        let parts = PlacedParts::of::<C>(rows)?;
         let at = place.at.as_ptr();
         // A layout's alignment is a power of two, so a start on it has none of the bits below it;
         // being at least one, it takes one away without wrapping.
@@ -524,14 +464,7 @@ impl<C: ClockSource> CoopRuntime<C> {
                 place.memory,
             )
         };
-        // An open that adds cells takes their table of the heap: one the heap refuses places no
-        // runtime, the span's count given back with the store.
-        let executor = match form {
-            RuntimeForm::Reserved => ExecutorState::reserved_in(store),
-            RuntimeForm::ForOne => ExecutorState::reserved_one_in(store),
-            RuntimeForm::Taskless => ExecutorState::taskless_in(store),
-            RuntimeForm::Opening { added } => ExecutorState::opening_in(store, added)?,
-        };
+        let executor = ExecutorState::taskless_in(store);
         let timers = if rows.timers == 0 {
             TimerQueue::of_rows(0)
         } else {
@@ -569,12 +502,7 @@ impl<C: ClockSource> CoopRuntime<C> {
             ptr::addr_of_mut!((*state).timers).write(timers);
             ptr::addr_of_mut!((*state).clock).write(clock);
             #[cfg(all(feature = "held-sessions", not(feature = "session-slot")))]
-            ptr::addr_of_mut!((*state).gates).write(crate::held_gates::HeldGates::new(
-                match form {
-                    RuntimeForm::Opening { added } => rows.tasks.saturating_add(added),
-                    _ => rows.tasks,
-                },
-            ));
+            ptr::addr_of_mut!((*state).gates).write(crate::held_gates::HeldGates::new(rows.tasks));
             claim.written()
         };
         let runtime = Self {
@@ -653,25 +581,6 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     /// answers for.
     pub fn confined<O: ConfinedOwner>(&self) -> CoopRuntime<C, D, Confined<O>> {
         self.retyped()
-    }
-
-    /// Keep the runtime's task table to the lock of `O`'s engine: on a host its passes take no
-    /// section of the process, a lock every session of the program shares, since that engine's
-    /// lock already keeps the table to one thread. Nothing where the section is not a lock of the
-    /// host's.
-    ///
-    /// # Safety
-    ///
-    /// From this call until the runtime's last handle is gone, its task table is reached by one
-    /// thread at a time: every spawn on it or on its local set, every pass over it, and every poll,
-    /// abort and drop of a handle of one of its tasks happens under the one lock of `O`'s engine,
-    /// or in the one frame that owns the runtime before it is put behind that lock or after the
-    /// engine has let go of it; no handle of the runtime or of its local set is handed out of the
-    /// lock to be used without it. A waker of one of its tasks, which only raises a flag, may be
-    /// woken from anywhere.
-    pub unsafe fn confine_tasks<O: ConfinedOwner>(&self) {
-        #[cfg(feature = "host-lock")]
-        self.inner.executor.confine();
     }
 
     /// The same runtime state under another driver and lock type: both are types the session
@@ -858,13 +767,6 @@ impl<C: ClockSource, D: ?Sized, K: LockKind> CoopRuntime<C, D, K> {
     pub fn live_task_count(&self) -> usize {
         self.inner.executor.live_task_count()
     }
-
-    /// The open is over: a runtime made by [`CoopRuntime::try_opening`] takes no more memory, and a
-    /// spawn that finds no free cell it fits is refused, counted. Nothing for any other runtime.
-    #[cfg(not(feature = "session-slot"))]
-    pub fn seal(&self) {
-        self.inner.executor.seal();
-    }
 }
 
 /// The runtime's task table as a pool (`pool-monitor`): see
@@ -1015,7 +917,7 @@ impl<C: ClockSource, D: ?Sized + 'static, K: LockKind> Runtime for CoopRuntime<C
         K::with(mutex, f)
     }
 
-    // The non-waiting twin. On a host (`host-lock`) a held value answers `None`, as the tokio
+    // The non-waiting twin. On a host (a POSIX or Windows target) a held value answers `None`, as the tokio
     // runtime's lock does, so a sender that may not wait behind another (a droppable message
     // behind a blocking one waiting for its link's room) is told so; under a critical section or
     // an owner's lock (`Confined`) there is never another holder, and `f` runs.
@@ -1243,7 +1145,7 @@ mod tests {
     /// wait for it, as the tokio runtime's does: what lets a droppable message give up on a
     /// conduit a blocking sender holds while it waits for its link's room. Once the holder lets
     /// go, the try runs.
-    #[cfg(feature = "host-lock")]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_value_another_thread_holds_is_tried_without_waiting() {
         extern crate std;

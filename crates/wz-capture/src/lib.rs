@@ -100,6 +100,8 @@ pub mod e2e_json;
 // the only document written this way. The module documents itself from inside.
 #[cfg(feature = "dissect")]
 pub mod cbor_of_json;
+// The numbered-key form of a CBOR document, which the row-facts door writes on
+// request. Documents itself from inside.
 #[cfg(feature = "dissect")]
 mod e2e_row;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
@@ -115,6 +117,8 @@ mod e2e_slot_tests;
 pub mod e2e_slots;
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(feature = "dissect")]
+pub mod numbered_keys;
 // The closed words a selector reads the judge's verdict on one record by, and
 // the plane that judges the records a selector walks. Each documents itself.
 #[cfg(feature = "network-codecs")]
@@ -255,6 +259,11 @@ pub use progress::Progress;
 mod closes_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod fields_revised_tests;
+// The since-document that leaves out the flow heads its consumer holds, held
+// against the one that writes every head. `dissect` carries `reassembly` and
+// `network-codecs`, which the fixtures it borrows are gated on.
+#[cfg(all(test, feature = "dissect"))]
+mod heads_tests;
 // The census's size of each message's payload, on the field document's entries.
 #[cfg(all(test, feature = "network-codecs"))]
 mod ordered_fold_tests;
@@ -7950,6 +7959,52 @@ impl Dissection {
         &self.flows
     }
 
+    /// The REVISION of the flow at `idx` of [`Self::flows`]: the same number at
+    /// two reads exactly when nothing changed the flow in between, so a reader
+    /// that wrote what it holds can tell, without reading the flow again, that
+    /// the flow cannot read differently. A number of this table's own: compare
+    /// it only with an earlier revision of the flow at the same key.
+    pub fn flow_revision(&self, idx: usize) -> u64 {
+        self.flows.revision(idx)
+    }
+
+    /// The same for the flow at `idx` of [`Self::datagram_flows`].
+    pub fn datagram_flow_revision(&self, idx: usize) -> u64 {
+        self.datagram_flows.revision(idx)
+    }
+
+    /// [`Self::list_birth`] of the flow `flow` names, in whichever table holds
+    /// it: a key names one flow at a time, and a stream flow and a datagram
+    /// flow never share one, because the key carries the link's kind.
+    pub fn flow_birth(&self, flow: &FlowKey) -> Option<u64> {
+        self.flows
+            .position(flow)
+            .map(|at| self.flows.born(at))
+            .or_else(|| {
+                self.datagram_flows
+                    .position(flow)
+                    .map(|at| self.datagram_flows.born(at))
+            })
+    }
+
+    /// Which INSTANCE of a flow the list `origin` of `flow` belongs to: a number
+    /// the flow entered its table with, that no flow which entered that table
+    /// before it had, so a flow evicted and opened again under the same key is
+    /// told from the one it replaced. `None` for a list that stands in neither
+    /// flow table (a serial line) or a flow the dissection no longer holds.
+    pub fn list_birth(&self, flow: &FlowKey, origin: MessageListOrigin) -> Option<u64> {
+        match origin {
+            MessageListOrigin::Stream => self.flows.position(flow).map(|at| self.flows.born(at)),
+            MessageListOrigin::Datagram
+            | MessageListOrigin::QuicStream(_)
+            | MessageListOrigin::QuicDatagram => self
+                .datagram_flows
+                .position(flow)
+                .map(|at| self.datagram_flows.born(at)),
+            MessageListOrigin::Serial => None,
+        }
+    }
+
     /// R311y648 (§1.2a) — every flow whose zenoh session is inside an
     /// encrypted transport, with what this reader could count of it.
     ///
@@ -8745,7 +8800,7 @@ impl Dissection {
         sink: &mut impl PlaintextSink,
     ) -> DecryptionSummary {
         let mut summary = DecryptionSummary::default();
-        for flow in &mut self.flows {
+        for flow in self.flows.iter_mut() {
             let Framing::Encrypted(state) = &flow.framing else {
                 continue;
             };
@@ -8803,10 +8858,13 @@ impl Dissection {
             return summary;
         }
         let mut changed: Vec<FlowKey> = Vec::new();
-        for flow in &mut self.flows {
-            if !flow.wants_decryption() {
+        // Only the flows that want a pass are handed out to change, so the
+        // others keep their revisions (`exit::FlowTable::revision`).
+        for idx in 0..self.flows.len() {
+            if !self.flows[idx].wants_decryption() {
                 continue;
             }
+            let flow = self.flows.row_mut(idx);
             let Framing::Encrypted(state) = &flow.framing else {
                 continue;
             };
@@ -8833,7 +8891,7 @@ impl Dissection {
     /// and a second start would frame it again.
     pub fn reopen_unopened(&mut self) -> usize {
         let mut reopened = 0usize;
-        for flow in &mut self.flows {
+        for flow in self.flows.iter_mut() {
             let Framing::Encrypted(state) = &mut flow.framing else {
                 continue;
             };
@@ -9438,7 +9496,7 @@ impl Dissection {
                     self.decryption_wanted = true;
                 }
                 let sessions = self.flows[at].session_observations();
-                let ingest = &mut self.flows[at].ingest;
+                let ingest = &mut self.flows.row_mut(at).ingest;
                 Self::number_link(ingest, &mut self.next_row_link, sessions)
             }
             Touched::Datagram(key) => {
@@ -9446,7 +9504,7 @@ impl Dissection {
                     return;
                 };
                 let sessions = self.datagram_flows[at].session_observations();
-                let ingest = &mut self.datagram_flows[at].ingest;
+                let ingest = &mut self.datagram_flows.row_mut(at).ingest;
                 Self::number_link(ingest, &mut self.next_row_link, sessions)
             }
             Touched::Serial => {
@@ -9552,7 +9610,7 @@ impl Dissection {
         // is not a loss, so nothing here is an eviction and the flows stay in
         // their tables.
         for idx in 0..self.flows.len() {
-            let tally = self.flows[idx].perform_exit();
+            let tally = self.flows.row_mut(idx).perform_exit();
             forced += tally.gaps_forced;
             self.abandoned_chains += tally.chains.chains;
             self.chain_bytes_lost += tally.chains.bytes;
@@ -9933,9 +9991,12 @@ impl Dissection {
             return;
         };
         if let Some(i) = self.flows.position(key) {
-            self.flows[i].ingest.observe_control_error(error);
+            self.flows.row_mut(i).ingest.observe_control_error(error);
         } else if let Some(i) = self.datagram_flows.position(key) {
-            self.datagram_flows[i].ingest.observe_control_error(error);
+            self.datagram_flows
+                .row_mut(i)
+                .ingest
+                .observe_control_error(error);
         }
     }
 
@@ -9964,8 +10025,11 @@ impl Dissection {
         // every build has. A build without `reassembly` sweeps nothing and
         // still stamps its frames.
         self.touch(Touched::Stream(segment.flow));
-        self.flows[idx].ingest.begin_packet(packet_index as u64);
-        self.flows[idx].ingest.observe_ip(
+        self.flows
+            .row_mut(idx)
+            .ingest
+            .begin_packet(packet_index as u64);
+        self.flows.row_mut(idx).ingest.observe_ip(
             segment.from_low,
             &segment.ip,
             &segment.checksums,
@@ -9974,12 +10038,15 @@ impl Dissection {
         // A vsock record rides this path too, with no TCP header to read and
         // no second interface to have been read off.
         let sighting = if segment.flow.link() == link::LinkKind::Tcp {
-            self.flows[idx].ingest.observe_tcp(&segment, ts_nanos)
+            self.flows
+                .row_mut(idx)
+                .ingest
+                .observe_tcp(&segment, ts_nanos)
         } else {
             tcp::Sighting::Sent
         };
         self.advance_clock(idx, ts_nanos, FlowKind::Stream);
-        let flow = &mut self.flows[idx];
+        let flow = self.flows.row_mut(idx);
         // Item 252 — recorded for every segment, a pure ACK included: a
         // keepalive that arrived through a different carrier is exactly as much
         // evidence of a second path as one carrying bytes, and gating on
@@ -10043,7 +10110,7 @@ impl Dissection {
         let mut note = |direction, reliable, priority| ended.push((direction, reliable, priority));
         let expired = match kind {
             FlowKind::Stream => {
-                let flow = &mut self.flows[idx];
+                let flow = self.flows.row_mut(idx);
                 let loss = flow.session.observe_at_nanos_reporting(ns, &mut note);
                 flow.chain_loss.absorb(loss);
                 #[cfg(feature = "reassembly")]
@@ -10054,7 +10121,7 @@ impl Dissection {
                 loss
             }
             FlowKind::Datagram => {
-                let flow = &mut self.datagram_flows[idx];
+                let flow = self.datagram_flows.row_mut(idx);
                 let loss = flow.session.observe_at_nanos_reporting(ns, &mut note);
                 flow.chain_loss.absorb(loss);
                 #[cfg(feature = "reassembly")]
@@ -10082,7 +10149,7 @@ impl Dissection {
     /// stream is trimmed from the front and the delivery offset is absolute, so
     /// trimming first would cut ground the caller is still standing on.
     fn enforce_flow_limits(&mut self, idx: usize) {
-        let flow = &mut self.flows[idx];
+        let flow = self.flows.row_mut(idx);
         if let Some(cap) = self.limits.frames_per_flow {
             if flow.frames.len() > cap {
                 let cut = flow.frames.len() - cap;
@@ -10175,7 +10242,7 @@ impl Dissection {
                 .run_end_after(from)
                 .unwrap_or_else(|| assembler.len())
                 .min(from + (held - cap));
-            let taken = self.flows[i].trim_stream_before(direction, to);
+            let taken = self.flows.row_mut(i).trim_stream_before(direction, to);
             if taken == 0 {
                 stuck.push((i, dir_index(direction)));
                 continue;
@@ -10256,29 +10323,34 @@ impl Dissection {
             };
             match list {
                 TotalList::Stream => {
-                    let Some(receipt) = self.flows[i].discard_oldest_frame() else {
+                    let Some(receipt) = self.flows.row_mut(i).discard_oldest_frame() else {
                         return;
                     };
                     self.dropped_frames.absorb(receipt);
                     self.drops.frames += 1;
-                    self.flows[i]
+                    self.flows
+                        .row_mut(i)
                         .release_stream_behind_held_messages()
                         .behind_dropped_messages();
                 }
                 TotalList::Datagram => {
-                    let Some(receipt) = self.datagram_flows[i].discard_oldest_frame() else {
+                    let Some(receipt) = self.datagram_flows.row_mut(i).discard_oldest_frame()
+                    else {
                         return;
                     };
                     self.dropped_frames.absorb(receipt);
                     self.drops.frames += 1;
                 }
                 TotalList::Scouting => {
-                    if self.datagram_flows[i].scouting.discard_oldest() {
+                    if self.datagram_flows.row_mut(i).scouting.discard_oldest() {
                         self.drops.scouting += 1;
                     }
                 }
                 TotalList::QuicDatagram => {
-                    let Some(receipt) = self.datagram_flows[i].discard_oldest_quic_datagram()
+                    let Some(receipt) = self
+                        .datagram_flows
+                        .row_mut(i)
+                        .discard_oldest_quic_datagram()
                     else {
                         return;
                     };
@@ -10354,11 +10426,12 @@ impl Dissection {
             Direction::B
         };
         self.touch(Touched::Stream(record.flow));
-        self.flows[idx]
+        self.flows
+            .row_mut(idx)
             .ingest
             .begin_packet(record.packet_index as u64);
         self.advance_clock(idx, ts_nanos, FlowKind::Stream);
-        let flow = &mut self.flows[idx];
+        let flow = self.flows.row_mut(idx);
 
         let d = dir_index(direction);
         let seq = flow.vsock_seq[d];
@@ -10489,14 +10562,16 @@ impl Dissection {
             self.drops.scout_askers += evicted;
         }
         self.touch(Touched::Datagram(d.flow));
-        self.datagram_flows[idx]
+        self.datagram_flows
+            .row_mut(idx)
             .ingest
             .begin_packet(d.packet_index as u64);
-        self.datagram_flows[idx]
+        self.datagram_flows
+            .row_mut(idx)
             .ingest
             .observe_ip(d.from_low, &d.ip, &d.checksums, false);
         self.advance_clock(idx, ts_nanos, FlowKind::Datagram);
-        let flow = &mut self.datagram_flows[idx];
+        let flow = self.datagram_flows.row_mut(idx);
         flow.last_activity = d.packet_index;
         flow.last_seen_ms = ts_nanos
             .map(|ns| ns / NANOS_PER_MILLI)
@@ -10718,7 +10793,7 @@ impl Dissection {
             let Some((_, which)) = oldest else {
                 return;
             };
-            let flow = &mut self.datagram_flows[idx];
+            let flow = self.datagram_flows.row_mut(idx);
             match which {
                 1 => {
                     if flow.scouting.discard_oldest() {
@@ -11148,12 +11223,8 @@ impl Dissection {
         }
         let held = self.lent.as_deref().cloned().unwrap_or_default();
         let lent = alloc::sync::Arc::new(held.with(capture.clone(), first_byte, ordinal));
-        for flow in self.flows.iter_mut() {
-            flow.lent = Some(lent.clone());
-        }
-        for flow in self.datagram_flows.iter_mut() {
-            flow.lent = Some(lent.clone());
-        }
+        self.flows.lend_all(&lent);
+        self.datagram_flows.lend_all(&lent);
         self.lent = Some(lent);
     }
 
@@ -11274,12 +11345,8 @@ impl Dissection {
             .as_deref()
             .map(|held| alloc::sync::Arc::new(held.released_below(below)));
         if let Some(lent) = kept {
-            for flow in self.flows.iter_mut() {
-                flow.lent = Some(lent.clone());
-            }
-            for flow in self.datagram_flows.iter_mut() {
-                flow.lent = Some(lent.clone());
-            }
+            self.flows.lend_all(&lent);
+            self.datagram_flows.lend_all(&lent);
             self.lent = Some(lent);
         }
         self.released = self.released.plus(now);

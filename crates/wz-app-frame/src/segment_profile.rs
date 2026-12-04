@@ -12,7 +12,8 @@
 //! re-exported here at the paths it had. What runs per sample is this module's:
 //! [`recognise`] reads a payload as a piece, [`crc_over`] takes the CRC of a
 //! piece in the profile's cover order, and [`place`] says where a piece sits in
-//! its whole.
+//! its whole. [`roles`] reads a piece's roles with no allocation, for a node
+//! that joins transfers into storage it was lent.
 
 use alloc::vec::Vec;
 
@@ -71,7 +72,7 @@ pub fn crc_over(profile: &SegmentProfile, spec: &CrcSpec, header: &[u8], chunk: 
 /// why it cannot sit anywhere.
 pub fn place(profile: &SegmentProfile, piece: &Piece<'_>) -> Result<(u64, u64), Misplaced> {
     let total = piece.values[profile.total()];
-    let offset = piece.values[profile.offset()];
+    let offset = scaled(profile, piece.values[profile.offset()]);
     if total == 0 {
         return Err(Misplaced::EmptyTotal);
     }
@@ -81,11 +82,67 @@ pub fn place(profile: &SegmentProfile, piece: &Piece<'_>) -> Result<(u64, u64), 
     if piece.chunk.is_empty() {
         return Err(Misplaced::EmptyChunk);
     }
-    let end = offset.checked_add(piece.chunk.len() as u64);
-    if end.is_none_or(|end| end > total) {
-        return Err(Misplaced::PastTotal);
+    let end = offset.and_then(|offset| offset.checked_add(piece.chunk.len() as u64));
+    match (offset, end) {
+        (Some(offset), Some(end)) if end <= total => Ok((total, offset)),
+        _ => Err(Misplaced::PastTotal),
     }
-    Ok((total, offset))
+}
+
+/// The byte offset an offset field's `value` names under `profile`; `None`
+/// when an index scaled by the segment's bytes overflows, which no whole holds.
+fn scaled(profile: &SegmentProfile, value: u64) -> Option<u64> {
+    match (profile.offset_unit(), profile.segment_bytes()) {
+        (OffsetUnit::Segments, Some(bytes)) => value.checked_mul(bytes),
+        _ => Some(value),
+    }
+}
+
+/// One piece's roles, read with no allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Roles<'p> {
+    /// The transfer field's value.
+    pub transfer: u64,
+    /// The total field's value.
+    pub total: u64,
+    /// The offset field's value, in the profile's [`OffsetUnit`].
+    pub offset: u64,
+    /// Whether the last field flags the transfer's last piece (any value but
+    /// 0); `None` when the profile has no such field.
+    pub last: Option<bool>,
+    /// The bytes after the header.
+    pub chunk: &'p [u8],
+}
+
+/// `payload` read as a piece of `profile` with no allocation, or `None` when it
+/// is not one or when its CRC, which the profile has, does not match.
+///
+/// Stricter than [`recognise`], which reports a damaged piece of a known stream
+/// for a capture to show: a node that joins a piece into a message it hands on
+/// has no use for one it cannot trust.
+pub fn roles<'p>(profile: &SegmentProfile, payload: &'p [u8]) -> Option<Roles<'p>> {
+    let header_bytes = profile.header_bytes();
+    let header = payload.get(..header_bytes)?;
+    let fields = profile.fields();
+    if fields
+        .iter()
+        .any(|f| f.equals.is_some_and(|wanted| wanted != f.read(header)))
+    {
+        return None;
+    }
+    let chunk = &payload[header_bytes..];
+    if let Some(spec) = profile.crc() {
+        if fields[spec.field].read(header) != crc_over(profile, spec, header, chunk) {
+            return None;
+        }
+    }
+    Some(Roles {
+        transfer: fields[profile.transfer()].read(header),
+        total: fields[profile.total()].read(header),
+        offset: fields[profile.offset()].read(header),
+        last: profile.last().map(|i| fields[i].read(header) != 0),
+        chunk,
+    })
 }
 
 /// A SYNTHETIC segment profile and a builder of its pieces, for the capture
@@ -159,7 +216,9 @@ pub mod synthetic {
 mod tests {
     use alloc::string::String;
 
-    use super::{Cover, Field, Order, SegmentProfile};
+    use super::{
+        place, recognise, roles, Cover, Field, Misplaced, OffsetUnit, Order, Roles, SegmentProfile,
+    };
     use crate::e2e_profile::DocError;
 
     /// Every byte distinct and the top bit set, so a byte out of place or a
@@ -294,5 +353,167 @@ mod tests {
                 );
             }
         }
+    }
+    /// A profile with a mark, a one-byte number, two-byte size and offset, a
+    /// one-byte flag and `extra` in place of its last keys, no CRC.
+    fn flagged(extra: &str) -> String {
+        alloc::format!(
+            concat!(
+                r#"{{"name":"t","segments":{{"fields":["#,
+                r#"{{"name":"mark","bytes":1,"equals":"0x5A"}},"#,
+                r#"{{"name":"number","bytes":1}},"#,
+                r#"{{"name":"size","bytes":2}},"#,
+                r#"{{"name":"at","bytes":2}},"#,
+                r#"{{"name":"end","bytes":1}}],"#,
+                r#""transfer":"number","total":"size","offset":"at","#,
+                r#""total_max":4096{}}}}}"#
+            ),
+            extra
+        )
+    }
+
+    /// A payload of `flagged`'s profile: its header, then `chunk`.
+    fn payload(number: u8, size: u16, at: u16, end: u8, chunk: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut bytes = alloc::vec![0x5A, number];
+        bytes.extend_from_slice(&size.to_be_bytes());
+        bytes.extend_from_slice(&at.to_be_bytes());
+        bytes.push(end);
+        bytes.extend_from_slice(chunk);
+        bytes
+    }
+
+    /// Turned red by a unit read wrong, a segment size taken without its unit
+    /// or a unit without its size, or a last role not claimed like the others.
+    #[test]
+    fn the_offset_unit_its_segment_size_and_the_last_field_are_read_and_refused_at_their_place() {
+        let plain = SegmentProfile::parse(&flagged("")).expect("a valid profile");
+        assert_eq!(plain.offset_unit(), OffsetUnit::Bytes);
+        assert_eq!((plain.segment_bytes(), plain.last()), (None, None));
+
+        let indexed = SegmentProfile::parse(&flagged(
+            r#","offset_unit":"segments","segment_bytes":16,"last":"end""#,
+        ))
+        .expect("a valid profile");
+        assert_eq!(indexed.offset_unit(), OffsetUnit::Segments);
+        assert_eq!(indexed.segment_bytes(), Some(16));
+        assert_eq!(indexed.last(), Some(4));
+        let bytes = SegmentProfile::parse(&flagged(r#","offset_unit":"bytes""#))
+            .expect("bytes stated is the default");
+        assert_eq!(bytes.offset_unit(), OffsetUnit::Bytes);
+
+        let cases: [(&str, &str, &str); 7] = [
+            (
+                r#","offset_unit":"words""#,
+                "/segments/offset_unit",
+                "`words` is not an offset unit: write \"bytes\" or \"segments\"",
+            ),
+            (
+                r#","offset_unit":"segments""#,
+                "/segments",
+                "an offset in segments needs `segment_bytes`, the bytes of the segments it counts",
+            ),
+            (
+                r#","segment_bytes":16"#,
+                "/segments/segment_bytes",
+                "`segment_bytes` scales an offset in segments, and this profile's offsets are in bytes",
+            ),
+            (
+                r#","offset_unit":"segments","segment_bytes":0"#,
+                "/segments/segment_bytes",
+                "`segment_bytes` is 1 to 67108864 bytes, this one is 0",
+            ),
+            (
+                r#","last":"at""#,
+                "/segments/last",
+                "the field `at` is already the offset field: a field has one role",
+            ),
+            (
+                r#","last":"mark""#,
+                "/segments/last",
+                "the field `mark` holds a fixed value (`equals`), so it cannot be the last field",
+            ),
+            (r#","last":"nope""#, "/segments/last", "no field is called `nope`"),
+        ];
+        for (extra, path, reason) in cases {
+            assert_eq!(
+                refused(&flagged(extra)),
+                (String::from(path), String::from(reason)),
+                "{extra}"
+            );
+        }
+    }
+
+    /// Turned red by an index placed as a byte offset, or an index whose
+    /// scaling overflows placed anywhere.
+    #[test]
+    fn an_offset_in_segments_is_placed_at_the_index_times_the_segment_size() {
+        let indexed =
+            SegmentProfile::parse(&flagged(r#","offset_unit":"segments","segment_bytes":16"#))
+                .expect("a valid profile");
+        let bytes = payload(1, 40, 2, 0, &[7u8; 8]);
+        let piece = recognise(&indexed, &bytes).expect("a piece");
+        assert_eq!(place(&indexed, &piece), Ok((40, 32)));
+        let past = payload(1, 40, 3, 0, &[7u8; 8]);
+        let piece = recognise(&indexed, &past).expect("a piece");
+        assert_eq!(place(&indexed, &piece), Err(Misplaced::PastTotal));
+
+        let plain = SegmentProfile::parse(&flagged("")).expect("a valid profile");
+        let piece = recognise(&plain, &bytes).expect("a piece");
+        assert_eq!(place(&plain, &piece), Ok((40, 2)));
+
+        let wide = SegmentProfile::parse(&flagged(
+            r#","offset_unit":"segments","segment_bytes":67108864"#,
+        ))
+        .expect("a valid profile");
+        let mut huge = payload(1, 40, 0, 0, &[7u8; 8]);
+        huge[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+        let piece = recognise(&wide, &huge).expect("a piece");
+        assert_eq!(place(&wide, &piece), Err(Misplaced::PastTotal));
+    }
+
+    /// Turned red by a reader that takes a short payload, a mark that differs
+    /// or a CRC that does not match, or that reads a role from the wrong field.
+    #[test]
+    fn roles_are_read_without_allocating_and_only_from_a_trusted_piece() {
+        let profile = SegmentProfile::parse(&flagged(r#","last":"end""#)).expect("a profile");
+        let bytes = payload(9, 20, 8, 1, b"abcdefghijkl");
+        assert_eq!(
+            roles(&profile, &bytes),
+            Some(Roles {
+                transfer: 9,
+                total: 20,
+                offset: 8,
+                last: Some(true),
+                chunk: b"abcdefghijkl",
+            })
+        );
+        let first = payload(9, 20, 0, 0, b"abcdefgh");
+        assert_eq!(roles(&profile, &first).map(|r| r.last), Some(Some(false)));
+        let plain = SegmentProfile::parse(&flagged("")).expect("a profile");
+        assert_eq!(roles(&plain, &bytes).map(|r| r.last), Some(None));
+        assert_eq!(roles(&profile, &bytes[..6]), None);
+        let mut marked = bytes.clone();
+        marked[0] = 0x5B;
+        assert_eq!(roles(&profile, &marked), None);
+        let header_only = payload(9, 20, 8, 1, b"");
+        assert_eq!(
+            roles(&profile, &header_only).map(|r| r.chunk.len()),
+            Some(0)
+        );
+
+        let checked = SegmentProfile::parse(&with_crc(&crc(
+            "check",
+            16,
+            r#"["mark","number","size","at","@chunk"]"#,
+        )))
+        .expect("a profile with a CRC");
+        let mut piece = alloc::vec![0xA5, 0xC3, 4, 0, 3, 0, 0, 0, 0, b'x', b'y', b'z'];
+        let spec = checked.crc().expect("a CRC");
+        let crc = super::crc_over(&checked, spec, &piece[..9], &piece[9..]);
+        checked.fields()[spec.field].write(&mut piece, crc);
+        assert_eq!(roles(&checked, &piece).map(|r| r.transfer), Some(4));
+        piece[10] ^= 1;
+        assert_eq!(roles(&checked, &piece), None);
+        assert!(recognise(&checked, &piece).is_some());
     }
 }

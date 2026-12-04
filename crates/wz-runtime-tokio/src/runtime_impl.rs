@@ -57,7 +57,9 @@ use std::sync::Arc;
 use wz_runtime_core::{Runtime, RuntimeError, TimeSource, TimeoutElapsed};
 #[cfg(wz_wrap_actions)]
 use wz_session_core::link::WrapsActions;
-use wz_session_core::link::{BoxedLinkDriver, HeapRefused, LocalHeld, SessionRuntime, ShareValues};
+use wz_session_core::link::{
+    BoxedLinkDriver, HeapRefused, LocalHeld, OwnLocked, SessionRuntime, ShareValues,
+};
 use wz_session_core::owned_row::OwnedRow;
 use wz_session_core::row_link::RowHold;
 // The session core declares the unicast items of `SessionRuntime` (and `SessionLinkActions`)
@@ -271,6 +273,27 @@ impl SessionRuntime for TokioRuntime {
         T: Send + 'static,
     {
         Ok(local.with(f))
+    }
+
+    // A value of its own lock is the profile's lock, held across a sender's wait for room.
+    type OwnLock<T>
+        = Self::Mutex<T>
+    where
+        T: OwnLocked;
+
+    fn own_lock<T: OwnLocked>(value: T) -> Self::OwnLock<T> {
+        Self::new_mutex_held_across_waits(value)
+    }
+
+    fn with_own_lock<T: OwnLocked, U>(lock: &Self::OwnLock<T>, f: impl FnOnce(&mut T) -> U) -> U {
+        Self::with_mutex_mut(lock, f)
+    }
+
+    fn try_with_own_lock<T: OwnLocked, U>(
+        lock: &Self::OwnLock<T>,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::try_with_mutex_mut(lock, f)
     }
 
     // R311ja — the AP action handle is `Arc`: the multi-thread runtime

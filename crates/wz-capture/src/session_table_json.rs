@@ -357,7 +357,14 @@ pub fn session_table_json(d: &Dissection) -> String {
         }
         push_row(row, &mut out);
     }
-    out.push_str("],\"excluded\":[");
+    out.push(']');
+    push_table_foot(d, &table, &mut out);
+    out
+}
+
+/// What follows the rows in every session table document, and closes it.
+fn push_table_foot(d: &Dissection, table: &crate::session_table::SessionTable, out: &mut String) {
+    out.push_str(",\"excluded\":[");
     for (i, why) in Why::all().into_iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -375,8 +382,226 @@ pub fn session_table_json(d: &Dissection) -> String {
     // once for the document: with every TCP flow's two directions they add up
     // to the dissection's health counters, read here at the same instant.
     out.push_str(",\"evicted_stream_anomalies\":");
-    push_anomalies(&d.evicted_stream_anomalies(), &mut out);
+    push_anomalies(&d.evicted_stream_anomalies(), out);
     out.push('}');
+}
+
+/// What names a row across two calls of [`session_table_since_json`]: the
+/// session's zid pair, or, for a row of one flow whose session is not known,
+/// the flow and the instance of it the dissection holds
+/// ([`Dissection::flow_birth`]), so a flow dropped and opened again under the
+/// same key is another row.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum RowIdentity {
+    Pair(crate::session_table::PairKey),
+    Flow(crate::link::FlowKey, Option<u64>),
+    /// A row of no flow, which [`session_table`] never makes: named so that
+    /// the memory needs no panic.
+    Unlinked,
+}
+
+impl RowIdentity {
+    fn of(d: &Dissection, row: &SessionRow) -> Self {
+        match row.links.first() {
+            Some(link) => match &link.pair {
+                Some(pair) => RowIdentity::Pair(pair.clone()),
+                None => RowIdentity::Flow(link.flow, d.flow_birth(&link.flow)),
+            },
+            None => RowIdentity::Unlinked,
+        }
+    }
+}
+
+/// One row as [`SessionTableMemory`] last wrote it.
+#[derive(Debug, Clone, Copy)]
+struct HeldRow {
+    row_id: u64,
+    change_seq: u64,
+    digest: u64,
+}
+
+/// A row that went: its id and the change sequence it went at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GoneRow {
+    row_id: u64,
+    change_seq: u64,
+}
+
+/// THE SESSION TABLE'S SINCE-MEMORY: what [`session_table_since_json`] needs
+/// to write only the rows that moved after a consumer's cursor.
+///
+/// Every row it has written has a `row_id`, given the first time the row is
+/// seen and never given to another, and a `change_seq`: the number of the
+/// last change to the row's text, from one counter that only moves forward.
+/// A row that is no longer in the table (a ceiling dropped its flows, the
+/// containers holding them were released, or its one flow now stands in the
+/// row of a session) gets a change sequence too, as a GONE row, kept until a
+/// consumer's cursor passes it.
+#[derive(Debug, Default)]
+pub struct SessionTableMemory {
+    rows: alloc::collections::BTreeMap<RowIdentity, HeldRow>,
+    /// The rows that went and that a cursor has not passed yet, in the order
+    /// they went.
+    gone: Vec<GoneRow>,
+    /// The highest change sequence of a gone row no longer kept: a consumer
+    /// whose cursor is below it may hold a row that went without being told.
+    horizon: u64,
+    /// The last `row_id` given.
+    last_row_id: u64,
+    /// The last change sequence given: the cursor a document hands back.
+    last_seq: u64,
+}
+
+impl SessionTableMemory {
+    /// A memory that has written nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The cursor the last document handed back: the last change sequence given.
+    pub fn through(&self) -> u64 {
+        self.last_seq
+    }
+
+    /// Bring the memory up to `written`, the rows of the table now with what
+    /// names each and its text, and return each row's `row_id` and
+    /// `change_seq`, in order.
+    fn absorb(&mut self, written: &[(RowIdentity, String)]) -> Vec<(u64, u64)> {
+        let mut now: alloc::collections::BTreeMap<RowIdentity, HeldRow> =
+            alloc::collections::BTreeMap::new();
+        let mut out = Vec::with_capacity(written.len());
+        for (identity, text) in written {
+            let digest = crate::fields_json::fnv1a(ROW_SEED, text.as_bytes());
+            let held = match self.rows.remove(identity) {
+                Some(held) if held.digest == digest => held,
+                Some(held) => HeldRow {
+                    row_id: held.row_id,
+                    change_seq: self.next_seq(),
+                    digest,
+                },
+                None => {
+                    self.last_row_id += 1;
+                    HeldRow {
+                        row_id: self.last_row_id,
+                        change_seq: self.next_seq(),
+                        digest,
+                    }
+                }
+            };
+            debug_assert!(!now.contains_key(identity), "two rows of one name");
+            out.push((held.row_id, held.change_seq));
+            now.insert(identity.clone(), held);
+        }
+        for (_, went) in core::mem::replace(&mut self.rows, now) {
+            let change_seq = self.next_seq();
+            self.gone.push(GoneRow {
+                row_id: went.row_id,
+                change_seq,
+            });
+        }
+        out
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.last_seq += 1;
+        self.last_seq
+    }
+
+    /// Let go of the gone rows a consumer at `after_seq` has been told of, or
+    /// of every one when the document it is given is the whole table.
+    fn pass(&mut self, after_seq: u64, whole: bool) {
+        let horizon = &mut self.horizon;
+        self.gone.retain(|went| {
+            let keep = !whole && went.change_seq > after_seq;
+            if !keep {
+                *horizon = (*horizon).max(went.change_seq);
+            }
+            keep
+        });
+    }
+}
+
+/// The digest a row is held by: FNV-1a over its text, as the field document's
+/// since-memory holds a row.
+const ROW_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// THE ROWS OF THE SESSION TABLE THAT MOVED AFTER `after_seq`, by the same
+/// writer as [`session_table_json`]: each row written in full, as that
+/// document writes it, behind its `row_id` and `change_seq`.
+///
+/// `window` says which changes the document holds: `after_seq`, the cursor
+/// asked from, `through_seq`, the cursor to ask from next ([`SessionTableMemory::through`]),
+/// and `whole`. `gone` lists the rows that went after the cursor, each as its
+/// `row_id` and `change_seq`.
+///
+/// `whole` is `true` when the document is the whole table and the consumer
+/// replaces what it holds with it: a cursor of 0, a cursor this memory never
+/// handed back (past its last change), and a cursor below a gone row it no
+/// longer keeps. Then every row is written and `gone` is empty, and at a
+/// cursor of 0 the rows are the full door's, in its order. Otherwise only the
+/// rows whose `change_seq` is past the cursor are written, in the table's
+/// order, and every row the consumer holds and is not told of reads as it did.
+/// `excluded`, `dropped_by_limits` and `evicted_stream_anomalies` are the
+/// full door's, always.
+pub fn session_table_since_json(
+    d: &Dissection,
+    memory: &mut SessionTableMemory,
+    after_seq: u64,
+) -> String {
+    let table = session_table(d);
+    let written: Vec<(RowIdentity, String)> = table
+        .rows
+        .iter()
+        .map(|row| {
+            let mut text = String::new();
+            push_row(row, &mut text);
+            (RowIdentity::of(d, row), text)
+        })
+        .collect();
+    let stamps = memory.absorb(&written);
+    let through_seq = memory.through();
+    let whole = after_seq == 0 || after_seq > through_seq || after_seq < memory.horizon;
+    let mut out = String::from("{");
+    crate::doc_revision::envelope_into(crate::doc_revision::SESSION_TABLE, &mut out);
+    let _ = write!(
+        out,
+        ",\"ok\":true,\"window\":{{\"after_seq\":{after_seq},\"through_seq\":{through_seq},\
+         \"whole\":{whole}}},\"sessions\":["
+    );
+    let mut first = true;
+    for ((_, text), (row_id, change_seq)) in written.iter().zip(&stamps) {
+        if !whole && *change_seq <= after_seq {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        // The full door's row, behind the two members that name it.
+        let _ = write!(out, "{{\"row_id\":{row_id},\"change_seq\":{change_seq},");
+        out.push_str(&text[1..]);
+    }
+    out.push_str("],\"gone\":[");
+    if !whole {
+        for (i, went) in memory
+            .gone
+            .iter()
+            .filter(|went| went.change_seq > after_seq)
+            .enumerate()
+        {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"row_id\":{},\"change_seq\":{}}}",
+                went.row_id, went.change_seq
+            );
+        }
+    }
+    out.push(']');
+    memory.pass(after_seq, whole);
+    push_table_foot(d, &table, &mut out);
     out
 }
 

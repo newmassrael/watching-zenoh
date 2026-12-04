@@ -69,20 +69,15 @@ pub fn canonical_zid(zid: &[u8]) -> &[u8] {
 /// one zid differ only in those zeros. Upstream compares the `u128`s. The rule
 /// that two spellings are one zid is [`canonical_zid`]'s; this writes its value
 /// in the sixteen-byte form a derived zid has.
+///
+/// The bytes are padded whole: a spelling's trailing zeros are the padding's own, so the padded
+/// form of every spelling of a zid is one, and the zero id is the one whose sixteen bytes read as
+/// the number 0. Out of line: every comparison of a claimed zid reads it.
+#[inline(never)]
 pub fn zid_from_wire(wire_zid: &[u8]) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-    if wire_zid.len() > CREDENTIAL_ZID_BYTES {
-        return None;
-    }
-    let canonical = canonical_zid(wire_zid);
-    if canonical.is_empty() {
-        return None;
-    }
     let mut padded = [0u8; CREDENTIAL_ZID_BYTES];
-    // Refused above past sixteen bytes, so every byte has its place.
-    for (into, byte) in padded.iter_mut().zip(canonical) {
-        *into = *byte;
-    }
-    Some(padded)
+    padded.get_mut(..wire_zid.len())?.copy_from_slice(wire_zid);
+    (u128::from_le_bytes(padded) != 0).then_some(padded)
 }
 
 /// The zid a key expression spells, in the sixteen-byte form, or `None` for text a conforming
@@ -97,11 +92,36 @@ pub fn zid_from_wire(wire_zid: &[u8]) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
 /// * UPPERCASE hex, a LEADING `0` (which is also how the id `0` is refused), an EMPTY string, and
 ///   anything `u128::from_str_radix` rejects (non-hex, more than 32 digits) are refused.
 /// * A leading `+` IS accepted, as upstream accepts it: `from_str_radix` takes it.
+///
+/// The digits are read here, one byte at a time, and not by `from_str_radix`, whose reader of
+/// any radix and either case is a body of its own in the image: the same answers (the corpus of
+/// `zid_hex`'s tests holds the two to one answer), in a loop that takes `0-9` and `a-f` alone,
+/// which is also how an uppercase digit is refused. Out of line: the lifecycle's readers and the
+/// advanced subscriber's reading of a publisher's token all call it.
+#[inline(never)]
 pub fn zid_from_key_text(hex: &str) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-    if hex.is_empty() || hex.starts_with('0') || hex.contains(|c: char| c.is_ascii_uppercase()) {
+    if hex.starts_with('0') {
         return None;
     }
-    let id = u128::from_str_radix(hex, 16).ok()?;
+    // `from_str_radix` takes one `+` before the digits, and needs a digit after it.
+    let digits = hex.strip_prefix('+').unwrap_or(hex);
+    if digits.is_empty() {
+        return None;
+    }
+    let mut id: u128 = 0;
+    for byte in digits.bytes() {
+        let digit = match byte {
+            b'0'..=b'9' => byte.wrapping_sub(b'0'),
+            b'a'..=b'f' => byte.wrapping_sub(b'a').wrapping_add(10),
+            _ => return None,
+        };
+        // A digit past the 128 bits is refused, as `from_str_radix`'s checked product refuses it;
+        // zeros before the first nonzero digit (after a `+`) are no digit past them.
+        if id.leading_zeros() < 4 {
+            return None;
+        }
+        id = id.wrapping_shl(4) | u128::from(digit);
+    }
     Some(id.to_le_bytes())
 }
 
@@ -168,6 +188,45 @@ mod tests {
         assert!(zid_is_bound(&zid[..14], &zid));
         let full = [0x11u8; CREDENTIAL_ZID_BYTES];
         assert!(!zid_is_bound(&full[..14], &full));
+    }
+
+    /// The key text's reader answers as `from_str_radix` answers behind zenoh's refusals of an
+    /// empty text, a leading `0` and an uppercase letter, on every edge of its grammar: a `+`,
+    /// zeros after it, the widest id and one digit past it. Turned red by a reader that takes an
+    /// uppercase digit, a second `+`, or a digit past the 128 bits, or refuses zeros after a `+`.
+    #[test]
+    fn the_key_texts_reader_answers_as_from_str_radix_behind_zenohs_refusals() {
+        let oracle = |hex: &str| -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+            if hex.is_empty()
+                || hex.starts_with('0')
+                || hex.contains(|c: char| c.is_ascii_uppercase())
+            {
+                return None;
+            }
+            u128::from_str_radix(hex, 16).ok().map(u128::to_le_bytes)
+        };
+        let widest = "f".repeat(32);
+        let past = alloc::format!("1{}", "0".repeat(32));
+        let zeros_after_plus = alloc::format!("+{}1", "0".repeat(40));
+        let past_after_plus = alloc::format!("+{widest}0");
+        let texts = [
+            "", "0", "01", "1", "1f", "abc", "c3d4", "ABC", "aBc", "+", "++1", "+1", "+0", "+0abc",
+            "-1", " 1", "1 ", "g", "\u{e9}", "+F", "1+", "0x1f",
+        ];
+        for hex in texts
+            .iter()
+            .copied()
+            .chain([widest.as_str(), past.as_str(), zeros_after_plus.as_str()])
+            .chain([past_after_plus.as_str()])
+        {
+            assert_eq!(zid_from_key_text(hex), oracle(hex), "{hex:?}");
+        }
+        assert_eq!(
+            zid_from_key_text(&widest),
+            Some([0xff; CREDENTIAL_ZID_BYTES])
+        );
+        assert_eq!(zid_from_key_text(&past), None);
+        assert_eq!(zid_from_key_text("+0"), Some([0; CREDENTIAL_ZID_BYTES]));
     }
 
     #[test]

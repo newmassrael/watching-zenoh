@@ -8,7 +8,7 @@ engine, each in the feature sets the shipped builds give it.
 
 A coverage figure, a sanitizer's silence and the interpreter's are claims about one build, and
 the builds this tree ships are two: the pico C library (the package's profile, resolved by the
-pinned Kconfig interpreter: `wz_config.py --resolve-features pico configs/profiles/host-peer-ext.conf`)
+pinned Kconfig interpreter: `wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf`)
 and the MCU kit images (`deploy/zephyr-*/rust`). A feature list typed here would drift from both the
 day either moved, and the lanes would go on measuring a build nobody ships. So a unit names where
 its set comes from, and the set is resolved when the lane runs:
@@ -63,7 +63,7 @@ LANES = ("coverage", "tsan", "asan", "miri")
 # The C library: the package's profile, its crate, and the engine the profile must resolve to
 # (the package ships the cooperative engine; a profile that resolves to another is refused rather
 # than measured).
-LIBRARY_PROFILE = "configs/profiles/host-peer-ext.conf"
+LIBRARY_PROFILE = "configs/profiles/host-peer-ext-admin.conf"
 LIBRARY_CRATE = "wz-capi-pico"
 LIBRARY_ENGINE = "os-host"
 PROFILE_PREFIX = ("--no-default-features", "--features")
@@ -129,9 +129,6 @@ UNITS: tuple[Unit, ...] = (
     Unit("library", "wz-session-core", "library", lanes=SAFETY),
     Unit("coop-threads", "wz-capi-pico", "args", ("--no-default-features", "--features", COOP_THREADS),
          targets=LIB_TESTS),
-    Unit("host-lock", "wz-capi-coop", "args"),
-    Unit("host-lock", "wz-runtime-coop", "args",
-         ("--features", "host-lock,alloc,wz-session-core/alloc,session-unicast")),
     Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY),
     Unit("kit-client", "wz-runtime-coop", "kit:client-fixed-get", lanes=SAFETY),
     Unit("kit-client", "wz-session-core", "kit:client-fixed-get", lanes=SAFETY),
@@ -149,14 +146,34 @@ UNITS: tuple[Unit, ...] = (
     Unit("lent-records", "wz-session-core", "args", ("--no-default-features", "--features", LENT_RECORDS),
          lanes=MIRI, filters=("lent_tests",)),
     Unit("lane-arena", "wz-capi-coop", "args", (), lanes=MIRI, filters=("tests::lane::", "tests::arena::")),
-    # The same tables in the form whose links run as tasks of one set (`wz_round`: several
-    # threads, no lock of a value's own), where a link's transmit half, batching as every build of
-    # the engine does, resolves its link through the session's gate table as it is dropped: the
-    # lifetime of a gate a place outlives its link on is read by the interpreter, not only by a
-    # native run.
-    Unit("lane-arena-round", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
+    # The same tables in the one-lock form (`wz_one_lock`: a read task beside the program's calls,
+    # no lock of a value's own), where every link's values lie under the session's one lock and a
+    # link's transmit half, batching as every build of the engine does, resolves its link through
+    # its row's gate as it is dropped: the lifetime of a gate a place outlives its link on is read
+    # by the interpreter, not only by a native run.
+    Unit("lane-arena-one-lock", "wz-capi-coop", "args", ("--features", "threads"), lanes=MIRI,
          filters=("tests::arena::",), env=("WZ_COOP_VALUE_LOCKS=off",)),
+    # A link's one outbound region: the bodies that read a slot's bytes by stride and count, and the
+    # claim of a pool's slot, read by the interpreter in each form the region holds; and a
+    # platform socket held by value in a link's words, moved and dropped through its type's table.
+    Unit("link-region", "wz-runtime-coop", "args",
+         ("--features", "session-unicast,alloc,session-unicast-accept"), lanes=MIRI,
+         filters=("link_region::", "erased_socket::")),
     Unit("host-os", "wz-platform", "args", (), lanes=MIRI, filters=("os::",)),
+    # A value of its own lock in the form of threads: a try on a value another thread holds is
+    # refused, and the guard's hand-back across threads is read by the interpreter.
+    Unit("held-by-threads", "wz-runtime-coop", "args", ("--features", "alloc,session-unicast,std"),
+         lanes=MIRI, filters=("sync::held_by_threads_tests::",)),
+    # The host's lock word: a release that finds a sleeper counted hands the lock over instead of
+    # freeing it, and only a thread back from its sleep takes a handed word. Read by the
+    # interpreter on the tests that sleep, wake and hand over across threads.
+    Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI,
+         filters=("tests::a_contended_release_hands_the_lock_to_its_sleeper",
+                  "tests::a_holder_that_takes_again_at_once_waits_behind_its_sleeper",
+                  "tests::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
+                  "tests::an_uncontended_release_frees_the_word",
+                  "tests::a_waiter_wakes_on_the_notification_and_sees_the_write",
+                  "in_place::tests::a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it")),
     # The reader's seat: what the reader owns stays in its place (an `UnsafeCell`) and sitting
     # only marks it taken, under a lock and condition in a build of threads and a flag in one of
     # one thread; the interpreter reads each form's hand-over of that place.

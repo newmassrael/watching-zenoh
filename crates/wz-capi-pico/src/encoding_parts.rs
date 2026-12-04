@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `zext_encoding_get_parts`: an encoding read as its id, its text and its schema, apart and in
+//! place.
+//!
+//! zenoh-pico renders an encoding only as an owned string `id;schema`
+//! (`vendor/zenoh-pico/src/api/encoding.c` @
+//! `z_result_t z_encoding_to_string(const z_loaned_encoding_t *encoding, z_owned_string_t *s) {`),
+//! which a program without a heap cannot take. This door writes the parts where they already lie:
+//! the text of the id in the table the library renders encodings from, which is static, and the
+//! schema in the encoding itself, valid while the encoding is. Nothing is allocated or copied.
+//! A door wz has and zenoh-pico does not, so it is `zext_*`, declared in `zext.h`, in a build with
+//! the `encoding-parts` capability.
+
+use core::ffi::c_char;
+
+use wz_codecs::encoding_ids::ENCODING_ID_DEFAULT;
+
+use crate::encoding::{encoding_view, z_loaned_encoding_t, ENCODING_ID_TO_STR};
+use crate::result::{ZResult, Z_OK};
+use crate::sized::{Out, SizedOut};
+
+/// An encoding's parts, as the door writes them into the program's struct.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_encoding_parts_t {
+    /// The size of the struct the program was compiled with; the bytes written, once written.
+    pub struct_size: usize,
+    /// The encoding's id.
+    pub id: u16,
+    /// Zero, written so; with `id` it fills the word before `mime` on every target.
+    pub reserved: [u8; 6],
+    /// The id's text in the library's table, static and not NUL-terminated; null for an id the
+    /// table does not name.
+    pub mime: *const c_char,
+    /// The bytes of `mime`; 0 when it is null.
+    pub mime_len: usize,
+    /// Where the encoding's schema lies, valid while the encoding is; null for none.
+    pub schema: *const u8,
+    /// The bytes of `schema`; 0 when it is null.
+    pub schema_len: usize,
+}
+
+// No byte the C struct leaves to padding, on a target of either word.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
+    let wide = size_of::<usize>() == 8;
+    assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
+    assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
+    assert!(size_of::<zext_encoding_parts_t>() == if wide { 48 } else { 28 });
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, so its base
+// is the whole of it.
+unsafe impl SizedOut for zext_encoding_parts_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The parts of the encoding whose packed wire word is `packed_id` (`(id << 1) | has_schema`) and
+/// whose schema is `schema`; an empty schema is none, as the encoding's text renders it.
+pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_parts_t {
+    // A packed word holds a 16-bit id above its flag; one past it names no id the table has.
+    let id = u16::try_from(packed_id >> 1).unwrap_or(u16::MAX);
+    let (mime, mime_len) = ENCODING_ID_TO_STR
+        .get(usize::from(id))
+        .map_or((core::ptr::null(), 0), |text| {
+            (text.as_ptr().cast::<c_char>(), text.len())
+        });
+    let (schema, schema_len) = schema
+        .filter(|schema| !schema.is_empty())
+        .map_or((core::ptr::null(), 0), |schema| {
+            (schema.as_ptr(), schema.len())
+        });
+    zext_encoding_parts_t {
+        struct_size: 0,
+        id,
+        reserved: [0; 6],
+        mime,
+        mime_len,
+        schema,
+        schema_len,
+    }
+}
+
+/// Write the parts of `encoding` into `out`: its id, the id's text in the library's table (null
+/// for an id it does not name) and its schema where the encoding holds it (null for none). A null
+/// encoding reads as the default it is taken for, `zenoh/bytes` with no schema, as
+/// `z_encoding_to_string` renders it. `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` for a
+/// `struct_size` short of the struct, nothing written.
+///
+/// # Safety
+/// `encoding` is null or a live loaned encoding; `out` is null or a struct of `struct_size`
+/// writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_encoding_get_parts(
+    encoding: *const z_loaned_encoding_t,
+    out: *mut zext_encoding_parts_t,
+) -> ZResult {
+    crate::ffi::guarded(|| {
+        // SAFETY: the caller's.
+        let out = match unsafe { Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        // SAFETY: the caller's: a live loan or null.
+        let parts = match unsafe { encoding_view(encoding) } {
+            Some(view) => parts_of(view.packed_id, view.schema),
+            None => parts_of(u32::from(ENCODING_ID_DEFAULT) << 1, None),
+        };
+        out.put(&parts);
+        Z_OK
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encoding::{
+        store_encoding, z_encoding_drop, z_encoding_from_str, z_encoding_loan, z_encoding_move,
+        z_owned_encoding_t,
+    };
+    use crate::result::{Z_EINVAL, Z_ERR_NULL};
+    use wz_session_core::sample::EncodingRef;
+
+    fn text(at: *const c_char, len: usize) -> &'static [u8] {
+        assert!(!at.is_null());
+        // SAFETY: a text the door pointed at, static or the test's live encoding's.
+        unsafe { core::slice::from_raw_parts(at.cast::<u8>(), len) }
+    }
+
+    fn empty() -> zext_encoding_parts_t {
+        zext_encoding_parts_t {
+            struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
+            id: 0xA5A5,
+            reserved: [0xA5; 6],
+            mime: core::ptr::null(),
+            mime_len: 0,
+            schema: core::ptr::null(),
+            schema_len: 0,
+        }
+    }
+
+    /// An encoding with a schema reads as its id, the id's text and its schema, the schema where the
+    /// encoding holds it. Turned red by a door that copies the schema or reads the text off the
+    /// rendering.
+    #[test]
+    fn an_encoding_reads_as_its_id_its_text_and_its_schema_in_place() {
+        let mut owned = z_owned_encoding_t::null_value();
+        let mut out = empty();
+        // SAFETY: live locals, the encoding dropped once below.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
+                Z_OK
+            );
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
+            let held = encoding_view(z_encoding_loan(&owned)).expect("made");
+            assert_eq!(
+                out.struct_size,
+                core::mem::size_of::<zext_encoding_parts_t>()
+            );
+            assert_eq!(u32::from(out.id), held.packed_id >> 1);
+            assert_eq!(text(out.mime, out.mime_len), b"text/plain");
+            assert_eq!(text(out.schema.cast(), out.schema_len), b"utf8");
+            assert_eq!(
+                out.schema,
+                held.schema.expect("a schema").as_ptr(),
+                "the schema is read where the encoding holds it"
+            );
+            z_encoding_drop(z_encoding_move(&mut owned));
+        }
+    }
+
+    /// A null encoding reads as the default, with no schema; a null `out` is refused. Turned red
+    /// by a null encoding read as anything but `zenoh/bytes`.
+    #[test]
+    fn a_null_encoding_reads_as_the_default() {
+        let mut out = empty();
+        // SAFETY: a null encoding and a live local.
+        unsafe {
+            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
+            assert_eq!(out.id, ENCODING_ID_DEFAULT);
+            assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
+            assert!(out.schema.is_null());
+            assert_eq!(out.schema_len, 0);
+            assert_eq!(
+                zext_encoding_get_parts(core::ptr::null(), core::ptr::null_mut()),
+                Z_ERR_NULL
+            );
+        }
+    }
+
+    /// An id the table does not name keeps its number and has no text; an empty schema is none.
+    /// Turned red by an id read off the table, or by a text pointer past the table's end.
+    #[test]
+    fn an_id_past_the_table_reads_with_no_text() {
+        let unlisted = u16::try_from(ENCODING_ID_TO_STR.len()).expect("the ids fit") + 7;
+        let mut owned = z_owned_encoding_t::null_value();
+        let mut out = empty();
+        // SAFETY: live locals, the encoding dropped once below.
+        unsafe {
+            assert_eq!(
+                store_encoding(
+                    &mut owned,
+                    EncodingRef {
+                        packed_id: u32::from(unlisted) << 1,
+                        schema: None,
+                    }
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
+            assert_eq!(out.id, unlisted);
+            assert!(out.mime.is_null());
+            assert_eq!(out.mime_len, 0);
+            z_encoding_drop(z_encoding_move(&mut owned));
+        }
+        let parts = parts_of((3 << 1) | 1, Some(&[]));
+        assert!(parts.schema.is_null(), "an empty schema is none");
+        assert_eq!(parts.schema_len, 0);
+    }
+
+    /// A struct a byte short of its base is refused untouched. Turned red by a door that writes
+    /// before it reads the size.
+    #[test]
+    fn a_short_struct_is_refused() {
+        crate::sized::a_short_struct_is_refused_untouched::<zext_encoding_parts_t, _>(
+            |at| {
+                // SAFETY: `at` is a live struct of this build's size.
+                unsafe { zext_encoding_get_parts(core::ptr::null(), at) }
+            },
+            Z_EINVAL,
+        );
+    }
+}

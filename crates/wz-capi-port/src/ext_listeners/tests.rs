@@ -41,9 +41,9 @@ fn counted() -> (ExtListener, &'static Counts) {
     (listener, counts)
 }
 
-/// A table made in a box, growing or not.
+/// A table made in a box, growing or not, reentrant where the build counts calls.
 fn table(grows: bool) -> Box<ExtListenerRows> {
-    ExtListenerRows::boxed(grows)
+    ExtListenerRows::boxed(grows, true)
 }
 
 /// Retract `row` from outside any callback, in the form the build has.
@@ -316,6 +316,59 @@ fn a_retraction_outside_a_callback_waits_for_the_running_call() {
         assert_eq!(drops, 1, "and after the callback's drop");
     });
     assert_eq!(rows.waiting(), 0);
+}
+
+/// A table told it is not reentrant, as a session whose `advanced-miss-self-retract` policy is
+/// off makes it, calls its rows with the lock held, as zenoh-pico calls its miss handlers: a reading
+/// of the table on another thread returns only once the running call has ended. The reentrant
+/// table is the control: the same reading returns while the call is held.
+///
+/// # Control
+///
+/// A walk that reads the build alone and not the table releases the lock in the table that is not
+/// reentrant too, so its reading returns before the gate opens.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_table_that_is_not_reentrant_calls_its_rows_with_the_lock_held() {
+    for reentrant in [true, false] {
+        let rows = ExtListenerRows::boxed(false, reentrant);
+        let (listener, _counts) = counted();
+        let Ok(_row) = rows.insert(5, listener, 4) else {
+            panic!("a free row");
+        };
+        let (enter, entered) = mpsc::channel::<()>();
+        let (open, gate) = mpsc::channel::<()>();
+        let read = AtomicBool::new(false);
+        let (rows, read) = (&*rows, &read);
+        std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                rows.each(5, &mut |_| {
+                    enter.send(()).expect("the test waits for the call");
+                    let _ = gate.recv();
+                });
+            });
+            entered.recv().expect("the call entered");
+            let reader = scope.spawn(move || {
+                let declared = rows.declared(5);
+                read.store(true, Ordering::SeqCst);
+                declared
+            });
+            if reentrant {
+                while !read.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            assert_eq!(
+                read.load(Ordering::SeqCst),
+                reentrant,
+                "a reading during the call returns only where the table is reentrant"
+            );
+            open.send(()).expect("the call holds at its gate");
+            assert_eq!(reader.join().expect("the reading thread"), 1);
+        });
+    }
 }
 
 /// A row's name is one word whose low half says where the row lies: read back from the word it

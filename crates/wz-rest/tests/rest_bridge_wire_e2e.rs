@@ -45,7 +45,7 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::encoding::encoding_to_mime;
 use wz_session_core::locator::parse_any_locator;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -181,13 +181,15 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
         .declare_queryable(
             QUERY_KEY,
             QueryableOptions::default(),
-            move |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 // R311y501 — record what the query CARRIED, so the body ->
                 // query-value forwarding can be asserted on the far side of a
                 // real wire hop rather than at the builder.
                 seen_query_cb.lock().unwrap().push(SeenQuery {
-                    payload: _view.payload().map(<[u8]>::to_vec),
-                    encoding: _view.encoding().map(encoding_to_mime),
+                    payload: _view.payload.map(<[u8]>::to_vec),
+                    encoding: _view
+                        .encoding
+                        .map(|parts| encoding_to_mime(&EncodingHint::of(parts))),
                 });
                 // R311y501 — reply with the FULL stored-value metadata rather
                 // than a bare payload, so the GET exercises the whole rendering
@@ -197,12 +199,12 @@ async fn rest_bridge_put_get_delete_traverse_the_wire() {
                 // must come back as zenoh's `<ntp64>/<zid-hex>`. Both travel the
                 // real wire (inner MsgPut E- and T-flags), so this is an
                 // end-to-end proof of the decode, not just of the renderer.
-                out.reply_keyed_stamped(
+                out.send(wz_session_core::query_sink::AnswerParts::keyed_stamped(
                     QUERY_KEY,
                     REPLY_PAYLOAD,
-                    Some(&EncodingHint::TEXT_PLAIN),
-                    &TimestampHint::new(REPLY_TS_TIME, REPLY_TS_ZID).unwrap(),
-                )
+                    Some((&EncodingHint::TEXT_PLAIN).into()),
+                    (&TimestampHint::new(REPLY_TS_TIME, REPLY_TS_ZID).unwrap()).into(),
+                ))
                 .unwrap();
             },
         )

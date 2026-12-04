@@ -35,11 +35,24 @@ pub enum EntityId {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClassId {}
 
-/// What an entity is, as far as a caller of the gate names it.
+/// Whether this build has the closed key set compiled in: not here, so a gate admits every key and
+/// a host may leave it unasked.
+pub const CLOSED_BUILT: bool = false;
+
+/// What an entity is, as far as a caller of the gate names it: the kinds the closed build's
+/// catalogue declares, so a host names each kind once whichever build it is in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityKind {
+    /// Puts samples on a key.
+    Publisher,
     /// Receives the samples on the keys its pattern intersects.
     Subscriber,
+    /// Answers the queries on the keys its pattern intersects.
+    Queryable,
+    /// Asks queries on the keys its pattern intersects.
+    Querier,
+    /// A liveliness token.
+    LivelinessToken,
 }
 
 /// What a peer does with a key that an allowance decides.
@@ -54,6 +67,11 @@ pub enum PeerOp {
 pub enum Refusal {}
 
 impl Refusal {
+    /// Whether the key is one of the set: never asked, there being no refusal.
+    pub const fn key_is_of_set(self) -> bool {
+        match self {}
+    }
+
     /// The counter a refusal is counted in: never asked, there being no refusal.
     pub const fn counter(self) -> core::num::NonZeroU8 {
         match self {}

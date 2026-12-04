@@ -1,0 +1,966 @@
+/*
+ * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+ * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+ *
+ * zext/memory.h -- where the library's memory lies: fixed pools for its
+ * objects, channels in the program's memory, the TLS library's memory, the
+ * most memory a session holds, an advanced publisher's history and a session's
+ * region.
+ *
+ * Part of zext.h, whose opening comment states the rules every declaration
+ * here follows; a program includes zext.h after zenoh-pico.h.
+ */
+
+#ifndef INCLUDE_ZEXT_MEMORY_H
+#define INCLUDE_ZEXT_MEMORY_H
+
+#include "api.h"
+#include "errors.h"
+#include "node.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ================================================ fixed pools for the library's objects
+ *
+ * The objects a program holds that no session holds for it: the object behind
+ * each owned handle of a session, a publisher, a subscriber, a queryable, a
+ * liveliness token or subscriber, behind an owned sample, reply, reply error,
+ * query or payload, and the configs and kept hellos (z_hello_clone) a
+ * program makes before any session. They are taken from fixed pools reserved
+ * once, in place of the heap, so that the program makes no allocation for
+ * them while it runs. A library without the tokio engine has the pools in
+ * every build, reserved by its first object from the build's limits; these
+ * doors, which let a program reserve them with counts of its own and read
+ * what they hold, are part of the unstable surface and present only in a
+ * build with the object-pool capability; zext_object_pool_place also needs
+ * object-pool-region.
+ *
+ * THE POOLS. One per kind of object, of as many slots as its count, each
+ * slot the object's own size rounded up to 16 bytes. The pool of one kind
+ * never lends a slot to another, so each kind holds what was stated for it
+ * and no more. zext_object_pool_get_class reports the pools by size class, of
+ * ZEXT_OBJECT_POOL_CLASSES classes whose largest slots are 16 bytes, then
+ * each twice the one before: the pools whose slots a class holds together,
+ * the kinds' and the payload blocks', with the bytes their slots take. A pool
+ * of slots larger than the largest class is reported by none.
+ *
+ * THE PAYLOAD BLOCKS. The bytes the owned payloads, strings and slices carry
+ * lie beside the pools, in three pools of fixed blocks: small_payload_blocks
+ * blocks of PAYLOAD_SMALL_BLOCK_BYTES, medium_payload_blocks blocks of
+ * PAYLOAD_MEDIUM_BLOCK_BYTES, and large_payload_blocks blocks that each hold
+ * the largest message a session of the build delivers (the larger of
+ * PICO_FRAG_MAX_BYTES and the batch sizes), each block's bytes counting a
+ * 16-byte head. A payload takes a block of the smallest pool whose blocks
+ * hold it and that has one free. One no free block holds is refused, and
+ * counted in the class of the smallest pool whose blocks hold it, or of its
+ * own bytes when none does. payload_bytes is refused with Z_EINVAL when it is
+ * not 0: bytes are no count of blocks of each size.
+ *
+ * THE COUNTS. The program states how many of each object it holds at once.
+ * The entity counts (queriers, keyexprs, gets, liveliness_gets, decl_watches,
+ * transport_events_listeners and link_events_listeners) are per session and
+ * are multiplied by sessions; the rest are for all sessions together. A
+ * publisher, a subscriber, a queryable, a liveliness token, a liveliness
+ * subscriber and a matching listener take no slot: the handle of one is its
+ * engine and its row in its session's table (a publisher's, its write
+ * filter's), which MAX_PUBLISHERS, MAX_SUBSCRIPTIONS, MAX_QUERYABLES,
+ * MAX_LOCAL_TOKENS, MAX_LIVELINESS_SUBSCRIPTIONS and MAX_MATCHING_LISTENERS
+ * bound, so their counts are accepted with any value and have no effect. A
+ * session's queriers, declared key expressions, pending gets and liveliness
+ * gets, declaration watches and transport and link events listeners are
+ * bounded by the limits it opens under (MAX_QUERIERS, MAX_DECLARED_KEYEXPRS,
+ * MAX_PENDING_QUERIES, MAX_PENDING_LIVELINESS_GETS, MAX_DECL_WATCHES,
+ * MAX_TRANSPORT_EVENTS_LISTENERS, MAX_LINK_EVENTS_LISTENERS): a count of
+ * one of those left 0 takes its limit's bound, a count above the bound is
+ * held to it, and a count left 0 whose limit holds no bound is refused. The
+ * other counts are as stated, 0 being none, so a program that reserves its
+ * own pools states the configs it opens from and the payload blocks its
+ * payloads take. A count of an object the build has none of is not read.
+ *
+ * THE SIZE. The counts are a sized struct (SIZED STRUCTS, in zext.h): a
+ * program compiled before a count was added states it as 0, its limit's
+ * bound, and a struct_size short of the end of encodings, the counts every
+ * program states, is refused with Z_EINVAL by every door that reads counts,
+ * which then sizes and reserves nothing.
+ *
+ * RESERVING. With nothing reserved, the first object the program makes
+ * reserves the build's pools: HELD_SESSIONS sessions, each with the entities
+ * its limits admit, HELD_SAMPLES, HELD_REPLIES, HELD_QUERIES and
+ * HELD_ENCODINGS of the owned values, HELD_CONFIGS configs, HELD_HELLOS
+ * kept hellos, and HELD_SMALL_PAYLOAD_BLOCKS, HELD_MEDIUM_PAYLOAD_BLOCKS and
+ * HELD_LARGE_PAYLOAD_BLOCKS payload blocks. A program that states counts of
+ * its own reserves them before its first object instead.
+ *
+ * RUNNING. Nothing falls back to the heap. A pool with no free slot, or a
+ * build's reservation the heap cannot give, refuses the object: the call that
+ * wanted it answers ZEXT_ERR_SYSTEM_OUT_OF_MEMORY having made, opened, declared
+ * or held nothing (z_config_default, z_config_clone, z_hello_clone, z_open,
+ * z_declare_querier, z_declare_keyexpr, the clone and
+ * take_from_loaned of a sample, reply, reply error or query, and the
+ * constructors and copies of a payload, a string, a slice or an encoding,
+ * which leave it null; an encoding whose schema is longer than
+ * MAX_ENCODING_SCHEMA_BYTES is refused the same way). An object let go frees
+ * its slot. Key expressions not declared, the handles of strings, slices and
+ * string arrays, closures and the handles of the other zext doors are the
+ * heap's in either build. */
+#define ZEXT_OBJECT_POOL_CLASSES ((size_t)11)
+
+typedef struct zext_object_pool_counts_t {
+  size_t struct_size; /* sizeof(zext_object_pool_counts_t), set by the
+                       * program */
+  size_t sessions;
+  size_t publishers;  /* accepted, any value, and has no effect (THE
+                       * COUNTS) */
+  size_t subscribers; /* as publishers */
+  size_t queryables;  /* as subscribers */
+  size_t liveliness_tokens; /* as subscribers */
+  size_t liveliness_subscribers; /* as subscribers */
+  size_t samples;
+  size_t replies;
+  size_t queries;
+  size_t bytes; /* accepted, any value, and has no effect: an owned
+                 * payload lies in its own value and takes no slot, only
+                 * a payload block for its bytes */
+  size_t configs;
+  size_t hellos;
+  size_t payload_bytes; /* 0; any other value is refused with Z_EINVAL */
+  size_t queriers;
+  size_t keyexprs;
+  size_t encodings;
+  /* Read only when struct_size holds them, 0 otherwise (THE SIZE). */
+  size_t gets;
+  size_t liveliness_gets;
+  size_t matching_listeners; /* as subscribers */
+  size_t decl_watches;
+  size_t transport_events_listeners;
+  size_t link_events_listeners;
+  size_t small_payload_blocks;
+  size_t medium_payload_blocks;
+  size_t large_payload_blocks;
+} zext_object_pool_counts_t;
+
+typedef struct zext_object_pool_class_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t slot_bytes;
+  size_t slots;
+  size_t in_use;
+  size_t high_water;
+  size_t refused;
+  size_t bytes;
+} zext_object_pool_class_t;
+
+/* The bytes the pools of counts take, in out (0 on every error): the memory
+ * zext_object_pool_place needs. Z_OK; ZEXT_ERR_NULL for a NULL
+ * argument; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that make no pool (a
+ * count left 0 whose limit holds no bound, or no slot at all);
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for more than the address space holds;
+ * Z_EINVAL for a struct_size short of the base (THE SIZE) or a payload_bytes
+ * not 0. Requires: the object-pool capability. */
+#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
+ZEXT_API z_result_t ZEXT_CALL zext_object_pool_storage_size(
+    const zext_object_pool_counts_t *counts, size_t *out);
+
+/* Reserve the pools of counts from the heap, in one allocation. Z_OK;
+ * ZEXT_ERR_NULL for a NULL counts; ZEXT_ERR_CONFIG_INVALID_VALUE for counts that
+ * make no pool; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY when the heap has not the
+ * memory; Z_EINVAL when pools are reserved already, for a struct_size short
+ * of the base (THE SIZE), or for a payload_bytes not 0. A refusal leaves the
+ * heap as it was. Requires: the object-pool capability. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_reserve(const zext_object_pool_counts_t *counts);
+
+/* Reserve the pools of counts over the len bytes at base, which the program
+ * hands over until zext_object_pool_release and must not touch meanwhile.
+ * Z_OK; ZEXT_ERR_NULL for a NULL argument; ZEXT_ERR_CONFIG_INVALID_VALUE for
+ * counts that make no pool; Z_EINVAL for a base not aligned to 16 bytes,
+ * when pools are reserved already, for a struct_size short of the base
+ * (THE SIZE) or a payload_bytes not 0; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len
+ * under what zext_object_pool_storage_size answers. A refused call writes
+ * nothing at base. Requires: the object-pool and object-pool-region
+ * capabilities. */
+#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_place(void *base, size_t len,
+                       const zext_object_pool_counts_t *counts);
+#endif
+
+/* The pools of size class (0 to ZEXT_OBJECT_POOL_CLASSES - 1) together, in
+ * out: the class's largest slot (slot_bytes; each slot of an object is the
+ * object's own size, rounded up to 16 bytes, so the slots of one class
+ * differ), and while pools are reserved their slots, the bytes those take
+ * (bytes), those in use, the most in use at once and the objects they
+ * refused. Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a class past the
+ * last. Requires: the object-pool capability. */
+ZEXT_API z_result_t ZEXT_CALL zext_object_pool_get_class(
+    size_t class_index, zext_object_pool_class_t *out);
+
+/* Give the pools up: the heap's memory is freed and the program's is the
+ * program's again; the next object reserves the build's pools again. Z_OK,
+ * also when none are reserved; Z_EINVAL while an object is held in them,
+ * which keeps them. Requires: the object-pool capability. */
+ZEXT_API z_result_t ZEXT_CALL zext_object_pool_release(void);
+#endif /* WZ_FEATURE_OBJECT_POOL */
+
+/* ================================================ channels in the program's memory
+ *
+ * Channels for samples, queries and replies whose every part lies in memory
+ * the program hands over: zenoh-pico's channels (z_fifo_channel_*_new,
+ * z_ring_channel_*_new) take their cell, their counter, their places and a
+ * cell per element from the heap, a full fifo waits for the program or drops
+ * unseen, and their receive waits with no bound or not at all. Present only in
+ * a build with the placed-channels capability.
+ *
+ * THE STORAGE. zext_channel_K_storage_size answers, in out, the bytes a
+ * channel of options takes (its state and capacity places of
+ * sizeof(z_owned_K_t)), and zext_channel_K_new_in writes callback, a closure
+ * of the kind, and channel, the handle, laying the channel out over the
+ * program's storage of len bytes, aligned to 16 (rules L5, L6). Ask the size
+ * at run time: the state is the library's, and a later library may lay it
+ * out otherwise. The storage is the library's until both the handle and the
+ * callback have been dropped; zext_channel_storage_held answers whether it
+ * still is.
+ *
+ * THE CALLBACK goes to any door that takes a closure of its kind (a
+ * subscriber, a liveliness or advanced subscriber, a queryable, z_get,
+ * z_querier_get, z_liveliness_get) or is dropped. Each call keeps a copy of
+ * the element it is lent, as z_K_take_from_loaned does, in the next free
+ * place; it never waits and calls no code of the program. With every place
+ * held, ZEXT_CHANNEL_FULL_REFUSE refuses the newest without copying it and
+ * ZEXT_CHANNEL_FULL_DROP_OLDEST drops the oldest held; a copy refused for want
+ * of room (on the cooperative engine, a full object pool or payload block)
+ * leaves the channel as it was. Each is counted (zext_channel_counts_t). Its
+ * drop closes the channel; once the handle is dropped it keeps nothing.
+ *
+ * THE RECEIVES null out, then move the oldest element into it: Z_OK. With
+ * nothing held, try_recv answers Z_CHANNEL_NODATA at once; recv waits for an
+ * element or the close until deadline, an absolute reading of the clock
+ * z_clock_now reads, and answers Z_CHANNEL_NODATA once it has passed (to the
+ * microsecond); a NULL deadline waits with no bound. An element held when the
+ * call begins is taken even past the deadline. A closed channel with nothing
+ * held answers Z_CHANNEL_DISCONNECTED. ZEXT_ERR_NULL for a NULL channel or out,
+ * or a channel in its null state. recv is in the multi-threaded arm only: in
+ * the single-threaded one nothing puts an element in while the program waits.
+ * A wait on the thread that would deliver (a session's drive thread, a
+ * callback) is answered only by its deadline or another thread's put.
+ *
+ * NO HEAP. new_in, the callback but for its copy, the receives, get_counts
+ * and drop allocate nothing, on either engine. */
+typedef uint8_t zext_channel_full_t;
+#define ZEXT_CHANNEL_FULL_REFUSE ((zext_channel_full_t)0) /* the newest
+                                                     refused, the held kept */
+#define ZEXT_CHANNEL_FULL_DROP_OLDEST ((zext_channel_full_t)1) /* the oldest
+                                                       held dropped for it */
+
+/* Read under SIZED STRUCTS, and written by zext_channel_options_default:
+ * zero it and set struct_size before asking for the defaults. 24 bytes on a
+ * 64-bit target, 16 on a 32-bit one. */
+typedef struct zext_channel_options_t {
+  size_t struct_size;       /* sizeof this struct, set by the program */
+  size_t capacity;          /* elements held at once, at least 1; 256 */
+  zext_channel_full_t full; /* ZEXT_CHANNEL_FULL_REFUSE */
+  uint8_t reserved[7];      /* zero */
+} zext_channel_options_t;
+
+/* Written by get_counts under SIZED STRUCTS. struct_size is followed by size_t
+ * members, so the first uint64_t lies on 8 bytes on every target and no
+ * reserved_size is held (rule V3a). */
+typedef struct zext_channel_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t capacity;
+  size_t held;        /* elements held now */
+  size_t most_held;   /* the most held at once */
+  uint64_t taken;     /* elements the callback put in */
+  uint64_t refused;   /* refused for want of a free place */
+  uint64_t dropped;   /* held ones dropped for a newer */
+  uint64_t not_kept;  /* lost because their copy found no room */
+  bool closed;        /* the callback has been dropped */
+  uint8_t reserved[7]; /* zero */
+} zext_channel_counts_t;
+
+/* The handles of the channels of each element kind. */
+typedef struct zext_owned_channel_sample_t {
+  void *_channel;
+} zext_owned_channel_sample_t;
+typedef struct zext_loaned_channel_sample_t {
+  void *_channel;
+} zext_loaned_channel_sample_t;
+typedef struct zext_moved_channel_sample_t {
+  zext_owned_channel_sample_t _this;
+} zext_moved_channel_sample_t;
+typedef struct zext_owned_channel_query_t {
+  void *_channel;
+} zext_owned_channel_query_t;
+typedef struct zext_loaned_channel_query_t {
+  void *_channel;
+} zext_loaned_channel_query_t;
+typedef struct zext_moved_channel_query_t {
+  zext_owned_channel_query_t _this;
+} zext_moved_channel_query_t;
+typedef struct zext_owned_channel_reply_t {
+  void *_channel;
+} zext_owned_channel_reply_t;
+typedef struct zext_loaned_channel_reply_t {
+  void *_channel;
+} zext_loaned_channel_reply_t;
+typedef struct zext_moved_channel_reply_t {
+  zext_owned_channel_reply_t _this;
+} zext_moved_channel_reply_t;
+
+#if defined(WZ_FEATURE_PLACED_CHANNELS) && WZ_FEATURE_PLACED_CHANNELS == 1
+/* Fill options with the defaults: 256 places, refusing when full. Written no
+ * further than its struct_size, which is kept; nothing for NULL or a
+ * struct_size short of the struct. Requires: the placed-channels
+ * capability. */
+ZEXT_API void ZEXT_CALL
+zext_channel_options_default(zext_channel_options_t *options);
+
+/* Whether the channel placed in storage is still held by its handle or its
+ * callback; false for NULL. Only for storage a channel was placed in.
+ * Requires: the placed-channels capability. */
+ZEXT_API bool ZEXT_CALL zext_channel_storage_held(const void *storage);
+
+/* The doors of the channels of each element kind, as the section states:
+ *
+ * storage_size: Z_OK; ZEXT_ERR_NULL for a NULL options or out; Z_EINVAL for a
+ * capacity of 0, a full this library does not have, or a struct_size short
+ * of the struct; ZEXT_ERR_UNSUPPORTED for a longer struct with a member set
+ * this library does not have; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past
+ * what an object may take. out is 0 on each error.
+ *
+ * new_in: the answers of storage_size, and ZEXT_ERR_NULL for a NULL callback,
+ * channel or storage; Z_EINVAL for storage not aligned to 16;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a len under the size. A refused new_in
+ * writes nothing at storage and leaves callback and channel null.
+ *
+ * get_counts: Z_OK; ZEXT_ERR_NULL for a NULL channel or out, or the null
+ * state; Z_EINVAL for a struct_size short of the struct, out then as it was.
+ *
+ * drop nulls the handle and drops the elements still held.
+ *
+ * Requires: the placed-channels capability; a query's channel also
+ * Z_FEATURE_QUERYABLE, a reply's Z_FEATURE_QUERY, and recv
+ * Z_FEATURE_MULTI_THREAD. */
+ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_storage_size(
+    const zext_channel_options_t *options, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_new_in(
+    z_owned_closure_sample_t *callback, zext_owned_channel_sample_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_try_recv(const zext_loaned_channel_sample_t *channel,
+                             z_owned_sample_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_sample_recv(const zext_loaned_channel_sample_t *channel,
+                         z_owned_sample_t *out, const z_clock_t *deadline);
+#endif
+ZEXT_API z_result_t ZEXT_CALL zext_channel_sample_get_counts(
+    const zext_loaned_channel_sample_t *channel, zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_sample_t *ZEXT_CALL
+zext_channel_sample_loan(const zext_owned_channel_sample_t *channel);
+ZEXT_API zext_moved_channel_sample_t *ZEXT_CALL
+zext_channel_sample_move(zext_owned_channel_sample_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_sample_drop(zext_moved_channel_sample_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_sample_null(zext_owned_channel_sample_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_sample_check(const zext_owned_channel_sample_t *channel);
+
+#if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_channel_query_storage_size(
+    const zext_channel_options_t *options, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_query_new_in(
+    z_owned_closure_query_t *callback, zext_owned_channel_query_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_try_recv(const zext_loaned_channel_query_t *channel,
+                            z_owned_query_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_query_recv(const zext_loaned_channel_query_t *channel,
+                        z_owned_query_t *out, const z_clock_t *deadline);
+#endif
+ZEXT_API z_result_t ZEXT_CALL zext_channel_query_get_counts(
+    const zext_loaned_channel_query_t *channel, zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_query_t *ZEXT_CALL
+zext_channel_query_loan(const zext_owned_channel_query_t *channel);
+ZEXT_API zext_moved_channel_query_t *ZEXT_CALL
+zext_channel_query_move(zext_owned_channel_query_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_query_drop(zext_moved_channel_query_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_query_null(zext_owned_channel_query_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_query_check(const zext_owned_channel_query_t *channel);
+#endif
+
+#if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1
+ZEXT_API z_result_t ZEXT_CALL zext_channel_reply_storage_size(
+    const zext_channel_options_t *options, size_t *out);
+ZEXT_API z_result_t ZEXT_CALL zext_channel_reply_new_in(
+    z_owned_closure_reply_t *callback, zext_owned_channel_reply_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_try_recv(const zext_loaned_channel_reply_t *channel,
+                            z_owned_reply_t *out);
+#if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_channel_reply_recv(const zext_loaned_channel_reply_t *channel,
+                        z_owned_reply_t *out, const z_clock_t *deadline);
+#endif
+ZEXT_API z_result_t ZEXT_CALL zext_channel_reply_get_counts(
+    const zext_loaned_channel_reply_t *channel, zext_channel_counts_t *out);
+ZEXT_API const zext_loaned_channel_reply_t *ZEXT_CALL
+zext_channel_reply_loan(const zext_owned_channel_reply_t *channel);
+ZEXT_API zext_moved_channel_reply_t *ZEXT_CALL
+zext_channel_reply_move(zext_owned_channel_reply_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_channel_reply_drop(zext_moved_channel_reply_t *channel);
+ZEXT_API void ZEXT_CALL
+zext_internal_channel_reply_null(zext_owned_channel_reply_t *channel);
+ZEXT_API bool ZEXT_CALL
+zext_internal_channel_reply_check(const zext_owned_channel_reply_t *channel);
+#endif
+#endif /* WZ_FEATURE_PLACED_CHANNELS */
+
+/* The numbers zext_object_pool_get_kind reports one pool by: each kind of
+ * object the program holds keeps its number in every build (a number between
+ * them is a kind whose objects take no slot), and after the kinds come the
+ * pools of payload blocks, small, middle and largest. Typed as the door's
+ * kind parameter, size_t (rule S3). */
+#define ZEXT_OBJECT_POOL_KIND_SESSION ((size_t)0)
+#define ZEXT_OBJECT_POOL_KIND_SAMPLE ((size_t)6)
+#define ZEXT_OBJECT_POOL_KIND_REPLY ((size_t)7)
+#define ZEXT_OBJECT_POOL_KIND_QUERY ((size_t)8)
+#define ZEXT_OBJECT_POOL_KIND_CONFIG ((size_t)10)
+#define ZEXT_OBJECT_POOL_KIND_HELLO ((size_t)11)
+#define ZEXT_OBJECT_POOL_KIND_QUERIER ((size_t)12)
+#define ZEXT_OBJECT_POOL_KIND_KEYEXPR ((size_t)13)
+#define ZEXT_OBJECT_POOL_KIND_ENCODING ((size_t)14)
+#define ZEXT_OBJECT_POOL_KIND_GET ((size_t)15)
+#define ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET ((size_t)16)
+#define ZEXT_OBJECT_POOL_KIND_DECL_WATCH ((size_t)18)
+#define ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER ((size_t)19)
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER ((size_t)20)
+#define ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER ((size_t)21)
+#define ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER ((size_t)22)
+#define ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK ((size_t)23)
+#define ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK ((size_t)24)
+#define ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK ((size_t)25)
+#define ZEXT_OBJECT_POOL_KINDS ((size_t)26)
+
+typedef struct zext_object_pool_kind_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t slot_bytes;
+  size_t slots;
+  size_t in_use;
+  size_t high_water;
+  size_t refused;
+  size_t bytes;
+} zext_object_pool_kind_t;
+
+/* The pool of one kind (a ZEXT_OBJECT_POOL_KIND_*) alone, in out: the bytes
+ * of one of its slots, and while pools are reserved its slots, the bytes
+ * those take (bytes), those in use, the most in use at once and the objects
+ * it refused. Z_OK; ZEXT_ERR_NULL for a NULL out; Z_EINVAL for a struct_size
+ * short of the struct or a number no kind has (a gap, or past the last);
+ * ZEXT_ERR_UNSUPPORTED for a kind this build keeps no pool of (a session of
+ * the cooperative engine lies in its own arena). A refusal writes nothing.
+ * Requires: the object-pool capability. */
+#if defined(WZ_FEATURE_OBJECT_POOL) && WZ_FEATURE_OBJECT_POOL == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_object_pool_get_kind(size_t kind, zext_object_pool_kind_t *out);
+#endif
+
+/* ================================================ the TLS library's memory
+ *
+ * In a library built with the tls-mbedtls capability (WZ_FEATURE_TLS_MBEDTLS
+ * of the build's config: the tls/ link of the cooperative engine over Mbed
+ * TLS), the first tls/ link of the process starts the TLS library on an
+ * arena: by default a block of the heap the library sizes (4 MiB on a host),
+ * or the memory the program placed before then. Once the library has started
+ * on placed memory, the memory is the library's for the process: its
+ * allocator is process-wide and what it made from it is lent for the
+ * program's life. A build without the capability declares neither door. */
+#if defined(WZ_FEATURE_TLS_MBEDTLS) && WZ_FEATURE_TLS_MBEDTLS == 1
+
+/* Hand the TLS library the len bytes at base for its arena, which the
+ * program must not touch until zext_tls_memory_release gives them back and,
+ * once the library has started on them, never again. A second call before
+ * the start replaces the first, whose memory is the program's again. Z_OK;
+ * ZEXT_ERR_NULL for a NULL base; Z_EINVAL for a len of 0, or once the library
+ * has started. A refusal takes nothing. */
+ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_place(void *base, size_t len);
+
+/* Give the placed memory back while the library has not started on it, so
+ * that the first start takes the heap's block. Z_OK, also with nothing
+ * placed or when the library started without it; Z_EINVAL once the library
+ * has started on the placed memory, which it keeps. */
+ZEXT_API z_result_t ZEXT_CALL zext_tls_memory_release(void);
+#endif /* WZ_FEATURE_TLS_MBEDTLS */
+
+/* ================================================ the most memory a session holds
+ *
+ * What a session holds at most, part by part, computed from the limits it
+ * opened under: the snapshot its open resolved from the config, the limits of
+ * a document handed to zext_config_apply_document included. A program reads it
+ * once its session is open, to know what the limits it chose cost before the
+ * session runs. Part of the unstable surface,
+ * and present only in a build with the session-memory capability.
+ *
+ * THE ROWS. Each table the session keeps to a limit is two rows: the
+ * table's storage (its entries, each the size of the table's own row type
+ * as the library is built) and what each entry keeps beside the storage (a
+ * key's text where the row does not hold it, a callback's box). Then the
+ * session's handle, and each link's transmit queue, receive buffer and
+ * reassembly, from the numbers the session's links were opened with. A row
+ * names the limit, or the build's value, that sizes it (basis; empty for a
+ * part every session has once).
+ *
+ * THE BOUNDS. A fixed table counts its capacity; a growable one its quota,
+ * and the storage a vector that doubles as it fills may reach (twice the
+ * entries, at least four), and a key's text up to the session's
+ * MAX_KEYEXPR_BYTES, written as a string that doubles. A session that only
+ * dials holds one link. A row the session holds to no bound (a quota of no
+ * bound, a listener that accepts links to no bound, a PICO_FRAG_MAX_BYTES of
+ * no bound) has bounded false, and then so has the report: total_bytes is
+ * the sum of the rows that are bounded.
+ *
+ * ENFORCED. true when the build also refuses past every row's count and
+ * entry size, so that total_bytes is a bound the session cannot pass. Every
+ * table refuses a key longer than the session's MAX_KEYEXPR_BYTES, whatever
+ * its storage.
+ *
+ * What an engine makes beside the tables (its runtime, its threads, the
+ * closures' captures) is sized by no limit and is outside the rows, as are
+ * the objects behind the handles a program holds. */
+
+typedef struct zext_session_memory_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t total_bytes; /* the sum of the rows that are bounded */
+  size_t rows;        /* rows zext_session_get_memory_row reports */
+  bool bounded;       /* true when every row is: total_bytes is then the
+                         most */
+  bool enforced;      /* true when the build refuses past every row as well */
+  uint8_t reserved[6]; /* zero */
+} zext_session_memory_t;
+
+typedef struct zext_session_memory_row_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  const char *part;   /* what holds the bytes; static */
+  const char *basis;  /* the limit or build value that sizes it; static */
+  size_t count;       /* items; 0 when bounded is false */
+  size_t entry_bytes; /* the bytes of one item */
+  size_t total_bytes; /* count * entry_bytes; 0 when bounded is false */
+  bool bounded;       /* true when the row has a count */
+  bool enforced;      /* true when the build refuses past it */
+  uint8_t reserved[6]; /* zero */
+} zext_session_memory_row_t;
+
+/* The most session holds, in out. A closed session reports what it held
+ * while open. Z_OK; ZEXT_ERR_NULL for a NULL out or a NULL session; Z_EINVAL
+ * for a struct_size short of the struct, nothing written then.
+ * Requires: the session-memory capability. */
+#if defined(WZ_FEATURE_SESSION_MEMORY) && WZ_FEATURE_SESSION_MEMORY == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_get_memory(const z_loaned_session_t *session,
+                        zext_session_memory_t *out);
+
+/* Row index of what session holds, in out, rows counted from 0 in the order
+ * zext_session_get_memory sums them. Z_OK; ZEXT_ERR_NULL for a NULL out or a
+ * NULL session; Z_EINVAL for an index past the last row, out then as it was,
+ * and for a struct_size short of the struct, nothing written then.
+ * Requires: the session-memory capability. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_get_memory_row(const z_loaned_session_t *session, size_t index,
+                            zext_session_memory_row_t *out);
+#endif
+
+/* ================================================ an advanced publisher's history
+ *
+ * An advanced publisher's cache keeps whole samples (key, payload, encoding,
+ * attachment, timestamp, source info, kind) and answers zenoh's cache
+ * queries with them on the reply QoS of its cache options. By default it
+ * keeps them in its session's ring of cached samples, which every cache of
+ * the session shares and which lets the oldest sample of any of them go for
+ * a new one. A program can lend a cache bytes of its own instead, sized for
+ * that publisher's depth, and choose what a full cache does with a new
+ * sample. It can also set the clock one session's history stamps are read
+ * from. An advanced subscriber holds the samples its recovery and its history
+ * wait for in a span the library keeps for each subscriber
+ * (ADVANCED_SUBSCRIBER_PENDING_BYTES); a program can lend one subscriber
+ * bytes of its own for them instead, sized for that subscriber, with the same
+ * choice of what full bytes do with a new sample. Part of the unstable
+ * surface, in a library built with the advanced capability.
+ *
+ * LENT BYTES. A program lends them in the storage member of the options it
+ * hands zext_declare_advanced_publisher or zext_declare_advanced_subscriber
+ * (rule N1). storage.bytes NULL lends nothing: the publisher keeps its
+ * samples in its session's ring and the subscriber in the library's span, as
+ * zenoh-pico's doors do, and every other member of storage is then zero.
+ * Lent bytes are on ZEXT_HISTORY_STORAGE_ALIGN, and len is at least what
+ * zext_history_storage_size answers for one sample of no bytes (a
+ * subscriber's, zext_advanced_subscriber_storage_size); for n samples whose
+ * key, payload, encoding schema and attachment take b bytes together, ask
+ * the door for (n, b). The library zeroes them and owns them from the door's
+ * call until it calls release(bytes, release_context), once, on every path
+ * once the options were read: before the door returns when it refuses, and
+ * during the publisher's or the subscriber's undeclare otherwise, after any
+ * answer or hand-out still reading them finished. release may be NULL.
+ * Options the library refuses for their struct_size are not read, and their
+ * bytes not released.
+ *
+ * OVERFLOW. ZEXT_HISTORY_EVICT_OLDEST lets the oldest samples go for a new
+ * one, past max_samples or the bytes. ZEXT_HISTORY_REFUSE_NEW keeps every
+ * sample it holds: a put or delete it could keep only by letting one go
+ * (max_samples kept, or its bytes full) is refused before anything is sent
+ * or numbered, with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
+typedef uint8_t zext_history_overflow_t;
+#define ZEXT_HISTORY_EVICT_OLDEST ((zext_history_overflow_t)0) /* a full cache
+                                                         lets its oldest go */
+#define ZEXT_HISTORY_REFUSE_NEW ((zext_history_overflow_t)1) /* a full cache
+                                                    refuses the new sample */
+#define ZEXT_HISTORY_STORAGE_ALIGN ((size_t)8)
+
+/* Gives lent bytes back: called once with the bytes and the context the
+ * program named (rule C1). */
+typedef void ZEXT_CALL zext_history_release_fn(void *bytes, void *context);
+
+/* Bytes a program lends a history, and how they come back: a bundle of the
+ * advanced options (rule N1), with no struct_size of its own. 40 bytes on a
+ * 64-bit target, 24 on a 32-bit one. */
+typedef struct zext_history_storage_t {
+  void *bytes; /* the first byte, on ZEXT_HISTORY_STORAGE_ALIGN; NULL: none */
+  size_t len;  /* how many bytes */
+  zext_history_release_fn *release; /* gives the bytes back; may be NULL */
+  void *release_context;            /* handed to release */
+  zext_history_overflow_t overflow; /* ZEXT_HISTORY_EVICT_OLDEST or
+                                       ZEXT_HISTORY_REFUSE_NEW */
+  uint8_t reserved[7];              /* zero */
+} zext_history_storage_t;
+
+/* What zext_declare_advanced_publisher adds to ze_declare_advanced_publisher,
+ * sized by the program (SIZED STRUCTS, in zext.h); written by
+ * zext_advanced_publisher_options_default. */
+typedef struct zext_advanced_publisher_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_history_storage_t storage; /* bytes NULL: the session's ring */
+} zext_advanced_publisher_options_t;
+
+/* What zext_declare_advanced_subscriber adds to
+ * ze_declare_advanced_subscriber, sized as the publisher's. */
+typedef struct zext_advanced_subscriber_options_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  zext_history_storage_t storage; /* bytes NULL: the library's span */
+} zext_advanced_subscriber_options_t;
+
+/* What an advanced subscriber lost that no miss listener could be told of,
+ * as zext_advanced_subscriber_get_losses writes it. */
+typedef struct zext_advanced_subscriber_losses_t {
+  size_t struct_size;    /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t unattributed; /* samples of no source lost since the subscriber
+                            was declared; saturates */
+} zext_advanced_subscriber_losses_t;
+
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
+/* The bytes a history of samples samples (one at least) takes when each
+ * sample's key, payload, encoding schema and attachment take at most
+ * sample_bytes together, in out (rule E4). Z_OK; ZEXT_ERR_NULL for a NULL
+ * out; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the address space, out
+ * then 0. Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ZEXT_API z_result_t ZEXT_CALL zext_history_storage_size(size_t samples,
+                                                        size_t sample_bytes,
+                                                        size_t *out);
+
+/* Fill options with the defaults: no lent bytes. Written no further than its
+ * struct_size, which is kept; nothing for NULL or a struct_size short of the
+ * struct. Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ZEXT_API void ZEXT_CALL zext_advanced_publisher_options_default(
+    zext_advanced_publisher_options_t *options);
+
+/* ze_declare_advanced_publisher, whose cache keeps its samples in the bytes
+ * ext's storage lends, when it lends any. options must then enable the
+ * cache; its max_samples bounds the samples kept as the bytes do. ext NULL,
+ * or one that lends no bytes, is ze_declare_advanced_publisher.
+ *
+ * Z_OK; what ze_declare_advanced_publisher answers; Z_EINVAL for an ext
+ * whose struct_size is short of the struct, a storage with no bytes and
+ * another member set, an unknown overflow, a reserved byte set, bytes off
+ * their alignment or too few, or options with no cache; ZEXT_ERR_UNSUPPORTED
+ * for a longer ext with a member this build lacks. publisher is null on
+ * every path that declares nothing.
+ * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_publisher(
+    const z_loaned_session_t *session,
+    ze_owned_advanced_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr,
+    const ze_advanced_publisher_options_t *options,
+    const zext_advanced_publisher_options_t *ext);
+
+/* Set the clock the advanced publishers of session stamp their samples'
+ * times from, in place of the session's own clock: every put and delete of
+ * every advanced publisher of the session, declared before or after. A NULL
+ * read gives the stamps back to the session's clock. The session's times
+ * still never go back: a clock behind the last time it gave is stamped past
+ * it. While read answers anything but Z_OK, a put or delete is refused with
+ * ZEXT_ERR_TIMESTAMP_GENERATION_FAILED and nothing is sent. The clock is the
+ * program's choice, so a trusted-only policy (zext_clock_report) does not
+ * hold it back. read is called from whichever thread puts, with context
+ * last (rule C1); context stays valid while it is set. After a later call
+ * returns, the library starts no call of the old clock; one already running
+ * may still be inside it.
+ *
+ * Z_OK; ZEXT_ERR_NULL for a NULL session.
+ * Requires: Z_FEATURE_ADVANCED_PUBLICATION. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_session_set_history_clock(const z_loaned_session_t *session,
+                               zext_clock_read_fn *read, void *context);
+#endif
+
+#if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+/* The bytes an advanced subscriber's hold-back takes to hold samples samples
+ * (one at least) whose key, payload, encoding schema and attachment take at
+ * most sample_bytes together, with the queue of what it stages to hand on,
+ * in out (rule E4). Z_OK; ZEXT_ERR_NULL for a NULL out;
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY for a size past the address space, out then
+ * 0. Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_storage_size(
+    size_t samples, size_t sample_bytes, size_t *out);
+
+/* Fill options with the defaults: no lent bytes, as
+ * zext_advanced_publisher_options_default does.
+ * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ZEXT_API void ZEXT_CALL zext_advanced_subscriber_options_default(
+    zext_advanced_subscriber_options_t *options);
+
+/* ze_declare_advanced_subscriber, which holds the samples its recovery and
+ * its history wait for in the bytes ext's storage lends, when it lends any,
+ * and the queue of what it stages to hand on beside them. ext NULL, or one
+ * that lends no bytes, is ze_declare_advanced_subscriber. A sample the bytes
+ * have no room for, under ZEXT_HISTORY_EVICT_OLDEST, gives up the wait: what
+ * its source holds is delivered first, in order, each hole given up told to
+ * the miss listeners, and then it. Under ZEXT_HISTORY_REFUSE_NEW it is
+ * neither held nor delivered and what is held stays: a sequenced source's
+ * sample is then a hole its recovery asks for again, or tells the miss
+ * listeners of once given up; a timestamped source's is lost, and counted
+ * (zext_advanced_subscriber_get_losses).
+ *
+ * Z_OK; what ze_declare_advanced_subscriber answers; Z_EINVAL for an ext
+ * whose struct_size is short of the struct, a storage with no bytes and
+ * another member set, an unknown overflow, a reserved byte set, bytes off
+ * their alignment or too few; ZEXT_ERR_UNSUPPORTED for a longer ext with a
+ * member this build lacks. The callback is consumed on every path once
+ * subscriber and callback are not NULL.
+ * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ZEXT_API z_result_t ZEXT_CALL zext_declare_advanced_subscriber(
+    const z_loaned_session_t *session,
+    ze_owned_advanced_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    ze_advanced_subscriber_options_t *options,
+    const zext_advanced_subscriber_options_t *ext);
+
+/* The samples sub lost that no miss listener could be told of: a sample of
+ * no source (a timestamped publisher's, or one with neither a sequence
+ * number nor a time) that it had no room to hold back or that could no
+ * longer be handed on. A miss listener is told a hole by its source, which
+ * these have none of; a sequenced source's loss is such a hole and is not
+ * counted here.
+ *
+ * Z_OK and the count; ZEXT_ERR_NULL for a NULL out or sub; Z_EINVAL for a
+ * struct_size short of the struct. A refusal writes nothing.
+ * Requires: Z_FEATURE_ADVANCED_SUBSCRIPTION. */
+ZEXT_API z_result_t ZEXT_CALL zext_advanced_subscriber_get_losses(
+    const ze_loaned_advanced_subscriber_t *sub,
+    zext_advanced_subscriber_losses_t *out);
+#endif
+
+/* ================================================ a session's region
+ *
+ * In a library built with the object-pool-region capability, a config may
+ * name a region of the program's memory that the session opened from it
+ * reserves its arena in, in place of the build's memory. The library keeps
+ * its record of the region in the region's first
+ * ZEXT_SESSION_REGION_HEAD_BYTES (zero when the program first hands it) and
+ * lays the arena after them. The region is the session's from the open until
+ * the session and every entity of it are dropped; one open at a time holds
+ * it. An open whose arena does not fit is refused with
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY before anything is bound or dialled, what it
+ * asked recorded: a program sizes its region by an open that asks. */
+#define ZEXT_SESSION_REGION_ALIGN ((size_t)16)
+#define ZEXT_SESSION_REGION_HEAD_BYTES ((size_t)64)
+
+typedef struct zext_session_region_state_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+  size_t asked_bytes; /* what the last open asked of the region, head
+                         included, fit or not */
+  size_t held_bytes;  /* what a session's arena holds of it now, head
+                         included; 0: the program's again */
+} zext_session_region_state_t;
+
+/* The session opened from config reserves its arena in the len bytes at
+ * base. A second call replaces the first. Z_OK; ZEXT_ERR_NULL for a NULL
+ * config or base; Z_EINVAL for a base not aligned to
+ * ZEXT_SESSION_REGION_ALIGN, a len not past the head, or a head that is
+ * neither zero nor a record of the library's (left as it is);
+ * ZEXT_ERR_UNSUPPORTED on the tokio engine. z_open over a region another
+ * open or a session holds, or too short for the arena, answers
+ * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. Requires: the object-pool-region
+ * capability. */
+#if defined(WZ_FEATURE_OBJECT_POOL_REGION) && WZ_FEATURE_OBJECT_POOL_REGION == 1
+ZEXT_API z_result_t ZEXT_CALL zext_config_set_session_region(
+    z_loaned_config_t *config, void *base, size_t len);
+
+/* The library's record of the region at base, in out. Z_OK; ZEXT_ERR_NULL for
+ * a NULL argument; Z_EINVAL for a struct_size short of the struct, a base
+ * not aligned, or a head that holds no record. A refusal writes nothing.
+ * Requires: the object-pool-region capability. */
+ZEXT_API z_result_t ZEXT_CALL zext_session_region_get_state(
+    const void *base, zext_session_region_state_t *out);
+#endif
+
+/* ================================================ pointer types of the doors (rule D1) */
+
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_storage_size_t)(
+    const zext_object_pool_counts_t *counts, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_reserve_t)(
+    const zext_object_pool_counts_t *counts);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_place_t)(
+    void *base, size_t len, const zext_object_pool_counts_t *counts);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_get_class_t)(
+    size_t class_index, zext_object_pool_class_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_release_t)(void);
+typedef void (ZEXT_CALL *zext_pfn_channel_options_default_t)(
+    zext_channel_options_t *options);
+typedef bool (ZEXT_CALL *zext_pfn_channel_storage_held_t)(const void *storage);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_storage_size_t)(
+    const zext_channel_options_t *options, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_new_in_t)(
+    z_owned_closure_sample_t *callback, zext_owned_channel_sample_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_try_recv_t)(
+    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_recv_t)(
+    const zext_loaned_channel_sample_t *channel, z_owned_sample_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_sample_get_counts_t)(
+    const zext_loaned_channel_sample_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_sample_t *(
+    ZEXT_CALL *zext_pfn_channel_sample_loan_t)(
+    const zext_owned_channel_sample_t *channel);
+typedef zext_moved_channel_sample_t *(
+    ZEXT_CALL *zext_pfn_channel_sample_move_t)(
+    zext_owned_channel_sample_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_sample_drop_t)(
+    zext_moved_channel_sample_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_sample_null_t)(
+    zext_owned_channel_sample_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_sample_check_t)(
+    const zext_owned_channel_sample_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_storage_size_t)(
+    const zext_channel_options_t *options, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_new_in_t)(
+    z_owned_closure_query_t *callback, zext_owned_channel_query_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_try_recv_t)(
+    const zext_loaned_channel_query_t *channel, z_owned_query_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_recv_t)(
+    const zext_loaned_channel_query_t *channel, z_owned_query_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_query_get_counts_t)(
+    const zext_loaned_channel_query_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_query_t *(
+    ZEXT_CALL *zext_pfn_channel_query_loan_t)(
+    const zext_owned_channel_query_t *channel);
+typedef zext_moved_channel_query_t *(ZEXT_CALL *zext_pfn_channel_query_move_t)(
+    zext_owned_channel_query_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_query_drop_t)(
+    zext_moved_channel_query_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_query_null_t)(
+    zext_owned_channel_query_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_query_check_t)(
+    const zext_owned_channel_query_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_storage_size_t)(
+    const zext_channel_options_t *options, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_new_in_t)(
+    z_owned_closure_reply_t *callback, zext_owned_channel_reply_t *channel,
+    void *storage, size_t len, const zext_channel_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_try_recv_t)(
+    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_recv_t)(
+    const zext_loaned_channel_reply_t *channel, z_owned_reply_t *out,
+    const z_clock_t *deadline);
+typedef z_result_t (ZEXT_CALL *zext_pfn_channel_reply_get_counts_t)(
+    const zext_loaned_channel_reply_t *channel, zext_channel_counts_t *out);
+typedef const zext_loaned_channel_reply_t *(
+    ZEXT_CALL *zext_pfn_channel_reply_loan_t)(
+    const zext_owned_channel_reply_t *channel);
+typedef zext_moved_channel_reply_t *(ZEXT_CALL *zext_pfn_channel_reply_move_t)(
+    zext_owned_channel_reply_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_channel_reply_drop_t)(
+    zext_moved_channel_reply_t *channel);
+typedef void (ZEXT_CALL *zext_pfn_internal_channel_reply_null_t)(
+    zext_owned_channel_reply_t *channel);
+typedef bool (ZEXT_CALL *zext_pfn_internal_channel_reply_check_t)(
+    const zext_owned_channel_reply_t *channel);
+typedef z_result_t (ZEXT_CALL *zext_pfn_object_pool_get_kind_t)(
+    size_t kind, zext_object_pool_kind_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_place_t)(
+    void *base, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_tls_memory_release_t)(void);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_t)(
+    const z_loaned_session_t *session, zext_session_memory_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_get_memory_row_t)(
+    const z_loaned_session_t *session, size_t index,
+    zext_session_memory_row_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_history_storage_size_t)(
+    size_t samples, size_t sample_bytes, size_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_storage_size_t)(
+    size_t samples, size_t sample_bytes, size_t *out);
+typedef void (ZEXT_CALL *zext_pfn_advanced_publisher_options_default_t)(
+    zext_advanced_publisher_options_t *options);
+typedef void (ZEXT_CALL *zext_pfn_advanced_subscriber_options_default_t)(
+    zext_advanced_subscriber_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_advanced_subscriber_get_losses_t)(
+    const ze_loaned_advanced_subscriber_t *sub,
+    zext_advanced_subscriber_losses_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_set_history_clock_t)(
+    const z_loaned_session_t *session, zext_clock_read_fn *read, void *context);
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_session_region_t)(
+    z_loaned_config_t *config, void *base, size_t len);
+typedef z_result_t (ZEXT_CALL *zext_pfn_session_region_get_state_t)(
+    const void *base, zext_session_region_state_t *out);
+
+/* The doors that name zenoh-pico's advanced publication types. */
+#if defined(Z_FEATURE_ADVANCED_PUBLICATION) && \
+    Z_FEATURE_ADVANCED_PUBLICATION == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_publisher_t)(
+    const z_loaned_session_t *session,
+    ze_owned_advanced_publisher_t *publisher,
+    const z_loaned_keyexpr_t *keyexpr,
+    const ze_advanced_publisher_options_t *options,
+    const zext_advanced_publisher_options_t *ext);
+#endif
+
+/* The doors that name zenoh-pico's advanced subscription types. */
+#if defined(Z_FEATURE_ADVANCED_SUBSCRIPTION) && \
+    Z_FEATURE_ADVANCED_SUBSCRIPTION == 1
+typedef z_result_t (ZEXT_CALL *zext_pfn_declare_advanced_subscriber_t)(
+    const z_loaned_session_t *session,
+    ze_owned_advanced_subscriber_t *subscriber,
+    const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback,
+    ze_advanced_subscriber_options_t *options,
+    const zext_advanced_subscriber_options_t *ext);
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* INCLUDE_ZEXT_MEMORY_H */

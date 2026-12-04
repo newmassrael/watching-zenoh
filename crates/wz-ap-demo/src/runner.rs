@@ -1957,8 +1957,8 @@ fn install_session_handles(
         // registration, so `None` is the correct "no queryable" outcome).
         //
         // R311gb-3b — declare_queryable hands the handler the seam contracts
-        // (&dyn QueryView, &mut dyn ReplyOut); rid + keyexpr are read from the
-        // query (QueryView is their SSOT) rather than the reply sink.
+        // (&QueryRef<'_>, &mut dyn ReplyOut); rid + keyexpr are read from the
+        // query (its record is their SSOT) rather than the reply sink.
         // R311y798 — `--queryable-complete` rides the SAME declaration that
         // stamps the wire `QueryableInfo` ext, so the local dispatch table and
         // the bytes a peer reads cannot disagree about this queryable's
@@ -1970,9 +1970,9 @@ fn install_session_handles(
             pattern,
             QueryableOptions::default().with_complete(declared_complete),
             move |query, responder| {
-                // R311y481 — the answer arm. `reply_err` is signature-stable but
+                // R311y481 — the answer arm. `send_err` is signature-stable but
                 // its emit is gated `query-reply-err` (`query.rs`'s ReplyOut impl
-                // calls `send_err` only under the cfg), so an OFF build answers
+                // stages it only under the cfg), so an OFF build answers
                 // NOTHING here rather than degrading to the OK arm — which is what
                 // makes a foreign witness of the ERR line bind to the atom's own
                 // code instead of to this dispatch.
@@ -1983,7 +1983,9 @@ fn install_session_handles(
                 // missing witness line otherwise conflates.
                 let arm = match &reply_mode {
                     QueryableReply::Ok { text, keyexprs } if keyexprs.is_empty() => {
-                        responder.reply(text.as_bytes());
+                        let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
+                            text.as_bytes(),
+                        ));
                         format!("reply='{text}'")
                     }
                     // `--reply-keyexpr`: one reply per named key, each verdict
@@ -1991,7 +1993,10 @@ fn install_session_handles(
                     // responder refused, not merely how many replies arrived.
                     QueryableReply::Ok { text, keyexprs } => {
                         for key in keyexprs {
-                            match responder.reply_keyed(key, text.as_bytes()) {
+                            match responder.send(wz::runtime_tokio::query_sink::AnswerParts::keyed(
+                                key,
+                                text.as_bytes(),
+                            )) {
                                 Ok(()) => log::info!(
                                     "wz-ap-demo: QUERYABLE REPLY ADMITTED keyexpr='{key}'"
                                 ),
@@ -2003,19 +2008,19 @@ fn install_session_handles(
                         format!("reply='{text}' under {} key(s)", keyexprs.len())
                     }
                     QueryableReply::Err(text) => {
-                        responder.reply_err(
+                        let _ = responder.send_err(wz::runtime_tokio::query_sink::ErrParts::new(
                             /*encoding_id=*/ None,
                             /*schema=*/ None,
                             text.as_bytes(),
-                        );
+                        ));
                         format!("reply-err='{text}'")
                     }
                 };
                 log::info!(
                     "wz-ap-demo: QUERYABLE FIRED pattern='{}' rid={} keyexpr='{}' {arm}",
                     pattern_for_callback,
-                    query.rid(),
-                    query.keyexpr(),
+                    query.rid,
+                    query.keyexpr,
                 );
             },
         );
@@ -4277,7 +4282,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
         &str,
         Box<
             dyn FnMut(
-                    &dyn wz::runtime_tokio::query_sink::QueryView,
+                    &wz::runtime_tokio::query_sink::QueryRef<'_>,
                     &mut dyn wz::runtime_tokio::query_sink::ReplyOut,
                 ) + Send,
         >,
@@ -4290,7 +4295,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
     E: std::fmt::Debug,
 {
     use wz::runtime_tokio::lifecycle_query::LifecycleQueries;
-    use wz::runtime_tokio::query_sink::{QueryView, ReplyOut};
+    use wz::runtime_tokio::query_sink::{QueryRef, ReplyOut};
     // The reset table's seed comes from the OS; a host that cannot draw one serves no lifecycle
     // query rather than a table a peer could crowd with zids chosen for a known seed.
     let reset_seed = match wz::runtime_tokio::lifecycle_reset_seed_from_os_entropy() {
@@ -4336,7 +4341,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
     let patterns = queries.guard().patterns();
     for pattern in patterns {
         let answerer = Arc::clone(&queries);
-        let handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let answered = answerer.guard().answer(view, out);
             log::info!(
                 "wz-ap-demo: session lifecycle query {} -> {answered:?}",
@@ -5189,7 +5194,7 @@ async fn run_peer_until(
         };
         #[cfg(feature = "adminspace-router-linkstate")]
         use wz::runtime_tokio::adminspace::{answer_router_admin_query, AdminRouterCtx};
-        use wz::runtime_tokio::query_sink::{QueryView, ReplyOut};
+        use wz::runtime_tokio::query_sink::{QueryRef, ReplyOut};
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
         let zid_hex = zid_to_zenoh_hex(&params.zid);
         // SSOT-derive the role from the same `params.whatami` the config body's
@@ -5237,7 +5242,7 @@ async fn run_peer_until(
         #[cfg(feature = "adminspace-router-linkstate")]
         let linkstate_view = forwarder.linkstate_regions_view();
         let node_stats_h = node_stats.clone();
-        let handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             let admin_read =
                 wz::runtime_tokio::admin_read_permit(&shared.guard().admin_permissions());
             let config_json = shared.guard().to_admin_json();
@@ -5320,7 +5325,7 @@ async fn run_peer_until(
         );
         log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
 
-        // The resource snapshot, under the wz-owned root beside the router host's, with the same
+        // The resource snapshot, under the extension root beside the router host's, with the same
         // task and the same permit: served only where the node serves its admin space at all.
         #[cfg(feature = "resource-snapshot")]
         {
@@ -5334,7 +5339,7 @@ async fn run_peer_until(
             let messages = forwarder.messages_view();
             // The task runs as long as the node does; its handle is not kept.
             drop(service.spawn(move || messages.reading()));
-            let snapshot_handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let read =
                     wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
                 if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
@@ -7245,7 +7250,7 @@ async fn run_router_hat_until(
             admin_queryable_key, answer_admin_query, answer_router_admin_query, AdminAnswerCtx,
             AdminAnswerOutcome, AdminRouterCtx,
         };
-        use wz::runtime_tokio::query_sink::{QueryView, ReplyOut};
+        use wz::runtime_tokio::query_sink::{QueryRef, ReplyOut};
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
         let zid_hex = zid_to_zenoh_hex(&params.zid);
         // SSOT-derive the role from `params.whatami` (= "router"), as run_peer does.
@@ -7288,7 +7293,7 @@ async fn run_router_hat_until(
         let node_stats_h = node_stats.clone();
         #[cfg(feature = "router-multicast-faces")]
         let membership_h = mcast_membership.clone();
-        let handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
             // Resolved per GET off the shared config, exactly as the peer host does —
             // zenoh re-reads the live config inside its admin handler
             // (net/runtime/adminspace.rs:456-457). ONE read feeds BOTH the root ctx
@@ -7451,7 +7456,7 @@ async fn run_router_hat_until(
              (linkstate/<region>, route/successor)"
         );
 
-        // The capacity report, under the wz-owned root and not inside upstream's admin space:
+        // The capacity report, under the extension root and not inside upstream's admin space:
         // a GET for `@/**` cannot meet it, so upstream's answers are the bytes they were. Read
         // per GET off the live config, the face table and the accept loop's own counters, and
         // gated by the same admin read permit as every admin leg.
@@ -7463,7 +7468,7 @@ async fn run_router_hat_until(
             let capacity_sessions = forwarder.sessions_view();
             let capacity_counters = session_ceiling.clone();
             let capacity_egress = forwarder.egress_view();
-            let capacity_handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            let capacity_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let read =
                     wz::runtime_tokio::admin_read_permit(&capacity_cfg.guard().admin_permissions());
                 let report = capacity_cfg.guard().capacity_report(
@@ -7486,9 +7491,9 @@ async fn run_router_hat_until(
             log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
         }
 
-        // The resource snapshot, under the same wz-owned root: a task takes one on the build's
+        // The resource snapshot, under the same extension root: a task takes one on the build's
         // period from the host's own readings and from what every face's receive path has
-        // counted, and a GET for `wz/@/<zid>/snapshot` is answered with the latest, gated by the
+        // counted, and a GET for `zext/@/<zid>/snapshot` is answered with the latest, gated by the
         // same admin read permit.
         #[cfg(feature = "resource-snapshot")]
         {
@@ -7509,7 +7514,7 @@ async fn run_router_hat_until(
                 }
                 total
             }));
-            let snapshot_handler = move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let read =
                     wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
                 if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
@@ -8792,7 +8797,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
 
     use std::sync::atomic::Ordering::Relaxed;
 
-    // R2645 — `answer_admin_query` / `AdminAnswerCtx` / `QueryView` / `ReplyOut`
+    // R2645 — `answer_admin_query` / `AdminAnswerCtx` / `QueryRef` / `ReplyOut`
     // are GONE from this host's imports, and their absence is the point: this
     // run-mode no longer re-implements the admin answerer, it declares through
     // the library seam and hands it the live inputs.

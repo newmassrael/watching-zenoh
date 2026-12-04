@@ -85,7 +85,10 @@ crate's modules as one file. The list is made from `cargo
 metadata` of the build: every `.rs` file of every package the library reaches, under each
 spelling the compiler reads it by (its absolute path; for a member under the workspace root, its
 path relative to that root, which cargo hands the compiler; for the SCE-generated sources a
-package includes, the path its includes spell through `..`), after the broad prefixes that catch
+package includes, the path its includes spell through `..`; for a file a module names by its
+`path` attribute, that path joined to the directory of each spelling of the file naming it, as the
+compiler joins it, `..` kept, so a package that compiles another package's file reads it by a
+spelling of its own and maps it to that file's one name), after the broad prefixes that catch
 what no file names. A remap compares leading path components, so a file entry, written last, wins
 over the prefix that holds it. The list is thousands of flags, more than one environment variable
 carries, so it is an argument file the compiler reads (`@FILE`), named by the digest of its text
@@ -360,6 +363,16 @@ SHIP_TO = "_"
 GENERATED_FROM_PACKAGE = ("..", "..", "out")
 #: The stem of the argument file, which the digest of its text completes.
 SHIP_ARGS_STEM = "wz-ship-remap-"
+#: A module's file named by its `path` attribute, which the compiler joins to the directory of the
+#: file naming it and does not fold: a package that compiles another package's file
+#: (`#[path = "../../<package>/src/<file>"]`) has the compiler read it through its own directory and
+#: `..`, a spelling no file of either package has.
+#: The attribute alone or under `cfg_attr` (`#[cfg_attr(windows, path = "...")]`), whose file is a module of
+#: the build exactly when its condition holds, and a file that is not there is left out the same way.
+PATH_ATTRIBUTE = re.compile(r'#\[\s*(?:cfg_attr\s*\(.*?,\s*)?path\s*=\s*"([^"]+)"')
+#: An out-of-line module, the file of which the compiler finds beside the file declaring it.
+MOD_DECLARATION = re.compile(
+    r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*;")
 
 
 def graph_packages(metadata: Mapping, root: str) -> list[dict]:
@@ -411,20 +424,107 @@ def _within(path: pathlib.Path, root: pathlib.Path) -> bool:
     return True
 
 
+def _owner(pkg: Mapping) -> str:
+    return f"{pkg['name']} {pkg.get('version', '')}"
+
+
+def _spelled_parent(spelling: str, sep: str) -> str:
+    """The directory of `spelling` as the compiler takes it: the path before its last separator,
+    `/` and, on a host whose separator is `\\`, that one too."""
+    cut = max(spelling.rfind("/"), spelling.rfind("\\") if sep == "\\" else -1)
+    return spelling[:cut] if cut >= 0 else ""
+
+
+def _spelled_join(directory: str, relative: str, sep: str) -> str:
+    """`relative` joined to `directory` as the compiler joins a `path` attribute: with the host's
+    separator, nothing folded, and on a host whose separator is `\\` every `/` of the attribute
+    read as one (rustc's module loader does so, since a verbatim path takes no mixed separators)."""
+    if sep == "\\":
+        relative = relative.replace("/", sep)
+    if not directory:
+        return relative
+    return directory + ("" if directory.endswith(("/", sep)) else sep) + relative
+
+
+def module_files(spelling: str, real: pathlib.Path, sep: str = os.sep) -> list[tuple[str, pathlib.Path]]:
+    """The files the `path` attributes of the file `real`, which the compiler reads as `spelling`,
+    name, and below each of them the files its own module tree names, each with the spelling the
+    compiler reads it by: a `path` attribute joined to the directory of the file that holds it
+    (`_spelled_join`), an out-of-line module of a file reached that way beside it, and one of that
+    module's in a directory of the module's name. A file that is not there is no module of the build
+    (an attribute in a comment, a module of another `cfg`) and is left out; a module inside an inline
+    module is not followed, so a file of one is read by the check of the shipped file instead."""
+    out: list[tuple[str, pathlib.Path]] = []
+    seen: set[pathlib.Path] = set()
+
+    def text(path: pathlib.Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def walk(spelled: str, path: pathlib.Path, children: tuple[str, pathlib.Path]) -> None:
+        if path in seen:
+            return
+        seen.add(path)
+        out.append((spelled, path))
+        body = text(path)
+        attached(spelled, path, body)
+        for name in MOD_DECLARATION.findall(body):
+            for rel, below in (((f"{name}.rs",), (name,)), ((name, "mod.rs"), (name,))):
+                target = children[1].joinpath(*rel)
+                if target.is_file():
+                    named = _spelled_join(children[0], "/".join(rel), sep)
+                    walk(named, target, (_spelled_join(children[0], "/".join(below), sep),
+                                         children[1].joinpath(*below)))
+
+    def attached(spelled: str, path: pathlib.Path, body: str) -> None:
+        here = _spelled_parent(spelled, sep)
+        for attribute in PATH_ATTRIBUTE.findall(body):
+            if os.path.isabs(attribute):
+                continue
+            target = pathlib.Path(os.path.normpath(path.parent / attribute))
+            if target.is_file():
+                named = _spelled_join(here, attribute, sep)
+                walk(named, target, (_spelled_parent(named, sep), target.parent))
+
+    seen.add(real)
+    attached(spelling, real, text(real))
+    return out
+
+
 def ship_sources(metadata: Mapping, root: str) -> list[tuple[str, str]]:
     """Every spelling under which the compiler reads a source file of the library `root`'s graph
     (module doc, the ship rule), each once, in the order found, with the file's identity: its
     package's name and version and its path in the package (`ship_identity`), the same for every
-    spelling of the file and on every host, and naming no host's directory."""
+    spelling of the file and on every host, and naming no host's directory. A file a module names by
+    its `path` attribute (`module_files`) has the identity its own package gives it, whichever
+    package compiles it; one under no package's directory, the including package's and the path
+    from that package's directory."""
     workspace = pathlib.Path(metadata["workspace_root"])
+    # The deepest directory first, so a package nested in another owns its own files.
+    owners = sorted(((pathlib.Path(p["manifest_path"]).parent, p) for p in metadata.get("packages", [])),
+                    key=lambda owned: len(owned[0].parts), reverse=True)
+
+    def identity_of(target: pathlib.Path, pkg: Mapping, directory: pathlib.Path) -> str:
+        for owned, owner in owners:
+            if _within(target, owned):
+                return ship_identity(_owner(owner), target.relative_to(owned))
+        return ship_identity(_owner(pkg), pathlib.Path(os.path.relpath(target, directory)))
+
     out: dict[str, str] = {}
     for pkg in graph_packages(metadata, root):
         directory = pathlib.Path(pkg["manifest_path"]).parent
         for f in source_files(directory):
-            identity = ship_identity(f"{pkg['name']} {pkg.get('version', '')}", f.relative_to(directory))
-            out.setdefault(str(f), identity)
+            identity = ship_identity(_owner(pkg), f.relative_to(directory))
+            spellings = [str(f)]
             if pkg.get("source") is None and _within(directory, workspace):
-                out.setdefault(str(f.relative_to(workspace)), identity)
+                spellings.append(str(f.relative_to(workspace)))
+            for spelling in spellings:
+                out.setdefault(spelling, identity)
+            for spelling in spellings:
+                for named, target in module_files(spelling, f):
+                    out.setdefault(named, identity_of(target, pkg, directory))
         generated = directory.joinpath(*GENERATED_FROM_PACKAGE, directory.name)
         if generated.is_dir():
             for f in source_files(generated):
@@ -767,9 +867,21 @@ def selftest() -> int:
                     "ws/crates/a/inner/src/lib.rs", "ws/out/a/gen.rs", "ws/out/a/deep/more.rs",
                     "ws/vendor/v/Cargo.toml", "ws/vendor/v/src/lib.rs",
                     "home/.cargo/registry/src/idx/r-1.0.0/Cargo.toml",
-                    "home/.cargo/registry/src/idx/r-1.0.0/src/lib.rs"):
+                    "home/.cargo/registry/src/idx/r-1.0.0/src/lib.rs",
+                    "ws/crates/o/Cargo.toml", "ws/crates/o/src/shared.rs", "ws/crates/o/src/deep/far.rs",
+                    "ws/crates/o/src/kid.rs", "ws/crates/o/src/kid/grand.rs", "ws/crates/loose/l.rs",
+                    "ws/crates/o/src/win.rs"):
             put(rel)
         crates = top / "ws" / "crates"
+        # A module of `a` compiled from another package's file, as wz-capi-pico-ext compiles the
+        # core's door files, and one from a file under no package.
+        (crates / "a" / "src" / "lib.rs").write_text(
+            '#[path = "../../o/src/shared.rs"]\nmod shared;\n#[path = "../../loose/l.rs"]\nmod l;\n'
+            '// #[path = "absent.rs"]\nmod inline { }\n'
+            '#[cfg_attr(windows, path = "../../o/src/win.rs")]\nmod win;\n', encoding="utf-8")
+        (crates / "o" / "src" / "shared.rs").write_text(
+            '#[cfg(x)]\n#[path = "deep/far.rs"]\nmod far;\npub(crate) mod kid;\n', encoding="utf-8")
+        (crates / "o" / "src" / "kid.rs").write_text("mod grand;\n", encoding="utf-8")
 
         def pkg(pid: str, manifest: pathlib.Path, source: str | None = None) -> dict:
             return {"id": pid, "name": pid, "manifest_path": str(manifest), "source": source}
@@ -786,7 +898,8 @@ def selftest() -> int:
                          pkg("v", top / "ws" / "vendor" / "v" / "Cargo.toml"),
                          pkg("r", registry / "Cargo.toml", "registry+https://example.invalid/index"),
                          pkg("d", top / "ws" / "vendor" / "v" / "Cargo.toml"),
-                         pkg("u", top / "ws" / "vendor" / "v" / "Cargo.toml")],
+                         pkg("u", top / "ws" / "vendor" / "v" / "Cargo.toml"),
+                         pkg("o", crates / "o" / "Cargo.toml")],
             "resolve": {"nodes": [
                 {"id": "a", "deps": [edge("v", None), edge("r", "build"), edge("d", "dev"),
                                      edge("inner", None, "dev")]},
@@ -823,6 +936,34 @@ def selftest() -> int:
                and str(registry / "src" / "lib.rs") in spellings
                and not any(s.startswith(("v/", "r-1.0.0")) for s in spellings))
         expect("nothing is named twice", len(spellings) == len(set(spellings)))
+        sep = os.sep
+
+        def through(*parts: str) -> str:
+            return sep.join(("a", "src", "..", "..") + parts)
+
+        expect("a file of another package a module names by its path attribute is named as the "
+               "compiler joins it, from the absolute and the relative spelling, as its own package's",
+               identity.get(through("o", "src", "shared.rs")) == "o :src/shared.rs"
+               and identity.get(sep.join((str(a / "src"), "..", "..", "o", "src", "shared.rs")))
+               == "o :src/shared.rs")
+        expect("below that file, an attribute is joined to its directory, an out-of-line module is "
+               "beside it and the module's own are in a directory of its name",
+               identity.get(through("o", "src", "deep", "far.rs")) == "o :src/deep/far.rs"
+               and identity.get(through("o", "src", "kid.rs")) == "o :src/kid.rs"
+               and identity.get(through("o", "src", "kid", "grand.rs")) == "o :src/kid/grand.rs")
+        expect("a path attribute under cfg_attr names its file as the bare attribute does",
+               identity.get(through("o", "src", "win.rs")) == "o :src/win.rs")
+        expect("a file under no package is the including package's, by its path from there",
+               identity.get(through("loose", "l.rs")) == "a :../loose/l.rs")
+        expect("an attribute naming no file and an inline module name nothing",
+               not any(s.endswith(("absent.rs", "inline.rs")) for s in spellings))
+        expect("the compiler's spelling of a file on a Windows host: every slash of the attribute read "
+               "as a backslash, joined with one, nothing folded",
+               _spelled_join("a\\src", "../../o/src/s.rs", "\\") == "a\\src\\..\\..\\o\\src\\s.rs"
+               and _spelled_join("a/src", "../../o/src/s.rs", "/") == "a/src/../../o/src/s.rs"
+               and _spelled_join("", "s.rs", "/") == "s.rs"
+               and _spelled_parent("a\\src/lib.rs", "\\") == "a\\src"
+               and _spelled_parent("a\\src", "/") == "")
         expect("a file's spellings share one identity, its package's and its path there's",
                identity[str(a / "src" / "lib.rs")] == identity[str(pathlib.Path("a", "src", "lib.rs"))]
                == "a :src/lib.rs"
@@ -841,6 +982,8 @@ def selftest() -> int:
                and all(re.fullmatch(re.escape(SHIP_TO) + r"[0-9a-f]{12}", name) for name in names))
         expect("a file mapped by its own entry keeps no part of its path",
                _remapped(str(a / "src" / "lib.rs"), [(str(top), SHIP_TO), *maps]) == ship_name("a :src/lib.rs"))
+        expect("a file another package compiles keeps no part of the path it is read by",
+               _remapped(through("o", "src", "shared.rs"), maps) == ship_name("o :src/shared.rs"))
         expect("a file's name is its identity's, so the same on every host",
                ship_name(ship_identity("r 1.0.0", pathlib.PureWindowsPath("src\\lib.rs")))
                == ship_name(ship_identity("r 1.0.0", pathlib.PurePosixPath("src/lib.rs"))))

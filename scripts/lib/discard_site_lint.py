@@ -158,6 +158,45 @@ ACCOUNTING = (
 # excuse another crate's site.
 ALLOWED = [
     (
+        "wz-capture/exit.rs",
+        "self.stamps.remove(idx);",
+        "A flow leaving the flow table takes its revision stamps with it (round 4874): the stamps "
+        "say when that row was born and last changed, and the row itself leaves "
+        "beside them as the `Exiting` its caller must retire. The stamps are "
+        "bookkeeping of the row, not evidence read from a capture.",
+    ),
+    (
+        "wz-capture/session_table_json.rs",
+        "let held = match self.rows.remove(identity) {",
+        "The session-table since-memory moves each row it held into the table of "
+        "the rows now written (round 4874): a row still written is inserted again "
+        "under the same name, and a held row no longer written is pushed to "
+        "`gone` with a change sequence, which the since document reports. Nothing "
+        "held leaves without one of the two.",
+    ),
+    (
+        "wz-capture/session_table_json.rs",
+        "self.gone.retain(|went| {",
+        "The session-table since-memory lets go of a gone row once a consumer "
+        "at a cursor past its change sequence has been told of it, or once the "
+        "whole table is written (round 4874); `horizon` advances to every "
+        "sequence let go, so a cursor below it is answered with the whole table.",
+    ),
+    (
+        "wz-capture/heads_tests.rs",
+        "whole.extend(members.drain(2..));",
+        "A test consumer rebuilding a flow written with `head_unchanged` from the "
+        "head it holds: the drained members are the flow's new rows, moved into "
+        "the rebuilt flow between the held head's parts. Nothing is dropped.",
+    ),
+    (
+        "wz-capture/session_table_tests.rs",
+        "self.rows.remove(&id).is_some(),",
+        "A test consumer applying a since document's `gone` list to the rows it "
+        "holds, asserting each gone row was one it held: the removal is what "
+        "the document told it to do, and the assertion is the check.",
+    ),
+    (
         "wz-capture/ros_type_hash.rs",
         "while let Some(next) = queue.pop() {",
         "The RIHS01 hash collects every type a ROS type reaches with a work list: "

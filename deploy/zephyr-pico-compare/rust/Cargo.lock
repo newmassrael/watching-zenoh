@@ -687,6 +687,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-host-sync"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -710,6 +718,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
 ]

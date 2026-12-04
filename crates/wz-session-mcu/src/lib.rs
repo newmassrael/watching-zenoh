@@ -71,7 +71,7 @@
 extern crate alloc;
 
 // Host tests: the shell's critical sections are the runtime's (`wz_runtime_coop::cs`),
-// which a test build without `host-lock` enters through `critical-section`, whose
+// which a test build without `single-context` enters through `critical-section`, whose
 // std implementation the dev-dependency supplies. A production `#![no_std]` build
 // never pulls std.
 #[cfg(test)]
@@ -113,6 +113,7 @@ pub(crate) fn lend_frame(
         })
         .collect();
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         true,
         0,

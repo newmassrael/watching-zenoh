@@ -12,6 +12,10 @@
 //! retraction waits for that unless its caller says it is made from inside a callback, where the
 //! call it would wait for may be its own.
 //!
+//! A table of a build with the switch is told at its making which of the two it holds
+//! ([`ExtListenerRows::write_in`]): a session's `advanced-miss-self-retract` policy, off as
+//! zenoh-pico's, makes it hold its rows as a build without the switch does.
+//!
 //! Without it the rows are held as zenoh-pico holds its miss handlers: a walk calls them with the
 //! table's lock held, as zenoh-pico calls them with its subscriber's lock held
 //! (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
@@ -256,6 +260,10 @@ impl Drop for Block {
 /// The listener rows of one session; see the module doc.
 pub struct ExtListenerRows {
     book: Mutex<Book>,
+    /// Whether a walk calls its rows with the lock released and counts their calls; fixed when the
+    /// table is made.
+    #[cfg(feature = "ext-listeners-reentrant")]
+    reentrant: bool,
     #[cfg(feature = "ext-listeners-reentrant")]
     vacated: Condvar,
     /// The table's own rows, every one of its storage made where it lies: their count is read from
@@ -272,12 +280,17 @@ unsafe impl Sync for ExtListenerRows {}
 impl ExtListenerRows {
     /// A table with every row free, made in `place`, where it stays: its lock and its condition
     /// variable are made there. One that `grows` adds a block of rows when none is free; one that
-    /// does not refuses the declaration and allocates nothing.
+    /// does not refuses the declaration and allocates nothing. A `reentrant` one calls its rows
+    /// with the lock released, so a listener may be retracted from inside a call; one that is not
+    /// calls them with the lock held, as zenoh-pico calls its miss handlers. A build without
+    /// `ext-listeners-reentrant` holds the lock whatever `reentrant` says.
     ///
     /// # Safety
     /// `place` is valid for writes of a `Self`, aligned for it and holds none; the table is not
     /// moved from it until it is dropped there.
-    pub unsafe fn write_in(place: NonNull<Self>, grows: bool) {
+    pub unsafe fn write_in(place: NonNull<Self>, grows: bool, reentrant: bool) {
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        let _ = reentrant;
         let at = place.as_ptr();
         // SAFETY: the caller's: each field is made once through a pointer to it, not null as it is
         // inside the place; the rows are made where they lie, with no frame of their size.
@@ -294,6 +307,8 @@ impl ExtListenerRows {
                 })
             });
             #[cfg(feature = "ext-listeners-reentrant")]
+            addr_of_mut!((*at).reentrant).write(reentrant);
+            #[cfg(feature = "ext-listeners-reentrant")]
             condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).vacated)));
             PlacedRows::write_in(
                 NonNull::new_unchecked(addr_of_mut!((*at).rows)),
@@ -305,12 +320,12 @@ impl ExtListenerRows {
 
     /// A table made in a box of its own, where it stays until the box drops it: the form of an
     /// engine that holds its session's parts on the heap.
-    pub fn boxed(grows: bool) -> Box<Self> {
+    pub fn boxed(grows: bool, reentrant: bool) -> Box<Self> {
         let mut place = Box::<Self>::new_uninit();
         // SAFETY: the box's place is valid for one table and holds none; the box does not move it,
         // and the table is whole once `write_in` returns.
         unsafe {
-            Self::write_in(NonNull::from(&mut *place).cast::<Self>(), grows);
+            Self::write_in(NonNull::from(&mut *place).cast::<Self>(), grows, reentrant);
             place.assume_init()
         }
     }
@@ -543,13 +558,25 @@ impl ExtListenerRows {
         drop(listener);
     }
 
+    /// Call `call` with each row of `owner`, in the order they were declared: with the lock released
+    /// during each call in a reentrant table (`each_unlocked`), else with it held across the walk
+    /// (`each_locked`).
+    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+        #[cfg(feature = "ext-listeners-reentrant")]
+        if self.reentrant {
+            self.each_unlocked(owner, call);
+            return;
+        }
+        self.each_locked(owner, call);
+    }
+
     /// Call `call` with each row of `owner` as the walk reaches it, in the order they were declared,
     /// the lock not held during a call: a row retracted during the walk and not reached yet is not
     /// called, and one declared during it is not either.
     #[cfg(feature = "ext-listeners-reentrant")]
     // Out of line: each event an owner's listeners are told of inlined the walk of its rows.
     #[inline(never)]
-    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+    fn each_unlocked(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
         let end = self.book.lock().next_seq;
         let mut from = 1u64;
         loop {
@@ -584,11 +611,11 @@ impl ExtListenerRows {
     }
 
     /// Call `call` with each row of `owner`, in the order they were declared, the lock held across
-    /// the walk and its calls, so no row is retracted or declared while it runs.
-    #[cfg(not(feature = "ext-listeners-reentrant"))]
+    /// the walk and its calls, so no row is retracted or declared while it runs. No call is
+    /// counted, so a retraction frees its row at once.
     // Out of line, as the walk that lets go of the lock between calls is.
     #[inline(never)]
-    pub fn each(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
+    fn each_locked(&self, owner: usize, call: &mut dyn FnMut(&ExtListener)) {
         let book = self.book.lock();
         let mut from = 1u64;
         loop {
@@ -678,6 +705,22 @@ impl ExtListenerRows {
         {
             let _ = wait;
             self.retract_owner(owner);
+        }
+    }
+
+    /// Whether this build counts the calls of a row, so a table of it may be made reentrant.
+    pub const BUILT_REENTRANT: bool = cfg!(feature = "ext-listeners-reentrant");
+
+    /// Whether a walk calls the rows with the lock released, as the table was made
+    /// ([`Self::write_in`]); never in a build without `ext-listeners-reentrant`.
+    pub fn is_reentrant(&self) -> bool {
+        #[cfg(feature = "ext-listeners-reentrant")]
+        {
+            self.reentrant
+        }
+        #[cfg(not(feature = "ext-listeners-reentrant"))]
+        {
+            false
         }
     }
 

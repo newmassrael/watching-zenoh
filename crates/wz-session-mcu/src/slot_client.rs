@@ -38,7 +38,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::pubsub::SubscriberTable;
 use wz_session_core::query::QueryableRegistry;
-use wz_session_core::query_sink::{QuerySinkOf, QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, QuerySinkOf, ReplyOut};
 use wz_session_core::registry_error::RegisterError;
 use wz_session_core::replay_cursor::ReplayCursor;
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
@@ -829,41 +829,32 @@ mod tests {
     struct Staged(Vec<(alloc::string::String, Vec<u8>, Option<u32>)>);
 
     impl ReplyOut for Staged {
-        fn reply(&mut self, payload: &[u8]) {
-            self.0
-                .push((alloc::string::String::new(), payload.to_vec(), None));
-        }
-        fn reply_keyed(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.0
-                .push((alloc::string::String::from(keyexpr), payload.to_vec(), None));
-            Ok(())
-        }
-        fn reply_keyed_encoded_parts(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            packed_id: u32,
-            schema: Option<&str>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            assert_eq!(schema, None, "a document names no schema");
+            let Some(payload) = parts.body.bytes() else {
+                self.0
+                    .push((alloc::string::String::new(), Vec::new(), None));
+                return Ok(());
+            };
+            if let Some(encoding) = parts.encoding {
+                assert_eq!(encoding.schema, None, "a document names no schema");
+            }
             self.0.push((
-                alloc::string::String::from(keyexpr),
+                alloc::string::String::from(parts.key.unwrap_or_default()),
                 payload.to_vec(),
-                Some(packed_id),
+                parts.encoding.map(|encoding| encoding.packed_id),
             ));
             Ok(())
         }
-        fn reply_del(&mut self) {
+        fn send_err(
+            &mut self,
+            parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             self.0
-                .push((alloc::string::String::new(), Vec::new(), None));
-        }
-        fn reply_err(&mut self, _encoding_id: Option<u32>, _schema: Option<&[u8]>, payload: &[u8]) {
-            self.0
-                .push((alloc::string::String::new(), payload.to_vec(), None));
+                .push((alloc::string::String::new(), parts.payload.to_vec(), None));
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
@@ -873,25 +864,8 @@ mod tests {
     }
 
     /// A query asked under `demo/doc`, with nothing else.
-    struct Asked;
-
-    impl QueryView for Asked {
-        fn keyexpr(&self) -> &str {
-            "demo/doc"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
-        }
-    }
+    const ASKED: QueryRef<'static> =
+        QueryRef::new(1, "demo/doc", wz_session_core::sample::QosLevel::DEFAULT);
 
     /// The client's queryable, called with the query and the responder as their own types: a
     /// document is answered as JSON under the key the query asked; a cell answers its put under
@@ -902,7 +876,7 @@ mod tests {
 
         let mut document = Answer::Document("{\"t\":1}");
         let mut out = Staged::default();
-        document.handle_typed(&Asked, &mut out);
+        document.handle_typed(&ASKED, &mut out);
         assert_eq!(
             out.0,
             [(
@@ -919,13 +893,13 @@ mod tests {
             index: 0,
         });
         let mut out = Staged::default();
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a cell nothing reached answers nothing");
         cells.put(0, 8, "demo/in", b"9.5", SampleKind::Del);
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a delete is no value to answer with");
         cells.put(0, 8, "demo/in", b"21.5", SampleKind::Put);
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert_eq!(
             out.0,
             [(
@@ -995,21 +969,26 @@ impl ObserverSinks for DocumentSinks {
     type Undeclared = NoSink;
 }
 
-impl<V: QueryView, O: ReplyOut> QuerySinkOf<V, O> for Answer {
-    fn handle_typed(&mut self, query: &V, out: &mut O) {
+impl<O: ReplyOut> QuerySinkOf<O> for Answer {
+    fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O) {
         match *self {
             Answer::Document(body) => {
-                let _ = out.reply_keyed_encoded_parts(
-                    query.keyexpr(),
-                    body.as_bytes(),
-                    PACKED_APPLICATION_JSON,
-                    None,
+                let _ = out.send(
+                    wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
+                        query.keyexpr,
+                        body.as_bytes(),
+                        PACKED_APPLICATION_JSON,
+                        None,
+                    ),
                 );
             }
             Answer::Latest(cell) => cell.slots.with(cell.index, &mut |latest| {
                 // A delete is not a value to answer with.
                 if let Some(latest) = latest.filter(|l| l.kind == SampleKind::Put) {
-                    let _ = out.reply_keyed(query.keyexpr(), latest.payload);
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        latest.payload,
+                    ));
                 }
             }),
             #[cfg(feature = "client-verbs")]

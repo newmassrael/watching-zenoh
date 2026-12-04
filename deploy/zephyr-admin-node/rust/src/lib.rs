@@ -66,7 +66,7 @@ use wz_session_core::entropy::EntropySource;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
 #[cfg(all(role_client, not(storage_fixed)))]
-use wz_session_core::query_sink::BoxedQuerySink;
+use wz_session_core::query_sink::{AnswerParts, BoxedQuerySink};
 #[cfg(all(role_client, not(storage_fixed)))]
 use wz_session_core::sample::EncodingHint;
 #[cfg(not(storage_fixed))]
@@ -309,6 +309,7 @@ fn params(
         link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
         policy: *policy,
         limits: *limits,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::of_policy(policy),
         cookie_signing_key: SigningKey::new(signing_key.to_vec())
             .expect("32-byte key")
             .into(),
@@ -482,11 +483,11 @@ const CONFIG_BODY: &str =
 #[cfg(all(role_client, not(storage_fixed)))]
 fn answer(body: &'static str) -> BoxedQuerySink {
     BoxedQuerySink::new(move |query, out| {
-        let _ = out.reply_keyed_encoded(
+        let _ = out.send(AnswerParts::keyed_encoded(
             query.keyexpr(),
             body.as_bytes(),
-            Some(&EncodingHint::APPLICATION_JSON),
-        );
+            Some((&EncodingHint::APPLICATION_JSON).into()),
+        ));
     })
 }
 

@@ -307,6 +307,7 @@ mod tests {
                 .expect("key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -433,11 +434,11 @@ mod tests {
         node.queryable(
             "@/test/status",
             BoxedQuerySink::new(|_query, out| {
-                let _ = out.reply_keyed_encoded(
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                     "@/test/status",
                     b"{\"ok\":true}",
-                    Some(&EncodingHint::APPLICATION_JSON),
-                );
+                    Some((&EncodingHint::APPLICATION_JSON).into()),
+                ));
             }),
         )
         .expect("a fresh observer takes the queryable");

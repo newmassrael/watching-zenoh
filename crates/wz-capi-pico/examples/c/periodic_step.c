@@ -8,7 +8,7 @@
  * period per cycle. periodic.c is the other way, the read task beside the program's cycle.
  *
  *   time base   zext_time_base_new over the program's read of its time, handed to the
- *               config with zext_config_time_base; the program moves the time by one period
+ *               config with zext_config_set_time_base; the program moves the time by one period
  *               at the start of each cycle and says so with zext_time_base_advanced;
  *   open        z_open with auto_start_read_task false in its z_open_options_t: no thread of
  *               the library reads the session, so the subscriber's callback runs inside the
@@ -25,7 +25,7 @@
  *
  * The step is the multi-threaded arm's door, and the cooperative engine's: a library on the
  * tokio engine answers ZEXT_ERR_UNSUPPORTED, which fails the run. Built against the library
- * with the time-base capability, as the package profile host-peer-ext has it.
+ * with the time-base capability, as the package profile host-peer-ext-admin has it.
  *
  * The package tests hold the run to the line below as well as to its exit status
  * (example_common.h):
@@ -98,7 +98,7 @@ static z_result_t step_out_cycle(const z_loaned_session_t *session, z_clock_t *d
     for (;;) {
         z_clock_t now = z_clock_now();
         unsigned long left = zp_clock_elapsed_ms_since(deadline, &now);
-        z_result_t stepped = zext_session_step(session, (uint32_t)left);
+        z_result_t stepped = zext_session_step(session, (uint32_t)left, NULL);
         if (stepped != Z_OK || left == 0) return stepped;
     }
 }
@@ -131,7 +131,7 @@ static z_result_t open_stepped(z_owned_session_t *session, const char *locator) 
         z_config_default(&config);
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_MODE_KEY, "client");
         zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, locator);
-        rc = zext_config_time_base(z_config_loan_mut(&config), zext_time_base_loan(&time_base));
+        rc = zext_config_set_time_base(z_config_loan_mut(&config), zext_time_base_loan(&time_base));
         if (rc != Z_OK) {
             z_config_drop(z_config_move(&config));
             return rc;
@@ -219,12 +219,12 @@ int main(void) {
     CHECK(in_order, "the cycles' samples were received out of order");
     CHECK(program_time_reads() > reads_before, "the session's steps never read the program's time");
 
-    rc = zext_session_step(z_session_loan(&listener), 0);
+    rc = zext_session_step(z_session_loan(&listener), 0, NULL);
     CHECK(rc == ZEXT_ERR_READ_TASK_RUNS, "a step of a session whose read task runs answered %d", (int)rc);
 
     z_subscriber_drop(z_subscriber_move(&subscriber));
     z_close(z_session_loan_mut(&dialer), NULL);
-    rc = zext_session_step(z_session_loan(&dialer), 0);
+    rc = zext_session_step(z_session_loan(&dialer), 0, NULL);
     CHECK(rc == _Z_ERR_SESSION_CLOSED, "a step of the closed session answered %d", (int)rc);
     z_session_drop(z_session_move(&dialer));
     ex_close(&listener);

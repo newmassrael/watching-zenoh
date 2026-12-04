@@ -5,7 +5,7 @@
 //!
 //! [`WindowsUdpSocket`] is the socket `wz_runtime_coop::udp_link` is written against
 //! ([`DatagramSocket`]), as the POSIX half's `PosixUdpSocket` is; the session's link over it is
-//! that module's `UdpDriver`. Nothing here allocates: the socket is a handle, the address it is
+//! that module's `DatagramFlow`. Nothing here allocates: the socket is a handle, the address it is
 //! bound to and the wait its blocking reads are bounded by.
 //!
 //! Winsock has no `MSG_DONTWAIT`, so a read of a socket that blocks, which must not wait, asks
@@ -404,9 +404,6 @@ impl DatagramSocket for WindowsUdpSocket {
     type Error = WindowsNetError;
 
     const RESOLVES: bool = true;
-
-    // Every socket of this type is a `SOCKET` it opened, which `input_wait` names.
-    const NAMES_INPUT_WAIT: bool = true;
 
     fn resolve(
         name: &wz_runtime_coop::locator_text::NamedHost<'_>,

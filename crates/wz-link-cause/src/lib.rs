@@ -8,7 +8,7 @@
 //! A program's transport states the cause of the links it ends itself; the host's sockets give a
 //! number, which is read here, once, for every engine: the cooperative engine reads the number its
 //! host layer kept, the tokio engine the one a `std::io::Error` carries
-//! ([`LinkCause::of_io_error`]). A link ended by the same failure is told alike whichever engine ran
+//! (`LinkCause::of_io_error`). A link ended by the same failure is told alike whichever engine ran
 //! it.
 //!
 //! The kinds' numbers are the C ABI's (`ZEXT_LINK_CAUSE_*` in `zext.h`), so a cause crosses it as it

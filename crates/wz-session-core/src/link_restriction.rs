@@ -132,6 +132,17 @@ impl LinkRestriction {
         matches!(self, Self::Only(_))
     }
 
+    /// Whether every link `other` allows, this allows too: what a declaration told to this set
+    /// must answer for an entity of `other` that names its key by it, so no peer the entity is
+    /// told to meets an id it was never told.
+    pub const fn covers(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Any, _) => true,
+            (Self::Only(_), Self::Any) => false,
+            (Self::Only(mine), Self::Only(theirs)) => theirs & !mine == 0,
+        }
+    }
+
     /// This restriction, admitted by a policy that is `enabled` or refused: a restricted entity
     /// is [`LinkRestrictionError::PolicyOff`] when the policy is off, and no restriction is
     /// always admitted. The refusal is the whole of what the policy does, so a build without it
@@ -229,6 +240,33 @@ impl RowLinks {
         self.links
     }
 
+    /// What a row keeps of `links`: the set where the build keeps sets, every link otherwise,
+    /// which is all a caller of a build without `link-sets` ever states.
+    pub const fn keeping(links: LinkRestriction) -> Self {
+        #[cfg(feature = "link-sets")]
+        {
+            Self { links }
+        }
+        #[cfg(not(feature = "link-sets"))]
+        {
+            let _ = links;
+            Self::ANY
+        }
+    }
+
+    /// Whether every face `other` admits, this row admits too ([`LinkRestriction::covers`]).
+    pub const fn covers(self, other: Self) -> bool {
+        #[cfg(feature = "link-sets")]
+        {
+            self.links.covers(other.links)
+        }
+        #[cfg(not(feature = "link-sets"))]
+        {
+            let _ = (self, other);
+            true
+        }
+    }
+
     /// Whether the row may be reached through, and told to, the face of `face`.
     #[inline]
     pub const fn admits(self, face: FaceLink) -> bool {
@@ -276,6 +314,24 @@ mod tests {
     fn a_link_with_no_slot_is_not_allowed_by_a_restriction() {
         let only = LinkRestriction::only([0]).expect("one slot");
         assert!(!only.allows(None));
+    }
+
+    /// Every link covers every set; a set covers the sets within it and never every link, which
+    /// allows a link no slot names. Turned red by a set that covers every link, or by a test of
+    /// the slots that reads them the wrong way round.
+    #[test]
+    fn a_set_covers_the_sets_within_it_and_every_link_covers_all() {
+        let one = LinkRestriction::only([1]).unwrap();
+        let both = LinkRestriction::only([1, 2]).unwrap();
+        assert!(LinkRestriction::Any.covers(LinkRestriction::Any));
+        assert!(LinkRestriction::Any.covers(both));
+        assert!(both.covers(one));
+        assert!(both.covers(both));
+        assert!(!one.covers(both), "a set covers no wider set");
+        assert!(
+            !both.covers(LinkRestriction::Any),
+            "a set covers no link outside it"
+        );
     }
 
     #[test]

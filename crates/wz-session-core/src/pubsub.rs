@@ -4136,10 +4136,11 @@ impl InterestSide<crate::bounded::Static> {
 impl<P: Storage> InterestSide<P> {
     /// Answer subscriber interest `interest_id` on `pattern` out of `subs`, the session's own
     /// subscribers: remember it for its FUTURE half and stage the CURRENT dump, as
-    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] documents. How many
-    /// declarations the dump stages.
+    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] documents, where `subs` keeps
+    /// its peers' Interests ([`LocalSubscribers::keeps_interests`]). How many declarations the
+    /// dump stages.
     #[cfg(feature = "interest-future")]
-    fn answer<L: LocalSubscribers + ?Sized>(
+    fn answer_kept<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
         interest_id: u64,
@@ -4278,8 +4279,9 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Answer subscriber interest `interest_id` on `pattern` out of `subs`, the session's own
-    /// subscribers, in a build that keeps no interest (`interest-future` off), as zenoh-pico
-    /// answers one on its multicast transport (`vendor/zenoh-pico/src/session/interest.c` @
+    /// subscribers: through a kept row where `subs` keeps its peers' Interests
+    /// (`Self::answer_kept`); otherwise, under the `interest-future` policy off or in a build
+    /// without it, as zenoh-pico answers one on its multicast transport (`vendor/zenoh-pico/src/session/interest.c` @
     /// `if (_Z_HAS_FLAG(flags, _Z_INTEREST_FLAG_CURRENT)) {`): a CURRENT interest is answered by
     /// one declaration for each subscription it reaches and its `Final`, and nothing of it is
     /// kept, so its FUTURE half and its cancellation stage nothing. An AGGREGATE interest is
@@ -4287,7 +4289,6 @@ impl<P: Storage> InterestSide<P> {
     /// (`vendor/zenoh-pico/src/session/interest.c` @
     /// `static z_result_t _z_interest_send_decl_subscriber(`). How many declarations the chain
     /// stages.
-    #[cfg(not(feature = "interest-future"))]
     fn answer<L: LocalSubscribers + ?Sized>(
         &mut self,
         subs: &mut L,
@@ -4297,7 +4298,11 @@ impl<P: Storage> InterestSide<P> {
         current: bool,
         future: bool,
     ) -> usize {
-        // The AGGREGATE form and the FUTURE half are a kept row's, which this build has none of.
+        #[cfg(feature = "interest-future")]
+        if subs.keeps_interests() {
+            return self.answer_kept(subs, interest_id, pattern, aggregate, current, future);
+        }
+        // The AGGREGATE form and the FUTURE half are a kept row's, which this answer keeps none of.
         let _ = (aggregate, future);
         if !current {
             return 0;
@@ -4944,6 +4949,15 @@ pub trait LocalSubscribers {
 
     /// Whether a subscription that hears what the session itself publishes intersects `key`.
     fn has_local_matching(&self, key: &str) -> bool;
+
+    /// Whether a peer's subscriber Interest is kept, for its FUTURE half and its AGGREGATE form,
+    /// as the session's `interest-future` policy says; where it is not, the Interest is answered
+    /// by subscription and nothing of it is kept, as zenoh-pico's multicast answer is. `true`, the
+    /// default, for a table told nothing.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    fn keeps_interests(&self) -> bool {
+        true
+    }
 
     /// Whether any subscription intersects `key`, whatever origin it accepts: the local half of
     /// a matching criterion that counts as zenoh's session does.
@@ -8349,7 +8363,9 @@ mod tests {
     // R3042 -- the doubles the acknowledgement tests read through live in
     // `extshm::test_support`, shared with the reply registry's tests.
     #[cfg(all(feature = "transport-shm", feature = "pubsub-put"))]
-    use crate::extshm::test_support::{AlwaysResolves, CountingResolver, RecordingHandoff};
+    use crate::extshm::test_support::{
+        publication::AlwaysResolves, CountingResolver, RecordingHandoff,
+    };
 
     /// A negotiated registry with a recording handoff, a subscriber, and the
     /// recorded bands to read.
@@ -8580,9 +8596,11 @@ mod tests {
             })
             .expect("no quota is stated on this table");
         registry.set_shm_negotiated(true);
-        registry.set_shm_resolver(Box::new(crate::extshm::test_support::LendsEach(
-            std::sync::Mutex::new([first.clone(), second.clone()].into()),
-        )));
+        registry.set_shm_resolver(Box::new(
+            crate::extshm::test_support::publication::LendsEach(std::sync::Mutex::new(
+                [first.clone(), second.clone()].into(),
+            )),
+        ));
 
         registry.dispatch(
             &NetworkMessage::Push(Box::new(shm_push_of_two_buffers())),
@@ -10351,6 +10369,9 @@ mod match_memo_position_tests {
         }
     }
 
+    // A build whose engine lends the tables at the open (`limits-lent-at-open`) states the build's
+    // count as a heap table's quota too, so its table refuses the rows this case needs.
+    #[cfg(not(feature = "limits-lent-at-open"))]
     #[test]
     fn a_key_matched_past_the_16_bit_positions_is_scanned_each_time_and_not_remembered() {
         let scans = || MATCH_SCANS.with(|count| count.get());
@@ -10487,13 +10508,15 @@ mod match_memo_position_tests {
 /// `MAX_INBOUND_SUB_INTERESTS` announces to every one of them, where a list of the build's fixed
 /// policy would stop at that many without counting the rest.
 ///
-/// Only a build whose interest tables may grow past that count has the case: a fixed build states
-/// its capacity as every table's quota, a table on the heap policy included
+/// Only a build whose interest tables may grow past that count has the case: a fixed build, and
+/// one whose engine lends the tables at the open (`limits-lent-at-open`), states the count as
+/// every table's quota, a table on the heap policy included
 /// ([`SubscriberPeer::limit_interests_to`]), so no table of it holds more rows than its lists do.
 #[cfg(all(
     test,
     feature = "alloc",
     not(feature = "bounded-heapless"),
+    not(feature = "limits-lent-at-open"),
     feature = "declare-subscriber",
     feature = "interest-future",
     any(feature = "keyexpr-wildcard-double", feature = "declare-undeclare")

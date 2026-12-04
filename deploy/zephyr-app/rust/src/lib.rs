@@ -41,6 +41,7 @@ use alloc::vec::Vec;
 use wz::runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz::runtime_coop::link_cells::{CellRc, OneTask};
 use wz::runtime_coop::session_drive::OpenedLink;
+use wz::runtime_coop::ClockSource;
 use wz::runtime_zephyr::glue::{log, log_line};
 use wz::runtime_zephyr::net::{ZephyrUdpDriver, ZephyrUdpSocket};
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy, ZephyrEpoch};
@@ -163,6 +164,8 @@ pub extern "C" fn wz_app_main() -> i32 {
     // R3189 (open-debt item 815) — each stage is logged as the e2e ENTERS it, so
     // a boot that stops making progress leaves the stage it stalled in as its
     // last console line instead of only the `starting` line above.
+    // When the e2e began on the board's clock, so a failed run says how long it ran.
+    let began_us = ZephyrClock::<TICK_HZ>.now_us();
     let report = run_acceptor_e2e_on_with_progress(
         &mut topology,
         ZephyrClock::<TICK_HZ>,
@@ -177,6 +180,12 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     }
     if report.outcome != AcceptorE2eOutcome::EstablishedAndDispatched {
+        // The counters of the run and how long it ran on the board's clock: a failed boot
+        // carries the evidence of where the session went, not only that it went.
+        log_line(alloc::format!(
+            "wz: the e2e ran {} ms on the board clock; {report:?}",
+            ZephyrClock::<TICK_HZ>.now_us().saturating_sub(began_us) / 1000
+        ));
         log(match report.outcome {
             AcceptorE2eOutcome::NotEstablished => c"wz: FAIL - the handshake did not establish",
             AcceptorE2eOutcome::FrameNotDispatched => {

@@ -208,6 +208,17 @@ impl ScoutingExtRule {
         Self::Refuse
     };
 
+    /// The rule a session reads its scouting chains by: [`Self::ReadPast`] only where its
+    /// `scouting-ext-read-past` policy is on, which a build without the capability cannot turn on;
+    /// [`Self::Refuse`], zenoh-pico's, by default.
+    pub fn under(policy: &crate::policy::SessionPolicy) -> Self {
+        if cfg!(feature = "scouting-ext-read-past") && policy.scouting_ext_read_past() {
+            Self::ReadPast
+        } else {
+            Self::Refuse
+        }
+    }
+
     /// Whether a participant under this rule refuses a scouting message whose chain the
     /// admission rule judged `verdict`. Only an unknown mandatory entry is the rule's to read
     /// past: zenoh's reader of an unknown extension knows the unit, z64 and ZBuf shapes alone
@@ -217,6 +228,110 @@ impl ScoutingExtRule {
         match (self, verdict) {
             (Self::ReadPast, ExtAdmission::UnknownMandatory { .. }) => false,
             (_, verdict) => verdict.is_refusal(),
+        }
+    }
+}
+
+/// The rules a reader of a chain judges it by beyond the reading zenoh-pico's reader also does,
+/// which this module is: none, as zenoh-pico reads, or those of contract switch C33 (the module
+/// `ext_body_rules`), which refuse as well what zenoh 1.10.2 refuses of the same chains and the
+/// bytes a body's fields leave over. One value every judge of a chain and every chain hook takes,
+/// so two sessions of one build read their chains each by its own rules; a reader with no session
+/// (a tool, a parity test) takes the build's ([`Self::BUILD`]). A build without the session core's
+/// `ext-body-rules` has one value, of no size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainRules {
+    /// zenoh-pico's reading, which adds nothing to this module's (`PicoReader`).
+    Pico,
+    /// zenoh-pico's reading and the rules of C33 (`ext_body_rules::BodyRules`).
+    #[cfg(feature = "ext-body-rules")]
+    Body,
+}
+
+impl ChainRules {
+    /// The rules of a reader with no session: C33's with the session core's `ext-body-rules`,
+    /// zenoh-pico's without it.
+    #[cfg(feature = "ext-body-rules")]
+    pub const BUILD: Self = Self::Body;
+    /// The rules of a reader with no session: C33's with the session core's `ext-body-rules`,
+    /// zenoh-pico's without it.
+    #[cfg(not(feature = "ext-body-rules"))]
+    pub const BUILD: Self = Self::Pico;
+
+    /// The rules a session judges its chains by: C33's only where its `ext-body-rules` policy is
+    /// on, which a build without the rules cannot turn on; zenoh-pico's, by default.
+    pub fn under(policy: &crate::policy::SessionPolicy) -> Self {
+        #[cfg(feature = "ext-body-rules")]
+        if policy.ext_body_rules() {
+            return Self::Body;
+        }
+        #[cfg(not(feature = "ext-body-rules"))]
+        let _ = policy;
+        Self::Pico
+    }
+
+    /// The identities a rule these rules add may refuse an entry of where zenoh-pico's reader
+    /// reads past it ([`AddedRules::SCREENED`]).
+    #[inline(always)]
+    const fn added_screened(self) -> u128 {
+        match self {
+            Self::Pico => <PicoReader as AddedRules>::SCREENED,
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => <crate::ext_body_rules::BodyRules as AddedRules>::SCREENED,
+        }
+    }
+
+    /// [`AddedRules::header`] of these rules.
+    fn header(self, eid: u8) -> Option<ExtAdmission> {
+        match self {
+            Self::Pico => PicoReader::header(eid),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::header(eid),
+        }
+    }
+
+    /// [`AddedRules::body`] of these rules.
+    fn body(self, carrier: ExtCarrier, eid: u8, body: JudgedBody<'_>) -> Option<bool> {
+        match self {
+            Self::Pico => PicoReader::body(carrier, eid, body),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::body(carrier, eid, body),
+        }
+    }
+
+    /// [`AddedRules::id`] of these rules.
+    fn id(self, zid: &[u8]) -> bool {
+        match self {
+            Self::Pico => PicoReader::id(zid),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::id(zid),
+        }
+    }
+
+    /// [`AddedRules::suffix`] of these rules.
+    fn suffix(self, suffix: &[u8]) -> bool {
+        match self {
+            Self::Pico => PicoReader::suffix(suffix),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::suffix(suffix),
+        }
+    }
+
+    /// [`AddedRules::schema`] of these rules.
+    fn schema(self, schema: &[u8]) -> bool {
+        match self {
+            Self::Pico => PicoReader::schema(schema),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::schema(schema),
+        }
+    }
+
+    /// [`AddedRules::rest`] of these rules.
+    fn rest(self, rule: BodyRule, left: usize) -> bool {
+        match self {
+            Self::Pico => PicoReader::rest(rule, left),
+            #[cfg(feature = "ext-body-rules")]
+            Self::Body => crate::ext_body_rules::BodyRules::rest(rule, left),
         }
     }
 }
@@ -491,9 +606,13 @@ fn reads_mandatory(carrier: ExtCarrier, declared: &[u8], eid: u8) -> bool {
 /// before its `M` bit, in zenoh's order: its reader fails on the encoding while
 /// it reads the body, and only a body that was read is asked whether it is
 /// mandatory.
-pub fn judge_ext_chain(carrier: ExtCarrier, headers: impl IntoIterator<Item = u8>) -> ExtAdmission {
+pub fn judge_ext_chain(
+    rules: ChainRules,
+    carrier: ExtCarrier,
+    headers: impl IntoIterator<Item = u8>,
+) -> ExtAdmission {
     for header in headers {
-        if let Some(verdict) = judge_one_header(carrier, header) {
+        if let Some(verdict) = judge_one_header(rules, carrier, header) {
             return verdict;
         }
     }
@@ -501,12 +620,17 @@ pub fn judge_ext_chain(carrier: ExtCarrier, headers: impl IntoIterator<Item = u8
 }
 
 /// The verdict on one entry's header, `None` for one a participant may read on past: the rule
-/// [`judge_entry`] applies to each entry before its body. A header rule this build adds
+/// [`judge_entry`] applies to each entry before its body. A header rule `rules` add
 /// ([`AddedRules::header`]) is asked first, as zenoh's reader fails on an encoding before it
 /// asks whether the entry is mandatory.
-fn judge_header(carrier: ExtCarrier, declared: &[u8], header: u8) -> Option<ExtAdmission> {
+fn judge_header(
+    rules: ChainRules,
+    carrier: ExtCarrier,
+    declared: &[u8],
+    header: u8,
+) -> Option<ExtAdmission> {
     let eid = ext_eid(header);
-    if let Some(refusal) = Added::header(eid) {
+    if let Some(refusal) = rules.header(eid) {
         return Some(refusal);
     }
     if (eid & EXT_FLAG_M) != 0 && !reads_mandatory(carrier, declared, eid) {
@@ -528,11 +652,12 @@ fn judge_header(carrier: ExtCarrier, declared: &[u8], header: u8) -> Option<ExtA
 /// value after a shared-memory marker, a list of slices) is judged by its header alone: the chain
 /// decode read its structure, and its reader is the shared-memory one.
 pub fn judge_ext_entries<E: crate::ext_view::ExtEntryView>(
+    rules: ChainRules,
     carrier: ExtCarrier,
     entries: impl IntoIterator<Item = E>,
 ) -> ExtAdmission {
     for entry in entries {
-        if let Some(verdict) = judge_one(carrier, &entry) {
+        if let Some(verdict) = judge_one(rules, carrier, &entry) {
             return verdict;
         }
     }
@@ -543,21 +668,22 @@ pub fn judge_ext_entries<E: crate::ext_view::ExtEntryView>(
 /// `None` is a message with no chain, which carries nothing to refuse
 /// ([`ExtAdmission::Admissible`]).
 pub fn judge_chain<E: crate::ext_view::ExtEntryView>(
+    rules: ChainRules,
     carrier: ExtCarrier,
     chain: Option<&[E]>,
 ) -> ExtAdmission {
-    judge_entries(carrier, chain.map(|chain| chain.iter()))
+    judge_entries(rules, carrier, chain.map(|chain| chain.iter()))
 }
 
 /// [`judge_chain`] over the entries a chain yields, held or walked where its frame lies, so the
 /// held, the lent and the walked forms of a message refuse the same chains.
-pub fn judge_entries<I>(carrier: ExtCarrier, entries: Option<I>) -> ExtAdmission
+pub fn judge_entries<I>(rules: ChainRules, carrier: ExtCarrier, entries: Option<I>) -> ExtAdmission
 where
     I: IntoIterator,
     I::Item: crate::ext_view::ExtEntryView,
 {
     entries.map_or(ExtAdmission::Admissible, |entries| {
-        judge_ext_entries(carrier, entries)
+        judge_ext_entries(rules, carrier, entries)
     })
 }
 
@@ -581,13 +707,14 @@ pub fn then_judge(first: ExtAdmission, next: impl FnOnce() -> ExtAdmission) -> E
 /// Declare read where its frame lies, so the receive path that delivers a Declare without copying
 /// it refuses exactly what the one that copies it does.
 pub fn judge_declare_chains<E: crate::ext_view::ExtEntryView>(
+    rules: ChainRules,
     outer: Option<&[E]>,
     kind: DeclarationKind,
     chain: Option<&[E]>,
 ) -> ExtAdmission {
     then_judge(
-        judge_chain(ExtCarrier::Network(NetworkEnvelope::Declare), outer),
-        || judge_chain(ExtCarrier::Declaration(kind), chain),
+        judge_chain(rules, ExtCarrier::Network(NetworkEnvelope::Declare), outer),
+        || judge_chain(rules, ExtCarrier::Declaration(kind), chain),
     )
 }
 
@@ -597,11 +724,12 @@ pub fn judge_declare_chains<E: crate::ext_view::ExtEntryView>(
 /// with no body rule on any carrier) is read past here, inline, with no call.
 #[inline(always)]
 pub(crate) fn judge_one<E: crate::ext_view::ExtEntryView>(
+    rules: ChainRules,
     carrier: ExtCarrier,
     entry: &E,
 ) -> Option<ExtAdmission> {
-    if may_refuse(entry.header()) {
-        judge_entry(carrier, JudgedEntry::of(entry))
+    if may_refuse(rules, entry.header()) {
+        judge_entry(rules, carrier, JudgedEntry::of(entry))
     } else {
         None
     }
@@ -609,9 +737,13 @@ pub(crate) fn judge_one<E: crate::ext_view::ExtEntryView>(
 
 /// [`judge_one`] for an entry judged by its header alone.
 #[inline(always)]
-pub(crate) fn judge_one_header(carrier: ExtCarrier, header: u8) -> Option<ExtAdmission> {
-    if may_refuse(header) {
-        judge_entry(carrier, JudgedEntry::header(header))
+pub(crate) fn judge_one_header(
+    rules: ChainRules,
+    carrier: ExtCarrier,
+    header: u8,
+) -> Option<ExtAdmission> {
+    if may_refuse(rules, header) {
+        judge_entry(rules, carrier, JudgedEntry::header(header))
     } else {
         None
     }
@@ -619,13 +751,13 @@ pub(crate) fn judge_one_header(carrier: ExtCarrier, header: u8) -> Option<ExtAdm
 
 /// The rule's screen: whether ANY carrier's rule can refuse the entry whose header is `header`.
 /// The header rule refuses a mandatory extension, a body rule exists only for the identities of
-/// [`BODY_RULED`], and the rules this build adds only for those of [`AddedRules::SCREENED`], so
-/// an entry that is none of these is read past on every message this build names, and on one it
+/// [`BODY_RULED`], and the rules `rules` add only for those of [`AddedRules::SCREENED`], so an
+/// entry that is none of these is read past on every message this build names, and on one it
 /// cannot name the chain's verdict is unjudged whatever its entries are (`judge_end`).
 #[inline(always)]
-const fn may_refuse(header: u8) -> bool {
+const fn may_refuse(rules: ChainRules, header: u8) -> bool {
     let eid = ext_eid(header);
-    (eid & EXT_FLAG_M) != 0 || (SCREENED & eid_bit(eid)) != 0
+    (eid & EXT_FLAG_M) != 0 || (screened(rules) & eid_bit(eid)) != 0
 }
 
 /// One entry of a chain as the rule reads it: its header, and its body in the shape a declared
@@ -682,11 +814,15 @@ impl<'a> JudgedEntry<'a> {
 /// [`ExtAdmission::Unjudged`] for a message this build cannot name. The one body of the rule
 /// every chain reader reaches through the screen ([`judge_one`], [`judge_one_header`]).
 #[inline(never)]
-fn judge_entry(carrier: ExtCarrier, entry: JudgedEntry<'_>) -> Option<ExtAdmission> {
+fn judge_entry(
+    rules: ChainRules,
+    carrier: ExtCarrier,
+    entry: JudgedEntry<'_>,
+) -> Option<ExtAdmission> {
     let Some(declared) = declared_identities(carrier) else {
         return Some(ExtAdmission::Unjudged);
     };
-    if let Some(refusal) = judge_header(carrier, declared, entry.header) {
+    if let Some(refusal) = judge_header(rules, carrier, declared, entry.header) {
         return Some(refusal);
     }
     // A header judged alone, the transport chains' case, has no body to look a rule up for.
@@ -695,8 +831,8 @@ fn judge_entry(carrier: ExtCarrier, entry: JudgedEntry<'_>) -> Option<ExtAdmissi
     }
     let eid = ext_eid(entry.header);
     let reads = match body_rule(carrier, eid) {
-        Some(rule) => body_reads(rule, entry.body),
-        None => Added::body(carrier, eid, entry.body)?,
+        Some(rule) => body_reads(rules, rule, entry.body),
+        None => rules.body(carrier, eid, entry.body)?,
     };
     (!reads).then_some(ExtAdmission::MalformedExt { eid })
 }
@@ -800,6 +936,8 @@ fn judge_end(carrier: ExtCarrier) -> ExtAdmission {
     )
 ))]
 pub(crate) struct ChainAdmission<'k, 'a> {
+    /// The rules the chains are judged by.
+    rules: ChainRules,
     /// The carrier of the message's own chain, and of every chain whose site names no other.
     carrier: ExtCarrier,
     /// The carrier of the chain the read shows now; `None` for a chain of a body this build does
@@ -1139,9 +1277,11 @@ mod body_chain {
     )
 ))]
 impl<'k, 'a> ChainAdmission<'k, 'a> {
-    /// The chain of the message `carrier` names, before the read shows an entry.
-    pub(crate) fn new(carrier: ExtCarrier) -> Self {
+    /// The chain of the message `carrier` names, judged by `rules`, before the read shows an
+    /// entry.
+    pub(crate) fn new(rules: ChainRules, carrier: ExtCarrier) -> Self {
         Self {
+            rules,
             carrier,
             current: Some(carrier),
             answer: None,
@@ -1309,10 +1449,10 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             wz_group_frames
         )
     ))]
-    pub(crate) fn declare(header: u8) -> Self {
+    pub(crate) fn declare(rules: ChainRules, header: u8) -> Self {
         Self {
             own_chain: header & 0x80 != 0,
-            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Declare))
+            ..Self::new(rules, ExtCarrier::Network(NetworkEnvelope::Declare))
         }
     }
 
@@ -1341,7 +1481,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
     {
         then_judge(self.verdict(), || match chain {
             Some(chain) if self.body_screened => {
-                judge_entries(ExtCarrier::Declaration(kind), Some(chain))
+                judge_entries(self.rules, ExtCarrier::Declaration(kind), Some(chain))
             }
             Some(_) => judge_end(ExtCarrier::Declaration(kind)),
             None => ExtAdmission::Admissible,
@@ -1366,11 +1506,14 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             all(feature = "rx-push", any(feature = "session-unicast", wz_group_frames))
         )
     ))]
-    pub(crate) fn push(exts: &'k mut crate::network_message::PushExts<'a>) -> Self {
+    pub(crate) fn push(
+        rules: ChainRules,
+        exts: &'k mut crate::network_message::PushExts<'a>,
+    ) -> Self {
         *exts = crate::network_message::PushExts::default();
         Self {
             push: Some(exts),
-            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Push))
+            ..Self::new(rules, ExtCarrier::Network(NetworkEnvelope::Push))
         }
     }
 
@@ -1383,11 +1526,14 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         feature = "storage-profile",
         any(test, feature = "session-unicast", wz_group_frames)
     ))]
-    pub(crate) fn response(exts: &'k mut crate::network_message::ResponseExts<'a>) -> Self {
+    pub(crate) fn response(
+        rules: ChainRules,
+        exts: &'k mut crate::network_message::ResponseExts<'a>,
+    ) -> Self {
         *exts = crate::network_message::ResponseExts::default();
         Self {
             response: Some(exts),
-            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Response))
+            ..Self::new(rules, ExtCarrier::Network(NetworkEnvelope::Response))
         }
     }
 
@@ -1403,11 +1549,14 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             wz_group_frames
         )
     ))]
-    pub(crate) fn request(exts: &'k mut crate::network_message::RequestExts<'a>) -> Self {
+    pub(crate) fn request(
+        rules: ChainRules,
+        exts: &'k mut crate::network_message::RequestExts<'a>,
+    ) -> Self {
         *exts = crate::network_message::RequestExts::default();
         Self {
             request: Some(exts),
-            ..Self::new(ExtCarrier::Network(NetworkEnvelope::Request))
+            ..Self::new(rules, ExtCarrier::Network(NetworkEnvelope::Request))
         }
     }
 
@@ -1603,8 +1752,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             return;
         }
         self.answer = if let Some(named) = marker {
-            judge_one_header(carrier, named)
-        } else if may_refuse(header) {
+            judge_one_header(self.rules, carrier, named)
+        } else if may_refuse(self.rules, header) {
             self.judge(carrier, header, JudgedEntry::of(entry))
         } else {
             None
@@ -1633,7 +1782,7 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             )
         ))]
         if !self.own_chain {
-            self.body_screened |= may_refuse(header);
+            self.body_screened |= may_refuse(self.rules, header);
             return;
         }
         self.enter(carrier);
@@ -1932,10 +2081,10 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             )
         ))]
         if !matches!(carrier, ExtCarrier::Transport(_)) {
-            return judge_entry(carrier, judged);
+            return judge_entry(self.rules, carrier, judged);
         }
         let _ = judged;
-        judge_entry(carrier, JudgedEntry::header(header))
+        judge_entry(self.rules, carrier, JudgedEntry::header(header))
     }
 
     /// The chain's verdict and what its readers take, or the refusal of keeping an entry: asked
@@ -2198,8 +2347,8 @@ impl<'a> sce_forge_runtime::codec::ChainHook<'a, wz_codecs::query_ext_entry::Que
         all(feature = "storage-profile", feature = "alloc")
     )
 ))]
-pub(crate) fn transport_read_hook<'a>(mid: u8) -> ChainAdmission<'a, 'a> {
-    ChainAdmission::new(ExtCarrier::Transport(mid))
+pub(crate) fn transport_read_hook<'a>(rules: ChainRules, mid: u8) -> ChainAdmission<'a, 'a> {
+    ChainAdmission::new(rules, ExtCarrier::Transport(mid))
 }
 
 /// The hook [`transport_read_hook`] makes: what a read of a JOIN takes when its caller holds none
@@ -2380,7 +2529,7 @@ const fn keeps_chain(carrier: ExtCarrier) -> bool {
         all(feature = "storage-profile", feature = "alloc")
     )
 ))]
-pub(crate) fn transport_read_hook(_mid: u8) {}
+pub(crate) fn transport_read_hook(_rules: ChainRules, _mid: u8) {}
 
 /// `TransportReadHook` of a build that compiles no chain hook: none.
 #[cfg(all(
@@ -2458,12 +2607,12 @@ pub(crate) fn transport_read_hook(_mid: u8) {}
 ))]
 pub(crate) type TransportReadHook<'a> = ();
 
-/// What a build adds to the reading of a chain zenoh-pico's reader also does, which this module
-/// is: the rules of contract switch C33. Each is asked where the fact it judges is read, and the
-/// build chooses one set (`Added`): with the session core's `ext-body-rules`, the module
-/// `ext_body_rules`, which refuses as well what zenoh 1.10.2 refuses of the same chains and the
-/// bytes a body's fields leave over; without it, as the zenoh-pico preset builds the session core,
-/// `PicoReader`, which adds nothing.
+/// What a set of rules adds to the reading of a chain zenoh-pico's reader also does, which this
+/// module is. Each is asked where the fact it judges is read, of the set a reader's
+/// [`ChainRules`] names: `ext_body_rules::BodyRules`, the rules of contract switch C33, which
+/// refuse as well what zenoh 1.10.2 refuses of the same chains and the bytes a body's fields leave
+/// over, compiled only with the session core's `ext-body-rules`; or `PicoReader`, which adds
+/// nothing.
 pub(crate) trait AddedRules {
     /// The identities an added rule may refuse an entry of where zenoh-pico's reader reads past
     /// it, one bit each ([`eid_bit`]): the screen ([`may_refuse`]) hands the rule no other entry.
@@ -2491,20 +2640,10 @@ pub(crate) trait AddedRules {
     fn rest(rule: BodyRule, left: usize) -> bool;
 }
 
-/// The rules this build adds to zenoh-pico's reading: C33's.
-#[cfg(feature = "ext-body-rules")]
-type Added = crate::ext_body_rules::BodyRules;
-
-/// The rules this build adds to zenoh-pico's reading: none.
-#[cfg(not(feature = "ext-body-rules"))]
-type Added = PicoReader;
-
-/// The rules of zenoh-pico's reader, which add nothing to this module's reading: the set of a
-/// build without `ext-body-rules`, as the zenoh-pico preset builds the session core.
-#[cfg(not(feature = "ext-body-rules"))]
+/// The rules of zenoh-pico's reader, which add nothing to this module's reading: the set of
+/// [`ChainRules::Pico`].
 enum PicoReader {}
 
-#[cfg(not(feature = "ext-body-rules"))]
 impl AddedRules for PicoReader {
     const SCREENED: u128 = 0;
 
@@ -2634,9 +2773,12 @@ const BODY_RULED: u128 = eid_bit(TIMESTAMP_EID)
     | eid_bit(crate::ext_header::body_eid::SOURCE_INFO)
     | eid_bit(crate::ext_header::body_eid::QUERY_VALUE);
 
-/// Every identity a rule of this build may refuse an entry of that is not mandatory: the body
+/// Every identity a rule of `rules` may refuse an entry of that is not mandatory: the body
 /// rules' and the added rules'. What the screen ([`may_refuse`]) reads.
-const SCREENED: u128 = BODY_RULED | <Added as AddedRules>::SCREENED;
+#[inline(always)]
+const fn screened(rules: ChainRules) -> u128 {
+    BODY_RULED | rules.added_screened()
+}
 
 /// The bit of an identity, which is seven bits wide, in a set of identities.
 pub(crate) const fn eid_bit(eid: u8) -> u128 {
@@ -2648,7 +2790,7 @@ pub(crate) const fn eid_bit(eid: u8) -> u128 {
 /// one) is not this reader's to judge, and reads. The fields are read from the body and from
 /// nothing else, so fields that run past it are refused; the bytes they leave over are
 /// [`AddedRules::rest`]'s.
-fn body_reads(rule: BodyRule, body: JudgedBody<'_>) -> bool {
+fn body_reads(rules: ChainRules, rule: BodyRule, body: JudgedBody<'_>) -> bool {
     let bytes = match body {
         JudgedBody::Zint(target) => return rule != BodyRule::QueryTarget || target <= 2,
         JudgedBody::Unread => return true,
@@ -2656,16 +2798,16 @@ fn body_reads(rule: BodyRule, body: JudgedBody<'_>) -> bool {
     };
     let mut cursor = sce_forge_runtime::codec::SceCursor::new(bytes);
     let read = match rule {
-        BodyRule::Timestamp => read_timestamp(&mut cursor),
-        BodyRule::EntityGlobalId => read_entity_global_id(&mut cursor),
-        BodyRule::WireExpr => read_wire_expr(&mut cursor),
+        BodyRule::Timestamp => read_timestamp(rules, &mut cursor),
+        BodyRule::EntityGlobalId => read_entity_global_id(rules, &mut cursor),
+        BodyRule::WireExpr => read_wire_expr(rules, &mut cursor),
         BodyRule::SourceInfo => {
-            read_entity_global_id(&mut cursor).and_then(|()| read_low_u32(&mut cursor))
+            read_entity_global_id(rules, &mut cursor).and_then(|()| read_low_u32(&mut cursor))
         }
-        BodyRule::QueryValue => read_encoding(&mut cursor),
+        BodyRule::QueryValue => read_encoding(rules, &mut cursor),
         BodyRule::QueryTarget => Some(()),
     };
-    read.is_some() && Added::rest(rule, cursor.remaining())
+    read.is_some() && rules.rest(rule, cursor.remaining())
 }
 
 /// One byte.
@@ -2698,48 +2840,64 @@ fn read_low_u32(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<
 }
 
 /// `len` bytes of a zid, asked of [`AddedRules::id`].
-fn read_zid(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>, len: usize) -> Option<()> {
-    Added::id(read_bytes(cursor, len)?).then_some(())
+fn read_zid(
+    rules: ChainRules,
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
+    len: usize,
+) -> Option<()> {
+    rules.id(read_bytes(cursor, len)?).then_some(())
 }
 
 /// [`BodyRule::Timestamp`].
-fn read_timestamp(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
+fn read_timestamp(
+    rules: ChainRules,
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
+) -> Option<()> {
     cursor.read_vle_u64().ok()?;
     let size = read_len(cursor)?;
     if size > crate::session_zid::ZID_MAX {
         return None;
     }
-    read_zid(cursor, size)
+    read_zid(rules, cursor, size)
 }
 
 /// [`BodyRule::EntityGlobalId`].
-fn read_entity_global_id(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
+fn read_entity_global_id(
+    rules: ChainRules,
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
+) -> Option<()> {
     let flags = read_u8(cursor)?;
-    read_zid(cursor, usize::from(flags >> 4).saturating_add(1))?;
+    read_zid(rules, cursor, usize::from(flags >> 4).saturating_add(1))?;
     read_low_u32(cursor)
 }
 
 /// [`BodyRule::WireExpr`]: the suffix, when the flags say one follows, is asked of
 /// [`AddedRules::suffix`].
-fn read_wire_expr(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
+fn read_wire_expr(
+    rules: ChainRules,
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
+) -> Option<()> {
     let flags = read_u8(cursor)?;
     cursor.read_vle_u16().ok()?;
     if flags & 0x01 == 0 {
         return Some(());
     }
     let rest = cursor.remaining();
-    Added::suffix(read_bytes(cursor, rest)?).then_some(())
+    rules.suffix(read_bytes(cursor, rest)?).then_some(())
 }
 
 /// [`BodyRule::QueryValue`]: the encoding, its schema asked of [`AddedRules::schema`]; the payload
 /// is the rest of the body.
-fn read_encoding(cursor: &mut sce_forge_runtime::codec::SceCursor<'_>) -> Option<()> {
+fn read_encoding(
+    rules: ChainRules,
+    cursor: &mut sce_forge_runtime::codec::SceCursor<'_>,
+) -> Option<()> {
     let id = cursor.read_vle_u32().ok()?;
     if id & 0x01 == 0 {
         return Some(());
     }
     let len = read_len(cursor)?;
-    Added::schema(read_bytes(cursor, len)?).then_some(())
+    rules.schema(read_bytes(cursor, len)?).then_some(())
 }
 
 /// Entries of a chain built from their parts, and the checks the tests of this module and of
@@ -2864,17 +3022,17 @@ pub(crate) mod test_entries {
         };
         for &carrier in carriers {
             assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, exact)]),
+                judge_ext_entries(ChainRules::BUILD, carrier, [zbuf(header, exact)]),
                 ExtAdmission::Admissible,
                 "{carrier:?}: {header:#04x}: the body its fields fill"
             );
             assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, shorter)]),
+                judge_ext_entries(ChainRules::BUILD, carrier, [zbuf(header, shorter)]),
                 refused,
                 "{carrier:?}: {header:#04x}: fields past the length"
             );
             assert_eq!(
-                judge_ext_entries(carrier, [zbuf(header, longer)]),
+                judge_ext_entries(ChainRules::BUILD, carrier, [zbuf(header, longer)]),
                 left_over,
                 "{carrier:?}: {header:#04x}: a byte the fields leave over"
             );
@@ -2961,7 +3119,7 @@ mod tests {
         for (wire, carrier, expected) in cases {
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
             let mut view = ResponseFinalView::default();
-            let mut hook = ChainAdmission::new(carrier);
+            let mut hook = ChainAdmission::new(ChainRules::BUILD, carrier);
             ResponseFinalView::decode_with(&mut cursor, &mut view, &mut hook)
                 .expect("the final reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
@@ -2973,7 +3131,7 @@ mod tests {
                 .map(|chain| crate::ext_view::walked(Some(chain)));
             assert_eq!(
                 hook.verdict(),
-                judge_entries(carrier, walked),
+                judge_entries(ChainRules::BUILD, carrier, walked),
                 "{wire:02x?}: as the rule judges the chain's own walk"
             );
         }
@@ -3011,7 +3169,7 @@ mod tests {
         for (wire, expected) in cases {
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
             let mut view = OamView::default();
-            let mut hook = ChainAdmission::new(carrier);
+            let mut hook = ChainAdmission::new(ChainRules::BUILD, carrier);
             OamView::decode_with(&mut cursor, &mut view, &mut hook).expect("the oam reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             assert_eq!(view.id, 6, "{wire:02x?}");
@@ -3022,7 +3180,7 @@ mod tests {
                 .map(|chain| crate::ext_view::walked(Some(chain)));
             assert_eq!(
                 hook.verdict(),
-                judge_entries(carrier, walked),
+                judge_entries(ChainRules::BUILD, carrier, walked),
                 "{wire:02x?}: as the rule judges the chain's own walk"
             );
         }
@@ -3061,7 +3219,7 @@ mod tests {
         for (wire, admitted) in cases {
             let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
             let mut view = DeclareView::default();
-            let mut hook = ChainAdmission::declare(wire[0]);
+            let mut hook = ChainAdmission::declare(ChainRules::BUILD, wire[0]);
             DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
             assert_eq!(cursor.remaining(), 0, "{wire:02x?}: read whole");
             let (kind, chain) = match &view.body {
@@ -3084,6 +3242,7 @@ mod tests {
             );
             let by_rule = then_judge(
                 judge_entries(
+                    ChainRules::BUILD,
                     ExtCarrier::Network(NetworkEnvelope::Declare),
                     view.extensions
                         .as_ref()
@@ -3091,6 +3250,7 @@ mod tests {
                 ),
                 || {
                     judge_entries(
+                        ChainRules::BUILD,
                         ExtCarrier::Declaration(kind),
                         chain.map(|chain| crate::ext_view::walked(Some(chain))),
                     )
@@ -3104,9 +3264,78 @@ mod tests {
         // The Declare's own chain is reported before its declaration's.
         let mut cursor = sce_forge_runtime::codec::SceCursor::new(&envelope_and_body);
         let mut view = DeclareView::default();
-        let mut hook = ChainAdmission::declare(envelope_and_body[0]);
+        let mut hook = ChainAdmission::declare(ChainRules::BUILD, envelope_and_body[0]);
         DeclareView::decode_with(&mut cursor, &mut view, &mut hook).expect("the declare reads");
         assert_eq!(hook.verdict(), ExtAdmission::UnknownMandatory { eid: 0x1E });
+    }
+
+    /// One build judges a chain by whichever set of rules its reader is handed: zenoh-pico's reads
+    /// past an entry of the reserved encoding that is not mandatory, and its screen passes it,
+    /// where C33's refuses it; a reader with no session takes the build's set. Turned red by a
+    /// judge or a screen that reads its rules off the build and not off `ChainRules`, or by a
+    /// `ChainRules::BUILD` that is not the build's switch.
+    #[cfg(feature = "ext-body-rules")]
+    #[test]
+    fn a_chain_is_judged_by_the_rules_its_reader_is_handed() {
+        assert_eq!(ChainRules::BUILD, ChainRules::Body);
+        let push = ExtCarrier::Network(NetworkEnvelope::Push);
+        assert!(!may_refuse(ChainRules::Pico, 0x6F));
+        assert!(may_refuse(ChainRules::Body, 0x6F));
+        assert_eq!(
+            judge_ext_chain(ChainRules::Pico, push, [0x6F]),
+            ExtAdmission::Admissible
+        );
+        assert_eq!(
+            judge_ext_chain(ChainRules::Body, push, [0x6F]),
+            ExtAdmission::ReservedEncoding { eid: 0x6F }
+        );
+        assert_eq!(
+            judge_ext_entries(ChainRules::Pico, push, [test_entries::zbuf(0x6F, &[])]),
+            ExtAdmission::Admissible
+        );
+        assert_eq!(
+            judge_ext_entries(ChainRules::Body, push, [test_entries::zbuf(0x6F, &[])]),
+            ExtAdmission::ReservedEncoding { eid: 0x6F }
+        );
+    }
+
+    /// A session reads its chains by C33's rules only where its `ext-body-rules` policy is on, and
+    /// by zenoh-pico's by default and wherever the build's domain holds no `on`. Turned red by
+    /// `ChainRules::under` reading the build and not the policy.
+    #[test]
+    fn a_session_reads_its_chains_by_the_rules_its_policy_states() {
+        use crate::policy::{ExtBodyRules, SessionPolicy};
+        let defaults = SessionPolicy::defaults();
+        assert_eq!(
+            ChainRules::under(&defaults),
+            if cfg!(feature = "ext-body-rules") && defaults.ext_body_rules() {
+                ChainRules::BUILD
+            } else {
+                ChainRules::Pico
+            }
+        );
+        for value in [ExtBodyRules::Off, ExtBodyRules::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_ext_body_rules(value).is_err() {
+                continue;
+            }
+            let on = value == ExtBodyRules::On;
+            assert_eq!(
+                ChainRules::under(&policy) == ChainRules::Pico,
+                !(on && cfg!(feature = "ext-body-rules")),
+                "{value:?}"
+            );
+        }
+    }
+
+    /// A build without the session core's `ext-body-rules` has zenoh-pico's rules alone, held in
+    /// no byte, and its readers take them. Turned red by a `ChainRules` that carries a value such a
+    /// build cannot judge by.
+    #[cfg(not(feature = "ext-body-rules"))]
+    #[test]
+    fn a_build_without_the_switch_has_one_set_of_rules_of_no_size() {
+        assert_eq!(ChainRules::BUILD, ChainRules::Pico);
+        assert_eq!(core::mem::size_of::<ChainRules>(), 0);
     }
 
     /// The rule's whole job, on the message space that has NO mandatory
@@ -3122,12 +3351,20 @@ mod tests {
     fn a_mandatory_unknown_extension_is_refused_and_a_non_mandatory_one_is_not() {
         // id 0x4, UNIT encoding, M set, chain terminator.
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE), [0x14]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
+                [0x14]
+            ),
             ExtAdmission::UnknownMandatory { eid: 0x14 }
         );
         // The same extension without the mandatory marker.
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE), [0x04]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
+                [0x04]
+            ),
             ExtAdmission::Admissible
         );
     }
@@ -3140,11 +3377,19 @@ mod tests {
     #[test]
     fn the_scouting_rule_reads_past_or_refuses_an_unknown_mandatory_entry() {
         // id 0x5, UNIT encoding, M set, chain terminator.
-        let unknown = judge_ext_chain(ExtCarrier::Scouting(wire_const::S_MID_HELLO), [0x15]);
+        let unknown = judge_ext_chain(
+            ChainRules::BUILD,
+            ExtCarrier::Scouting(wire_const::S_MID_HELLO),
+            [0x15],
+        );
         assert_eq!(unknown, ExtAdmission::UnknownMandatory { eid: 0x15 });
         assert!(!ScoutingExtRule::ReadPast.refuses(unknown));
         assert!(ScoutingExtRule::Refuse.refuses(unknown));
-        let plain = judge_ext_chain(ExtCarrier::Scouting(wire_const::S_MID_SCOUT), [0x05]);
+        let plain = judge_ext_chain(
+            ChainRules::BUILD,
+            ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
+            [0x05],
+        );
         assert_eq!(plain, ExtAdmission::Admissible);
         for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
             assert!(!rule.refuses(plain), "{rule:?} refused an admissible chain");
@@ -3166,6 +3411,32 @@ mod tests {
         );
     }
 
+    /// A session reads its scouting chains past an unknown mandatory entry only under its
+    /// `scouting-ext-read-past` policy: off, as by default, it refuses the message as zenoh-pico
+    /// does; on, which only a build carrying the capability admits, it reads past. Turned red by a
+    /// rule read off the build rather than the policy (`ScoutingExtRule::under`).
+    #[test]
+    fn a_session_reads_past_a_scouting_chain_only_under_its_policy() {
+        use crate::policy::{ScoutingExtReadPast, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_scouting_ext_read_past(ScoutingExtReadPast::Off)
+            .expect("every build admits scouting-ext-read-past off");
+        assert_eq!(ScoutingExtRule::under(&policy), ScoutingExtRule::Refuse);
+        // A build without the capability refuses on, and has no other snapshot to read.
+        if policy
+            .select_scouting_ext_read_past(ScoutingExtReadPast::On)
+            .is_ok()
+        {
+            let past = if cfg!(feature = "scouting-ext-read-past") {
+                ScoutingExtRule::ReadPast
+            } else {
+                ScoutingExtRule::Refuse
+            };
+            assert_eq!(ScoutingExtRule::under(&policy), past);
+        }
+    }
+
     /// The `Z` bit is not part of the identity: the offending extension is
     /// found whether it terminates the chain or continues it, and the reported
     /// `eid` is the same byte both times.
@@ -3173,6 +3444,7 @@ mod tests {
     fn the_chain_continuation_bit_is_not_part_of_the_identity() {
         assert_eq!(
             judge_ext_chain(
+                ChainRules::BUILD,
                 ExtCarrier::Transport(wire_const::T_MID_OPEN),
                 [0x94u8, 0x00]
             ),
@@ -3190,11 +3462,19 @@ mod tests {
     #[test]
     fn the_frame_qos_extension_is_understood_but_only_at_its_own_encoding() {
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_FRAME), [0x31]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_FRAME),
+                [0x31]
+            ),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_FRAME), [0x11]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_FRAME),
+                [0x11]
+            ),
             ExtAdmission::UnknownMandatory { eid: 0x11 }
         );
     }
@@ -3210,14 +3490,22 @@ mod tests {
     #[test]
     fn transport_oam_declares_a_judgeable_mandatory_extension_space() {
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_OAM), [0x31]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_OAM),
+                [0x31]
+            ),
             ExtAdmission::Admissible
         );
         // The discriminating leg: while the carrier is absent from the table
         // BOTH of these answer `Unjudged`, so only a refusal separates a
         // judged space from an unreached one.
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(wire_const::T_MID_OAM), [0x14]),
+            judge_ext_chain(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(wire_const::T_MID_OAM),
+                [0x14]
+            ),
             ExtAdmission::UnknownMandatory { eid: 0x14 }
         );
     }
@@ -3228,7 +3516,7 @@ mod tests {
     #[test]
     fn an_unnameable_message_is_unjudged_rather_than_admissible() {
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(0x1F), [0x14]),
+            judge_ext_chain(ChainRules::BUILD, ExtCarrier::Transport(0x1F), [0x14]),
             ExtAdmission::Unjudged
         );
     }
@@ -3238,6 +3526,7 @@ mod tests {
     fn the_first_offending_extension_is_the_one_reported() {
         assert_eq!(
             judge_ext_chain(
+                ChainRules::BUILD,
                 ExtCarrier::Transport(wire_const::T_MID_INIT),
                 [0x95u8, 0x96, 0x17]
             ),
@@ -3279,7 +3568,10 @@ mod tests {
             ExtCarrier::Transport(wire_const::T_MID_JOIN),
             ExtCarrier::Scouting(wire_const::S_MID_SCOUT),
         ] {
-            assert_eq!(judge_ext_chain(mid, []), ExtAdmission::Admissible);
+            assert_eq!(
+                judge_ext_chain(ChainRules::BUILD, mid, []),
+                ExtAdmission::Admissible
+            );
         }
     }
 
@@ -3349,7 +3641,7 @@ mod tests {
                     ExtAdmission::UnknownMandatory { eid }
                 };
                 assert_eq!(
-                    judge_ext_chain(carrier, [eid]),
+                    judge_ext_chain(ChainRules::BUILD, carrier, [eid]),
                     want,
                     "{carrier:?}: {eid:#04x}"
                 );
@@ -3492,7 +3784,7 @@ mod tests {
                 ExtAdmission::MalformedExt { eid }
             };
             assert_eq!(
-                judge_ext_entries(carrier, [entry]),
+                judge_ext_entries(ChainRules::BUILD, carrier, [entry]),
                 want,
                 "{carrier:?}: {eid:#04x}"
             );
@@ -3510,25 +3802,25 @@ mod tests {
         let good: &'static [u8] = &[0x00, 0x01, 0x02, 0x03];
         let bad: &'static [u8] = &[0x00, 0x01, 0x02];
         assert_eq!(
-            judge_ext_entries(del, [zbuf(0xC1, bad), zbuf(0x41, good)]),
+            judge_ext_entries(ChainRules::BUILD, del, [zbuf(0xC1, bad), zbuf(0x41, good)]),
             ExtAdmission::MalformedExt { eid: 0x41 },
             "a superseded entry is read all the same"
         );
         assert_eq!(
-            judge_ext_entries(del, [zbuf(0xC1, good), zbuf(0x41, bad)]),
+            judge_ext_entries(ChainRules::BUILD, del, [zbuf(0xC1, good), zbuf(0x41, bad)]),
             ExtAdmission::MalformedExt { eid: 0x41 },
             "the last one is read"
         );
         assert_eq!(
-            judge_ext_entries(del, [zbuf(0xC1, good), zbuf(0x41, good)]),
+            judge_ext_entries(ChainRules::BUILD, del, [zbuf(0xC1, good), zbuf(0x41, good)]),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_ext_entries(del, [unit(0x94), zbuf(0x41, bad)]),
+            judge_ext_entries(ChainRules::BUILD, del, [unit(0x94), zbuf(0x41, bad)]),
             ExtAdmission::UnknownMandatory { eid: 0x14 }
         );
         assert_eq!(
-            judge_ext_entries(del, [zbuf(0xC1, bad), unit(0x14)]),
+            judge_ext_entries(ChainRules::BUILD, del, [zbuf(0xC1, bad), unit(0x14)]),
             ExtAdmission::MalformedExt { eid: 0x41 }
         );
     }
@@ -3542,22 +3834,38 @@ mod tests {
         use ZenohBody as Z;
         // A Del's attachment (`0x42`) is any bytes.
         assert_eq!(
-            judge_ext_entries(ExtCarrier::Zenoh(Z::Del), [zbuf(0x42, &[0xFF])]),
+            judge_ext_entries(
+                ChainRules::BUILD,
+                ExtCarrier::Zenoh(Z::Del),
+                [zbuf(0x42, &[0xFF])]
+            ),
             ExtAdmission::Admissible
         );
         // A Push's `0x22` is not its timestamp: unknown, not mandatory, skipped by its header.
         assert_eq!(
-            judge_ext_entries(ExtCarrier::Network(N::Push), [zint(0x22, 0)]),
+            judge_ext_entries(
+                ChainRules::BUILD,
+                ExtCarrier::Network(N::Push),
+                [zint(0x22, 0)]
+            ),
             ExtAdmission::Admissible
         );
         // A Query's value after a shared-memory marker is a list of slices, not bytes.
         assert_eq!(
-            judge_ext_entries(ExtCarrier::Zenoh(Z::Query), [unit(0x84), unit(0x43)]),
+            judge_ext_entries(
+                ChainRules::BUILD,
+                ExtCarrier::Zenoh(Z::Query),
+                [unit(0x84), unit(0x43)]
+            ),
             ExtAdmission::Admissible
         );
         // A carrier this build cannot name is still unjudged.
         assert_eq!(
-            judge_ext_entries(ExtCarrier::Transport(0x1F), [zbuf(0x42, &[])]),
+            judge_ext_entries(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(0x1F),
+                [zbuf(0x42, &[])]
+            ),
             ExtAdmission::Unjudged
         );
     }
@@ -3625,6 +3933,7 @@ mod tests {
         // A flags byte, a one-byte zid, then 2^32 as a ZInt (and again for the sequence number).
         assert_eq!(
             judge_ext_entries(
+                ChainRules::BUILD,
                 ExtCarrier::Network(NetworkEnvelope::Response),
                 [zbuf(
                     crate::ext_header::network_eid::RESPONDER,
@@ -3635,6 +3944,7 @@ mod tests {
         );
         assert_eq!(
             judge_ext_entries(
+                ChainRules::BUILD,
                 ExtCarrier::Zenoh(ZenohBody::Put),
                 [zbuf(
                     crate::ext_header::body_eid::SOURCE_INFO,
@@ -3654,6 +3964,7 @@ mod tests {
     fn a_reader_whose_last_field_is_the_rest_of_the_body_reads_what_is_left() {
         assert_eq!(
             judge_ext_entries(
+                ChainRules::BUILD,
                 ExtCarrier::Declaration(DeclarationKind::UndeclToken),
                 [zbuf(WIRE_EXPR_EID, &[0x00, 0x05, 0x77])]
             ),
@@ -3661,6 +3972,7 @@ mod tests {
         );
         assert_eq!(
             judge_ext_entries(
+                ChainRules::BUILD,
                 ExtCarrier::Zenoh(ZenohBody::Query),
                 [zbuf(
                     crate::ext_header::body_eid::QUERY_VALUE,
@@ -3678,9 +3990,12 @@ mod tests {
         use NetworkEnvelope as N;
         for header in 0u8..=0xFF {
             let carrier = ExtCarrier::Network(N::Push);
-            let by_header = judge_ext_chain(carrier, [header]);
+            let by_header = judge_ext_chain(ChainRules::BUILD, carrier, [header]);
             if by_header.is_refusal() {
-                assert_eq!(judge_ext_entries(carrier, [unit(header)]), by_header);
+                assert_eq!(
+                    judge_ext_entries(ChainRules::BUILD, carrier, [unit(header)]),
+                    by_header
+                );
             }
         }
     }
@@ -3714,26 +4029,41 @@ mod tests {
     #[test]
     fn the_one_body_of_the_rule_answers_for_one_entry() {
         let push = ExtCarrier::Network(NetworkEnvelope::Push);
-        assert_eq!(judge_entry(push, JudgedEntry::header(0x33)), None);
         assert_eq!(
-            judge_entry(push, JudgedEntry::header(0x14)),
-            Some(ExtAdmission::UnknownMandatory { eid: 0x14 })
-        );
-        assert_eq!(
-            judge_entry(push, JudgedEntry::of(&zbuf(0x42, &[0x05, 0x02, 0x01]))),
-            Some(ExtAdmission::MalformedExt { eid: 0x42 })
-        );
-        assert_eq!(
-            judge_entry(push, JudgedEntry::of(&zbuf(0x42, &[0x05, 0x01, 0x01]))),
+            judge_entry(ChainRules::BUILD, push, JudgedEntry::header(0x33)),
             None
         );
         assert_eq!(
-            judge_entry(push, JudgedEntry::header(0x42)),
+            judge_entry(ChainRules::BUILD, push, JudgedEntry::header(0x14)),
+            Some(ExtAdmission::UnknownMandatory { eid: 0x14 })
+        );
+        assert_eq!(
+            judge_entry(
+                ChainRules::BUILD,
+                push,
+                JudgedEntry::of(&zbuf(0x42, &[0x05, 0x02, 0x01]))
+            ),
+            Some(ExtAdmission::MalformedExt { eid: 0x42 })
+        );
+        assert_eq!(
+            judge_entry(
+                ChainRules::BUILD,
+                push,
+                JudgedEntry::of(&zbuf(0x42, &[0x05, 0x01, 0x01]))
+            ),
+            None
+        );
+        assert_eq!(
+            judge_entry(ChainRules::BUILD, push, JudgedEntry::header(0x42)),
             None,
             "a header judged alone reads no body"
         );
         assert_eq!(
-            judge_entry(ExtCarrier::Transport(0x1F), JudgedEntry::header(0x02)),
+            judge_entry(
+                ChainRules::BUILD,
+                ExtCarrier::Transport(0x1F),
+                JudgedEntry::header(0x02)
+            ),
             Some(ExtAdmission::Unjudged)
         );
     }
@@ -3744,20 +4074,26 @@ mod tests {
     #[test]
     fn a_chain_that_reads_through_is_admissible_only_on_a_named_message() {
         let unnamed = ExtCarrier::Transport(0x1F);
-        assert_eq!(judge_ext_chain(unnamed, []), ExtAdmission::Unjudged);
         assert_eq!(
-            judge_ext_entries(unnamed, core::iter::empty::<Entry>()),
+            judge_ext_chain(ChainRules::BUILD, unnamed, []),
             ExtAdmission::Unjudged
         );
-        assert_eq!(judge_ext_chain(unnamed, [0x02]), ExtAdmission::Unjudged);
+        assert_eq!(
+            judge_ext_entries(ChainRules::BUILD, unnamed, core::iter::empty::<Entry>()),
+            ExtAdmission::Unjudged
+        );
+        assert_eq!(
+            judge_ext_chain(ChainRules::BUILD, unnamed, [0x02]),
+            ExtAdmission::Unjudged
+        );
         for carrier in network_carriers() {
             assert_eq!(
-                judge_ext_chain(carrier, []),
+                judge_ext_chain(ChainRules::BUILD, carrier, []),
                 ExtAdmission::Admissible,
                 "{carrier:?}"
             );
             assert_eq!(
-                judge_ext_entries(carrier, core::iter::empty::<Entry>()),
+                judge_ext_entries(ChainRules::BUILD, carrier, core::iter::empty::<Entry>()),
                 ExtAdmission::Admissible,
                 "{carrier:?}"
             );
@@ -3778,13 +4114,16 @@ mod tests {
             for header in 0u8..=0xFF {
                 let eid = ext_eid(header);
                 if body_rule(carrier, eid).is_some() {
-                    assert!(may_refuse(header), "{carrier:?}: {header:#04x}");
+                    assert!(
+                        may_refuse(ChainRules::BUILD, header),
+                        "{carrier:?}: {header:#04x}"
+                    );
                 }
-                if may_refuse(header) {
+                if may_refuse(ChainRules::BUILD, header) {
                     continue;
                 }
                 for entry in [unit(header), zint(header, 3), zbuf(header, &[])] {
-                    let verdict = judge_entry(carrier, JudgedEntry::of(&entry));
+                    let verdict = judge_entry(ChainRules::BUILD, carrier, JudgedEntry::of(&entry));
                     assert!(
                         matches!(verdict, None | Some(ExtAdmission::Unjudged)),
                         "{carrier:?}: {header:#04x}: {verdict:?}"
@@ -3793,9 +4132,9 @@ mod tests {
             }
         }
         // A Push's QoS is read past with no call; its timestamp and node id are not.
-        assert!(!may_refuse(0x21));
-        assert!(may_refuse(0x42));
-        assert!(may_refuse(0x33));
+        assert!(!may_refuse(ChainRules::BUILD, 0x21));
+        assert!(may_refuse(ChainRules::BUILD, 0x42));
+        assert!(may_refuse(ChainRules::BUILD, 0x33));
     }
 
     /// A message's chains are read in upstream's order, the envelope's before its body's, and the
@@ -3824,16 +4163,25 @@ mod tests {
             ExtAdmission::Unjudged
         );
         assert_eq!(
-            judge_entries(ExtCarrier::Zenoh(ZenohBody::Del), None::<[Entry; 0]>),
+            judge_entries(
+                ChainRules::BUILD,
+                ExtCarrier::Zenoh(ZenohBody::Del),
+                None::<[Entry; 0]>
+            ),
             ExtAdmission::Admissible
         );
         assert_eq!(
-            judge_chain::<Entry>(ExtCarrier::Network(NetworkEnvelope::Push), None),
+            judge_chain::<Entry>(
+                ChainRules::BUILD,
+                ExtCarrier::Network(NetworkEnvelope::Push),
+                None
+            ),
             ExtAdmission::Admissible
         );
         // `0x15` and `0x14` are mandatory and declared neither by a Declare nor by its Final.
         assert_eq!(
             judge_declare_chains(
+                ChainRules::BUILD,
                 Some(&[unit(0x15)][..]),
                 DeclarationKind::Final,
                 Some(&[unit(0x14)][..])
@@ -3842,12 +4190,22 @@ mod tests {
             "the envelope's offender is reported before the declaration's"
         );
         assert_eq!(
-            judge_declare_chains(None, DeclarationKind::Final, Some(&[unit(0x14)][..])),
+            judge_declare_chains(
+                ChainRules::BUILD,
+                None,
+                DeclarationKind::Final,
+                Some(&[unit(0x14)][..])
+            ),
             ExtAdmission::UnknownMandatory { eid: 0x14 },
             "a declaration's chain is judged when the envelope carries none"
         );
         assert_eq!(
-            judge_declare_chains(Some(&[unit(0x04)][..]), DeclarationKind::Final, None),
+            judge_declare_chains(
+                ChainRules::BUILD,
+                Some(&[unit(0x04)][..]),
+                DeclarationKind::Final,
+                None
+            ),
             ExtAdmission::Admissible
         );
     }
@@ -3873,10 +4231,16 @@ mod tests {
         /// call. Turned red by a build that adds a rule's identities without the switch.
         #[test]
         fn the_screen_holds_the_body_rules_alone() {
-            assert_eq!(SCREENED, BODY_RULED);
-            assert!(!may_refuse(0x6F), "the reserved encoding, not mandatory");
-            assert!(!may_refuse(0x47), "a timestamp stack");
-            assert!(may_refuse(0x7F), "the reserved encoding, mandatory");
+            assert_eq!(screened(ChainRules::BUILD), BODY_RULED);
+            assert!(
+                !may_refuse(ChainRules::BUILD, 0x6F),
+                "the reserved encoding, not mandatory"
+            );
+            assert!(!may_refuse(ChainRules::BUILD, 0x47), "a timestamp stack");
+            assert!(
+                may_refuse(ChainRules::BUILD, 0x7F),
+                "the reserved encoding, mandatory"
+            );
         }
 
         /// Each body zenoh-pico's reader reads, and zenoh's would refuse, is admitted: an entry of
@@ -3901,12 +4265,12 @@ mod tests {
                 ExtCarrier::Zenoh(Z::Reply),
             ] {
                 assert_eq!(
-                    judge_ext_chain(carrier, [0x6F]),
+                    judge_ext_chain(ChainRules::BUILD, carrier, [0x6F]),
                     ExtAdmission::Admissible,
                     "{carrier:?}"
                 );
                 assert_eq!(
-                    judge_ext_chain(carrier, [0x7F]),
+                    judge_ext_chain(ChainRules::BUILD, carrier, [0x7F]),
                     ExtAdmission::UnknownMandatory { eid: 0x7F },
                     "{carrier:?}"
                 );
@@ -3932,7 +4296,7 @@ mod tests {
             for (carrier, entry) in cases {
                 let eid = ext_eid(entry.header);
                 assert_eq!(
-                    judge_ext_entries(carrier, [entry]),
+                    judge_ext_entries(ChainRules::BUILD, carrier, [entry]),
                     ExtAdmission::Admissible,
                     "{carrier:?}: {eid:#04x}"
                 );

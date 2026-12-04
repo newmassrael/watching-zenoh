@@ -602,8 +602,8 @@ pub struct OnePut<'a> {
     pub kind: SampleKind,
 }
 
-/// Who stamps a sample: the publisher's session's zid, its entity id, and the counter of sequence
-/// numbers when it numbers its samples.
+/// Who stamps a sample: the publisher's session's zid, its entity id, the counter of sequence
+/// numbers when it numbers its samples, and when a sample takes its number.
 pub struct SampleStamps<'a> {
     /// The session's zid, the timestamp's id and the source info's.
     pub zid: &'a [u8],
@@ -611,6 +611,24 @@ pub struct SampleStamps<'a> {
     pub eid: u32,
     /// The number the next sample takes; `None` for a publisher that numbers none.
     pub counter: Option<&'a AtomicU32>,
+    /// Whether the number is taken before the time or after it.
+    pub order: NumberOrder,
+}
+
+/// When a numbered sample takes its number, against its time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NumberOrder {
+    /// After its time: a sample refused for want of a time takes no number, so no subscriber is
+    /// told of a miss for a sample that was never sent. zenoh's time is never refused, so its
+    /// hosts read no difference.
+    #[default]
+    AfterTime,
+    /// Before its time, as zenoh-pico's publisher takes it
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+    /// `(uint32_t)_z_atomic_size_fetch_add(&_Z_RC_IN_VAL(&pub->_state)->_seqnumber, 1, _z_memory_order_relaxed);`,
+    /// before its `z_timestamp_new`): a sample refused for want of a time spends a number, which
+    /// a subscriber reads as a miss.
+    BeforeTime,
 }
 
 /// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
@@ -628,11 +646,21 @@ pub trait SampleKeep {
         source_info: Option<&SourceInfo>,
         timestamp: &TimestampHint,
     );
+
+    /// Take back the room [`Self::check_room`] admitted `body` to, for a put that failed after it
+    /// and keeps nothing. A cache that reserves nothing when it admits does nothing.
+    fn withdraw(&self, body: &SampleBody<'_>) {
+        let _ = body;
+    }
 }
 
 impl SampleKeep for CacheStore {
     fn check_room(&self, body: &SampleBody<'_>) -> Result<(), PublishError> {
         CacheStore::check_room(self, body)
+    }
+
+    fn withdraw(&self, body: &SampleBody<'_>) {
+        CacheStore::withdraw(self, body);
     }
 
     fn keep(
@@ -647,9 +675,8 @@ impl SampleKeep for CacheStore {
 
 /// The one body of every advanced put, a chunk's put and a Del, on every host: the sample is
 /// refused before it takes a time or a number when `keep` has no room for it; `time` gives its
-/// time word (the node clock's proposal, as the host's session orders it), and a sample refused
-/// for want of a time takes no number, so no subscriber is told of a miss for a sample that was
-/// never sent. It goes out through `send` with `wire`, the options every publish of the host
+/// time word (the node clock's proposal, as the host's session orders it), and the number is taken
+/// after the time or before it as `stamps` says ([`NumberOrder`]). It goes out through `send` with `wire`, the options every publish of the host
 /// carries, stamped and carrying the put's encoding and attachment, and is kept once it was sent,
 /// with the stamps those options carry after the send: the record takes the put's own and makes
 /// none, so a recovered sample carries the identity and the time the live one did. Options left
@@ -683,20 +710,30 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
                 },
             };
             keep.check_room(&body)?;
-            Some((keep, body))
+            Some(Admitted {
+                keep,
+                body: Some(body),
+            })
         }
         None => None,
     };
+    // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
+    let number = || {
+        stamps
+            .counter
+            .map(|counter| counter.fetch_add(1, Ordering::Relaxed))
+    };
+    let early = match stamps.order {
+        NumberOrder::BeforeTime => number(),
+        NumberOrder::AfterTime => None,
+    };
     // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
     let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
-    // The first sample carries 0 (zenoh advanced_publisher.rs:490-501).
-    let source_info = stamps.counter.map(|counter| {
-        SourceInfo::new(
-            stamps.zid,
-            stamps.eid,
-            counter.fetch_add(1, Ordering::Relaxed),
-        )
-    });
+    let sn = match stamps.order {
+        NumberOrder::BeforeTime => early,
+        NumberOrder::AfterTime => number(),
+    };
+    let source_info = sn.map(|sn| SourceInfo::new(stamps.zid, stamps.eid, sn));
     // Set in place and lent for the put's own lifetime, which the send's publisher may lend into
     // too: the options are written once, where the send reads them and the keep after.
     let mut opts: PublishOptions<'a> = wire;
@@ -716,10 +753,31 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
         opts.set_attachment(att);
     }
     let written = send(&mut opts)?;
-    if let (Some((keep, body)), Some(timestamp)) = (kept, &opts.timestamp) {
-        keep.keep(body, opts.source_info.as_ref(), timestamp);
+    if let (Some(mut admitted), Some(timestamp)) = (kept, &opts.timestamp) {
+        if let Some(body) = admitted.body.take() {
+            admitted
+                .keep
+                .keep(body, opts.source_info.as_ref(), timestamp);
+        }
     }
     Ok(written)
+}
+
+/// A sample its cache admitted ([`SampleKeep::check_room`]) and has not kept yet: dropped before
+/// it is kept, on any refusal of the put after the admission, it gives the room back
+/// ([`SampleKeep::withdraw`]), so a cache that reserves room for what it admits loses none to a
+/// put that sent nothing.
+struct Admitted<'k, 'b, K: SampleKeep + ?Sized> {
+    keep: &'k K,
+    body: Option<SampleBody<'b>>,
+}
+
+impl<K: SampleKeep + ?Sized> Drop for Admitted<'_, '_, K> {
+    fn drop(&mut self) {
+        if let Some(body) = self.body.take() {
+            self.keep.withdraw(&body);
+        }
+    }
 }
 
 /// What an advanced publisher adds to the plain publisher it is: the stamps every sample takes (a
@@ -825,6 +883,7 @@ impl PublisherBlock {
                 zid: self.zid.as_slice(),
                 eid: self.eid,
                 counter: self.seqnum.as_deref(),
+                order: NumberOrder::AfterTime,
             },
             self.cache.as_ref(),
             || proposed_stamp(hlc.view()),
@@ -972,15 +1031,27 @@ pub fn heartbeat_payload(next: u32) -> Option<[u8; 4]> {
 }
 
 /// What one run of a heartbeat's job sends for a counter whose next number is `next`, when the
-/// last beacon it sent was for `last_sent` (0 before any): the payload, or `None` when nothing was
-/// published or, `sporadic`, nothing was published since. The rule `should_emit_heartbeat` and
-/// [`heartbeat_payload`] write, for a host that runs the job itself.
+/// last beacon it sent was for `last_sent` (0 before any), under `contract`'s rule: the payload,
+/// or `None` when, `sporadic`, nothing was published since. Before the first sample zenoh's
+/// periodic beacon sends nothing ([`heartbeat_payload`]) and zenoh-pico's sends the number before
+/// 0, `u32::MAX` (`vendor/zenoh-pico/include/zenoh-pico/collections/seqnumber.h` @
+/// `static inline uint32_t _z_seqnumber_prev(uint32_t current) { return (current == 0u) ? UINT32_MAX : (current - 1u); }`).
+/// For a host that runs the job itself.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
-pub fn heartbeat_due(sporadic: bool, next: u32, last_sent: u32) -> Option<[u8; 4]> {
-    if should_emit_heartbeat(sporadic, next, last_sent) {
-        heartbeat_payload(next)
-    } else {
-        None
+pub fn heartbeat_due(
+    contract: crate::advanced_contract::AdvancedContract,
+    sporadic: bool,
+    next: u32,
+    last_sent: u32,
+) -> Option<[u8; 4]> {
+    if !should_emit_heartbeat(sporadic, next, last_sent) {
+        return None;
+    }
+    match contract {
+        crate::advanced_contract::AdvancedContract::Zenoh => heartbeat_payload(next),
+        crate::advanced_contract::AdvancedContract::ZenohPico => {
+            Some(next.wrapping_sub(1).to_le_bytes())
+        }
     }
 }
 

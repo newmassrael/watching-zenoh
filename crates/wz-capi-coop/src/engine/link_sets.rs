@@ -26,6 +26,8 @@ use wz_session_core::link_restriction::{FaceLink, LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
 use wz_session_core::query_options::QueryOptionsOf;
+#[cfg(feature = "get-to-peer")]
+use wz_session_core::session_zid::SessionZid;
 
 use super::registry::FaceRow;
 
@@ -184,57 +186,83 @@ pub(super) fn of_publish(opts: &PublishOptions<'_>) -> LinkRestriction {
     }
 }
 
-/// What this engine refuses of a publish's statements, by name: a retry and the all-or-none form
-/// always, and a set of links where `refuses_links` says the session does not honour one (a build
-/// without `link-sets`, or a session whose `entity-link-restriction` is off), asked only of a
-/// publish that states a set. The first statement refused, in the order
-/// [`StatementNotHonoured::of_publish`] names them.
+/// What this engine refuses of a publish's statements, by name: the all-or-none form always, a
+/// set of links where `refuses_links` says the session does not honour one (a build without
+/// `link-sets`, or a session whose `entity-link-restriction` is off), a retry where
+/// `refuses_retry` says the session does not carry one out (a build or an arm that cannot, or a
+/// session whose `publisher-admission-retry` is off), each asked only of a publish that states
+/// it, and a target node in a build without `publish-target`. The first statement refused, in
+/// the order [`StatementNotHonoured::of_publish`] names them. A build that reads none of the
+/// statements refuses every statement by that order.
 pub(super) fn refused_of_publish(
     opts: &PublishOptions<'_>,
     refuses_links: impl FnOnce() -> bool,
+    refuses_retry: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
-    #[cfg(feature = "link-sets")]
+    #[cfg(any(
+        feature = "link-sets",
+        feature = "admission-retry",
+        feature = "publish-target"
+    ))]
     {
-        if opts.links.is_restricted() && refuses_links() {
+        #[cfg(feature = "link-sets")]
+        let links_refused = opts.links.is_restricted() && refuses_links();
+        #[cfg(not(feature = "link-sets"))]
+        let links_refused = {
+            let _ = refuses_links;
+            opts.links.is_restricted()
+        };
+        if links_refused {
             return Err(StatementNotHonoured::Links);
         }
-        if opts.admission_retry.is_some() {
+        if opts.admission_retry.is_some() && refuses_retry() {
             return Err(StatementNotHonoured::AdmissionRetry);
         }
         if opts.atomic_tx {
             return Err(StatementNotHonoured::AtomicTx);
         }
+        #[cfg(not(feature = "publish-target"))]
+        if opts.target_peer().is_some() {
+            return Err(StatementNotHonoured::TargetPeer);
+        }
         Ok(())
     }
-    #[cfg(not(feature = "link-sets"))]
+    #[cfg(not(any(
+        feature = "link-sets",
+        feature = "admission-retry",
+        feature = "publish-target"
+    )))]
     {
-        let _ = refuses_links;
+        let _ = (refuses_links, refuses_retry);
         StatementNotHonoured::of_publish(opts)
     }
 }
 
-/// What this engine refuses of a query's statements, by name: a set of links where
-/// `refuses_links` says the session does not honour one, asked only of a query that states a set,
-/// and a target node always.
+/// What this engine refuses of a query's statements, by name, in the order
+/// [`StatementNotHonoured::of_query`] names them: a set of links where `refuses_links` says the
+/// session does not honour one (a build without `link-sets` always), asked only of a query that
+/// states a set; then a target node in a build without `get-to-peer`, and in one with it a target
+/// that names no node's identity, which asking every link would widen.
 #[cfg(feature = "query")]
 pub(super) fn refused_of_query(
     opts: &QueryOptionsOf<'_>,
     refuses_links: impl FnOnce() -> bool,
 ) -> Result<(), StatementNotHonoured> {
     #[cfg(feature = "link-sets")]
-    {
-        if opts.links.is_restricted() && refuses_links() {
-            return Err(StatementNotHonoured::Links);
-        }
-        if opts.target_peer.is_some() {
-            return Err(StatementNotHonoured::TargetPeer);
-        }
-        Ok(())
-    }
+    let links_refused = opts.links.is_restricted() && refuses_links();
     #[cfg(not(feature = "link-sets"))]
-    {
+    let links_refused = {
         let _ = refuses_links;
-        StatementNotHonoured::of_query(opts)
+        opts.links.is_restricted()
+    };
+    if links_refused {
+        return Err(StatementNotHonoured::Links);
+    }
+    match opts.target_peer.as_deref() {
+        None => Ok(()),
+        #[cfg(feature = "get-to-peer")]
+        Some(zid) if SessionZid::new(zid).is_ok() => Ok(()),
+        Some(_) => Err(StatementNotHonoured::TargetPeer),
     }
 }
 
@@ -332,36 +360,6 @@ mod tests {
         }
     }
 
-    /// A publish's set is refused only where the session does not honour one, and only when it
-    /// states one; a retry and the all-or-none form are refused whatever the session honours. The
-    /// CONTROL is the publish that states nothing, never refused.
-    #[test]
-    fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
-        use wz_session_core::admission_retry::AdmissionRetry;
-        let one = LinkRestriction::only([1]).expect("one slot");
-        let plain = PublishOptions::put();
-        assert_eq!(refused_of_publish(&plain, || true), Ok(()), "CONTROL");
-        let limited = PublishOptions::put().with_links(one);
-        assert_eq!(of_publish(&limited), one);
-        assert_eq!(refused_of_publish(&limited, || false), Ok(()));
-        assert_eq!(
-            refused_of_publish(&limited, || true),
-            Err(StatementNotHonoured::Links)
-        );
-        let retry = AdmissionRetry {
-            attempts: 2,
-            delay_ms: 5,
-        };
-        assert_eq!(
-            refused_of_publish(&PublishOptions::put().with_admission_retry(retry), || false),
-            Err(StatementNotHonoured::AdmissionRetry)
-        );
-        assert_eq!(
-            refused_of_publish(&PublishOptions::put().with_atomic_tx(), || false),
-            Err(StatementNotHonoured::AtomicTx)
-        );
-    }
-
     /// A query's set is refused only where the session does not honour one, and a target node
     /// always. The CONTROL is the query that states nothing.
     #[cfg(feature = "query")]
@@ -379,11 +377,151 @@ mod tests {
             refused_of_query(&limited, || true),
             Err(StatementNotHonoured::Links)
         );
+        #[cfg(not(feature = "get-to-peer"))]
         assert_eq!(
             refused_of_query(&QueryOptionsOf::default().with_target_peer([0xc3]), || {
                 false
             }),
             Err(StatementNotHonoured::TargetPeer)
+        );
+    }
+}
+
+/// What a query addressed to one node is refused by, in every build that asks queries.
+#[cfg(all(test, feature = "query"))]
+mod query_target_refusals {
+    use super::*;
+
+    /// A query addressed to a node is asked where the build addresses gets (`get-to-peer`) and
+    /// refused by name where it does not; a target that is no node's identity (no bytes, more
+    /// than a node's, or all zero) is refused in both, before a set's refusal is asked of
+    /// nothing. Turned red by a refusal that lets an unaddressable target through, which the
+    /// walk would read as every node, or one that refuses an addressed query `get-to-peer`
+    /// honours.
+    #[test]
+    fn a_query_to_a_node_is_refused_only_where_the_build_cannot_address_it() {
+        let named = QueryOptionsOf::default().with_target_peer([0xc3, 0x01]);
+        let honoured = refused_of_query(&named, || false);
+        if cfg!(feature = "get-to-peer") {
+            assert_eq!(honoured, Ok(()), "addressed where the build can");
+        } else {
+            assert_eq!(honoured, Err(StatementNotHonoured::TargetPeer));
+        }
+        for nobody in [&[][..], &[0u8; 3][..], &[0x5a; 17][..]] {
+            assert_eq!(
+                refused_of_query(&QueryOptionsOf::default().with_target_peer(nobody), || {
+                    false
+                }),
+                Err(StatementNotHonoured::TargetPeer),
+                "a target that names no node"
+            );
+        }
+        assert_eq!(
+            refused_of_query(&QueryOptionsOf::default(), || true),
+            Ok(()),
+            "CONTROL: a query to every node"
+        );
+    }
+}
+
+/// What a publish's statements are refused by, in every build: the test build states each one
+/// (`wz-session-core`'s `publish-statements`), and a build that reads none refuses each.
+#[cfg(test)]
+mod publish_refusals {
+    use super::*;
+
+    /// A publish's set is refused only where the session does not honour one, and only when it
+    /// states one; the all-or-none form is refused whatever the session honours. The CONTROL is
+    /// the publish that states nothing, never refused.
+    #[test]
+    fn a_publishs_set_is_refused_only_where_the_session_honours_none() {
+        let one = LinkRestriction::only([1]).expect("one slot");
+        let plain = PublishOptions::put();
+        assert_eq!(
+            refused_of_publish(&plain, || true, || true),
+            Ok(()),
+            "CONTROL"
+        );
+        let limited = PublishOptions::put().with_links(one);
+        #[cfg(feature = "link-sets")]
+        assert_eq!(of_publish(&limited), one);
+        assert_eq!(
+            refused_of_publish(&limited, || true, || false),
+            Err(StatementNotHonoured::Links)
+        );
+        assert_eq!(
+            refused_of_publish(&PublishOptions::put().with_atomic_tx(), || false, || false),
+            Err(StatementNotHonoured::AtomicTx)
+        );
+    }
+
+    /// The set a session honours passes, as the retry a session carries out does, in a build that
+    /// reads either statement; a build that reads neither refuses both whatever the session
+    /// says. Turned red by a set or a retry refused where the session honours it.
+    #[cfg(any(feature = "link-sets", feature = "admission-retry"))]
+    #[test]
+    fn a_statement_the_session_honours_passes() {
+        // A build without `link-sets` refuses a set whatever the session says.
+        #[cfg(feature = "link-sets")]
+        {
+            let one = LinkRestriction::only([1]).expect("one slot");
+            let limited = PublishOptions::put().with_links(one);
+            assert_eq!(refused_of_publish(&limited, || false, || true), Ok(()));
+        }
+        let retried = PublishOptions::put().with_admission_retry(RETRY);
+        assert_eq!(refused_of_publish(&retried, || true, || false), Ok(()));
+    }
+
+    /// A retry is refused where the session does not carry one out, and a set of links the
+    /// session refuses is named before it, in the order the statements are named. Turned red by a
+    /// retry passed where the session refuses it, or by the order turned round.
+    #[test]
+    fn a_retry_is_refused_where_the_session_carries_none_out() {
+        let retried = PublishOptions::put().with_admission_retry(RETRY);
+        assert_eq!(
+            refused_of_publish(&retried, || false, || true),
+            Err(StatementNotHonoured::AdmissionRetry)
+        );
+        let both = PublishOptions::put()
+            .with_links(LinkRestriction::only([1]).expect("one slot"))
+            .with_admission_retry(RETRY);
+        assert_eq!(
+            refused_of_publish(&both, || true, || true),
+            Err(StatementNotHonoured::Links)
+        );
+    }
+
+    /// A bounded retry, as a publish states one.
+    const RETRY: wz_session_core::admission_retry::AdmissionRetry =
+        wz_session_core::admission_retry::AdmissionRetry {
+            attempts: 2,
+            delay_ms: 5,
+        };
+}
+
+/// A publish addressed to one node, in every build that holds a publish's statements.
+#[cfg(all(test, any(feature = "link-sets", feature = "publish-target")))]
+mod target_tests {
+    use super::*;
+
+    /// A target is sent where the build carries one (`publish-target`) and refused by name where
+    /// it does not; a publish that states nothing is refused nowhere. Turned red by a target a
+    /// build without `publish-target` lets through to be sent to every face, or one a build with
+    /// it refuses.
+    #[test]
+    fn a_target_is_refused_only_where_the_build_does_not_send_one() {
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
+        let addressed = PublishOptions::put().with_target_peer(node);
+        let answer = refused_of_publish(&addressed, || false, || false);
+        if cfg!(feature = "publish-target") {
+            assert_eq!(answer, Ok(()));
+        } else {
+            assert_eq!(answer, Err(StatementNotHonoured::TargetPeer));
+        }
+        assert_eq!(
+            refused_of_publish(&PublishOptions::put(), || true, || true),
+            Ok(()),
+            "CONTROL"
         );
     }
 }

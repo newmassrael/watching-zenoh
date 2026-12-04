@@ -28,51 +28,16 @@
 // Two sessions that each listen and each dial the other: one transport apiece, whichever engine.
 #![cfg(all(feature = "peer", feature = "connectivity"))]
 
-use std::collections::BTreeSet;
-use std::ffi::{c_void, CStr, CString};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::ffi::{CStr, CString};
 
-use wz_capi_pico::connectivity::{
-    z_closure_transport, z_closure_transport_move, z_info_transports, z_loaned_transport_t,
-    z_owned_closure_transport_t,
-};
 use wz_capi_pico::zid::z_info_zid;
 use wz_capi_pico::{
-    z_bytes_copy_from_str, z_bytes_move, z_close, z_closure_sample, z_closure_sample_move,
-    z_config_default, z_config_loan_mut, z_config_move, z_declare_subscriber,
-    z_keyexpr_as_view_string, z_loaned_sample_t, z_open, z_owned_config_t, z_owned_session_t,
-    z_owned_subscriber_t, z_put, z_sample_keyexpr, z_session_drop, z_session_loan,
-    z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
-    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
-    z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY, Z_ERR_INVALID, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
+    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY,
+    Z_EINVAL, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
-
-struct SetCtx {
-    seen: Arc<Mutex<BTreeSet<String>>>,
-}
-
-unsafe extern "C" fn on_sample_record_keyexpr(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
-    let ctx = &*(ctx as *const SetCtx);
-    let mut view: z_view_string_t = std::mem::zeroed();
-    if z_keyexpr_as_view_string(z_sample_keyexpr(sample), &mut view) != Z_OK {
-        return;
-    }
-    let string = z_view_string_loan(&view);
-    let (data, len) = (z_string_data(string), z_string_len(string));
-    if data.is_null() {
-        return;
-    }
-    if let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(data as *const u8, len)) {
-        ctx.seen.lock().unwrap().insert(key.to_owned());
-    }
-}
-
-unsafe extern "C" fn on_drop_set(ctx: *mut c_void) {
-    drop(Box::from_raw(ctx as *mut SetCtx));
-}
 
 /// A session that listens on `listen` and, when `connect` names a port, dials it.
 /// A session that listens on `listen`, dials `connect` when given, and opens on `zid`: the id
@@ -117,208 +82,258 @@ unsafe fn open(listen: u16, connect: Option<u16>, zid: &CStr) -> z_owned_session
     session
 }
 
-unsafe fn put(session: &z_owned_session_t, key: &CStr) {
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
-    let mut buf = std::mem::zeroed();
-    assert_eq!(z_bytes_copy_from_str(&mut buf, c"payload".as_ptr()), Z_OK);
-    assert_eq!(
-        z_put(
-            z_session_loan(session),
-            z_view_keyexpr_loan(&ke),
-            z_bytes_move(&mut buf),
-            std::ptr::null(),
-        ),
-        Z_OK
-    );
-}
-
-/// A subscriber on `demo/**` of `session`, and the keys it has heard.
-unsafe fn hearing(
-    session: &z_owned_session_t,
-) -> (Arc<Mutex<BTreeSet<String>>>, z_owned_subscriber_t) {
-    let seen = Arc::new(Mutex::new(BTreeSet::new()));
-    let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;
-    let mut closure = std::mem::zeroed();
-    assert_eq!(
-        z_closure_sample(
-            &mut closure,
-            Some(on_sample_record_keyexpr),
-            Some(on_drop_set),
-            ctx
-        ),
-        Z_OK
-    );
-    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
-    assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/**".as_ptr()), Z_OK);
-    let mut sub: z_owned_subscriber_t = std::mem::zeroed();
-    assert_eq!(
-        z_declare_subscriber(
-            z_session_loan(session),
-            &mut sub,
-            z_view_keyexpr_loan(&ke),
-            z_closure_sample_move(&mut closure),
-            std::ptr::null(),
-        ),
-        Z_OK
-    );
-    (seen, sub)
-}
-
-/// Put `key` from `from` until `seen` holds it, for at most ten seconds.
-unsafe fn put_until_seen(
-    from: &z_owned_session_t,
-    key: &CStr,
-    seen: &Arc<Mutex<BTreeSet<String>>>,
-) -> bool {
-    let wanted = key.to_str().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if seen.lock().unwrap().contains(wanted) {
-            return true;
-        }
-        put(from, key);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    seen.lock().unwrap().contains(wanted)
-}
-
-unsafe extern "C" fn on_transport(transport: *mut z_loaned_transport_t, ctx: *mut c_void) {
-    let listed = &*(ctx as *const Mutex<Vec<[u8; 16]>>);
-    listed.lock().unwrap().push((*transport).zid.id);
-}
-
-/// The zids of the transports `session` lists now: one for each remote node it is connected to.
-unsafe fn transports(session: &z_owned_session_t) -> Vec<[u8; 16]> {
-    let listed: &'static Mutex<Vec<[u8; 16]>> = Box::leak(Box::default());
-    let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
-    assert_eq!(
-        z_closure_transport(
-            &mut closure,
-            Some(on_transport),
-            None,
-            listed as *const Mutex<Vec<[u8; 16]>> as *mut c_void
-        ),
-        Z_OK
-    );
-    assert_eq!(
-        z_info_transports(
-            z_session_loan(session),
-            z_closure_transport_move(&mut closure)
-        ),
-        Z_OK
-    );
-    let zids = std::mem::take(&mut *listed.lock().unwrap());
-    zids
-}
-
 unsafe fn close_session(session: &mut z_owned_session_t) {
     z_close(z_session_loan_mut(session), std::ptr::null());
     z_session_drop(z_session_move(session));
 }
 
-/// Wait for `holds` to be true of both sessions, for at most ten seconds.
-fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if holds() {
+/// The restart race and the reads it makes: the transports each session lists and the samples
+/// each hears, built where the test is (its own comment says which builds keep one link a node).
+#[cfg(any(feature = "link-admission", feature = "engine-tokio"))]
+mod restart {
+    use super::*;
+
+    use std::collections::BTreeSet;
+    use std::ffi::c_void;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use wz_capi_pico::connectivity::{
+        z_closure_transport, z_closure_transport_move, z_info_transports, z_loaned_transport_t,
+        z_owned_closure_transport_t,
+    };
+    use wz_capi_pico::{
+        z_bytes_copy_from_str, z_bytes_move, z_closure_sample, z_closure_sample_move,
+        z_declare_subscriber, z_keyexpr_as_view_string, z_loaned_sample_t, z_owned_subscriber_t,
+        z_put, z_sample_keyexpr, z_string_data, z_string_len, z_subscriber_move,
+        z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+        z_view_string_loan, z_view_string_t,
+    };
+
+    struct SetCtx {
+        seen: Arc<Mutex<BTreeSet<String>>>,
+    }
+
+    unsafe extern "C" fn on_sample_record_keyexpr(
+        sample: *const z_loaned_sample_t,
+        ctx: *mut c_void,
+    ) {
+        let ctx = &*(ctx as *const SetCtx);
+        let mut view: z_view_string_t = std::mem::zeroed();
+        if z_keyexpr_as_view_string(z_sample_keyexpr(sample), &mut view) != Z_OK {
             return;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let string = z_view_string_loan(&view);
+        let (data, len) = (z_string_data(string), z_string_len(string));
+        if data.is_null() {
+            return;
+        }
+        if let Ok(key) = std::str::from_utf8(std::slice::from_raw_parts(data as *const u8, len)) {
+            ctx.seen.lock().unwrap().insert(key.to_owned());
+        }
     }
-    panic!("timed out waiting for {what}");
-}
 
-/// `a` listens and dials `b`; `b` goes and a node of a new zid takes its port and dials `a`. The
-/// pair keeps one transport on each side, and the link carries what each puts. The pause after the
-/// restart is longer than the redial period (a second), so `a`'s redial has had its turn.
-///
-/// The cooperative engine keeps one link per node only with `link-admission`; without it each
-/// link is a face of its own, as each is a peer of its own in zenoh-pico, and the pair holds two.
-/// The tokio engine admits its links whatever is named.
-#[cfg(any(feature = "link-admission", feature = "engine-tokio"))]
-#[test]
-fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
-    let _program = crate::programs::admit();
-    // The zids are stated, so which of the two is the lower one is the round's and not a draw: the
-    // restarted node's is lower than `a`'s on the even rounds and higher on the odd ones, which
-    // is the rule's two arms (a link refused, a held link replaced) on each engine, four rounds
-    // each.
-    const A: &CStr = c"80000000-0000-0000-0000-000000000001";
-    const B: &CStr = c"40000000-0000-0000-0000-000000000002";
-    const B_AGAIN_LOWER: &CStr = c"10000000-0000-0000-0000-000000000003";
-    const B_AGAIN_HIGHER: &CStr = c"f0000000-0000-0000-0000-000000000003";
-    for round in 0..8 {
-        let (a_port, b_port) = (free_port(), free_port());
-        let b_again_text = if round % 2 == 0 {
-            B_AGAIN_LOWER
-        } else {
-            B_AGAIN_HIGHER
-        };
-        // SAFETY: fresh configs and sessions, each closed before the round ends.
-        unsafe {
-            let mut b = open(b_port, None, B);
-            let mut a = open(a_port, Some(b_port), A);
-            let a_zid = z_info_zid(z_session_loan(&a)).id;
-            let b_zid = z_info_zid(z_session_loan(&b)).id;
-            assert_eq!(
-                a_zid[0], 0x80,
-                "the session opened on the id its config names"
-            );
-            assert_eq!(
-                b_zid[0], 0x40,
-                "the session opened on the id its config names"
-            );
-            eventually("a to list the node it dialled", || {
-                transports(&a) == [b_zid]
-            });
+    unsafe extern "C" fn on_drop_set(ctx: *mut c_void) {
+        drop(Box::from_raw(ctx as *mut SetCtx));
+    }
 
-            // The node goes. `a` is left with its dial role redialling a port nobody holds.
-            close_session(&mut b);
-            eventually("a to see the node go", || transports(&a).is_empty());
+    unsafe fn put(session: &z_owned_session_t, key: &CStr) {
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
+        let mut buf = std::mem::zeroed();
+        assert_eq!(z_bytes_copy_from_str(&mut buf, c"payload".as_ptr()), Z_OK);
+        assert_eq!(
+            z_put(
+                z_session_loan(session),
+                z_view_keyexpr_loan(&ke),
+                z_bytes_move(&mut buf),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+    }
 
-            // A node of a new zid takes the port and dials `a` at once.
-            let mut b_again = open(b_port, Some(a_port), b_again_text);
-            let b_again_zid = z_info_zid(z_session_loan(&b_again)).id;
-            assert_eq!(
-                b_again_zid[0],
-                if round % 2 == 0 { 0x10 } else { 0xf0 },
-                "round {round}: the restarted node opened on the id its config names"
-            );
-            assert_ne!(b_again_zid, b_zid, "round {round}: a restart is a new node");
-            let (heard_by_a, mut a_sub) = hearing(&a);
-            let (heard_by_b, mut b_sub) = hearing(&b_again);
+    /// A subscriber on `demo/**` of `session`, and the keys it has heard.
+    unsafe fn hearing(
+        session: &z_owned_session_t,
+    ) -> (Arc<Mutex<BTreeSet<String>>>, z_owned_subscriber_t) {
+        let seen = Arc::new(Mutex::new(BTreeSet::new()));
+        let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;
+        let mut closure = std::mem::zeroed();
+        assert_eq!(
+            z_closure_sample(
+                &mut closure,
+                Some(on_sample_record_keyexpr),
+                Some(on_drop_set),
+                ctx
+            ),
+            Z_OK
+        );
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, c"demo/**".as_ptr()), Z_OK);
+        let mut sub: z_owned_subscriber_t = std::mem::zeroed();
+        assert_eq!(
+            z_declare_subscriber(
+                z_session_loan(session),
+                &mut sub,
+                z_view_keyexpr_loan(&ke),
+                z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        (seen, sub)
+    }
 
-            // One transport each, and each names the OTHER node: a pair that closed both links
-            // lists none, and one that kept a link its peer closed lists one that carries nothing.
-            eventually("each session to list the other node", || {
-                transports(&a) == [b_again_zid] && transports(&b_again) == [a_zid]
-            });
-            std::thread::sleep(Duration::from_millis(2500));
-            assert_eq!(
-                transports(&a),
-                [b_again_zid],
-                "round {round}: the first session holds one transport and keeps it"
-            );
-            assert_eq!(
-                transports(&b_again),
-                [a_zid],
-                "round {round}: the restarted session holds one transport and keeps it"
-            );
+    /// Put `key` from `from` until `seen` holds it, for at most ten seconds.
+    unsafe fn put_until_seen(
+        from: &z_owned_session_t,
+        key: &CStr,
+        seen: &Arc<Mutex<BTreeSet<String>>>,
+    ) -> bool {
+        let wanted = key.to_str().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if seen.lock().unwrap().contains(wanted) {
+                return true;
+            }
+            put(from, key);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        seen.lock().unwrap().contains(wanted)
+    }
 
-            assert!(
-                put_until_seen(&a, c"demo/to-b", &heard_by_b),
-                "round {round}: nothing reached the restarted session"
-            );
-            assert!(
-                put_until_seen(&b_again, c"demo/to-a", &heard_by_a),
-                "round {round}: nothing reached the first session from the restarted one"
-            );
+    unsafe extern "C" fn on_transport(transport: *mut z_loaned_transport_t, ctx: *mut c_void) {
+        let listed = &*(ctx as *const Mutex<Vec<[u8; 16]>>);
+        listed.lock().unwrap().push((*transport).zid.id);
+    }
 
-            z_undeclare_subscriber(z_subscriber_move(&mut a_sub));
-            z_undeclare_subscriber(z_subscriber_move(&mut b_sub));
-            close_session(&mut b_again);
-            close_session(&mut a);
+    /// The zids of the transports `session` lists now: one for each remote node it is connected to.
+    unsafe fn transports(session: &z_owned_session_t) -> Vec<[u8; 16]> {
+        let listed: &'static Mutex<Vec<[u8; 16]>> = Box::leak(Box::default());
+        let mut closure: z_owned_closure_transport_t = std::mem::zeroed();
+        assert_eq!(
+            z_closure_transport(
+                &mut closure,
+                Some(on_transport),
+                None,
+                listed as *const Mutex<Vec<[u8; 16]>> as *mut c_void
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            z_info_transports(
+                z_session_loan(session),
+                z_closure_transport_move(&mut closure)
+            ),
+            Z_OK
+        );
+        let zids = std::mem::take(&mut *listed.lock().unwrap());
+        zids
+    }
+
+    /// Wait for `holds` to be true of both sessions, for at most ten seconds.
+    fn eventually(what: &str, mut holds: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if holds() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    /// `a` listens and dials `b`; `b` goes and a node of a new zid takes its port and dials `a`. The
+    /// pair keeps one transport on each side, and the link carries what each puts. The pause after the
+    /// restart is longer than the redial period (a second), so `a`'s redial has had its turn.
+    ///
+    /// The cooperative engine keeps one link per node only with `link-admission`; without it each
+    /// link is a face of its own, as each is a peer of its own in zenoh-pico, and the pair holds two.
+    /// The tokio engine admits its links whatever is named.
+    #[test]
+    fn a_restarted_peer_that_dials_back_while_its_old_dialler_redials_keeps_one_transport() {
+        let _program = crate::programs::admit();
+        // The zids are stated, so which of the two is the lower one is the round's and not a draw: the
+        // restarted node's is lower than `a`'s on the even rounds and higher on the odd ones, which
+        // is the rule's two arms (a link refused, a held link replaced) on each engine, four rounds
+        // each.
+        const A: &CStr = c"80000000-0000-0000-0000-000000000001";
+        const B: &CStr = c"40000000-0000-0000-0000-000000000002";
+        const B_AGAIN_LOWER: &CStr = c"10000000-0000-0000-0000-000000000003";
+        const B_AGAIN_HIGHER: &CStr = c"f0000000-0000-0000-0000-000000000003";
+        for round in 0..8 {
+            let (a_port, b_port) = (free_port(), free_port());
+            let b_again_text = if round % 2 == 0 {
+                B_AGAIN_LOWER
+            } else {
+                B_AGAIN_HIGHER
+            };
+            // SAFETY: fresh configs and sessions, each closed before the round ends.
+            unsafe {
+                let mut b = open(b_port, None, B);
+                let mut a = open(a_port, Some(b_port), A);
+                let a_zid = z_info_zid(z_session_loan(&a)).id;
+                let b_zid = z_info_zid(z_session_loan(&b)).id;
+                assert_eq!(
+                    a_zid[0], 0x80,
+                    "the session opened on the id its config names"
+                );
+                assert_eq!(
+                    b_zid[0], 0x40,
+                    "the session opened on the id its config names"
+                );
+                eventually("a to list the node it dialled", || {
+                    transports(&a) == [b_zid]
+                });
+
+                // The node goes. `a` is left with its dial role redialling a port nobody holds.
+                close_session(&mut b);
+                eventually("a to see the node go", || transports(&a).is_empty());
+
+                // A node of a new zid takes the port and dials `a` at once.
+                let mut b_again = open(b_port, Some(a_port), b_again_text);
+                let b_again_zid = z_info_zid(z_session_loan(&b_again)).id;
+                assert_eq!(
+                    b_again_zid[0],
+                    if round % 2 == 0 { 0x10 } else { 0xf0 },
+                    "round {round}: the restarted node opened on the id its config names"
+                );
+                assert_ne!(b_again_zid, b_zid, "round {round}: a restart is a new node");
+                let (heard_by_a, mut a_sub) = hearing(&a);
+                let (heard_by_b, mut b_sub) = hearing(&b_again);
+
+                // One transport each, and each names the OTHER node: a pair that closed both links
+                // lists none, and one that kept a link its peer closed lists one that carries nothing.
+                eventually("each session to list the other node", || {
+                    transports(&a) == [b_again_zid] && transports(&b_again) == [a_zid]
+                });
+                std::thread::sleep(Duration::from_millis(2500));
+                assert_eq!(
+                    transports(&a),
+                    [b_again_zid],
+                    "round {round}: the first session holds one transport and keeps it"
+                );
+                assert_eq!(
+                    transports(&b_again),
+                    [a_zid],
+                    "round {round}: the restarted session holds one transport and keeps it"
+                );
+
+                assert!(
+                    put_until_seen(&a, c"demo/to-b", &heard_by_b),
+                    "round {round}: nothing reached the restarted session"
+                );
+                assert!(
+                    put_until_seen(&b_again, c"demo/to-a", &heard_by_a),
+                    "round {round}: nothing reached the first session from the restarted one"
+                );
+
+                z_undeclare_subscriber(z_subscriber_move(&mut a_sub));
+                z_undeclare_subscriber(z_subscriber_move(&mut b_sub));
+                close_session(&mut b_again);
+                close_session(&mut a);
+            }
         }
     }
 }
@@ -367,7 +382,7 @@ fn a_session_opens_on_the_zid_its_config_names_and_refuses_text_that_is_not_one(
             let mut refused: z_owned_session_t = std::mem::zeroed();
             assert_eq!(
                 z_open(&mut refused, z_config_move(&mut cfg), std::ptr::null()),
-                Z_ERR_INVALID,
+                Z_EINVAL,
                 "{text:?} names no id, so the open fails"
             );
         }

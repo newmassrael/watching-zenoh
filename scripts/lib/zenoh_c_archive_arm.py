@@ -301,6 +301,10 @@ CAPABILITY_FEATURES = frozenset({
     # take, no zenoh-c type; a config holds it beside its document, which no footprint carries.
     # Off in the default and in every arm.
     "time-base",
+    # An advanced subscriber's periodic gets run as one job from its declaration: a behaviour of
+    # the subscriber, no door and no type, so no footprint moves. On in the default, off in the
+    # zenoh-c preset, which runs one job for each source as zenoh does.
+    "advanced-periodic-at-declare",
 })
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"

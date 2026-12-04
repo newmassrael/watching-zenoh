@@ -112,12 +112,12 @@ the tokio engine does. A matching listener keeps counting every face, as the tok
 - **Pico ABI.** One options value for every declaring call, so a new kind of entity does not need
   a new door: `zext_link_set_t` (a set of slots), built from slots by
   `zext_link_set_from_slots(slots, count, out)` and, once the configuration names its links, from
-  configured ids by `zext_link_set_from_ids(session, ids, count, out)`, and passed to
-  `zext_declare_publisher_on_links`, `zext_declare_subscriber_on_links`, `zext_declare_queryable_on_links`,
-  `zext_declare_querier_on_links`, `zext_liveliness_declare_token_on_links`,
-  `zext_liveliness_declare_subscriber_on_links`, `zext_get_on_links` and `zext_put_on_links`
-  (`crates/wz-capi-pico/src/link_sets.rs`). Each is the upstream call with one more argument and
-  refuses a set while `entity-link-restriction` is off, as the C ABI doors do. They are admitted
+  configured ids by `zext_link_set_from_ids(session, ids, count, out)`, and stated as the `links`
+  member of the options of `zext_declare_publisher`, `zext_declare_subscriber`,
+  `zext_declare_queryable`, `zext_declare_querier`, `zext_liveliness_declare_token`,
+  `zext_liveliness_declare_subscriber`, `zext_get` and `zext_put` (`crates/wz-capi-pico/src/
+  link_sets.rs`, `publication.rs`, `get_end.rs`). Each is the upstream call with its options
+  struct as one more argument and refuses a set while `entity-link-restriction` is off, as the C ABI doors do. They are admitted
   by the capability `switch-doors`, whose ABIs include pico, and the release library
   (`configs/profiles/host-peer-ext.conf`) carries it. A querier keeps its set in its place; an
   entity hands its set to the engine in the one declaration request every kind is declared by

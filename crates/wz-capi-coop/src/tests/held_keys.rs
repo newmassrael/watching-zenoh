@@ -567,7 +567,7 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
 #[test]
 fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
     each_seed(|seed| {
@@ -582,9 +582,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
             QueryableSink::shared(
-                move |_query: &dyn QueryView,
-                      _out: &mut dyn ReplyOut,
-                      _holder: &dyn QueryHolder| {
+                move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                     let _held = &guard;
                 },
             )
@@ -596,6 +594,7 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                     WireKey::aliased_tail(id, rest.len()),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: sink(),
@@ -1149,7 +1148,7 @@ fn a_tokens_and_a_liveliness_subscribers_requests_declare_their_whole_keys() {
 #[test]
 fn a_queryables_request_declares_its_non_wild_prefix() {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1164,10 +1163,11 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
                 order: EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        |_query: &dyn QueryView,
+                        |_query: &QueryRef<'_>,
                          _out: &mut dyn ReplyOut,
                          _holder: &dyn QueryHolder| {},
                     ),
@@ -1412,5 +1412,6 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         count_local: false,
         schema: None,
         links: wz_session_core::link_restriction::LinkRestriction::Any,
+        node: None,
     }
 }

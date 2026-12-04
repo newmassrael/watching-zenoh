@@ -83,6 +83,10 @@ name = "host_acceptor_e2e"
 required-features = ["lwip"]
 
 [[test]]
+name = "host_acceptor_moving_clock_e2e"
+required-features = ["lwip"]
+
+[[test]]
 name = "host_acceptor_reassembly_e2e"
 required-features = ["lwip"]
 

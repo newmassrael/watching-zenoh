@@ -121,7 +121,7 @@ pub use crate::lifecycle_wire::{
     PASSIVE_CHUNK, VERBS,
 };
 use crate::lifecycle_wire::{CLOSE_VERB, OPEN_VERB, RESET_VERB, STATUS_VERB};
-use crate::query_sink::{QueryView, ReplyError, ReplyOut};
+use crate::query_sink::{QueryRef, ReplyError, ReplyOut};
 pub use crate::reset_generations::MapSeed;
 use crate::reset_generations::{ResetGenerations, HEAP_RESET_PEERS};
 use crate::sealed_command::{claim_bound, BoundClaim, ReplyTo, SealedNode, REPLY_OVERHEAD};
@@ -453,8 +453,8 @@ where
     /// Answer one query: the close or reset query with its verdict, the status
     /// query with what the node holds for the peer, the capability query with the
     /// verb list, or nothing.
-    pub fn answer(&self, view: &dyn QueryView, out: &mut dyn ReplyOut) -> Answered {
-        let key = view.keyexpr();
+    pub fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) -> Answered {
+        let key = query.keyexpr;
 
         let verbs_key = self.verbs_key();
         if crate::keyexpr_match::keyexpr_intersects(key, &verbs_key) {
@@ -508,12 +508,12 @@ where
         // sized to: a string, which this profile has.
         let mut body = String::new();
         // The commander is whom the key of the link the query arrived on proved, and nobody shown
-        // otherwise (decision D12): the dispatch of the host hands the view that says it. A query
+        // otherwise (decision D12): the dispatch of the host hands the record that says it. A query
         // that carries a sealed command is the commander's whose key signed it (decision D17).
-        let requester = view.requester();
+        let requester = query.requester;
         let verifier = self.seal.as_deref().map(|host| host.verifier());
         let node = Asked { queries: self };
-        let (verdict, reply_to) = match claim_bound(view.attachment(), &command, verifier) {
+        let (verdict, reply_to) = match claim_bound(query.attachment, &command, verifier) {
             BoundClaim::Channel => (
                 lifecycle_verdict(
                     &node,
@@ -582,12 +582,12 @@ where
             );
             return;
         };
-        let _ = out.reply_keyed_encoded_parts(
+        let _ = out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
             key,
             sealed.get(..len).unwrap_or_default(),
             crate::sample::EncodingHint::APPLICATION_CBOR.packed_id,
             None,
-        );
+        ));
     }
 }
 
@@ -682,12 +682,12 @@ fn reply_json(out: &mut dyn ReplyOut, key: &str, body: &str) -> Result<(), Reply
     // The PACKED id (`id << 1`): its low bit says a schema string follows, so the
     // bare id of `application/json` (5) would announce a schema that is not there
     // and the querier would read the reply as malformed and close the session.
-    out.reply_keyed_encoded_parts(
+    out.send(crate::query_sink::AnswerParts::keyed_encoded_parts(
         key,
         body.as_bytes(),
         crate::sample::EncodingHint::APPLICATION_JSON.packed_id,
         None,
-    )
+    ))
 }
 
 /// One session a host holds, as the close query reads it. Implemented for the
@@ -778,7 +778,7 @@ mod tests {
     use super::*;
     use crate::lifecycle_monitor::Grant;
     use crate::peer_connection::PeerConnectionState;
-    use crate::query_sink::{BorrowedQuery, ProvenQuery};
+    use crate::query_sink::{AnswerParts, ErrParts, PartsBody};
     use crate::sample::{EncodingHint, QosLevel};
     use crate::zid_hex::zenoh_hex_to_zid;
     use alloc::vec;
@@ -799,15 +799,15 @@ mod tests {
     }
 
     impl ReplyOut for Recorder {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_keyed_encoded(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-        ) -> Result<(), ReplyError> {
-            let packed_id = encoding.expect("a lifecycle reply is typed").packed_id;
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            // Every lifecycle answer is a Put under the key it is about.
+            let (Some(keyexpr), PartsBody::Put(payload)) = (parts.key, parts.body) else {
+                return Ok(());
+            };
+            let packed_id = parts
+                .encoding
+                .expect("a lifecycle reply is typed")
+                .packed_id;
             if packed_id == EncodingHint::APPLICATION_CBOR.packed_id {
                 self.sealed.push((String::from(keyexpr), payload.to_vec()));
                 return Ok(());
@@ -819,7 +819,9 @@ mod tests {
             ));
             Ok(())
         }
-        fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+        fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
+        }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
         fn responder(&self) -> Option<(&[u8], u32)> {
@@ -830,27 +832,16 @@ mod tests {
     /// The zid the link of every test query proved, unless a test says otherwise.
     const COMMANDER: Zid = [0x1f; 16];
 
-    /// `view` as the dispatch hands it when the link's key proved `requester`.
-    fn proven(view: &dyn QueryView, requester: Option<Zid>) -> ProvenQuery<'_> {
-        ProvenQuery {
-            inner: view,
-            peer: requester,
-            encoding: None,
+    /// `query` as the dispatch hands it when the link's key proved `requester`.
+    fn proven<'q>(query: &QueryRef<'q>, requester: Option<Zid>) -> QueryRef<'q> {
+        QueryRef {
+            requester,
+            ..*query
         }
     }
 
-    fn query(keyexpr: &str) -> impl QueryView + '_ {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
-        }
+    fn query(keyexpr: &str) -> QueryRef<'_> {
+        QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
     }
 
     /// A policy with one answer for every verb: a grant of it to [`COMMANDER`] when it admits,
@@ -2047,16 +2038,9 @@ mod tests {
             key: &str,
             attachment: Option<&[u8]>,
         ) -> (Answered, Replied) {
-            let view = BorrowedQuery {
-                keyexpr: key,
-                parameters: None,
+            let view = QueryRef {
                 attachment,
-                source_info: None,
-                payload: None,
-                encoding: None,
-                rid: 1,
-                is_local: false,
-                qos: QosLevel::DEFAULT,
+                ..QueryRef::new(1, key, QosLevel::DEFAULT)
             };
             let mut out = Recorder::default();
             let answered = node.answer(&proven(&view, Some(ROUTER)), &mut out);

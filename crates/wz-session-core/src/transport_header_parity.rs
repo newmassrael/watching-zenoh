@@ -102,7 +102,7 @@ fn assert_frame_read_alike(unit: &[u8]) {
         Ok(_) => panic!("the decoder here read another message"),
         Err(refused) => panic!("the decoder here refused the frame: {refused:?}"),
     }
-    let (head, payload_at) = parse_frame_in_place(unit)
+    let (head, payload_at) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, unit)
         .expect("a Frame")
         .expect("the in-place reader reads it");
     assert_eq!(head.sn, view.sn);
@@ -139,7 +139,7 @@ fn assert_fragment_read_alike(unit: &[u8]) {
         Ok(_) => panic!("the decoder here read another message"),
         Err(refused) => panic!("the decoder here refused the fragment: {refused:?}"),
     }
-    let (head, payload_at) = parse_fragment_in_place(unit)
+    let (head, payload_at) = parse_fragment_in_place(crate::ext_admit::ChainRules::BUILD, unit)
         .expect("a Fragment")
         .expect("the in-place reader reads it");
     assert_eq!(head.sn, view.sn);
@@ -234,7 +234,7 @@ fn the_entries_after_a_long_chain_prefix_are_read_in_place() {
     frame.extend_from_slice(&[0x31, 0x02]);
     frame.extend_from_slice(&PAYLOAD);
     assert_frame_read_alike(&frame);
-    let (head, _) = parse_frame_in_place(&frame)
+    let (head, _) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
         .expect("a Frame")
         .expect("the in-place reader reads it");
     assert_eq!(head.priority(), Priority::from_wire(2));
@@ -249,7 +249,7 @@ fn the_entries_after_a_long_chain_prefix_are_read_in_place() {
     fragment.extend_from_slice(&[0xB1, 0x02, 0x82, 0x03]);
     fragment.extend_from_slice(&PAYLOAD);
     assert_fragment_read_alike(&fragment);
-    let (head, _) = parse_fragment_in_place(&fragment)
+    let (head, _) = parse_fragment_in_place(crate::ext_admit::ChainRules::BUILD, &fragment)
         .expect("a Fragment")
         .expect("the in-place reader reads it");
     assert_eq!(head.priority(), Priority::from_wire(2));
@@ -279,7 +279,7 @@ fn a_refused_entry_after_a_long_chain_prefix_refuses_the_frame_in_place() {
     frame.extend_from_slice(&NINE_UNREAD);
     frame.push(0x1C);
     frame.extend_from_slice(&PAYLOAD);
-    let (head, _) = parse_frame_in_place(&frame)
+    let (head, _) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
         .expect("a Frame")
         .expect("the in-place reader reads it");
     assert_eq!(
@@ -287,12 +287,15 @@ fn a_refused_entry_after_a_long_chain_prefix_refuses_the_frame_in_place() {
         ExtAdmission::UnknownMandatory { eid: 0x1C }
     );
     let owned = parse_inbound(&frame).expect("the owned decode reads it");
-    assert_eq!(owned.ext_admission(), head.ext_admission());
+    assert_eq!(
+        owned.ext_admission(crate::ext_admit::ChainRules::BUILD),
+        head.ext_admission()
+    );
 
     // CONTROL: the same entry without the mandatory bit is admissible.
     let last_entry = frame.len() - PAYLOAD.len() - 1;
     frame[last_entry] = 0x0C;
-    let (head, _) = parse_frame_in_place(&frame)
+    let (head, _) = parse_frame_in_place(crate::ext_admit::ChainRules::BUILD, &frame)
         .expect("a Frame")
         .expect("the in-place reader reads it");
     assert_eq!(head.ext_admission(), ExtAdmission::Admissible);

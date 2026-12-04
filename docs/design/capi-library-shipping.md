@@ -218,7 +218,14 @@ compiler reads a source file:
 3. every file of the SCE-generated directory a package includes, by the spelling of its includes,
    `<package directory>/../../out/<package>/<file>`: a remap compares leading path components as
    the compiler sees them, `..` included, so only that spelling matches (3.1.1);
-4. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
+4. every file a module names by its `path` attribute, by that path joined to the directory of each
+   spelling of the file naming it, and below it the files of its own module tree: the compiler
+   joins the attribute without folding `..` (on Windows reading its `/` as `\`), so the split
+   form's additional library, which compiles the core's door files by
+   `#[path = "../../wz-capi-pico/src/<file>"]`, reads them as
+   `wz-capi-pico-ext/src/../../wz-capi-pico/src/<file>`, a spelling of neither package; each maps
+   to the name the core's own entry gives the file;
+5. then the broad prefixes, in the order `mappings` proves, for what no file entry names (a build
    script's `OUT_DIR`, a file added after the list was made): the checkout, the artifact root, the
    target directory, the cargo home and the toolchain's virtual root `/rustc/<commit>`.
 
@@ -280,11 +287,22 @@ UTF-16LE and refuses:
   longer list);
 - any source path left: a drive or home prefix, `registry/src`, `git/checkouts`, `crates/`,
   `scripts/`, `out/`, a file name ending `.rs`, `.py` or `.ld`, except the toolchain's library
-  sources under the neutral name (3.2);
+  sources under the neutral name (3.2) and the published crates its standard library is built from
+  under `/rust/deps/<crate>-<version>/`, the root the toolchain's own build maps them to: the
+  prebuilt standard library carries them into a library with `std` (the panic hook's backtrace
+  holds `rustc-demangle`'s on Windows) and no flag of this build reaches them;
 - any configured internal name: by default the package names of the library's graph in both
   spellings (`cargo metadata`), except the library's own name, plus the names of a file the caller
   passes (a product lists its own);
-- in an ELF, a `.symtab` section or a debug section.
+- in an ELF, a `.symtab` section or a debug section;
+- the compiler's message for a value of a type that has none (`attempted to instantiate
+  uninhabited type`), which an unoptimised build keeps where its code declares such a value made,
+  naming the type by its crate's path: no type that has no value (a placeholder for a datagram
+  socket, stream or link a build has none of) may reach such code in any image (owner,
+  2026-12-02). Each placeholder answers the hand-on every link maker takes its socket or link by
+  (`DatagramSocket::kept_by`, `SessionDatagramLink::kept_by`, `StreamLink::over_in`) with no
+  body. `--uninhabited` holds a debug image, which keeps its paths and symbols, to this rule
+  alone; Layer C1st builds the Linux pico library's debug image and holds it to it.
 
 It runs on every file the package ships under `bin/` and `lib/` of each build and on the
 `include/` tree (a refusal, as `library_findings` is one now in `packaged`, line 1429), in `--test`
@@ -303,7 +321,7 @@ contract name of wz's own doors (owner, Q5), and the header's prose keeps naming
 | String | What it is | Class |
 |---|---|---|
 | `wz_capi_pico.dll`, `wz_capi_pico.pdb` | the library's file name in the export directory and the CodeView record | the library's own name; follows `--library` (section 4) |
-| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package) |
+| limit names (`MAX_QUERIERS`, `PICO_LEASE_MS`, ...), policy names (`tx-expiry-keeps-session`, ...), `status-only`, `last-value` | the tables the configuration reader matches a document's keys and values against | public: the configuration document's contract (`deploy/wz-config.toml`, `deploy/wz-config.schema.json`, shipped in the package as `config/config.schema.json`) |
 | `wz-session-unicast`, `wz-session-multicast`, `wz-unicast-link`, `wz-multicast-peer`, `wz-peer-connection`, `wz-app-link`, `wz-reassembly-slot`, `wz-replay-round`, `wz-replay-serving`, `wz-stream-activation`, `wz-clock-quality`, `wz-scouting`, `wz-supervision` | the `_sessionid` the engine crates give each SCE machine (`sce_rust_runtime::session_id!`, e.g. `crates/wz-session-core/src/drive.rs` 3595), an SCXML Nmtoken the machine keeps and no door of the C ABI returns | internal: the names of the engine's machines |
 
 The internal ones are renamed in the engine crates to ids that say the machine's role without the
@@ -328,13 +346,25 @@ What follows the arguments:
 
 - the DLL, PDB and import library file names (`copy_library` takes the name already), and, through
   the link, the DLL name the export directory and the import library record;
+- the package's own name, which begins with the library's, `_` written `-` (`wz-capi-pico` for
+  the default), and so the package's directory, its zip, its `.zip.sha256` and its symbols' zip.
+  `--verify`, `--test` and `--release` hold the manifest's `name`, the zip's top directory and
+  the zip's file name to the name the manifest makes it (`name_findings`);
 - `README.md`, which becomes a template rendered with the library and header names, as
   `RELEASE-NOTES.md` is now; the notices and the release notes take the names already;
 - the examples and the two test programs copied into the package, whose `#include "zext.h"` line
   is written with the header's name;
 - the manifest: `libraries` (there already) and a new `headers` (`{"ext": NAME}`), format version 5;
 - every reader (`read_package`, `test` and its compile line, `--size-plan`, `--size-judge`,
-  `--release`) takes the names from the manifest; a version 4 manifest reads as the defaults.
+  `--release`) takes the names from the manifest; a version 4 manifest reads as the defaults;
+- the version: the package is the product of the crate that builds it (the pinning crate `--crate`
+  names, `wz-capi-pico-lib` by default), so its name and its manifest's `version` are that
+  crate's version. Format version 6 states beside it the wz it was built over, `wz`
+  (`{"abi_revision": N, "commit": SHA}`, the ABI crate's `WZ_CAPI_PICO_ABI_REVISION` and this
+  checkout's commit), and the crate itself, `crate` (`{"name": PACKAGE, "manifest": PATH}`, the
+  path of its workspace's manifest from this checkout). `--test` reads the internal names the
+  check of 3.4 refuses from that crate's graph, so a pinning repository's package is judged by
+  its own graph and not by wz's (owner, 2026-12-02).
 
 Refused by name: `--form split` with a library name other than the default, since the additional
 library imports the core by the literal name (2.2). `--measure` and `--size-features` build wz's
@@ -422,10 +452,14 @@ so a git pin and a path pin work alike, and it refuses, by name:
 **The lock.** A pinning repository's lock starts from `crates/Cargo.lock` (copied over its own, then
 `cargo metadata`), and starts again so on every pin move: cargo keeps the seeded version of every
 package the crate reaches. Cargo resolves a lockfile with the crate's own features, not the build's,
-so the crate declares a feature that is never built, `wz-lock`, reaching every feature of the ABI
-crate; without it the first pinned run resolved thiserror, syn and others at newer versions than
-wz's, never written to the lock. The printed build is `--locked`, `--print` refuses a `wz-lock` that
-misses a feature, and a package wz patches cannot reach a dependent (its build is refused).
+so the crate declares a feature that is never built, `wz-lock`, naming the ABI crate's own
+`pinning-lock`, which reaches every other feature of the ABI crate; without it the first pinned run
+resolved thiserror, syn and others at newer versions than wz's, never written to the lock. The list
+of features is the ABI crate's alone: a pinning repository that listed them itself fell behind the
+first time wz added one. The printed build is `--locked`, `--print` refuses a `wz-lock` that does
+not name `pinning-lock` and a `pinning-lock` that misses a feature (`wz-capi-pico` names it
+`refused` for its documentation sets, as no build holds it), and a package wz patches cannot reach a
+dependent (its build is refused).
 
 `pico_windows_package.py` and `wz_package.py` call its Python function for their own builds, so the
 command a product runs and the one wz's release runs are one code path. It needs Python 3 and the

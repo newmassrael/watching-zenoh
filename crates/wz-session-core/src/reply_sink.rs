@@ -117,7 +117,7 @@ pub trait ReplyView {
     /// carries the original sample's identity so it lands in the right
     /// per-source stream. Default `None` so impls predating the seam stay
     /// valid. [`crate::sample::SourceInfo`] is a plain fixed-size record, so this is
-    /// there with no allocator too, mirroring [`crate::query_sink::QueryView::source_info`].
+    /// there with no allocator too, mirroring [`crate::query_sink::QueryRef::source_info`].
     #[cfg(feature = "storage-profile")]
     fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
         None
@@ -191,6 +191,14 @@ pub trait ReplyView {
     #[cfg(feature = "pubsub-ts-stack")]
     fn routed(&self) -> bool {
         false
+    }
+    /// The node at the far end of the link the Response came over, as the link's handshake
+    /// named it, when the view carries it: none for a reply of this session's own queryable and
+    /// one whose engine states no link. Not the node that answered ([`Self::responder`]): a
+    /// routed reply's link peer is the node that forwarded it. Default `None`.
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        None
     }
 }
 
@@ -401,6 +409,10 @@ impl ReplyView for ArrivedReply<'_> {
     }
     fn routed(&self) -> bool {
         self.inner.routed()
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.inner.link_peer()
     }
 }
 

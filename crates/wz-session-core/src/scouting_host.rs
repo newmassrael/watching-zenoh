@@ -174,14 +174,12 @@ pub struct IgnoredCounts {
     /// [`ScoutRxIgnored::LocatorlessHello`].
     #[cfg(feature = "scout-rx-verdicts")]
     pub locatorless_hello: usize,
-    /// Every datagram not taken, whatever it was.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// Every datagram not taken that the window read no verdict for, whatever it was.
     not_taken: usize,
 }
 
 impl IgnoredCounts {
-    /// One more datagram not taken.
-    #[cfg(not(feature = "scout-rx-verdicts"))]
+    /// One more datagram not taken, read for no verdict.
     fn count_one(&mut self) {
         self.not_taken = self.not_taken.saturating_add(1);
     }
@@ -208,6 +206,7 @@ impl IgnoredCounts {
                 .saturating_add(self.foreign_scout)
                 .saturating_add(self.unknown_mid)
                 .saturating_add(self.locatorless_hello)
+                .saturating_add(self.not_taken)
         }
         #[cfg(not(feature = "scout-rx-verdicts"))]
         {
@@ -250,9 +249,17 @@ pub struct ScoutedHello {
 /// (`sources/codecs/scouting_hello.scxml`): the header byte, whose locators-present flag the
 /// document binds to the body's list, the body, and the extension chain the header's Z flag
 /// announces. The caller has already matched the MID. A Hello whose chain carries a mandatory
-/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]).
+/// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]), and
+/// its chain judged by the build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules)):
+/// the heap list's read, whose host reads past wherever the build does; a window over a lent table
+/// reads by the rules its host hands it ([`ScoutWindowPlace::build_over`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    let hello = read_hello(bytes, ScoutingExtRule::BUILD)?.body;
+    let hello = read_hello(
+        bytes,
+        ScoutingExtRule::BUILD,
+        crate::ext_admit::ChainRules::BUILD,
+    )?
+    .body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
@@ -269,13 +276,18 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
 }
 
 /// The Hello `bytes` hold, read as a participant reads it: each entry of its chain shown to the
-/// chain admission as the read decodes it, and the message refused where `rule` refuses the
-/// verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule` refuses. The
+/// chain admission as the read decodes it by `rules`, and the message refused where `rule`
+/// refuses the verdict. `None` for bytes that are no well-formed Hello, or whose chain `rule`
+/// refuses. The
 /// one read of a Hello for both forms a window keeps it in, and the one hook its chain is shown
 /// to, which the session's control reads show theirs to as well.
 #[inline(never)]
-fn read_hello(bytes: &[u8], rule: ScoutingExtRule) -> Option<ScoutingHelloView<'_>> {
-    let mut hook = ChainAdmission::new(ExtCarrier::Scouting(wire_const::S_MID_HELLO));
+fn read_hello(
+    bytes: &[u8],
+    rule: ScoutingExtRule,
+    rules: crate::ext_admit::ChainRules,
+) -> Option<ScoutingHelloView<'_>> {
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Scouting(wire_const::S_MID_HELLO));
     let mut view = ScoutingHelloView::default();
     ScoutingHelloView::decode_with(&mut SceCursor::new(bytes), &mut view, &mut hook).ok()?;
     (!rule.refuses(hook.verdict())).then_some(view)
@@ -301,7 +313,7 @@ pub const SCOUT_TICK_MS: u64 = 50;
 
 /// Parse a `udp/ADDR:PORT` multicast locator. An IPv6 group is bracketed, as a socket address
 /// writes it (`udp/[ff05::231]:7446`). The text is cut by the grammar's one reader of an endpoint
-/// ([`crate::locator_grammar::read_endpoint`]) and the address read by the image's one reader of
+/// ([`crate::endpoint::read_endpoint`]) and the address read by the image's one reader of
 /// address text ([`crate::address_text::read_socket_addr`]), which reads what `SocketAddr`'s
 /// `FromStr` reads, so a scout links no second reader of either.
 ///
@@ -313,8 +325,8 @@ pub const SCOUT_TICK_MS: u64 = 50;
 /// the scout was a second copy of it.
 #[inline(never)]
 pub fn parse_multicast_locator(locator: &str) -> Option<(core::net::IpAddr, u16)> {
-    let parts = crate::locator_grammar::read_endpoint(locator);
-    if parts.scheme != "udp" || parts.tail {
+    let parts = crate::endpoint::read_endpoint(locator);
+    if parts.scheme != crate::endpoint::Scheme::Udp || parts.tail {
         return None;
     }
     let addr = crate::address_text::read_socket_addr(parts.address.as_bytes())?;

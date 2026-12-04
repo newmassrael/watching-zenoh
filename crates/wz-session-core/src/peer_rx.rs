@@ -25,6 +25,19 @@ use crate::runtime_cell::WordCell;
 use crate::session_zid::SessionZid;
 use crate::sn::{RxAdmit, RxConduitWords, Sn};
 
+/// What the gates of a peer read off the head of a `Frame` or a `Fragment` it sent, a link's peer
+/// or a group's member alike: the conduit's priority, the channel and the number as the wire
+/// carries it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RxHead {
+    /// The conduit's priority; `DEFAULT` on a session or a member that negotiated none.
+    pub priority: Priority,
+    /// Whether the head is of the reliable channel.
+    pub reliable: bool,
+    /// The sequence number as the wire carries it.
+    pub sn: u64,
+}
+
 /// What a transport keeps for one peer it receives from (the module's doc).
 pub struct PeerRx<W: WordCell = core::cell::Cell<u64>> {
     /// The peer's zenoh id; `None` while the row holds no peer.
@@ -93,10 +106,12 @@ impl<W: WordCell> PeerRx<W> {
         &self.gates
     }
 
-    /// Judge one frame of the peer, numbered `sn` on `reliable`'s channel of `priority`'s conduit.
+    /// Judge the head of one `Frame` or `Fragment` of the peer on its conduit's channel: the one
+    /// gate a link's frames and a member's pass, the baseline moved as the verdict says.
     #[inline]
-    pub fn admit_frame(&self, priority: Priority, reliable: bool, sn: Sn) -> RxAdmit {
-        self.gates.admit_judged(priority, reliable, sn)
+    pub fn admit_head(&self, head: RxHead) -> RxAdmit {
+        self.gates
+            .admit_judged(head.priority, head.reliable, crate::sn::from_wire(head.sn))
     }
 
     /// The peer was heard at `now_ms`: what every message read from it is.
@@ -155,10 +170,19 @@ impl<W: WordCell> PeerRx<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::PeerRx;
+    use super::{PeerRx, RxHead};
     use crate::qos::Priority;
     use crate::sn::{from_wire, mask_from_res, RxAdmit};
     use wz_codecs::whatami::WhatAmI;
+
+    /// The head of a frame of the DEFAULT conduit numbered `sn` on `reliable`'s channel.
+    fn head(reliable: bool, sn: u64) -> RxHead {
+        RxHead {
+            priority: Priority::DEFAULT,
+            reliable,
+            sn,
+        }
+    }
 
     fn row() -> PeerRx {
         PeerRx::new(mask_from_res(2))
@@ -233,23 +257,11 @@ mod tests {
         let mut peer = admitted(100, 0);
         peer.gates()
             .seed_join(mask_from_res(2), from_wire(5), from_wire(9));
-        assert_eq!(
-            peer.admit_frame(Priority::DEFAULT, true, from_wire(5)),
-            RxAdmit::Accept
-        );
-        assert_eq!(
-            peer.admit_frame(Priority::DEFAULT, true, from_wire(5)),
-            RxAdmit::Stale
-        );
-        assert_eq!(
-            peer.admit_frame(Priority::DEFAULT, false, from_wire(9)),
-            RxAdmit::Accept
-        );
+        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Accept);
+        assert_eq!(peer.admit_head(head(true, 5)), RxAdmit::Stale);
+        assert_eq!(peer.admit_head(head(false, 9)), RxAdmit::Accept);
         peer.clear();
-        assert_eq!(
-            peer.admit_frame(Priority::DEFAULT, true, from_wire(3)),
-            RxAdmit::Accept
-        );
+        assert_eq!(peer.admit_head(head(true, 3)), RxAdmit::Accept);
     }
 
     /// Chains are read under the markers only once a patch level that has them is set, and not

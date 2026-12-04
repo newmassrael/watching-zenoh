@@ -41,6 +41,10 @@ pub use crate::key_allowance::{ClassId, PeerOp};
 use crate::key_catalogue::KeyCatalogue;
 pub use crate::key_catalogue::{EntityId, EntityKind, KeyId};
 
+/// Whether this build has the closed key set compiled in: a gate of a build without it admits every
+/// key, so a host may leave it unasked where asking costs a lock.
+pub const CLOSED_BUILT: bool = true;
+
 /// Why a closed gate did not admit a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
@@ -62,6 +66,12 @@ const PEER_UNKNOWN: core::num::NonZeroU8 = OUTSIDE_SET.saturating_add(2);
 const PEER_NOT_ALLOWED: core::num::NonZeroU8 = OUTSIDE_SET.saturating_add(3);
 
 impl Refusal {
+    /// Whether the key is one of the set, and what refused it is the role or the peer: false for
+    /// [`Self::OutsideSet`] alone.
+    pub const fn key_is_of_set(self) -> bool {
+        !matches!(self, Self::OutsideSet)
+    }
+
     /// The counter of [`Refused`] this reason is counted in, as a number that is never zero: what
     /// a memory of a key's refusal keeps in plain bytes, all of whose zero is no refusal, to count
     /// the refusal again by ([`KeyGate::count_refusal`]).

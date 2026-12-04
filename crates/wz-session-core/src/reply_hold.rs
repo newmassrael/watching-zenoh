@@ -25,6 +25,7 @@ use crate::query_mode::ConsolidationMode;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
+use crate::value_records::ReplyRef;
 
 /// The bytes one held reply keeps in its row: its key and its payload, and with them its encoding
 /// schema and its attachment, which share the room.
@@ -177,6 +178,8 @@ pub struct HeldReply<O, P: Storage> {
     ts_stack: Option<crate::ts_stack::TsStack>,
     #[cfg(feature = "pubsub-ts-stack")]
     routed: bool,
+    #[cfg(feature = "link-peer")]
+    link_peer: Option<crate::session_zid::SessionZid>,
     bytes: BoundedVec<u8, HOLD_ROW_BYTES, P::Scratch>,
 }
 
@@ -207,6 +210,8 @@ impl<O, P: Storage> HeldReply<O, P> {
             ts_stack: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             bytes: BoundedVec::default(),
         }
     }
@@ -216,15 +221,12 @@ impl<O, P: Storage> HeldReply<O, P> {
     /// into, so neither caller keeps a copy of it.
     #[inline(never)]
     fn fill(&mut self, reply: &dyn ReplyView, whole: bool) -> Result<(), HoldRefused> {
-        let key = reply.keyexpr().as_bytes();
-        let encoding = match reply.kind() {
-            ReplyKind::Put => reply.put_encoding(),
-            ReplyKind::Err => reply.err_encoding(),
-            ReplyKind::Del => None,
-        };
+        let reply = ReplyRef::of(reply);
+        let key = reply.keyexpr.as_bytes();
+        let encoding = reply.encoding;
         let schema = encoding.and_then(|(_, schema)| schema);
-        let payload = if whole { reply.payload() } else { &[] };
-        let attachment = if whole { reply.attachment() } else { None };
+        let payload = if whole { reply.payload } else { &[] };
+        let attachment = if whole { reply.attachment } else { None };
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
@@ -238,19 +240,19 @@ impl<O, P: Storage> HeldReply<O, P> {
                 .extend_from_slice(part)
                 .map_err(|_| HoldRefused::TooLarge)?;
         }
-        self.stamp = match reply.timestamp_parts() {
+        self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
             None => None,
         };
-        self.responder = match reply.responder() {
+        self.responder = match reply.responder {
             Some((id, eid)) => Some((zid(id)?, eid)),
             None => None,
         };
-        self.rid = reply.rid();
-        self.kind = reply.kind();
+        self.rid = reply.rid;
+        self.kind = reply.kind;
         self.whole = whole;
-        self.qos = reply.qos();
-        self.source_info = reply.source_info().cloned();
+        self.qos = reply.qos;
+        self.source_info = reply.source_info.cloned();
         self.encoding = encoding.map(|(id, _)| id);
         self.key_len = key.len();
         self.payload_len = payload.len();
@@ -258,8 +260,12 @@ impl<O, P: Storage> HeldReply<O, P> {
         self.attachment_len = attachment.map(<[u8]>::len);
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            self.ts_stack = reply.ts_stack().cloned();
-            self.routed = reply.routed();
+            self.ts_stack = reply.ts_stack.cloned();
+            self.routed = reply.routed;
+        }
+        #[cfg(feature = "link-peer")]
+        {
+            self.link_peer = reply.link_peer;
         }
         Ok(())
     }
@@ -362,6 +368,10 @@ impl<O, P: Storage> ReplyView for HeldReply<O, P> {
     #[cfg(feature = "pubsub-ts-stack")]
     fn routed(&self) -> bool {
         self.routed
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.link_peer
     }
 }
 

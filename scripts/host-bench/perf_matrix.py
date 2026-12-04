@@ -3176,7 +3176,7 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
             "wz_features": sorted(features), "wz_engine": engine, "wz_stdlib": stdlib,
             "wz_preset": named,
             "wz_beyond_preset": beyond, "wz_short_of_preset": short,
-            "reference_switches": wz_config.pico_reference(decl, enabled)}
+            "reference_switches": wz_config.pico_reference(decl, enabled, pwp.ARCHES[arch][0])}
 
 
 def windows_udp_plan(manifest: dict, statement: dict, udp_manifest: dict, udp_statement: dict, table: dict) -> dict:
@@ -4472,7 +4472,9 @@ def cmd_selftest() -> int:
         {"original": "zenoh-pico", "switch": "Z_FEATURE_MATCHING", "class": "always"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_RAWETH_TRANSPORT", "class": "never"},
         {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps", "anchor": "wz-capi-pico/x"},
-        {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}]}
+        {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}],
+        "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
+                      {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
     x64 = "x86_64-pc-windows-msvc"
     package_manifest = {"target": x64, "features": ["os-host", "app-transport"], "stdlib": "nostd",
                         "profile": None, "preset": PRESETS[0]}

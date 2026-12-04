@@ -161,8 +161,8 @@ static int dial(int report, unsigned long *took_ms) {
     z_owned_config_t config;
     z_config_default(&config);
     zp_config_insert(z_config_loan_mut(&config), Z_CONFIG_CONNECT_KEY, LOCATOR);
-    CHECK(zext_config_transport(z_config_loan_mut(&config), zext_transport_loan(&seen.transport)) == Z_OK,
-          "zext_config_transport");
+    CHECK(zext_config_set_transport(z_config_loan_mut(&config), zext_transport_loan(&seen.transport)) == Z_OK,
+          "zext_config_set_transport");
 
     z_owned_task_t task;
     int tasked = 0;

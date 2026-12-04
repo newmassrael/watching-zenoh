@@ -666,6 +666,12 @@ impl TimeBaseHold {
         self.base.now_ns(self.lease)
     }
 
+    /// The program's time in wrapping 32-bit milliseconds ([`ms32_from_ns`]), for a reader
+    /// that keeps its deadlines in that form.
+    pub fn now_ms32(&self) -> u32 {
+        ms32_from_ns(self.now_ns())
+    }
+
     /// The time base as a copyable reference, for a clock that must be one. It reads the time
     /// base only while a hold of it remains.
     pub fn time(&self) -> TimeBaseRef {
@@ -851,6 +857,24 @@ impl TimeBaseRef {
             roomed: false,
         }
     }
+
+    /// The program's time in wrapping 32-bit milliseconds ([`ms32_from_ns`]); `None` once no
+    /// hold of the time base it was taken from remains, where [`Self::now_ns`] reads past every
+    /// deadline and a wrapping reading cannot.
+    pub fn now_ms32(&self) -> Option<u32> {
+        match self.now_ns() {
+            u64::MAX => None,
+            ns => Some(ms32_from_ns(ns)),
+        }
+    }
+}
+
+/// A reading in nanoseconds as whole milliseconds kept in 32 bits, which wrap every 2^32 ms (about
+/// 49.7 days): the form of a reader that compares its times by wrapping difference. The library
+/// derives it from the time base, so such a reader and one that keeps nanoseconds judge the same
+/// time alike.
+pub const fn ms32_from_ns(ns: u64) -> u32 {
+    (ns / 1_000_000) as u32
 }
 
 impl fmt::Debug for TimeBaseRef {
@@ -1459,5 +1483,35 @@ mod tests {
             1,
             "a watch dropped in its wake is woken no more"
         );
+    }
+
+    /// Whole milliseconds, truncated, wrapping at 2^32 of them.
+    #[test]
+    fn a_reading_in_ms32_is_whole_milliseconds_that_wrap() {
+        assert_eq!(ms32_from_ns(0), 0);
+        assert_eq!(ms32_from_ns(999_999), 0);
+        assert_eq!(ms32_from_ns(1_000_000), 1);
+        assert_eq!(
+            ms32_from_ns(u64::from(u32::MAX) * 1_000_000 + 999_999),
+            u32::MAX
+        );
+        assert_eq!(ms32_from_ns((1u64 << 32) * 1_000_000), 0);
+        assert_eq!(ms32_from_ns(((1u64 << 32) + 5) * 1_000_000 + 999_999), 5);
+    }
+
+    /// A hold and a reference read the program's time in ms32 alike; a reference whose holds are
+    /// gone reads none.
+    #[test]
+    fn a_time_base_reads_ms32_and_a_reference_past_its_holds_reads_none() {
+        let now = Arc::new(AtomicU64::new(1_234_567_890));
+        let hold = TimeBaseHold::new(Box::new(SetTime(now.clone())));
+        let time = hold.time();
+        assert_eq!(hold.now_ms32(), 1_234);
+        assert_eq!(time.now_ms32(), Some(1_234));
+        now.store(((1u64 << 32) + 7) * 1_000_000, Ordering::SeqCst);
+        assert_eq!(hold.now_ms32(), 7);
+        assert_eq!(time.now_ms32(), Some(7));
+        drop(hold);
+        assert_eq!(time.now_ms32(), None);
     }
 }

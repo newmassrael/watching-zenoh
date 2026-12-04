@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Delivery of the session's own get to the session's own queryables: the get reaches them
-//! inside the call, after it has gone out on the link, by the destination it is made with and
-//! the origin each queryable admits, and ends once the link's peer and every queryable of the
-//! session have answered; and a querier's write filter or matching listener that counts the
-//! session's own entities counts them.
+//! Delivery of the session's own get to the session's own queryables, which a session's
+//! `local-queryable` policy turns on: the get reaches them inside the call, after it has gone out
+//! on the link, by the destination it is made with and the origin each queryable admits, and ends
+//! once the link's peer and every queryable of the session have answered; and a querier's write
+//! filter or matching listener that counts the session's own entities counts them. With the policy
+//! off, as upstream's, the session asks none of them and counts none of them.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
@@ -21,12 +23,12 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sample::SourceInfo;
 
 use super::get::{ask, ask_stepping, Leg};
-use super::{open, settle, until, CatchAll, Command, Engine, Router};
+use super::{open, open_delivering, settle, until, CatchAll, Command, Engine, Router};
 use crate::EngineHold;
 
 /// What the queryable of `a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once`
@@ -43,7 +45,7 @@ fn declare(
     engine: &Engine,
     keyexpr: &str,
     origin: Locality,
-    answer: impl Fn(&dyn QueryHolder, &dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&dyn QueryHolder, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> EntityRow {
     engine
         .declare_entity_on_wire(
@@ -51,6 +53,7 @@ fn declare(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: origin,
                 sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
@@ -68,7 +71,7 @@ fn answering(
     payload: &'static [u8],
 ) -> EntityRow {
     declare(engine, keyexpr, origin, move |_, query, out| {
-        out.reply_keyed(query.keyexpr(), payload)
+        out.send(AnswerParts::keyed(query.keyexpr, payload))
             .expect("a reply on the query's own key");
     })
 }
@@ -89,7 +92,7 @@ fn get_for(destination: Locality) -> QueryOptions {
 #[test]
 fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     answering(&engine, "demo/lq/**", Locality::Any, b"any");
     answering(&engine, "demo/lq/**", Locality::SessionLocal, b"own");
@@ -125,6 +128,99 @@ fn a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call
     );
 }
 
+/// With the session's `local-queryable` policy off, as zenoh-pico's default build, a get asks
+/// none of the session's own queryables whatever its destination: one for the session alone ends
+/// at once with no reply, and one for any destination is answered by the router alone. CONTROL:
+/// the same build under the policy on answers both
+/// (`a_get_for_the_session_alone_is_answered_by_its_own_queryables_inside_the_call`). Turned red
+/// by an own leg taken off the build rather than the session's policy.
+#[test]
+fn with_the_policy_off_a_get_asks_no_queryable_of_the_session() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    settle(&router, &engine, Command::Silence);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let into = asked.clone();
+    declare(&engine, "demo/lq/**", Locality::Any, move |_, _, _| {
+        into.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let (issued, leg) = ask(
+        &engine,
+        "demo/lq/a",
+        &get_for(Locality::SessionLocal),
+        None,
+        None,
+    );
+    assert_eq!(issued, Ok(0), "a get for the session alone reaches nobody");
+    {
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended && leg.replies.is_empty(), "{:?}", leg.replies);
+    }
+    let (_, leg) = ask(&engine, "demo/lq/b", &get_for(Locality::Any), None, None);
+    until(&engine, "the query to reach the router", || {
+        router.seen(|s| s.queries) == 1
+    });
+    drop(leg);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        0,
+        "no queryable of the session was asked"
+    );
+}
+
+/// With the session's `local-queryable` policy off, a querier's write filter and a matching
+/// listener that ask to count the session's own queryables count none of them. CONTROL: the same
+/// build under the policy on counts them
+/// (`a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked`). Turned red by a
+/// count read off the build rather than the session's policy.
+#[test]
+fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own_queryables() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let plane = FilterPlane::Queryables {
+        complete_required: false,
+    };
+    let matched = Arc::new(Mutex::new(Vec::new()));
+    let into = matched.clone();
+    engine
+        .declare_matching_listener(
+            plane,
+            "demo/lq/x",
+            MatchingSink::shared(move |matching| into.lock().unwrap().push(matching)),
+            true,
+        )
+        .expect("a session with rows left declares");
+    let filter = engine
+        .declare_write_filter(
+            plane,
+            "demo/lq/x",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/lq/x"),
+                aggregate: false,
+            }),
+            true,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+
+    answering(&engine, "demo/lq/**", Locality::Any, b"v");
+    assert!(
+        matched.lock().unwrap().is_empty(),
+        "a listener counting the session's own is told no match"
+    );
+    assert!(
+        engine.write_filter_active(filter),
+        "a filter counting the session's own is opened by none of them"
+    );
+}
+
 /// An answer of the session's own queryable is handed to the get's callback by the thread that
 /// makes it, inside its reply: the queryable reads it handed when its reply returns. A get whose
 /// consolidation keeps the latest reply of a key until its end is handed that reply at the end,
@@ -139,7 +235,7 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
     }
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let handed = Arc::new(AtomicUsize::new(0));
     let inside = Arc::new(Mutex::new(Vec::new()));
@@ -149,7 +245,7 @@ fn an_own_answer_is_handed_inside_its_reply_and_a_held_one_at_the_end() {
         "demo/lq/**",
         Locality::Any,
         move |_, query, out| {
-            out.reply_keyed(query.keyexpr(), b"own")
+            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
                 .expect("a reply on the query's own key");
             seen.lock().unwrap().push(count.load(Ordering::SeqCst));
         },
@@ -218,7 +314,7 @@ fn within_five_seconds<R: Send + 'static>(
 #[test]
 fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Answer("demo/lq/**", b"peer"));
     answering(&engine, "demo/lq/**", Locality::Any, b"own");
 
@@ -260,7 +356,7 @@ fn a_get_for_any_destination_waits_for_the_peer_and_the_session() {
 #[test]
 fn a_latest_get_of_two_legs_hands_one_reply_of_a_key_over_both() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Answer("demo/lq/**", b"peer"));
     answering(&engine, "demo/lq/**", Locality::Any, b"own");
     let latest = QueryOptions::get()
@@ -290,7 +386,7 @@ fn a_latest_get_of_two_legs_hands_one_reply_of_a_key_over_both() {
 #[test]
 fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let asked = Arc::new(Mutex::new(0usize));
     let into = asked.clone();
@@ -323,7 +419,7 @@ fn a_get_for_peers_alone_asks_no_queryable_of_the_session() {
 #[test]
 fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
     let slot = kept.clone();
@@ -357,7 +453,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 
     let held = kept.lock().unwrap().take().expect("the kept query");
     engine.reply_held(held, "demo/lq/a", &mut |out| {
-        out.reply_keyed("demo/lq/a", b"later")
+        out.send(AnswerParts::keyed("demo/lq/a", b"later"))
             .expect("a reply on the query's own key");
     });
     {
@@ -379,7 +475,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     let plane = FilterPlane::Queryables {
         complete_required: false,
     };
@@ -460,7 +556,7 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
 #[test]
 fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let session = EngineHold::downgrade(&engine);
     let inner: InnerGet = Arc::default();
@@ -473,12 +569,10 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
         "demo/lq/**",
         Locality::Any,
         move |_, query, out| {
-            log.lock()
-                .unwrap()
-                .push(format!("enter {}", query.keyexpr()));
-            out.reply_keyed(query.keyexpr(), b"own")
+            log.lock().unwrap().push(format!("enter {}", query.keyexpr));
+            out.send(AnswerParts::keyed(query.keyexpr, b"own"))
                 .expect("a reply on the query's own key");
-            if query.keyexpr() == "demo/lq/outer" {
+            if query.keyexpr == "demo/lq/outer" {
                 if let Some(engine) = session.upgrade() {
                     let (issued, leg) = ask(
                         &engine,
@@ -495,9 +589,7 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
                     *into.lock().unwrap() = Some((issued, reached, leg));
                 }
             }
-            log.lock()
-                .unwrap()
-                .push(format!("exit {}", query.keyexpr()));
+            log.lock().unwrap().push(format!("exit {}", query.keyexpr));
         },
     );
 
@@ -553,7 +645,10 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
-    let engine = super::open_under(&router, limits);
+    let engine = super::open_delivering_with(crate::CoopConfig {
+        limits,
+        ..super::config(&router)
+    });
     settle(&router, &engine, Command::Silence);
     let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::new(Mutex::new(None));
     let asked = Arc::new(AtomicUsize::new(0));
@@ -639,16 +734,16 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
 #[test]
 fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let shown: Shown = Arc::default();
     let into = shown.clone();
     declare(&engine, "demo/lq/**", Locality::Any, move |_, query, _| {
         into.lock().unwrap().push((
-            query.parameters().map(<[u8]>::to_vec),
-            query.payload().map(<[u8]>::to_vec),
-            query.attachment().map(<[u8]>::to_vec),
-            query.encoding().is_some(),
+            query.parameters.map(<[u8]>::to_vec),
+            query.payload.map(<[u8]>::to_vec),
+            query.attachment.map(<[u8]>::to_vec),
+            query.encoding.is_some(),
         ));
     });
     let carrying = get_for(Locality::SessionLocal)
@@ -689,7 +784,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         }
     }
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let dropped = Arc::new(AtomicUsize::new(0));
     let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
@@ -699,7 +794,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         let own = own.clone();
         move |_, query, out| {
             let _held = &guard;
-            out.reply_keyed(query.keyexpr(), b"v")
+            out.send(AnswerParts::keyed(query.keyexpr, b"v"))
                 .expect("a reply on the query's own key");
             let id = own.lock().unwrap().take();
             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
@@ -708,10 +803,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         }
     });
     *own.lock().unwrap() = Some(id);
-    #[cfg(wz_round)]
-    let walks = || engine.takes.walks.load(Ordering::SeqCst);
-    #[cfg(wz_round)]
-    let before = walks();
     let (issued, leg) = ask(
         &engine,
         "demo/lq/self/a",
@@ -730,8 +821,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         1,
         "let go of once its own call returned, before the get did"
     );
-    #[cfg(wz_round)]
-    assert_eq!(walks() - before, 1, "one walk let the marked row go");
     let (_, leg) = ask(
         &engine,
         "demo/lq/self/b",
@@ -744,12 +833,6 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
         "nothing is left to answer"
     );
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-    #[cfg(wz_round)]
-    assert_eq!(
-        walks() - before,
-        1,
-        "a get that leaves no row waiting walks no table"
-    );
 }
 
 /// A get for the session alone whose body the codec refuses (a source info that names no zid) asks
@@ -758,7 +841,7 @@ fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_
 #[test]
 fn a_get_whose_body_the_codec_refuses_asks_no_own_queryable_and_ends() {
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     answering(&engine, "demo/lq/**", Locality::Any, b"any");
 
@@ -804,7 +887,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
     }
 
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let dropped = Arc::new(AtomicBool::new(false));
     let (entered, inside) = channel::<()>();
@@ -898,7 +981,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
 fn a_fan_cancelled_inside_its_issue_is_ended_by_the_issue() {
     static FAN: CancellableFan = CancellableFan::new();
     let router = Router::start(CatchAll::None);
-    let engine = open(&router);
+    let engine = open_delivering(&router);
     settle(&router, &engine, Command::Silence);
     let _ = declare(&engine, "demo/lq/**", Locality::Any, |_, _, _| FAN.cancel());
 

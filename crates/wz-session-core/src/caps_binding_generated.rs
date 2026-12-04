@@ -130,6 +130,18 @@ pub const MAX_QUERYABLES: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_HISTORY_QUERYABLES`] is bound.
+pub const MAX_HISTORY_QUERYABLES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_PENDING_QUERIES`] is bound.
 pub const MAX_PENDING_QUERIES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
