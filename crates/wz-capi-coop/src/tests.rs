@@ -126,7 +126,7 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         lease_ms: 10_000,
         keep_alive: KeepAliveConf::PICO,
         initial_sn: 0,
-        cookie: vec![],
+        cookie: Default::default(),
         tx_queue: TxQueueConf::of_snapshot(
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::SessionLimits::BUILD,
@@ -1363,7 +1363,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             BoxedQuerySink::new(
                                 move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     asked.lock().unwrap().selectors.push(
-                                        String::from_utf8_lossy(query.parameters().unwrap_or(&[]))
+                                        String::from_utf8_lossy(query.parameters.unwrap_or(&[]))
                                             .into_owned(),
                                     );
                                     cache(query, out);
