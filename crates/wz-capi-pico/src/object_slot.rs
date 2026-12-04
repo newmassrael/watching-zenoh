@@ -759,10 +759,15 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// whose owner has not let go of it.
 #[cfg(any(
-    feature = "query",
     feature = "connectivity",
     feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
+    feature = "declarations-synced-event",
+    all(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "query"
+    )
 ))]
 pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
     object: *const T,
@@ -770,6 +775,32 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 ) {
     // SAFETY: the caller's.
     closure.count_in(unsafe { count_of::<T, K>(object) });
+}
+
+/// A hold of the place of the entity whose object is at `object`, as a get's callback keeps it with
+/// its closure and lets it go after the closure's C drop (`wz_capi_port::LetGo`): the place stands
+/// until then, as it does for a closure counted in it, and the callback keeps one pointer for it.
+///
+/// # Safety
+/// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
+/// whose owner has not let go of it.
+#[cfg(feature = "query")]
+pub(crate) unsafe fn entity_let_go<T, K: KeptPast>(object: *const T) -> wz_capi_port::LetGo {
+    // SAFETY: the caller's.
+    let place = unsafe { count_of::<T, K>(object) }.hold().into_place();
+    // SAFETY: `let_go_entity_hold::<T, K>` takes back the one hold parted above, once.
+    unsafe { wz_capi_port::LetGo::new(let_go_entity_hold::<T, K>, place.as_ptr()) }
+}
+
+/// Let go of a hold [`entity_let_go`] parted from its value.
+///
+/// # Safety
+/// `place` is the place of the entity of `T` and `K` that hold was counted in, called once for it.
+#[cfg(feature = "query")]
+unsafe fn let_go_entity_hold<T, K: KeptPast>(place: *mut core::ffi::c_void) {
+    // SAFETY: the caller's: the hold keeps the place standing until it is let go of, here; the
+    // object lies where the place begins, as `count_of` reads it.
+    drop(unsafe { crate::ffi::HeldIn::adopt(count_of::<T, K>(place.cast::<T>())) });
 }
 
 /// Hold the place of the entity whose object is at `object` open as a closure counted in it does:

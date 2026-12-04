@@ -269,7 +269,6 @@ impl<C> CClosure<C> {
     /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
     /// stands until then. A closure counted already is left as it is.
     #[cfg(any(
-        feature = "query",
         feature = "connectivity",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",

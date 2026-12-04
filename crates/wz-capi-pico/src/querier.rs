@@ -616,9 +616,9 @@ pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved
 }
 
 /// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, the program's token if it gave one, and the querier's place as the owner the
-/// querier's undeclaration ends the get by; its closure counted in the querier, whose place
-/// stands until then.
+/// encoding, the program's token if it gave one, the querier's place as the owner the
+/// querier's undeclaration ends the get by, and the get's callback made of `closure`, which
+/// holds the querier's place until the closure's drop has run.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
@@ -631,13 +631,12 @@ pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved
 /// `querier` is null or a live loaned querier.
 pub(crate) unsafe fn source_of<'a>(
     querier: *const z_loaned_querier_t,
-    closure: &mut crate::get::CReplyClosure,
+    closure: crate::get::CReplyClosure,
     token: &mut Option<Strong<CancellationToken>>,
 ) -> Result<GetSource<'a>, ZResult> {
     let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
         return Err(Z_ERR_NULL);
     };
-    crate::object_slot::count_in_entity::<_, (), _>(at, closure);
     // A live loaned querier names a live state in its place, whose lender holds the engine.
     let engine = entity_engine(at);
     let state = &*at;
@@ -647,6 +646,8 @@ pub(crate) unsafe fn source_of<'a>(
     if state.entity.filter.holds_back(engine) {
         return Err(Z_OK);
     }
+    // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
+    let then = crate::object_slot::entity_let_go::<_, ()>(at);
     Ok(GetSource {
         engine,
         keyexpr: state.entity.keyexpr(),
@@ -666,6 +667,7 @@ pub(crate) unsafe fn source_of<'a>(
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             ext: crate::get_end::GetExt::NONE,
         },
+        callback: crate::get::reply_callback(closure, Some(then)),
     })
 }
 

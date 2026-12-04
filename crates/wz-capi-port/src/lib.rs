@@ -168,8 +168,8 @@ pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, GetOutcome, QblId, QueryRow, QueryableSink, RawQueryCallback,
-    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, CReplyCallback, CReplyMarshal, GetOutcome, QblId, QueryRow,
+    QueryableSink, RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
