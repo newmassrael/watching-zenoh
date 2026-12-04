@@ -131,6 +131,37 @@ port's commit against the whole script. It follows four rules, in this order.
    reader sees the manifest and the package; nothing is declared per gate. The work list below
    marks the gate `wired`.
 
+## Patterns the backtracking VM still runs
+
+`wz_corpus::pyre` runs a pattern on the regex crate's automata whenever its syntax tree can be
+written with no look-around: `\b`, `\B`, `$` outside MULTILINE and every look-around one character
+wide (`(?=C)`, `(?!C)`, `(?<=C)`, `(?<!C)` with `C` a class or single characters, maybe with `\Z`,
+`$` or `^`) become conditions on the characters beside a place (`pyre/bound.rs`). A pattern
+whose top-level branch opens with a wider fixed-width look-behind is searched branch by branch.
+Only what neither can write runs on fancy_regex's VM, whose step limit makes a long search an
+error rather than an answer. These are the patterns of `wz-verify/src` left there (found by grep
+of `(?=`, `(?!`, `(?<=`, `(?<!` and backreferences), each with what it needs:
+
+| Where | Pattern | Why the VM |
+|---|---|---|
+| `gates/artifact_root_lint.rs` | `(?<!-f)` inside a group | a look-behind two characters wide, not at a branch's start |
+| `gates/released_port_gate.rs` | `\b{recv}\b(?!\s*\.)` | a look-ahead over a run of spaces |
+| `gates/store_reader_lane_lint.rs` | `^(?!\s*#)`, `^  (?=[a-zA-Z0-9_-]+:\s*$)` | look-aheads over runs |
+| `gates/mutation_ratchet_gate.rs`, `gates/zenoh_c_archive_arm.rs` | `(?=^\[\|\Z)` | a look-ahead that reads a line start and a character |
+| `gates/foreign_query_readiness_gate.rs` | `(?:[^"]\|"(?!#))*` | a look-ahead at the end of a repeated body, whose next character is the next count's or what follows |
+| `gates/capi_replay_vocabulary.rs`, `gates/unsequenced_probe_lint.rs` | `\1` | a backreference |
+| `gates/denied_term_lane_gate.rs` | `(?!--)` | a look-ahead two characters wide |
+| `gates/crossimpl_corpus.rs` | `(?=(?:pub )?fn \|impl\b)`, `,(?![^()\[\]<>]*[)\]>])` | look-aheads over words and runs |
+| `gates/literal_key_gate.rs` | `\b(?!\s*[!(])`, `(?!mut\b)` | look-aheads over a run and a word |
+| `gates/test_double_knob_gate.rs` | `\b(?!\s*(?:...)?=[^=])`, `\b(?!\s*=[^=])` | look-aheads over runs |
+| `gates/upstream_citation_anchor_gate.rs` | `(?!:\d)`, `(?![\w-]\|\.\w)` | look-aheads two characters wide (searched per token, as its header says) |
+| `gates/deterministic_test_layer_gate.rs` | `(?<![A-Za-z0-9_:])(?<![^.]\.)` | a second look-behind two characters wide |
+
+A `\b` the rewrite cannot place (one after a repetition that can read nothing, with no fixed
+character on either side, such as `(?:a?)*\b`) also runs on the VM; no gate's pattern has one. A
+look-around one character wide inside a repetition whose counts end in characters it reads
+apart (`(?:(?<=a)b|(?<!a)a)+`) runs there too; no gate's pattern has one either.
+
 ## The work list
 
 Every gate script `scripts/run-ci.sh` or `.githooks/pre-push` names
