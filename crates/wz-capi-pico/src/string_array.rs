@@ -698,7 +698,7 @@ mod tests {
     /// a use-after-free.
     #[test]
     fn string_array_lends_each_locator_by_pointer() {
-        let state = StringArrayState::new(vec![
+        let state = OwnedStringArray::new(vec![
             "tcp/127.0.0.1:7447".to_string(),
             "udp/127.0.0.1:7448".to_string(),
         ]);
