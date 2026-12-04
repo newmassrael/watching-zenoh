@@ -1348,6 +1348,17 @@ impl QueryLeg<'_> {
     }
 }
 
+/// Whether a session or node under `policy` counts its own entities on `plane` for a write filter
+/// and a matching verdict, as its own put and get reach them: its `local-subscriber` policy for
+/// its subscribers and its `local-queryable` policy for its queryables, both off in zenoh-pico's
+/// own build and on in zenoh's and zenoh-c's.
+pub(crate) fn counts_own(policy: &SessionPolicy, plane: FilterPlane) -> bool {
+    match plane {
+        FilterPlane::Subscribers => policy.local_subscriber(),
+        FilterPlane::Queryables { .. } => policy.local_queryable(),
+    }
+}
+
 /// A zid as zenoh prints it, for the lines a peer writes of what it tells its faces
 /// ([`wz_runtime_tokio::route_trace`]): the text a router's lines and the tests' node names use.
 fn zid_text(zid: &[u8]) -> String {
@@ -3529,14 +3540,9 @@ impl SharedSession {
     }
 
     /// Whether the session's own entities on `plane` count for a write filter and a matching
-    /// verdict, as its own put and get reach them: the session's `local-subscriber` policy for its
-    /// subscribers and its `local-queryable` policy for its queryables, both off in zenoh-pico's
-    /// default build and on in zenoh's and zenoh-c's.
+    /// verdict ([`counts_own`]).
     fn counts_own(&self, plane: FilterPlane) -> bool {
-        match plane {
-            FilterPlane::Subscribers => self.session_policy.local_subscriber(),
-            FilterPlane::Queryables { .. } => self.session_policy.local_queryable(),
-        }
+        counts_own(&self.session_policy, plane)
     }
 
     /// The session limits the node runs under, as its creator resolved them: what the observer
