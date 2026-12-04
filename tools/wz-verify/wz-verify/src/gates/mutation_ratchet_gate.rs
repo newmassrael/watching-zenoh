@@ -20,6 +20,7 @@
 //! 3. An outcome whose `summary` is a list or an object: Python dies with a `TypeError` (an
 //!    unhashable key); the port reads it as a summary it does not know.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -366,7 +367,8 @@ fn load_table(doc: &Pj, tree: &Corpus) -> Loaded {
         }
         let multiplier = match multiplier {
             Pj::Int(n) if *n > 0 => *n as f64,
-            Pj::Float(f) if !(*f <= 0.0) => *f,
+            // Python's `multiplier <= 0` is false for a NaN, which it lets through.
+            Pj::Float(f) if f.partial_cmp(&0.0).is_none_or(|o| o == Ordering::Greater) => *f,
             _ => {
                 findings.push(format!(
                     "{place}: timeout_multiplier {} is not a positive number",
@@ -1550,6 +1552,27 @@ mod tests {
     #[test]
     fn mutation_ratchet_refuses_each_broken_table() {
         assert_eq!(case_table_refusals(), Ok(15));
+    }
+
+    // CPython 3.12's `not _number(m) or m <= 0`: zero and below refused, and a NaN or an
+    // infinity let through, since `nan <= 0` is false.
+    #[test]
+    fn mutation_ratchet_reads_a_float_multiplier_as_python_compares_it() {
+        let tree = fixture_tree();
+        let cases = [
+            (0.0, true),
+            (-0.0, true),
+            (-0.5, true),
+            (2.5, false),
+            (f64::INFINITY, false),
+            (f64::NAN, false),
+        ];
+        for (value, refused) in cases {
+            let edit = [("demo-a", "timeout_multiplier", Pj::Float(value))];
+            let (_, findings, _) = load_table(&fixture_doc(&edit), &tree);
+            let named = findings.iter().any(|f| f.contains("timeout_multiplier"));
+            assert_eq!(named, refused, "{value}: {findings:?}");
+        }
     }
 
     #[test]
