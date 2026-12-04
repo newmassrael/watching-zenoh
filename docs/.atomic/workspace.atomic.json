@@ -13338,6 +13338,23 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4936": {
+      "decision_summary": "- Layer C1g's two count guards over the lent records had gone stale on main, and the layer stops at the first, so each run showed only one.\n- The lent_tests filter selects 22: slot_observer::lent_tests went with the lent constructors only it called (fcb7eeed5).\n- The lent_control filter selects 13 under its three features: c88bec1f0c gated the declaration-kind cases on the kinds they lay out, and the --all-features leg runs them.\n- The --all-features leg of the same layer fails three policy and scouting tests; the behaviour-policy lane's unlanded commits change exactly those tests and domains, so this round leaves them to it.",
+      "changes_bullets": [
+        "scripts/run-ci.sh layer_c1g_cargo_test_observer: the lent_tests guard 42 -> 22 and the lent_control guard 19 -> 13, each with the commit that moved it."
+      ],
+      "verification_bullets": [
+        "Every count guard of C1g was run on a build machine bx placed without stopping at the first: the two guards printed 22 and 13, and every other guard printed its declared count.",
+        "The --all-features leg printed 4948 passed and 3 failed (policy, policy_document, hello_table); those three are the behaviour-policy lane's."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1g stays red on its --all-features leg until the behaviour-policy lane lands its fixes to the policy domain and the Hello table test.",
+        "C1m (wz-session-lwip rx_frame_allocations reads QueryRef by methods) is fixed on the s11 lane's branch, not yet landed."
+      ]
     }
   },
   "inventory_entries": {
