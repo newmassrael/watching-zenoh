@@ -68,8 +68,8 @@ api, 2,271 B client) and the slot observer's dispatch and drains are not in this
 Four kinds are already one table: `Subscribers<F, P>` holds the subscribers, the liveliness
 subscribers, the tokens and the queryables, the kind the variant of the row's callback
 (`row_callback::Listener`), as zenoh-pico keeps both subscriber kinds as one subscription row
-(`vendor/zenoh-pico/src/session/subscription.c` @ `_z_subscription_rc_t
-_z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`). One door declares and
+(`vendor/zenoh-pico/src/session/subscription.c` @
+`_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`). One door declares and
 undeclares every kind (`CoopEngine::declare_row`, `undeclare_row`, `SessionTables::declare_entity_on`),
 and a row is named by a word that carries its table as data (`DeclaredRow`). What is still per kind:
 
