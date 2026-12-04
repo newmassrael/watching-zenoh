@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+- A node publisher's or querier's matching listener declared after the peer's subscriber or queryable is held to report the match at once, closing the watch_on_node late-listener carry with a test of the C door.
+'''
+changes = '''
+- crates/wz-capi-c/tests/it/files/session_roles.rs: the node matching test declares a late listener on the publisher and on the querier and asserts each count is 1 at once, then undeclares both.
+'''
+verification = '''
+- The test passes through bx (1 passed).
+- Control: with the at-once status turned off in the router node's local face, the test fails with the publisher's late-listener message. The control was reverted; wz-capi-core has no diff.
+- cargo clippy -p wz-capi-c --all-targets -D warnings: clean. cargo fmt --check: passes.
+'''
+carry = '''
+- None for this item.
+'''
