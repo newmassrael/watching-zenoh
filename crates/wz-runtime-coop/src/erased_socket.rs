@@ -114,6 +114,13 @@ pub struct SocketOps {
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
+    /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
+    /// lend (`DatagramSocket::LENT_CAPACITY`).
+    lent_capacity: usize,
+    lend_recv: unsafe fn(
+        &SocketPlace,
+        &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+    ) -> Result<bool, SocketFault>,
 }
 
 /// The socket of type `S` in `place`.
@@ -172,6 +179,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
         recv_posted: no_recv,
         holds_datagram: no_answer,
         can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -209,6 +218,11 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
         recv_posted: datagram_recv_posted::<S>,
         holds_datagram: datagram_holds_datagram::<S>,
         can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+        lent_capacity: match S::LENT_CAPACITY {
+            Some(len) => len,
+            None => 0,
+        },
+        lend_recv: datagram_lend_recv::<S>,
     };
 }
 
@@ -249,6 +263,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         recv_posted: no_recv,
         holds_datagram: no_answer,
         can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -575,6 +591,22 @@ impl<const W: usize, F: CellFlag> ErasedSocket<W, F> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.holds_datagram)(self.place()) }
     }
+
+    /// Whether the socket lends each datagram where it queued it
+    /// (`DatagramSocket::LENT_CAPACITY`).
+    pub fn lends_in_place(&self) -> bool {
+        self.ops.lent_capacity != 0
+    }
+
+    /// Lend the oldest queued datagram to `f` where the socket holds it
+    /// (`DatagramSocket::lend_recv`).
+    pub fn lend_recv(
+        &self,
+        f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+    ) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.lend_recv)(self.place(), f) }
+    }
 }
 
 impl<const W: usize, F: CellFlag> Drop for ErasedSocket<W, F> {
@@ -834,6 +866,16 @@ unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> boo
     unsafe { socket::<S>(place) }.holds_datagram()
 }
 
+unsafe fn datagram_lend_recv<S: DatagramSocket>(
+    place: &SocketPlace,
+    f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .lend_recv(f)
+        .map_err(datagram_fault::<S>)
+}
+
 // The other flow's calls, one body each for every table: none reads the words.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
@@ -889,6 +931,13 @@ unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {
 }
 
 unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_lend(
+    _: &SocketPlace,
+    _: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 

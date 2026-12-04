@@ -1383,7 +1383,7 @@ where
         match ip.proto {
             LinkProto::Udp if !U::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Udp => {
-                let (rx, tx) = self.claim()?;
+                let (rx, tx) = self.claim_datagram()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket =
                     U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
@@ -1416,6 +1416,17 @@ where
         let rx = self.rx.claim().ok_or(LinkOpenError::Exhausted)?;
         let tx = self.tx.claim().ok_or(LinkOpenError::Exhausted)?;
         Ok((RxRegion::table(rx), TxRegion::whole(tx)))
+    }
+
+    /// A datagram link's buffers: [`Self::claim`]'s, or, over sockets that lend each datagram
+    /// where they queued it ([`DatagramSocket::LENT_CAPACITY`]), the frame buffer alone, so the
+    /// image's receive table is not drawn on for a link that reads none into it.
+    fn claim_datagram(&self) -> Result<(RxRegion, TxRegion), LinkOpenError> {
+        if U::LENT_CAPACITY.is_none() {
+            return self.claim();
+        }
+        let tx = self.tx.claim().ok_or(LinkOpenError::Exhausted)?;
+        Ok((RxRegion::absent(), TxRegion::whole(tx)))
     }
 }
 
@@ -1995,6 +2006,66 @@ mod tests {
             34,
             "a whole slot: the length is counted in the batch"
         );
+    }
+
+    /// A socket that lends each datagram where it queued it, with none queued.
+    #[cfg(feature = "session-slot")]
+    struct Lends(SocketAddr);
+
+    /// The longest datagram a [`Lends`] socket queues.
+    #[cfg(feature = "session-slot")]
+    const LENDS_CAPACITY: usize = 40;
+
+    #[cfg(feature = "session-slot")]
+    impl DatagramSocket for Lends {
+        type Error = ();
+        type Net = ();
+        const LENT_CAPACITY: Option<usize> = Some(LENDS_CAPACITY);
+
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
+            Ok(Self(SocketAddr::new(at.ip(), 40_003)))
+        }
+        fn local(&self) -> SocketAddr {
+            self.0
+        }
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+        fn times_out(&self) -> bool {
+            false
+        }
+        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            Ok(None)
+        }
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            Ok(None)
+        }
+    }
+
+    #[cfg(feature = "session-slot")]
+    static LEND_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static LEND_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A stack of sockets that lend each datagram where they queued it opens a datagram link with
+    /// its frame buffer alone: the image's receive table lends it none, and the link names the
+    /// socket's longest datagram as what it receives. The CONTROL is a stream link of the same
+    /// stack, which claims a receive buffer. Turned red by a stack that claims both buffers for a
+    /// datagram link whatever its socket is.
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_stack_of_lending_sockets_claims_no_receive_buffer_for_a_datagram_link() {
+        let mut stack = IpStack::<Lends, Dial>::new(NODE, &LEND_RX, &LEND_TX, Dial);
+        let udp = stack.bind(Locator::udp(ROUTER)).expect("a datagram link");
+        assert_eq!(udp.link_rx_capacity(), LENDS_CAPACITY);
+        assert_eq!(LEND_RX.in_use(), 0, "no receive buffer is claimed");
+        assert_eq!(LEND_TX.in_use(), 1, "the frame buffer is");
+        drop(udp);
+        assert_eq!(LEND_TX.in_use(), 0);
+        let tcp = stack.bind(Locator::tcp(ROUTER)).expect("a stream link");
+        assert_eq!(LEND_RX.in_use(), 1, "CONTROL: a stream link claims one");
+        drop(tcp);
     }
 
     #[cfg(feature = "session-slot")]

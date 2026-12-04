@@ -201,6 +201,24 @@ pub trait DatagramSocket: Sized {
         PostedRead::None
     }
 
+    /// The longest datagram a socket that lends each datagram where it queued it holds whole
+    /// ([`Self::lend_recv`]): a link over such a socket holds no receive buffer of its own and
+    /// names this as the batch it receives. `None` for a socket that receives into the buffer
+    /// its link hands it, the provided answer. A constant, so a link over a socket that does not
+    /// lend compiles none of the lending.
+    const LENT_CAPACITY: Option<usize> = None;
+
+    /// Lend the oldest datagram queued to `f` where the socket holds it (a stack's own buffer,
+    /// a frame the network interface wrote), with its source: `f` answers whether its reader is
+    /// done with it, which takes it off the queue, or not, which leaves it at the head for the
+    /// next lend, unchanged (a datagram its session kept). `Ok(false)` when nothing is queued.
+    /// Asked only of a socket that lends ([`Self::LENT_CAPACITY`]); the provided form lends
+    /// nothing. `f` may send through the socket while it reads.
+    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+        let _ = f;
+        Ok(false)
+    }
+
     /// The waits of this platform's sockets ([`LinkWaits`]), which a stack of them waits on its
     /// links with ([`crate::session_drive::SessionLinks::waits`]): one value, made when the stack
     /// is asked for it.
@@ -498,8 +516,11 @@ pub struct DatagramFlow<C: CellFlag = Cell<bool>> {
     /// ([`DatagramSocket::recv_posted`]) ends in the socket's drop, before its bytes go.
     socket: ErasedSocket<SOCKET_WORDS, C>,
     binding: PeerBinding<SocketAddr>,
+    /// No bytes over a socket that lends each datagram where it queued it
+    /// ([`DatagramSocket::LENT_CAPACITY`]).
     rx_buf: RefCell<RxRegion<C>>,
-    /// The length of `rx_buf`, the largest datagram the link receives whole.
+    /// The largest datagram the link receives whole: the length of `rx_buf`, or what a socket that
+    /// lends in place queues.
     rx_len: usize,
     /// The memory the session encodes its frames into, and which of it is out.
     tx: TxLender<TxRegion<C>>,
@@ -509,7 +530,8 @@ pub struct DatagramFlow<C: CellFlag = Cell<bool>> {
     /// datagram the binding does not admit is discarded there and holds nothing.
     stash: Cell<Option<usize>>,
     /// The length of the datagram at the front of `rx_buf` that its session asked the link to keep
-    /// ([`SessionDatagramLink::keep`]), lent again whole by the next receive before any other.
+    /// ([`SessionDatagramLink::keep`]), lent again whole by the next receive before any other; on
+    /// a socket that lends in place, the datagram left at the head of its queue.
     kept: Cell<Option<usize>>,
     /// Whether the session asked, while a datagram is lent, to keep it.
     keeping: Cell<bool>,
@@ -698,7 +720,15 @@ impl<C: CellFlag> DatagramFlow<C> {
                 owner_waits: _,
             } = driver;
         };
-        let rx_len = rx_buf.capacity();
+        // A socket that lends each datagram where it queued it is read there, so the link keeps no
+        // receive memory: a buffer a stack handed it goes back to where it came from here.
+        let (rx_buf, rx_len) = match S::LENT_CAPACITY {
+            Some(lent) => (RxRegion::absent(), lent),
+            None => {
+                let len = rx_buf.capacity();
+                (rx_buf, len)
+            }
+        };
         let binding = match peer {
             Some(peer) => PeerBinding::dialled(peer),
             None => PeerBinding::accepting(),
@@ -834,6 +864,46 @@ impl<C: CellFlag> DatagramFlow<C> {
         self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None
     }
 
+    /// The receive of a link whose socket lends each datagram where it queued it
+    /// ([`DatagramSocket::lend_recv`]): the head of the queue is lent to `f` there when the
+    /// binding admits it, passed over and taken off the queue when it does not, and left at the
+    /// head when the session keeps it, to be lent again whole, unjudged, by the next receive.
+    // Out of line: the closure's body is the receive's whole, and the copying receive reaches it
+    // through `recv_with` too.
+    #[inline(never)]
+    fn recv_lent(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        // The receive memory the link does not hold still marks a receive under way: a receive
+        // asked for from inside `f` finds it taken and reads nothing, as the copying form's does.
+        let Ok(_lending) = self.rx_buf.try_borrow_mut() else {
+            return false;
+        };
+        loop {
+            let mut lent = false;
+            let read = self.socket.lend_recv(&mut |datagram, from| {
+                if self.kept.take().is_none() && !self.admit(from, datagram) {
+                    return true;
+                }
+                lent = true;
+                self.keeping.set(false);
+                f(datagram);
+                let keep = self.keeping.replace(false);
+                if keep {
+                    self.kept.set(Some(datagram.len()));
+                }
+                !keep
+            });
+            match read {
+                Ok(true) if lent => return true,
+                Ok(true) => {}
+                Ok(false) => return false,
+                Err(fault) => {
+                    self.rx_error.set(Some(fault));
+                    return false;
+                }
+            }
+        }
+    }
+
     /// The peer every send goes to, once one is known.
     pub fn peer(&self) -> Option<SocketAddr> {
         self.binding.peer()
@@ -867,7 +937,12 @@ impl<C: CellFlag> DatagramFlow<C> {
     fn wait_for_datagram(&self) {
         // A socket whose receives complete into the buffer is not read here: the buffer may hold a
         // receive it posted, which the next receive takes.
-        if self.socket.completes_into_buffer() || !self.socket.times_out() {
+        // Nor is one that lends its datagrams where it queued them: the link has no buffer to read
+        // into, and the next receive reads the queue.
+        if self.socket.completes_into_buffer()
+            || self.socket.lends_in_place()
+            || !self.socket.times_out()
+        {
             self.socket.wait_readable(SERVICE_WAIT_MS);
             return;
         }
@@ -1160,6 +1235,9 @@ impl<C: CellFlag> SessionDatagramLink for DatagramFlow<C> {
     // while `f` runs; the session's sends go through the socket, not through
     // it, and a receive from inside `f` finds it lent and reads nothing.
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        if self.socket.lends_in_place() {
+            return self.recv_lent(f);
+        }
         let Ok(mut buf) = self.rx_buf.try_borrow_mut() else {
             return false;
         };
@@ -3143,6 +3221,161 @@ mod tests {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
+    }
+
+    /// The longest datagram a [`Lending`] socket queues.
+    const LENT: usize = 48;
+
+    /// A socket that lends each datagram where it queued it, as a stack that keeps what it
+    /// received in buffers of its own does, and whose receive fails while it is told to. It has
+    /// no copying receive: a link that asks it for one is answered with a failure.
+    #[derive(Default)]
+    struct Lending {
+        inbound: core::cell::RefCell<VecDeque<Datagram>>,
+        failing: Cell<bool>,
+    }
+
+    impl DatagramSocket for Lending {
+        type Error = Refused;
+
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+
+        type Net = ();
+
+        const LENT_CAPACITY: Option<usize> = Some(LENT);
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
+            Ok(Self::default())
+        }
+
+        fn local(&self) -> SocketAddr {
+            LOCAL
+        }
+
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), Refused> {
+            Ok(())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn times_out(&self) -> bool {
+            false
+        }
+
+        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Err(Refused::Failed)
+        }
+
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            Err(Refused::Failed)
+        }
+
+        fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Refused> {
+            if self.failing.get() {
+                return Err(Refused::Failed);
+            }
+            let done = {
+                let queue = self.inbound.borrow();
+                let Some((bytes, from)) = queue.front() else {
+                    return Ok(false);
+                };
+                f(bytes, *from)
+            };
+            if done {
+                self.inbound.borrow_mut().pop_front();
+            }
+            Ok(true)
+        }
+
+        fn holds_datagram(&self) -> bool {
+            !self.inbound.borrow().is_empty()
+        }
+    }
+
+    /// A link that dialled [`PEER`] over a [`Lending`] socket, handed no receive memory: the
+    /// heap profile's...
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn lent_driver(socket: Lending) -> DatagramFlow {
+        DatagramFlow::initiator_in(socket, PEER, RxRegion::absent(), TxRegion::heap(2, 32))
+    }
+
+    /// ...or the slot profile's.
+    #[cfg(feature = "session-slot")]
+    fn lent_driver(socket: Lending) -> DatagramFlow {
+        let (_, tx) = slot_buffers();
+        DatagramFlow::initiator_in(socket, PEER, RxRegion::absent(), TxRegion::whole(tx))
+    }
+
+    /// A link over a socket that lends each datagram where it queued it reads it there: the
+    /// session is lent the socket's own bytes, a stranger's datagram is passed over and taken off
+    /// the queue, a datagram the session keeps stays at the head and is lent again whole, a
+    /// receive from inside the lend reads nothing, and a failed lend is the link's receive
+    /// failure. The link names the socket's longest datagram as what it receives. Turned red by a
+    /// link that reads a lending socket through a buffer (its copying receive fails), by one that
+    /// takes a kept datagram off the queue, and by one that hands the session a stranger's.
+    #[test]
+    fn a_link_over_a_lending_socket_reads_each_datagram_where_it_was_queued() {
+        let link = lent_driver(Lending::default());
+        assert_eq!(link.link_rx_capacity(), LENT);
+        let socket = link.held::<Lending>();
+        {
+            let mut queue = socket.inbound.borrow_mut();
+            queue.push_back((b"stray".to_vec(), STRANGER));
+            queue.push_back((b"one".to_vec(), PEER));
+            queue.push_back((b"two".to_vec(), PEER));
+        }
+        let queued_at = socket.inbound.borrow()[1].0.as_ptr();
+        let mut lent = None;
+        assert!(link.recv_with(&mut |bytes| lent = Some((bytes.as_ptr(), bytes.to_vec()))));
+        assert_eq!(
+            lent,
+            Some((queued_at, b"one".to_vec())),
+            "the session is lent the bytes where the socket queued them"
+        );
+        assert_eq!(
+            socket.inbound.borrow().len(),
+            1,
+            "the stranger's and the lent are taken"
+        );
+        assert_eq!(link.foreign().strays, 1);
+
+        let mut inner = None;
+        assert!(link.recv_with(&mut |_| {
+            inner = Some(received(&link));
+            SessionDatagramLink::keep(&link);
+        }));
+        assert_eq!(
+            inner,
+            Some(None),
+            "a receive from inside the lend reads nothing"
+        );
+        assert_eq!(
+            socket.inbound.borrow().len(),
+            1,
+            "a kept datagram stays queued"
+        );
+        assert!(SessionDatagramLink::holds_input(&link));
+        assert_eq!(
+            received(&link).as_deref(),
+            Some(&b"two"[..]),
+            "and is lent again"
+        );
+        assert!(socket.inbound.borrow().is_empty());
+        assert_eq!(
+            link.foreign().strays,
+            1,
+            "a kept datagram is not judged again"
+        );
+        assert_eq!(received(&link), None);
+        assert!(link.rx_error().is_none());
+
+        socket.failing.set(true);
+        assert_eq!(received(&link), None);
+        assert!(
+            link.rx_error().is_some(),
+            "a failed lend is the link's receive failure"
+        );
     }
 
     /// A send the socket had no room for loses that datagram alone: the driver answers it as
