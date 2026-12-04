@@ -809,10 +809,11 @@ impl RowsAt {
     /// The place, among the first `slots` rows of `stride` bytes, of the row over the address
     /// `at` (an address inside a row, one of its columns lent out by its address): read back by
     /// the rows' first place, or their chunk's. `None` for an address no row of those covers.
+    /// The address is only compared with where the rows lie, never read through.
     ///
     /// # Safety
     /// The column has made `slots` rows.
-    unsafe fn place_over(self, slots: usize, at: *const u8, stride: usize) -> Option<usize> {
+    unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
         #[cfg(feature = "alloc")]
         if self.chunked {
             return (0..slots.div_ceil(CHUNK_ROWS)).find_map(|chunk| {
@@ -997,10 +998,8 @@ impl RawSlots<'_> {
 
 /// The place, among `len` rows of `stride` bytes lying from `base`, of the row over the address
 /// `at`; `None` for an address before `base` or past the last row, and for rows of no bytes.
-fn place_in(base: *const u8, len: usize, at: *const u8, stride: usize) -> Option<usize> {
-    let place = (at as usize)
-        .checked_sub(base as usize)?
-        .checked_div(stride)?;
+fn place_in(base: *const u8, len: usize, at: usize, stride: usize) -> Option<usize> {
+    let place = at.checked_sub(base as usize)?.checked_div(stride)?;
     (place < len).then_some(place)
 }
 
@@ -1725,6 +1724,11 @@ impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
     }
 }
 
+/// What a lend of a table's slots and rows is of: rows of the table's handle kind `K`, reached as
+/// `R` borrows them. `K` is named by a function that returns it, so the kind of handle has no
+/// say in whether a lend may cross threads.
+type LendOf<K, R> = PhantomData<(fn() -> K, R)>;
+
 /// A table's slots and rows lent for one operation, to read ([`SlotMap::lend_ref`]): every read
 /// of a table of any policy and bound is made through one, so the reads are one body for each row
 /// type. A row is reached through where the lend says the rows lie, never through the table.
@@ -1732,7 +1736,7 @@ pub struct SlotsRef<'a, K, T> {
     meta: &'a [Meta],
     held: u16,
     rows: RowsAt,
-    kind: PhantomData<(fn() -> K, &'a T)>,
+    kind: LendOf<K, &'a T>,
 }
 
 impl<K, T> Clone for SlotsRef<'_, K, T> {
@@ -1889,8 +1893,10 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     /// The live row whose place in the table's column lies over the address `at` (an address
     /// inside the row, such as one of its columns lent out by its address), named by its handle:
     /// what a holder that kept only that address finds the row by. `None` for an address no live
-    /// row covers.
+    /// row covers. `at` is only compared with where the rows lie, never read through, so any
+    /// address may be asked about.
     pub fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
+        let at = at as usize;
         // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
         let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
         self.live_handle_at(place).map(|(handle, _)| handle)
@@ -1904,7 +1910,7 @@ pub struct SlotsMut<'a, K, T> {
     meta: &'a mut [Meta],
     core: &'a mut Core,
     rows: RowsAt,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
@@ -2114,8 +2120,10 @@ impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
     /// Give back the pin a row was retired under, the row found by an address inside it (as
     /// [`SlotsRef::handle_over`] finds a live one): the row when that was its last pin. What the
     /// end of a call that kept only where its row lies gives back, as [`Self::release`] gives back
-    /// by a handle. `None` for an address no retired row covers, the table left as it was.
+    /// by a handle. `None` for an address no retired row covers, the table left as it was. `at`
+    /// is only compared with where the rows lie, never read through, so any address may be given.
     pub fn release_over(&mut self, at: *const u8) -> Option<T> {
+        let at = at as usize;
         // SAFETY: the lend's rows are the column of the table whose made slots are `meta`.
         let place = unsafe { self.rows.place_over(self.meta.len(), at, Self::STRIDE)? };
         let slot = self.meta.get(place)?;
@@ -2245,7 +2253,7 @@ pub struct Entry<'a, K, T> {
     /// The place of the row's `Option` in the rows column, as the look found it: what the entry
     /// reads and takes the row through, so it reads no column again.
     row: NonNull<u8>,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<K, T> Entry<'_, K, T> {
@@ -2304,7 +2312,7 @@ pub struct Vacant<'a, K, T> {
     core: &'a mut Core,
     handle: RawHandle,
     place: NonNull<u8>,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<'a, K, T> Vacant<'a, K, T> {

@@ -2754,7 +2754,8 @@ enum DispatchStage {
 ))]
 use crate::lent_control::LentDeclaration;
 
-/// What [`SessionLinkActions::try_send_network_message_qos`] did not send, and whose it still is.
+/// Why [`SessionLinkActions::try_send_network_message_qos`] did not send the message it was lent,
+/// which stays its caller's.
 #[cfg(feature = "tx-probe")]
 #[cfg(any(
     feature = "codec-push",
@@ -2768,14 +2769,14 @@ use crate::lent_control::LentDeclaration;
 #[cfg(feature = "alloc")]
 #[derive(Debug)]
 pub enum Unsent {
-    /// The link had no room, and the call did not wait for any. The message is returned whole,
-    /// as it was given: nothing was sent, counted as a drop, or closed.
-    NoRoom(crate::network_message::NetworkMessage),
+    /// The link had no room, and the call did not wait for any: nothing was sent, counted as a
+    /// drop, or closed.
+    NoRoom,
     /// The message is a chain of fragments longer than the link's queue can hold, which a call
-    /// that does not wait cannot send, and nothing was sent: it is returned whole, to be sent
-    /// with a wait. Sending it again without one gets the same answer however much room there
-    /// is. A chain the queue can hold whole is not this: it is sent, or is `NoRoom`.
-    Chain(crate::network_message::NetworkMessage),
+    /// that does not wait cannot send, and nothing was sent: it is to be sent with a wait.
+    /// Sending it again without one gets the same answer however much room there is. A chain the
+    /// queue can hold whole is not this: it is sent, or is `NoRoom`.
+    Chain,
     /// The send failed for a reason that sending again will not change.
     Failed(SendWireError),
 }
@@ -11739,8 +11740,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::send_network_message_qos`] for a sender that may not wait: one that serves many
     /// links from one thread, and cannot let a link with a full queue stall the rest.
     ///
-    /// A `Push` asks its conduit for room once, with no wait. When there is none it is returned
-    /// as [`Unsent::NoRoom`], whole and unsent: it is not dropped, it is not counted as a
+    /// The message is lent, not given: what is not sent stays the caller's, and the answer says
+    /// only why, so it costs no more than the reason.
+    ///
+    /// A `Push` asks its conduit for room once, with no wait. When there is none the answer is
+    /// [`Unsent::NoRoom`], nothing sent: it is not dropped, it is not counted as a
     /// congestion drop, and the session is not asked to close, because none of those is a
     /// decision this call makes. The caller keeps the message and sends it again when the link
     /// has room, and owns what upstream's sender does with a message that waited its deadline
@@ -11769,62 +11773,55 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(feature = "tx-probe")]
     pub fn try_send_network_message_qos(
         &self,
-        msg: crate::network_message::NetworkMessage,
+        msg: &crate::network_message::NetworkMessage,
         reliable: bool,
         express: bool,
         priority: Priority,
     ) -> Result<(), Unsent> {
         #[cfg(feature = "codec-push")]
-        let msg = match msg {
-            crate::network_message::NetworkMessage::Push(push) => {
-                // The handoff transaction is opened before the message is built and given back
-                // when it drops uncommitted, which is what a message that did not leave is owed.
-                #[cfg(feature = "session-extshm")]
-                let transaction = self.open_shm_tx_push(&push, reliable, priority);
-                let ended = self.dispatch_push_at(DispatchStage::Probe, priority, &push, reliable);
-                return match ended {
-                    Ok(Dispatched::Sent) => {
-                        #[cfg(feature = "transport-batching")]
-                        if express {
-                            self.flush_express(priority);
-                        }
-                        #[cfg(not(feature = "transport-batching"))]
-                        let _ = express;
-                        #[cfg(all(
-                            feature = "session-extshm",
-                            any(
-                                feature = "codec-push",
-                                feature = "codec-request",
-                                feature = "codec-response"
-                            )
-                        ))]
-                        if let Some(transaction) = transaction {
-                            transaction.commit();
-                        }
-                        Ok(())
+        if let crate::network_message::NetworkMessage::Push(push) = msg {
+            // The handoff transaction is opened before the message is built and given back
+            // when it drops uncommitted, which is what a message that did not leave is owed.
+            #[cfg(feature = "session-extshm")]
+            let transaction = self.open_shm_tx_push(push, reliable, priority);
+            let ended = self.dispatch_push_at(DispatchStage::Probe, priority, push, reliable);
+            return match ended {
+                Ok(Dispatched::Sent) => {
+                    #[cfg(feature = "transport-batching")]
+                    if express {
+                        self.flush_express(priority);
                     }
-                    Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(
-                        crate::network_message::NetworkMessage::Push(push),
-                    )),
-                    #[cfg(feature = "transport-fragmentation")]
-                    Ok(Dispatched::Chain) => Err(Unsent::Chain(
-                        crate::network_message::NetworkMessage::Push(push),
-                    )),
-                    Err(e) => Err(Unsent::Failed(e)),
-                };
-            }
-            other => other,
-        };
+                    #[cfg(not(feature = "transport-batching"))]
+                    let _ = express;
+                    #[cfg(all(
+                        feature = "session-extshm",
+                        any(
+                            feature = "codec-push",
+                            feature = "codec-request",
+                            feature = "codec-response"
+                        )
+                    ))]
+                    if let Some(transaction) = transaction {
+                        transaction.commit();
+                    }
+                    Ok(())
+                }
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
+                #[cfg(feature = "transport-fragmentation")]
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
+                Err(e) => Err(Unsent::Failed(e)),
+            };
+        }
         // A link-state message is probed too: the flood a router makes when a face comes up goes
         // out under the tables of the node, and a send that waits there for a full queue holds
         // everything that needs them for as long as it waits.
         #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
-        if let crate::network_message::NetworkMessage::Oam(oam) = &msg {
+        if let crate::network_message::NetworkMessage::Oam(oam) = msg {
             return match self.dispatch_oam_at(DispatchStage::Probe, oam, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
@@ -11844,12 +11841,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 feature = "codec-push"
             )
         ))]
-        if let crate::network_message::NetworkMessage::Declare(declare) = &msg {
+        if let crate::network_message::NetworkMessage::Declare(declare) = msg {
             return match self.dispatch_declare_at(DispatchStage::Probe, declare, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
@@ -11857,12 +11854,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "declare-interest",
             all(feature = "codec-linkstate", feature = "codec-push")
         ))]
-        if let crate::network_message::NetworkMessage::Interest(interest) = &msg {
+        if let crate::network_message::NetworkMessage::Interest(interest) = msg {
             return match self.dispatch_interest_at(DispatchStage::Probe, interest, reliable) {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
@@ -11871,9 +11868,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // the probe commits when the message left and drops, giving back what it took, when it
         // did not.
         #[cfg(feature = "codec-request")]
-        if let crate::network_message::NetworkMessage::Request(request) = &msg {
+        if let crate::network_message::NetworkMessage::Request(request) = msg {
             #[cfg(feature = "session-extshm")]
-            let transaction = self.open_shm_tx(&msg, reliable, priority);
+            let transaction = self.open_shm_tx(msg, reliable, priority);
             let ended = self.dispatch_request_at(DispatchStage::Probe, request, reliable);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
@@ -11881,16 +11878,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             return match ended {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
         #[cfg(feature = "codec-response")]
-        if let crate::network_message::NetworkMessage::Response(response) = &msg {
+        if let crate::network_message::NetworkMessage::Response(response) = msg {
             #[cfg(feature = "session-extshm")]
-            let transaction = self.open_shm_tx(&msg, reliable, priority);
+            let transaction = self.open_shm_tx(msg, reliable, priority);
             let ended = self.dispatch_response_at(DispatchStage::Probe, response, reliable);
             #[cfg(feature = "session-extshm")]
             if let (Ok(Dispatched::Sent), Some(transaction)) = (&ended, transaction) {
@@ -11898,27 +11895,30 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             return match ended {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
         #[cfg(feature = "codec-response-final")]
-        if let crate::network_message::NetworkMessage::ResponseFinal(response_final) = &msg {
+        if let crate::network_message::NetworkMessage::ResponseFinal(response_final) = msg {
             return match self.dispatch_response_final_at(
                 DispatchStage::Probe,
                 response_final,
                 reliable,
             ) {
                 Ok(Dispatched::Sent) => Ok(()),
-                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom(msg)),
+                Ok(Dispatched::NoRoom) => Err(Unsent::NoRoom),
                 #[cfg(feature = "transport-fragmentation")]
-                Ok(Dispatched::Chain) => Err(Unsent::Chain(msg)),
+                Ok(Dispatched::Chain) => Err(Unsent::Chain),
                 Err(e) => Err(Unsent::Failed(e)),
             };
         }
-        self.send_network_message_qos(msg, reliable, express, priority)
+        // Every kind the waiting send has an arm for is probed above, under the same gate, so
+        // what reaches here that send refuses too; it is asked all the same, so the two cannot
+        // drift apart.
+        self.send_network_message_qos(msg.clone(), reliable, express, priority)
             .map_err(Unsent::Failed)
     }
 

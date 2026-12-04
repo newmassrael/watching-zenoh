@@ -22240,7 +22240,7 @@ mod tests {
         let (as_bytes, bytes_sink) = recording_actions();
         as_message
             .try_send_network_message_qos(
-                NetworkMessage::Push(Box::new(push.clone())),
+                &NetworkMessage::Push(Box::new(push.clone())),
                 true,
                 false,
                 Priority::DEFAULT,

@@ -266,11 +266,11 @@ pub(super) fn send_or_owe(
             return Err(msg);
         }
     }
-    match actions.try_send_network_message_qos(msg, reliable, express, priority) {
+    match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
         Ok(()) => Ok(true),
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
-        Err(Unsent::NoRoom(msg) | Unsent::Chain(msg)) => {
+        Err(Unsent::NoRoom | Unsent::Chain) => {
             OWED.with(|owed| {
                 if let Some(owed) = owed.borrow_mut().as_mut() {
                     owed.push(Owed {

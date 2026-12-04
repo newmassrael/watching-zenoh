@@ -1979,15 +1979,16 @@ impl<F: RowCallbacks, P: Storage> LivelinessSubscribers<F, P> {
 /// through.
 pub struct LivelinessSubscribersMut<'a, F: RowCallbacks, P: Storage>(SubscribersMut<'a, F, P>);
 
+/// A liveliness subscriber of the one table of entities, read: its handle and its row.
+type LivelinessFound<'a, F, P> = (
+    LivelinessSubscriberHandle,
+    LivelinessSubscriberRow<'a, <P as Storage>::Key, <F as RowCallbacks>::LivelinessSubscriber>,
+);
+
 /// Every liveliness subscriber of the one table of entities `rows`, in the table's order.
 fn liveliness_rows<'a, F: RowCallbacks, P: Storage>(
     rows: SubscribersRef<'a, F, P>,
-) -> impl Iterator<
-    Item = (
-        LivelinessSubscriberHandle,
-        LivelinessSubscriberRow<'a, P::Key, F::LivelinessSubscriber>,
-    ),
-> + 'a {
+) -> impl Iterator<Item = LivelinessFound<'a, F, P>> + 'a {
     rows.iter()
         .filter_map(|(handle, row)| Some((handle.tag(), row.liveliness()?)))
 }
@@ -1996,10 +1997,7 @@ fn liveliness_rows<'a, F: RowCallbacks, P: Storage>(
 fn liveliness_row_of<'a, F: RowCallbacks, P: Storage>(
     rows: SubscribersRef<'a, F, P>,
     interest_id: u64,
-) -> Option<(
-    LivelinessSubscriberHandle,
-    LivelinessSubscriberRow<'a, P::Key, F::LivelinessSubscriber>,
-)> {
+) -> Option<LivelinessFound<'a, F, P>> {
     liveliness_rows::<F, P>(rows).find(|(_, row)| u64::from(row.id) == interest_id)
 }
 

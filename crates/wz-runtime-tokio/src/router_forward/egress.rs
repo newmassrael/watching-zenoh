@@ -706,17 +706,17 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         match face
             .runtime
             .actions
-            .try_send_network_message_qos(msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, express, priority)
         {
             Ok(()) => Credited::Sent,
-            Err(Unsent::NoRoom(msg)) => {
+            Err(Unsent::NoRoom) => {
                 self.hold_and_recheck(dest, face, msg, reliable, express, priority);
                 Credited::Held
             }
             // A chain of fragments cannot be sent without waiting for room between its
             // fragments: it is sent off the router's threads, and what follows it to this
             // destination in its lane is held behind it until it has gone.
-            Err(Unsent::Chain(msg)) => {
+            Err(Unsent::Chain) => {
                 self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
                 Credited::Sent
             }
@@ -1076,7 +1076,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             match state
                 .runtime
                 .actions
-                .try_send_network_message_qos(msg, reliable, express, priority)
+                .try_send_network_message_qos(&msg, reliable, express, priority)
             {
                 Ok(()) => {
                     self.credit.held.sub(1);
@@ -1085,7 +1085,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                     self.note_sent(was_push);
                     took = true;
                 }
-                Err(Unsent::NoRoom(msg)) => {
+                Err(Unsent::NoRoom) => {
                     queue.push_front(Held {
                         msg,
                         reliable,
@@ -1099,7 +1099,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 // A message held behind others, and so not probed when it came, turns out to be
                 // a chain. It is the head of its destination's queue: it is sent off the router's
                 // threads, and the rest of the lane waits behind it, which keeps the order.
-                Err(Unsent::Chain(msg)) => {
+                Err(Unsent::Chain) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
                     self.send_chain_off_thread(&state.runtime, msg, reliable, express, priority);
