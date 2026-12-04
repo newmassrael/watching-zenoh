@@ -16940,7 +16940,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         match self.live() {
             Some(mut core) => tables_mut(&mut core.0.session.app)
                 .admit_declared(keyexpr, kind)
-                .map_err(Declined::KeyNotDeclared),
+                .map_err(Declined::from),
             None => Ok(()),
         }
     }
