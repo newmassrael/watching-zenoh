@@ -15415,7 +15415,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
-            let call = core.0.hand().admit_local_reply(&reply.record());
+            let reply = reply.record();
+            let call = core.0.hand().admit_local_reply(&reply);
             drop(core);
             if let Some(call) = call {
                 // A callback that steps the session from inside the reply hands out nothing

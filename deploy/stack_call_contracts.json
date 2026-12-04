@@ -346,14 +346,20 @@
     {
       "id": "answer-reply",
       "where": {"file": "slot_client.rs"},
-      "callees": "ReplyOut>::send$",
-      "why": "the queryable's answer replies with a document or the latest value, the query's key read off its record. It is handed the query and the session's responder as their own types (`impl<O: ReplyOut> QuerySinkOf<O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
+      "callees": "ReplyOut>::reply_keyed_encoded_parts$|ReplyOut>::reply_keyed$|QueryView>::keyexpr$",
+      "why": "the queryable's answer reads the query's key and replies with a document or the latest value. It is handed the query and the session's responder as their own types (`impl QuerySinkOf<V, O> for Answer`), so the six images make none of these calls through a register (pins 0); a call through a register that appears in this file is read against these callees"
     },
     {
       "id": "byte-cells",
       "where": {"file": "udp_link.rs"},
       "callees": "ByteCells as .*ByteSource>::claim$",
       "why": "the byte cells of the link"
+    },
+    {
+      "id": "proven-query",
+      "where": {"file": "query_sink.rs", "anchor": "self.inner."},
+      "callees": "^<(?!wz_session_core::query_sink::ProvenQuery as ).* as wz_session_core::query_sink::QueryView>::",
+      "why": "a proven query answers every accessor from the query it wraps (`&dyn QueryView`), which is the received query and never a proven one: its one construction (query_sink.rs, `ProvenQuery { inner: view, peer }`) wraps the view the sink was handed; tail calls"
     },
     {
       "id": "txbuf-append-byte-sink",
@@ -568,6 +574,12 @@
       "why": "the counter of a verified command taken through the verifier the claim holds (`SealAdmission::admit`, `&dyn SealVerifier`). The anchor's text is also the heap profile's direct call of its freshness (`SealedCommands::take`), which is no call through a register"
     },
     {
+      "id": "verbs-query-attachment",
+      "where": {"file": "admin_fixed.rs", "anchor": "query.attachment()"},
+      "callees": "QueryView>::attachment$",
+      "why": "the attachment of a verb's query, read through `&dyn QueryView`, where a sealed command is carried"
+    },
+    {
       "id": "verbs-seal-verifier",
       "where": {"file": "admin_fixed.rs", "anchor": "host.verifier()"},
       "callees": "sealed_command::SealHost>::verifier$",
@@ -581,8 +593,8 @@
     },
     {
       "id": "verbs-reply-sealed",
-      "where": {"file": "admin_fixed.rs", "anchor": "out.send("},
-      "callees": "ReplyOut>::send$",
+      "where": {"file": "admin_fixed.rs", "anchor": "out.reply_keyed_encoded_parts("},
+      "callees": "ReplyOut>::reply_keyed_encoded_parts$",
       "why": "the sealed reply written through `&mut dyn ReplyOut` (`send_sealed`), as an admin leg's reply is (admin-reply-keyed)"
     },
     {
@@ -969,16 +981,34 @@
       "why": "Zephyr's platform entropy asks the default entropy device through its driver API (entropy_get_entropy), which on the kit is the TRNG driver"
     },
     {
+      "id": "admin-query-key",
+      "where": {"file": "adminspace.rs", "anchor": "PreparedQuery::new(view.keyexpr())"},
+      "callees": "QueryView>::keyexpr$",
+      "why": "the key of the query the admin space answers, read through `&dyn QueryView`"
+    },
+    {
       "id": "admin-reply-keyed",
-      "where": {"file": "adminspace.rs", "anchor": "= out.send("},
-      "callees": "ReplyOut>::send$",
+      "where": {"file": "adminspace.rs", "anchor": "out.reply_keyed_encoded_parts(key, body.as_bytes()"},
+      "callees": "ReplyOut>::reply_keyed_encoded_parts$",
       "why": "an admin leg's reply, written through `&mut dyn ReplyOut`"
     },
     {
       "id": "admin-reply-err",
-      "where": {"file": "adminspace.rs", "anchor": "out.send_err("},
-      "callees": "ReplyOut>::send_err$",
+      "where": {"file": "adminspace.rs", "anchor": "out.reply_err("},
+      "callees": "ReplyOut>::reply_err$",
       "why": "the refusal of a too large admin answer, written through `&mut dyn ReplyOut`"
+    },
+    {
+      "id": "verbs-query-key",
+      "where": {"file": "admin_fixed.rs", "anchor": "let key = query.keyexpr();"},
+      "callees": "QueryView>::keyexpr$",
+      "why": "the key of a verb's query, read through `&dyn QueryView`"
+    },
+    {
+      "id": "verbs-query-requester",
+      "where": {"file": "admin_fixed.rs", "anchor": "let requester = query.requester();"},
+      "callees": "QueryView>::requester$",
+      "why": "who asked a verb, read through `&dyn QueryView`"
     },
     {
       "id": "admin-config-view",
