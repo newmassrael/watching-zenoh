@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use wz_capi_port::column::{Column, ColumnHold, ColumnLife, Entry, Finisher};
-use wz_capi_port::EntityRow;
+use wz_capi_port::{EngineDeliveries, EntityRow};
 use wz_platform::os;
 
 use crate::deliveries::Deliveries;
@@ -53,18 +53,6 @@ impl Drop for LetGoneOnDrop {
     }
 }
 
-std::thread_local! {
-    /// How many columns' locks the calling thread holds: a hand-out runs under its column's.
-    static HANDING: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
-/// Whether the calling thread hands on a column's outs now: a callback the hand-out reached runs
-/// below on its stack, and a wait for a call of the column, which waits for that lock, would wait
-/// for itself.
-pub fn handing_here() -> bool {
-    HANDING.with(|handing| handing.get() != 0)
-}
-
 /// A thread's hold of a column's lock, its word let go of before the lock is.
 struct Turn<'a> {
     holder: &'a AtomicUsize,
@@ -75,7 +63,6 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         // This body runs before the guard field is dropped, so the word goes before the lock.
         self.holder.store(0, Ordering::Release);
-        HANDING.with(|handing| handing.set(handing.get().saturating_sub(1)));
     }
 }
 
@@ -92,7 +79,6 @@ impl Held {
         let _turn = (self.holder.load(Ordering::Acquire) != me).then(|| {
             let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
             self.holder.store(me, Ordering::Release);
-            HANDING.with(|handing| handing.set(handing.get().saturating_add(1)));
             Turn {
                 holder: &self.holder,
                 _guard: guard,
@@ -306,15 +292,16 @@ pub fn detach(engine: *const (), row: EntityRow) {
 }
 
 /// Return once the place of every column of the engine at `engine` whose row was retracted was
-/// let go of, unless `waits` is `false`: the engine's undeclaration returns after the program's
-/// drops its column's let-go makes, as zenoh-pico's undeclare waits for its closure's dropper.
-/// Its let-go runs where the last of the column's holders lets it go: a job's task after its last
-/// run, a get's callback after its end, a walk under way, which the undeclaration did not join. A
-/// thread that hands on a column's outs, or delivers for the engine, waits for none of it, as
-/// what it waits for may be below on its stack; this engine waits by looking every millisecond,
-/// as its callbacks' releases are waited for ([`crate::faces::SinkRelease::wait`]).
-pub fn join_detached(engine: *const (), waits: bool) {
-    let waits = waits && !handing_here();
+/// let go of, unless the calling thread delivers for that engine, which `session` answers for: the engine's undeclaration returns after the program's drops its column's let-go makes,
+/// as zenoh-pico's undeclare waits for its closure's dropper. Its let-go runs where the last of
+/// the column's holders lets it go: a job's task after its last run, a get's callback after its
+/// end, a walk under way, which the undeclaration did not join. A thread inside a delivery of the
+/// engine, a hand-out of one of its columns among them, waits for none of it, as what it waits for
+/// may be below on its stack; one inside another engine's alone waits. This engine waits by
+/// looking every millisecond, as its callbacks' releases are waited for
+/// ([`crate::faces::SinkRelease::wait`]).
+pub fn join_detached(engine: *const (), session: &(impl EngineDeliveries + ?Sized)) {
+    let waits = !session.delivers_here();
     loop {
         let standing = {
             let mut going = going();
@@ -357,7 +344,6 @@ mod tests {
     use core::ffi::c_void;
     use core::ptr::NonNull;
     use std::sync::atomic::AtomicU64;
-    use wz_capi_port::EngineDeliveries;
     use wz_session_core::sample::Sample;
     use wz_session_core::sink::SampleRef;
 
@@ -1015,5 +1001,121 @@ mod tests {
         );
         detach(first_engine as *const (), row);
         detach(second_engine as *const (), row);
+    }
+
+    /// The column of `row` of the engine at `engine`, whose deliveries `deliveries` are, retracted
+    /// with its place held by a reach of the engine's (`held_by`), which the returned hold is: an
+    /// undeclaration's join of the engine waits for it to go. The place's let-go counter with it.
+    fn detached_and_held(
+        engine: usize,
+        deliveries: Deliveries,
+        row: EntityRow,
+    ) -> (Arc<dyn Send + Sync>, &'static AtomicUsize) {
+        let column = leaked_column(engine, row);
+        let (life, runs) = counted_life();
+        let release = Release::default();
+        // SAFETY: the machine and the life are leaked.
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                deliveries,
+                row,
+                column,
+                life,
+                keep_in(&release),
+            )
+        });
+        let hold = held_by(column.at()).expect("the column stands at its place");
+        detach(engine as *const (), row);
+        drop(release.lock().unwrap().take());
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the hold keeps the place"
+        );
+        (hold, runs)
+    }
+
+    /// A join of an engine's retracted columns made inside a delivery of another engine waits for
+    /// the place a reach of the first still holds, and returns once it was let go of: a thread
+    /// delivering for one engine is no delivery of another. Turned red by a join that skips its
+    /// wait inside any engine's delivery or hand-out (one mark for the thread, not the engine's).
+    #[test]
+    fn a_join_inside_another_engines_delivery_waits_for_a_held_place() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        let (mine, other) = (Deliveries::new(), Deliveries::new());
+        let engine = 0x7a0usize;
+        let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(11));
+        let (joined, returned) = channel::<()>();
+        let joining = std::thread::spawn(move || {
+            other.within(|| join_detached(engine as *const (), &mine));
+            let _ = joined.send(());
+        });
+        assert_eq!(
+            returned.recv_timeout(Duration::from_millis(100)),
+            Err(RecvTimeoutError::Timeout),
+            "the join waits while the place is held"
+        );
+        drop(hold);
+        returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the join returns once the place was let go of");
+        joining.join().expect("the joining thread");
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            1,
+            "let go of once, before the join returned"
+        );
+    }
+
+    /// A join of an engine's retracted columns made inside a delivery of that engine returns at
+    /// once, the place still held: what it would wait for may be below on its stack, as a column's
+    /// hand-out is, which runs as the engine's delivery. Turned red by a join that waits inside its
+    /// own engine's delivery (the thread never returns here).
+    #[test]
+    fn a_join_inside_its_own_engines_delivery_returns_with_the_place_held() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let mine = Deliveries::new();
+        let engine = 0x7b0usize;
+        let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(12));
+        let (joined, returned) = channel::<()>();
+        std::thread::spawn(move || {
+            mine.within(|| join_detached(engine as *const (), &mine));
+            let _ = joined.send(());
+        });
+        returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the join returns without waiting for the place");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "the place is still held");
+        drop(hold);
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of by its last hold");
+    }
+
+    /// A join of an engine's columns made inside another engine's delivery, itself inside one of
+    /// the first engine's, is still inside the first's and returns at once: the inner delivery
+    /// hides nothing of the outer. Turned red by a mark that reads the innermost delivery alone.
+    #[test]
+    fn a_join_nested_in_another_engines_delivery_is_still_inside_its_own() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (mine, other) = (Deliveries::new(), Deliveries::new());
+        let engine = 0x7c0usize;
+        let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(13));
+        let (joined, returned) = channel::<()>();
+        std::thread::spawn(move || {
+            mine.within(|| other.within(|| join_detached(engine as *const (), &mine)));
+            let _ = joined.send(());
+        });
+        returned
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the join returns without waiting for the place");
+        assert_eq!(runs.load(Ordering::SeqCst), 0, "the place is still held");
+        drop(hold);
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of by its last hold");
     }
 }

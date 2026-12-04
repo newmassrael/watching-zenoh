@@ -612,10 +612,7 @@ impl SessionEngine for SharedSession {
     // joined by the undeclaration that makes it.
     fn join_let_gos(&self) {
         #[cfg(feature = "advanced")]
-        crate::column::join_detached(
-            core::ptr::from_ref(self).cast(),
-            !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries()),
-        );
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -965,7 +962,7 @@ impl SessionEngine for SharedSession {
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
     #[cfg(feature = "query")]
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait);
+        crate::fan_undo::cancel_owned(owner, wait, self);
     }
 
     #[cfg(all(feature = "transport-shm", feature = "query"))]
