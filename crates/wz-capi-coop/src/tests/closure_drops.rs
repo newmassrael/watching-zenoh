@@ -802,3 +802,265 @@ fn a_listener_gone_during_its_call_leaves_the_next_one_told_once() {
     assert_eq!(first_calls.load(Ordering::SeqCst), 1, "the first told once");
     assert_eq!(*told.lock().unwrap(), [true], "the second told once");
 }
+
+/// A declaration made once the close has begun is refused as on a closed session, its callback let
+/// go of with the refusal, though the close still waits for the read task to stop: a subscriber's
+/// callback on the read task waits until the close has begun on another thread, then declares. The
+/// CONTROL is the declaration made before the close, which stands. Turned red by a close that
+/// takes declarations until it marks the session closed.
+#[cfg(feature = "threads")]
+#[test]
+fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let late = Counts::default();
+    let late_answer: Arc<Mutex<Option<Result<(), Refusal>>>> = Arc::new(Mutex::new(None));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let sink = {
+        // Taken by the one call that declares, and let go of as that call returns.
+        let held = Mutex::new(Some(engine.clone()));
+        let late_sink = Mutex::new(Some(late.subscriber_sink()));
+        let late_answer = Arc::clone(&late_answer);
+        let entered_tx = Mutex::new(entered_tx);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let Some(engine) = held.lock().unwrap().take() else {
+                return;
+            };
+            let _ = entered_tx.lock().unwrap().send(());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !engine.is_closing() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let sink = late_sink.lock().unwrap().take().expect("one late sink");
+            let answer = declare(&engine, "demo/closing/late", sink).map(|_| ());
+            *late_answer.lock().unwrap() = Some(answer);
+        })
+    };
+    declare(&engine, "demo/closing/**", sink).expect("CONTROL: declared before the close");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/closing/a", b"p"));
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback is called on the read task");
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        *late_answer.lock().unwrap(),
+        Some(Err(Refusal::Closed)),
+        "a declaration made once the close began is refused closed"
+    );
+    assert_eq!(
+        late.callbacks_dropped(),
+        1,
+        "its callback was let go of with the refusal"
+    );
+}
+
+/// An undeclaration of a row the close took while a call of it still runs waits, as one before the
+/// close does, until that call has returned and its callback was let go of, and answers that a
+/// close ended it: the subscriber's callback closes the session from the read task, which returns
+/// with the call still running, and another thread then undeclares the subscriber. CONTROL: the
+/// callback is held while its call runs. Turned red by an undeclaration after the close that
+/// returns at once, or that answers the row as one it ended.
+#[cfg(feature = "threads")]
+#[test]
+fn an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let counts = Counts::default();
+    let (closed_tx, closed) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let sink = {
+        // Taken by the one call that closes, and let go of as that call returns.
+        let held = Mutex::new(Some(engine.clone()));
+        let guard = Dropped(counts.callbacks_dropped.clone());
+        let closed_tx = Mutex::new(closed_tx);
+        let release_rx = Mutex::new(release_rx);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let _held = &guard;
+            let Some(engine) = held.lock().unwrap().take() else {
+                return;
+            };
+            SessionDrive::close(&*engine);
+            let _ = closed_tx.lock().unwrap().send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+        })
+    };
+    let id = declare(&engine, "demo/closed/**", sink).expect("declared");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/closed/a", b"p"));
+    closed
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback closed the session");
+    let returned = Arc::new(AtomicBool::new(false));
+    let undeclarer = {
+        let engine = engine.clone();
+        let returned = Arc::clone(&returned);
+        std::thread::spawn(move || {
+            let answer = engine.undeclare_entity(id);
+            returned.store(true, Ordering::SeqCst);
+            answer
+        })
+    };
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !returned.load(Ordering::SeqCst),
+        "the undeclaration waits while the row's call runs"
+    );
+    assert_eq!(
+        counts.callbacks_dropped(),
+        0,
+        "CONTROL: the callback is held"
+    );
+    release.send(()).expect("the call waits");
+    let answer = undeclarer.join().expect("the undeclaration returns");
+    assert_eq!(answer, wz_capi_port::Retraction::Closed, "a close ended it");
+    assert_eq!(
+        counts.callbacks_dropped(),
+        1,
+        "it returned with the callback let go of, once"
+    );
+}
+
+/// From inside a callback an end does not wait, whichever row it ends: a subscriber's callback
+/// running on this thread undeclares another subscriber whose callback runs on another thread, and
+/// the undeclaration returns at once, the other's callback still held; that callback is let go of
+/// only after its running call has returned, by that call's own release. A wait there would hold
+/// two such callbacks on two threads, each ending the other's row, on each other. Turned red by an
+/// undeclaration from inside a callback that waits for another row's call
+/// (`if self.deliveries.delivers_here()` in `wait_for_let_go`), or by a callback let go of while
+/// its call still runs.
+#[cfg(all(feature = "threads", feature = "local-subscriber"))]
+#[test]
+fn an_undeclaration_inside_a_callback_returns_at_once_and_the_running_call_lets_go() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use wz_session_core::publish_options::PublishOptions;
+
+    /// Notes, as it drops, whether the call it was held for had returned.
+    struct Probe {
+        returned: Arc<AtomicBool>,
+        seen: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            *self.seen.lock().unwrap() = Some(self.returned.load(Ordering::SeqCst));
+        }
+    }
+
+    let router = Router::start(CatchAll::None);
+    let engine = super::open_delivering(&router);
+    let returned = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(None));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let running = {
+        let probe = Probe {
+            returned: Arc::clone(&returned),
+            seen: Arc::clone(&seen),
+        };
+        let returned = Arc::clone(&returned);
+        let entered_tx = Mutex::new(entered_tx);
+        let release_rx = Mutex::new(release_rx);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let _held = &probe;
+            let _ = entered_tx.lock().unwrap().send(());
+            let _ = release_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(5));
+            returned.store(true, Ordering::SeqCst);
+        })
+    };
+    let running_id = declare(&engine, "demo/inner/b", running).expect("declared");
+    // What the undeclaration inside the session's own delivery answered, and whether the running
+    // call had returned by then.
+    let inner: Arc<Mutex<Option<(wz_capi_port::Retraction, bool)>>> = Arc::default();
+    let inner_sink = {
+        // Taken by the one call, and let go of as it returns.
+        let held = Mutex::new(Some(engine.clone()));
+        let inner = Arc::clone(&inner);
+        let returned = Arc::clone(&returned);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let Some(engine) = held.lock().unwrap().take() else {
+                return;
+            };
+            let answer = engine.undeclare_entity(running_id);
+            *inner.lock().unwrap() = Some((answer, returned.load(Ordering::SeqCst)));
+        })
+    };
+    let inner_id = engine
+        .declare_entity_on_wire(
+            "demo/inner/a",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::SessionLocal,
+                sink: inner_sink,
+            },
+        )
+        .expect("declared")
+        .id;
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/inner/b", b"p"));
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the running callback is called");
+    engine
+        .publish_on_wire_all(
+            "demo/inner/a",
+            &WireKey::literal(),
+            b"v",
+            &PublishOptions::put().with_locality(Locality::SessionLocal),
+        )
+        .expect("the publish is accepted");
+    let (answer, had_returned) = inner
+        .lock()
+        .unwrap()
+        .take()
+        .expect("the session's own subscriber was called inside the put");
+    assert_eq!(
+        answer,
+        wz_capi_port::Retraction::Retracted,
+        "the undeclaration ended the row"
+    );
+    assert!(
+        !had_returned,
+        "the undeclaration returned while the other row's call still ran"
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        None,
+        "CONTROL: the running call's callback is held"
+    );
+    release.send(()).expect("the running call waits");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while seen.lock().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the callback is let go of once its call returned"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(true),
+        "let go of only after its running call returned"
+    );
+    let _ = engine.undeclare_entity(inner_id);
+    SessionDrive::close(&*engine);
+}
