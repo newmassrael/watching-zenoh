@@ -78,6 +78,13 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
+    // A let-go is owed past the session's lock where a row leaves its tables under it with a call
+    // of it, or its drop, still to come with no lock held, which a join of the session's let-goes
+    // waits for: a periodic job's row (`ticker`) and a get's callback (`query`).
+    if set("CARGO_FEATURE_TICKER") || set("CARGO_FEATURE_QUERY") {
+        println!("cargo:rustc-cfg=wz_owed_let_go");
+    }
     let policy = table_policy();
     if matches!(policy, TablePolicy::OnUse) {
         println!("cargo:rustc-cfg=wz_on_use");

@@ -95,7 +95,7 @@ impl OneThreadDeliveries {
 
     /// A let-go owed where every call runs on one thread: no wait joins it, so nothing is
     /// counted ([`Owing`]).
-    #[cfg(not(feature = "threads"))]
+    #[cfg(all(not(feature = "threads"), wz_owed_let_go))]
     #[inline(always)]
     pub(super) fn owe(&self) -> Owing<'_> {
         Owing(core::marker::PhantomData)
@@ -129,7 +129,7 @@ impl EngineDeliveries for OneThreadDeliveries {
 
 /// A let-go owed in a build of one thread, which counts nothing: held where the threads' form
 /// is, so the engine's code is one for both.
-#[cfg(not(feature = "threads"))]
+#[cfg(all(not(feature = "threads"), wz_owed_let_go))]
 #[must_use = "a let-go owed is paid as this drops, after what it owes for"]
 pub(super) struct Owing<'a>(core::marker::PhantomData<&'a OneThreadDeliveries>);
 
@@ -368,12 +368,13 @@ impl Deliveries {
     /// where a row leaves its tables with a call of it, or its drop, still to come with no lock
     /// held, and dropped after that, so a join that reads the tables after finds it owed
     /// ([`Self::owes`]).
+    #[cfg(wz_owed_let_go)]
     pub(super) fn owe(&self) -> Owing<'_> {
         self.owed.fetch_add(1, Ordering::SeqCst);
         Owing(self)
     }
 
-    /// Whether a let-go is owed: one deferred and not yet run, or one counted by [`Self::owe`]
+    /// Whether a let-go is owed: one deferred and not yet run, or one counted by `Self::owe`
     /// and not yet paid. What a join of the session's let-goes waits on, by [`Self::wait_let_go`].
     pub(super) fn owes(&self) -> bool {
         self.owed.load(Ordering::SeqCst) != 0
@@ -423,11 +424,11 @@ impl EngineDeliveries for Deliveries {
 }
 
 /// A let-go owed ([`Deliveries::owe`]), paid as it drops.
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", wz_owed_let_go))]
 #[must_use = "a let-go owed is paid as this drops, after what it owes for"]
 pub(super) struct Owing<'a>(&'a Deliveries);
 
-#[cfg(feature = "threads")]
+#[cfg(all(feature = "threads", wz_owed_let_go))]
 impl Drop for Owing<'_> {
     fn drop(&mut self) {
         self.0.paid(1);
@@ -749,10 +750,13 @@ mod tests {
         // SAFETY: `count` only counts, from any thread, and `runs` outlives the node.
         let node = unsafe { DeferredLetGo::new(count, at) };
         assert!(!set.owes(), "CONTROL: nothing owed at first");
-        let owed = set.owe();
-        assert!(set.owes(), "a guard owes until it drops");
-        drop(owed);
-        assert!(!set.owes(), "and is paid as it drops");
+        #[cfg(wz_owed_let_go)]
+        {
+            let owed = set.owe();
+            assert!(set.owes(), "a guard owes until it drops");
+            drop(owed);
+            assert!(!set.owes(), "and is paid as it drops");
+        }
         let (entered, release) = (Barrier::new(2), Barrier::new(2));
         std::thread::scope(|scope| {
             let other = scope.spawn(|| {
