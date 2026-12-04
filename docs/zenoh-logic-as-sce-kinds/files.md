@@ -979,6 +979,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/get_legs/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/group_locator.rs` | S1 | |
 | `crates/wz-session-core/src/group_membership.rs` | S1 | |
+| `crates/wz-session-core/src/group_send.rs` | S1 | |
 | `crates/wz-session-core/src/group_step.rs` | S1 | |
 | `crates/wz-session-core/src/group_view.rs` | S1 | |
 | `crates/wz-session-core/src/handed.rs` | S1 | |
@@ -1193,6 +1194,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/stream_window.rs` | S1 | |
 | `crates/wz-session-core/src/supervisor.rs` | S1 | |
 | `crates/wz-session-core/src/switchboard.rs` | S3 | |
+| `crates/wz-session-core/src/table_view.rs` | S1 | |
 | `crates/wz-session-core/src/test_heap.rs` | excluded: test | The allocator of the unit tests, which refuses every allocation of a thread that asks it to; compiled only under `#[cfg(all(test, feature = "alloc"))]` (`lib.rs`). |
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |
