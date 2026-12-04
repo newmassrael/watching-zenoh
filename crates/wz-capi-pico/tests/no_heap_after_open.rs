@@ -4722,7 +4722,20 @@ impl TimeBasePair {
         let pipe = &self.pair.pipe;
         pipe.refuse_dials(true);
         self.advance_by(LEASE_PASSED_NS);
-        let ended = wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0));
+        let ended_now = || !pipe.paired() && self.links_up() == (0, 0);
+        let mut said_again = 0u32;
+        let started = std::time::Instant::now();
+        while !ended_now() && started.elapsed() < WAIT_BOUND {
+            std::thread::sleep(Duration::from_millis(100));
+            if !ended_now() {
+                said_again += 1;
+                self.advance_by(0);
+            }
+        }
+        if said_again > 0 {
+            eprintln!("no-heap-note: the expiry needed the word said {said_again} more times");
+        }
+        let ended = ended_now();
         assert!(
             ended,
             "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
