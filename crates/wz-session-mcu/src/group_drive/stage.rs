@@ -975,7 +975,7 @@ mod tests {
     /// (`GroupTxCounts`, `SessionRuntime::Count`).
     #[test]
     fn a_groups_counts_keep_the_width_of_what_they_count() {
-        let counts = super::GroupTxCounts::<Rt>::default();
+        let counts = crate::group_drive::GroupTxCounts::<Rt>::default();
         assert!(
             core::mem::size_of_val(&counts) <= (Priority::NUM + 2) * core::mem::size_of::<u32>(),
             "a u32 for each count and a flag"
