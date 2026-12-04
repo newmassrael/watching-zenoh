@@ -843,3 +843,18 @@ bear on how much the step changes:
   queryable is a view of the held query row and a kept query a count of it").
 
 The coordinator chose D3-4 for every engine now (2026-12-03); section 6.2 holds the step.
+
+### 11.5 The blocks re-read on main `2ce0c67a4d` (after D3-4)
+
+The branch merged main at `2ce0c67a4d` (`740c125c80`), whose query record is a plain value
+(`query_sink::QueryRef`) and whose answer is `AnswerParts` or `ErrParts`; D3-4 answers by row over
+them (section 6.2). Every step left waits on a lane that is still not on main:
+
+| step | on main `2ce0c67a4d` | verdict |
+|---|---|---|
+| D3-2 | no entity relation in the tree (no note under `docs/design`, no code) | no code, as ruled |
+| D3-3, D3-6 | the region still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked on D5 |
+| D3-5 | no `GetFacts`; the observer's drain (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`) and the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stand | blocked on U2 G1, U6-2 |
+| D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
+| D3-9 | P5's preconditions not met | blocked |
+| D3-10 | the door's wait and registry stand (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`, @ `mod callback_table {`) | blocked on D1.6 |
