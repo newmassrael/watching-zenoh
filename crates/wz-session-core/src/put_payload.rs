@@ -625,7 +625,12 @@ pub fn relay_shm_slices(
         None
     } else {
         crate::ext_nodeid::apply_chain_z_bits(&mut kept);
-        Some(Chain::from_list(kept).ok_or(RelayFault::Unrepresentable)?)
+        let list =
+            <ChainList<crate::wire::WireStorage> as crate::held_list::GrowableList<_>>::from_vec(
+                kept,
+            )
+            .map_err(unrepresentable)?;
+        Some(Chain::from_list(list).ok_or(RelayFault::Unrepresentable)?)
     };
     crate::ext_nodeid::sync_header_z(&mut put.header, rest.is_some());
     put.extensions_has_0x12 = MsgPutExtensionsHas0x12::NotHas0x12 {
@@ -689,9 +694,12 @@ pub(crate) fn join_slices(remade: Vec<(u8, Vec<u8>)>) -> Vec<u8> {
 
 /// `remade` as the wire profile's list of slices.
 #[cfg(feature = "transport-shm")]
-pub(crate) fn slice_list<const MAX: usize>(
+pub(crate) fn slice_list<L, const MAX: usize>(
     remade: &[(u8, Vec<u8>)],
-) -> Result<Bounded<Vec<ZbufSliceOwned<crate::wire::WireStorage>>, MAX>, RelayFault> {
+) -> Result<Bounded<L, MAX>, RelayFault>
+where
+    L: crate::held_list::GrowableList<ZbufSliceOwned<crate::wire::WireStorage>>,
+{
     let unrepresentable = |_| RelayFault::Unrepresentable;
     let mut list = Vec::with_capacity(remade.len());
     for (kind, bytes) in remade {
