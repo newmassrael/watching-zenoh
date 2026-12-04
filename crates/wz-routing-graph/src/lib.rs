@@ -3045,6 +3045,23 @@ mod tests {
     use wz_codecs::lent::LinkstateList;
     use wz_codecs::linkstate_link::LinkstateLink;
 
+    /// `wire` read back as a peer reads a link-state list: into the heap
+    /// profile, as `try_parse_linkstate_oam` decodes it. A node's storing
+    /// profile reserves 64 entries of 64 links inline, so reading through it
+    /// and then owning the result moves that whole bound through every frame
+    /// on the way, however few entries the wire held.
+    fn read_back(wire: &[u8]) -> LinkstateListOwned {
+        LinkstateListOwned::decode(&mut SceCursor::new(wire)).expect("decode the link-state list")
+    }
+
+    /// What a node's storing decode answers for `wire`, read into a list that
+    /// lives on the heap: the decode fills the list where it lives, so its
+    /// 64-entry bound is not held by a frame of the decode or of its caller.
+    fn stored_decode(wire: &[u8]) -> Result<(), CodecError> {
+        let mut stored = Box::<LinkstateList<'_>>::default();
+        LinkstateList::decode_into(&mut SceCursor::new(wire), &mut stored)
+    }
+
     /// Build a LinkState entry. The ingest reads the typed `Option` fields,
     /// not their flag bits, so `options` is left 0; the one bit it reads is G,
     /// which gates no field (see [`gateway`]).
@@ -5389,11 +5406,7 @@ mod tests {
             .encode_to_vec();
 
         // RX: decode the bytes back (the real peer path), then ingest on B.
-        let mut cursor = SceCursor::new(&wire);
-        let decoded = LinkstateList::decode(&mut cursor)
-            .expect("decode A's link-state list")
-            .try_into_owned_in::<Heap>()
-            .expect("own the decoded list");
+        let decoded = read_back(&wire);
 
         let mut b = LinkstateNetwork::new(zid(0x0B), WhatAmI::Peer);
         let lb_a = b.add_link(zid(0x0A), WhatAmI::Peer);
@@ -5441,10 +5454,7 @@ mod tests {
             .build_linkstate_list()
             .expect("within the bound")
             .encode_to_vec();
-        let decoded = LinkstateList::decode(&mut SceCursor::new(&wire))
-            .expect("decode list wire")
-            .try_into_owned_in::<Heap>()
-            .expect("into owned");
+        let decoded = read_back(&wire);
         let own = decoded
             .link_states
             .iter()
@@ -5789,8 +5799,6 @@ mod tests {
 
     #[test]
     fn build_encode_decode_ingest_round_trips_through_the_wire() {
-        use sce_forge_runtime::codec::SceCursor;
-        use wz_codecs::lent::LinkstateList;
         // A builds its list and serializes it through the REAL LinkStateList
         // codec; B decodes the wire bytes and ingests — exercising the
         // encode/decode round-trip the in-process convergence tests skip.
@@ -5801,10 +5809,7 @@ mod tests {
             .expect("within the bound")
             .encode_to_vec();
 
-        let decoded = LinkstateList::decode(&mut SceCursor::new(&wire))
-            .expect("decode list wire")
-            .try_into_owned_in::<Heap>()
-            .expect("into owned");
+        let decoded = read_back(&wire);
 
         let mut b = LinkstateNetwork::new(zid(0x0B), WhatAmI::Peer);
         let lb_a = b.add_link(zid(0x0A), WhatAmI::Peer);
@@ -5913,11 +5918,8 @@ mod tests {
             .expect("the heap decode reads the whole list");
         assert_eq!(read.link_states.len(), 65);
         assert_eq!(
-            wz_codecs::lent::LinkstateList::decode(&mut sce_forge_runtime::codec::SceCursor::new(
-                &wire
-            ))
-            .err(),
-            Some(CodecError::CapacityExceeded),
+            stored_decode(&wire),
+            Err(CodecError::CapacityExceeded),
             "a node stores 64 entries and refuses the 65th as storage"
         );
     }
@@ -5957,11 +5959,8 @@ mod tests {
             .expect("the heap decode reads the whole entry");
         assert_eq!(entry_links(&read.link_states[0]).len(), 65);
         assert_eq!(
-            wz_codecs::lent::LinkstateList::decode(&mut sce_forge_runtime::codec::SceCursor::new(
-                &wire
-            ))
-            .err(),
-            Some(CodecError::CapacityExceeded),
+            stored_decode(&wire),
+            Err(CodecError::CapacityExceeded),
             "a node stores 64 links an entry and refuses the 65th as storage"
         );
     }
