@@ -47,9 +47,23 @@ pub fn strip_comments(text: &str) -> String {
         .join("\n")
 }
 
-/// Whether `body` names `name` as a whole word.
+/// Whether `body` names `name` as a whole word: the script's `\b<name>\b` for a name that starts
+/// and ends with a word character, as every variant does. The boundary is checked by hand
+/// rather than by `pyre`, whose `\b` is a lookaround that a backtracking engine gives up on in a
+/// large body and reports as no match.
 fn names(body: &str, name: &str) -> bool {
-    Re::new(&format!(r"\b{}\b", pyre::escape(name)), pyre::NONE).is_match(body)
+    let word = |c: char| c == '_' || pyre::unicode_alnum(c);
+    let mut from = 0;
+    while let Some(at) = body.get(from..).and_then(|rest| rest.find(name)) {
+        let at = from + at;
+        let before = body[..at].chars().next_back();
+        let after = body[at + name.len()..].chars().next();
+        if !before.is_some_and(word) && !after.is_some_and(word) {
+            return true;
+        }
+        from = at + body[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// The byte offset of the `}` that closes the first `{` at or after `from`, as the script
@@ -656,5 +670,22 @@ mod tests {
         assert!(unknown
             .stderr
             .ends_with("link_drop_disposition_gate.py: error: unrecognized arguments: --check\n"));
+    }
+
+    #[test]
+    fn a_witness_deep_in_a_large_test_body_is_counted() {
+        // A body this size is past what a backtracking `\b` gives up on.
+        let src = format!(
+            "#[test]\nfn big() {{\n{}    let _ = LinkDropCause::Oversize;\n}}\n",
+            "    let x = 1;\n".repeat(300_000)
+        );
+        let found = witnesses(&src, &["Oversize".to_string()]);
+        assert_eq!(found["Oversize"], ["big"]);
+        assert!(names("a Oversize.", "Oversize"));
+        assert!(names("OversizeX Oversize", "Oversize"));
+        assert!(!names(
+            "OversizeX x_Oversize \u{e9}Oversize Oversize9",
+            "Oversize"
+        ));
     }
 }

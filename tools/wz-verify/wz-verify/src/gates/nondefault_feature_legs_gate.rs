@@ -457,12 +457,22 @@ fn covered_by_legs(
     Ok(Some(on))
 }
 
+/// Whether `text` names `feature` with neither a word character nor `-` on either side: the
+/// script's `(?<![\w-])<feature>(?![\w-])`, checked by hand rather than by `pyre`, whose
+/// lookarounds a backtracking engine gives up on in a large evidence file and reports as no match.
 fn feature_named(text: &str, feature: &str) -> bool {
-    Re::new(
-        &format!(r"(?<![\w-]){}(?![\w-])", pyre::escape(feature)),
-        pyre::NONE,
-    )
-    .is_match(text)
+    let edge = |c: char| c == '_' || c == '-' || pyre::unicode_alnum(c);
+    let mut from = 0;
+    while let Some(at) = text.get(from..).and_then(|rest| rest.find(feature)) {
+        let at = from + at;
+        let before = text[..at].chars().next_back();
+        let after = text[at + feature.len()..].chars().next();
+        if !before.is_some_and(edge) && !after.is_some_and(edge) {
+            return true;
+        }
+        from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    false
 }
 
 /// The verdict over a tree, its crates and its rows; the error is an exception the script does
@@ -1580,5 +1590,25 @@ mod tests {
         let twice = gate.main(&cx, &argv(&["--check", "--check"]));
         assert_eq!(twice.code, 1);
         assert!(twice.stderr.starts_with("nondefault-feature-legs: "));
+    }
+
+    #[test]
+    fn a_feature_named_deep_in_a_large_evidence_file_is_found() {
+        // A file this size is past what a backtracking lookaround gives up on.
+        let big = format!("{}--features tls-mbedtls\n", "x\n".repeat(1_000_000));
+        assert!(feature_named(&big, "tls-mbedtls"));
+        assert!(feature_named("(tls-mbedtls)", "tls-mbedtls"));
+        assert!(feature_named("tls-mbedtls-x tls-mbedtls", "tls-mbedtls"));
+        for named_otherwise in [
+            "tls-mbedtls-x",
+            "atls-mbedtls",
+            "-tls-mbedtls",
+            "tls-mbedtls_",
+        ] {
+            assert!(
+                !feature_named(named_otherwise, "tls-mbedtls"),
+                "{named_otherwise}"
+            );
+        }
     }
 }

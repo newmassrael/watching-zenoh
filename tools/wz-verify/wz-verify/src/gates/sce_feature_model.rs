@@ -6,9 +6,9 @@
 //!
 //! The port of `scripts/lib/sce_feature_model.py`, whose docstring states what the model is and
 //! what it leaves out (`default`, a name SCE cannot spell, an implication naming another crate).
-//! `--check`, `--selftest`, `--write` and `--emit CRATE` (each the whole argv, as the script
-//! compares it) print what the script prints, on the same streams, with the same exit codes;
-//! anything else is the usage on stderr, exit 64. The features are what `cargo metadata --no-deps
+//! `--check`, `--selftest` and `--emit CRATE` (each the whole argv, as the script compares
+//! it) print what the script prints, on the same streams, with the same exit codes; anything
+//! else is the usage on stderr, exit 64. The features are what `cargo metadata --no-deps
 //! --format-version 1 --offline` in `crates/` reports, asked through the corpus.
 //!
 //! Deliberate differences:
@@ -26,9 +26,10 @@
 //!    (the declaration, comments, processing instructions, elements, attributes, references,
 //!    CDATA, bound namespace prefixes) where the script asks expat; a document type declaration
 //!    is refused as not well-formed, and no model has one.
+//! 4. `--write` is refused with exit 2 and one line naming the script, which stays the writer of
+//!    the models: a gate never writes the tree.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::sync::LazyLock;
 
 use wz_corpus::py;
@@ -61,6 +62,10 @@ const HEADER: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   the same crate it implies. Left out: `default`{skipped}.
 -->
 "#;
+
+/// What `--write` answers: the one writer of the models is still the script.
+const WRITE_REFUSED: &str = "sce-feature-model: --write writes the tree, which a gate never does: \
+     run python3 scripts/lib/sce_feature_model.py --write";
 
 const USAGE: &str = "
     sce_feature_model.py --emit CRATE    print the model of CRATE
@@ -284,35 +289,6 @@ fn check_models(corpus: &Corpus, workspace: &Workspace) -> Report {
         }
     }
     report.code = u8::from(fails > 0);
-    report
-}
-
-fn write_models(root: &Path, workspace: &Workspace) -> Report {
-    let mut report = Report::default();
-    for (crate_name, path) in MODELS {
-        let doc = match generated(crate_name, workspace) {
-            Ok(doc) => doc,
-            Err(raised) => {
-                report.stderr.push_str(&raised.stderr);
-                report.code = raised.code;
-                return report;
-            }
-        };
-        let target = root.join(path);
-        let written = target
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&target, doc));
-        if let Err(e) = written {
-            report.err(format!(
-                "OSError: {e}: {}",
-                py_str(&target.display().to_string())
-            ));
-            report.code = 1;
-            return report;
-        }
-        report.out(format!("  sce-feature-model: wrote {path}"));
-    }
     report
 }
 
@@ -698,24 +674,27 @@ impl Gate for SceFeatureModel {
         match argv.as_slice() {
             ["--selftest"] => self.selftest(cx),
             ["--check"] => self.check(cx),
-            ["--write"] | ["--emit", _] => {
+            // A gate never writes the tree; the script stays the writer until a declared action
+            // takes it over.
+            ["--write"] => {
+                let mut report = Report {
+                    code: 2,
+                    ..Report::default()
+                };
+                report.err(WRITE_REFUSED);
+                report
+            }
+            ["--emit", crate_name] => {
                 let corpus = match cx.corpus() {
                     Ok(corpus) => corpus,
                     Err(e) => return unreadable(&e),
                 };
-                let workspace = match workspace_features(corpus) {
-                    Ok(workspace) => workspace,
-                    Err(report) => return report,
-                };
-                match argv.as_slice() {
-                    ["--emit", crate_name] => match generated(crate_name, &workspace) {
-                        Ok(doc) => Report {
-                            stdout: doc,
-                            ..Report::default()
-                        },
-                        Err(report) => report,
+                match workspace_features(corpus).and_then(|w| generated(crate_name, &w)) {
+                    Ok(doc) => Report {
+                        stdout: doc,
+                        ..Report::default()
                     },
-                    _ => write_models(cx.root(), &workspace),
+                    Err(report) => report,
                 }
             }
             _ => {
@@ -908,6 +887,13 @@ mod tests {
         assert!(check
             .stderr
             .starts_with("  sce-feature-model FAIL: the tree cannot be read: "));
+        let write = SceFeatureModel.main(&cx, &["--write".to_string()]);
+        assert_eq!((write.code, write.stdout.as_str()), (2, ""));
+        assert_eq!(
+            write.stderr,
+            "sce-feature-model: --write writes the tree, which a gate never does: run python3 \
+             scripts/lib/sce_feature_model.py --write\n"
+        );
         let selftest = SceFeatureModel.main(&cx, &["--selftest".to_string()]);
         assert_eq!(selftest.code, 1);
     }
