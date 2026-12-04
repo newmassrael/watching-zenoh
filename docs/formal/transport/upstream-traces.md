@@ -40,7 +40,10 @@ the timestamps bound the timers among them (a `lease.check` that expires a row c
 It builds `wz-analyze`, provisions zenohd at the pin (`scripts/build-zenohd.sh` copies it from the
 machine's oracle store, or builds it there), checks that the binary answers with the pinned version,
 and plays each scenario inside the user and network namespace of `scripts/lib/netns-sandbox.sh`.
-Inside, tcpdump writes a pcap of the namespace's loopback while the scenario runs. Afterwards each
+Inside, the play itself writes a pcap of the namespace's loopback while the scenario runs, from a
+packet socket bound to `lo` in a thread of its own; each packet carries the kernel's receive
+timestamp in nanoseconds, and of the two copies `lo` hands a packet socket (as sent and as
+received) only the received one is kept, with TCP and UDP the only traffic recorded. Afterwards each
 capture is read with `wz-analyze <capture> --messages --fields --json`, and each catalogue row is
 checked against what was read. `--only <scenario>[,...]` plays a subset; `--check <dir>` judges
 captures already written without playing; `--selftest` drives the reader and every judgement over
@@ -54,20 +57,22 @@ silence would be the proxy's behaviour and not zenohd's, and it could not carry 
 at all. On a loopback that only the scenario's processes use, the pcap is the whole wire.
 
 What the host must give: the `userns-netns` capability (bwrap able to make a user and network
-namespace and hold CAP_NET_ADMIN, CAP_NET_RAW and CAP_SYS_ADMIN in it), `tcpdump`, `bwrap`, `ip`
+namespace and hold CAP_NET_ADMIN, CAP_NET_RAW and CAP_SYS_ADMIN in it), `bwrap`, `ip`
 and `cargo` on PATH, and the zenohd oracle at the pin (in the machine's oracle store, or the pinned
 toolchain and network for `scripts/build-zenohd.sh` to build it, with its core examples, of which
 the lane uses `zenoh_z_get`). `WZ_ZENOHD_BIN` names another zenohd at the pin, as for Layer Z.
-On Ubuntu, tcpdump's AppArmor profile lets it write only names ending in `.pcap`, which is the
-name the lane uses.
+The lane does not use tcpdump: a host confines its tcpdump (AppArmor on Ubuntu), the confinement
+follows it into the sandbox, and there it refused tcpdump the capture path and the lane the signal
+that stops it. A packet socket needs only the CAP_NET_RAW the sandbox already holds. A capture the
+kernel dropped packets of fails its scenario rather than being judged.
 
 Everything is written under the artifact root, never into the checkout, at
 `$WZ_ARTIFACTS/target/upstream-traces/`: per scenario a directory with `capture.pcap`,
 `stimuli.json` (each stimulus with `at_ns` on the pcap's clock and `mono_ns`), `scenario.json`
 (the scenario, its catalogue rows with their chart paths, the lease, keep-alive and retry settings,
-and whether it played), each process's configuration (`<name>.json5`) and log (`<name>.log`, at
+the capture's packet and drop counts, and whether it played), each process's configuration (`<name>.json5`) and log (`<name>.log`, at
 `RUST_LOG` debug for zenoh-transport and the runtime, a host witness for hidden steps the wire does
-not carry), `tcpdump.log` and `dissect.json`; and `verdict.json` beside them, one entry per row.
+not carry) and `dissect.json`; and `verdict.json` beside them, one entry per row.
 
 A row fails when its wire half is not in its capture. It never passes empty: a scenario that did not
 play, a capture with no transport message, and a capture the dissector did not read whole (its exit

@@ -382,14 +382,18 @@ capabilities = ["multicast-loopback"]
 # UPSTREAM TRACES: the pinned zenohd's transport behaviours recorded for the transport chart's judge
 # (docs/formal/transport/upstream-traces.md): `bx --command upstream-traces`. Each scenario runs inside
 # the namespace sandbox of `scripts/lib/netns-sandbox.sh`, which is what `userns-netns` is probed for,
-# with tcpdump writing the loopback's pcap there; the captures go under the artifact root and are read
-# back with wz-analyze. The lane builds wz-analyze and provisions zenohd itself.
+# where the play writes the loopback's pcap itself from a packet socket; the captures go under the
+# artifact root and are read back with wz-analyze. The lane builds wz-analyze and provisions zenohd itself.
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
 capabilities = ["userns-netns"]
 # `ip` is not listed: it answers no --version (iproute2 takes -V), and the
 # userns-netns probe already runs it, which is the usability that counts.
-needs = ["tcpdump", "bwrap"]
+# tcpdump is not needed: the host confines it (AppArmor on Ubuntu) and the
+# confinement follows it into the sandbox, where it refused tcpdump the
+# capture path and the lane the signal that stops it, so the capture is the
+# play's own, over the CAP_NET_RAW that userns-netns already gives.
+needs = ["bwrap"]
 
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy

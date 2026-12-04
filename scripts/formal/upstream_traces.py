@@ -12,8 +12,9 @@ the judge itself are not here.
 
 Each scenario starts upstream processes inside the user and network namespace of
 scripts/lib/netns-sandbox.sh, drives one behaviour, and writes a pcap of the
-namespace's loopback (tcpdump, with its own per-packet timestamps) beside the
-wall-clock instant of every stimulus it applied. A scenario passes when the wire
+namespace's loopback (captured by the play itself, with the kernel's per-packet
+timestamps) beside the wall-clock instant of every stimulus it applied. A
+scenario passes when the wire
 half of each of its catalogue rows is in its capture, read with wz's dissector
 (wz-analyze); a capture holding no transport message fails every row it was
 meant to show, and so does a capture the dissector did not read whole.
@@ -37,13 +38,16 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pwd
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -409,6 +413,165 @@ def _proc_table(names: tuple[str, ...]) -> str:
     return text
 
 
+# ---------------------------------------------------------------------------
+# The loopback capture, in the play process.
+# ---------------------------------------------------------------------------
+
+# Classic pcap as pcap-savefile(5) lays it out and crates/wz-capture/src/pcap.rs
+# reads it: the nanosecond magic, version 2.4 and Ethernet frames (lo hands a
+# packet socket its frames behind a zeroed Ethernet header), little-endian.
+PCAP_MAGIC_NS = 0xA1B23C4D
+PCAP_SNAPLEN = 262144
+LINKTYPE_ETHERNET = 1
+PCAP_HEADER = struct.Struct("<IHHiIII")
+PCAP_RECORD = struct.Struct("<IIII")
+# From <linux/if_ether.h>, <linux/if_packet.h> and <asm-generic/socket.h>
+# (the SO_TIMESTAMPNS of x86 and arm), which the socket module does not name.
+ETH_P_ALL = 0x0003
+PACKET_HOST = 0
+PACKET_OUTGOING = 4
+SOL_PACKET = 263
+PACKET_STATISTICS = 6
+SO_TIMESTAMPNS = 35
+# The timespec SO_TIMESTAMPNS carries is two longs on every word size, and
+# PACKET_STATISTICS answers struct tpacket_stats, two unsigned ints.
+TIMESPEC = struct.Struct("@ll")
+TPACKET_STATS = struct.Struct("@II")
+ETHERTYPE_IPV4 = 0x0800
+ETHERTYPE_IPV6 = 0x86DD
+IP_TCP_UDP = (6, 17)
+CAPTURE_RCVBUF = 8 << 20
+CAPTURE_POLL_S = 0.1
+CAPTURE_DRAIN_S = 1.0
+
+
+def kept(frame: bytes, pkttype: int) -> bool:
+    """Whether a frame read from lo goes into the capture.
+
+    lo hands a packet socket each packet twice, as it is sent (PACKET_OUTGOING)
+    and as it is received (PACKET_HOST); only the received copy is kept, so each
+    packet is in the pcap once. Of the rest only TCP and UDP over IPv4 or IPv6
+    are kept, the filter "tcp or udp" a capture tool would have been given.
+    """
+    if pkttype == PACKET_OUTGOING or len(frame) < 14:
+        return False
+    ethertype = int.from_bytes(frame[12:14], "big")
+    if ethertype == ETHERTYPE_IPV4:
+        return len(frame) > 23 and frame[23] in IP_TCP_UDP
+    if ethertype == ETHERTYPE_IPV6:
+        return len(frame) > 20 and frame[20] in IP_TCP_UDP
+    return False
+
+
+def timestamp_of(ancdata: list[tuple[int, int, bytes]]) -> tuple[int, int] | None:
+    """The kernel's (seconds, nanoseconds) for a frame, from its recvmsg ancillary data."""
+    for level, kind, body in ancdata:
+        if level == socket.SOL_SOCKET and kind == SO_TIMESTAMPNS and len(body) >= TIMESPEC.size:
+            return TIMESPEC.unpack_from(body)
+    return None
+
+
+def pcap_header() -> bytes:
+    return PCAP_HEADER.pack(PCAP_MAGIC_NS, 2, 4, 0, 0, PCAP_SNAPLEN, LINKTYPE_ETHERNET)
+
+
+def pcap_record(sec: int, nsec: int, frame: bytes) -> bytes:
+    return PCAP_RECORD.pack(sec, nsec, len(frame), len(frame)) + frame
+
+
+def capture_record(data: bytes, ancdata: list[tuple[int, int, bytes]], flags: int,
+                   address: tuple) -> bytes | None:
+    """The pcap record of one recvmsg() on the lo socket; None for a frame not kept."""
+    if not kept(data, address[2]):
+        return None
+    if flags & socket.MSG_TRUNC:
+        # lo's MTU is under the snaplen, so this is a capture that lost bytes.
+        raise ScenarioError(f"a frame longer than {len(data)} bytes was cut by the snaplen")
+    stamp = timestamp_of(ancdata)
+    if stamp is None:
+        raise ScenarioError("a frame came without the kernel's timestamp")
+    return pcap_record(stamp[0], stamp[1], data)
+
+
+class LoopbackCapture:
+    """The namespace loopback's TCP and UDP, written as pcap by a thread of this process.
+
+    The capture is the play's own rather than tcpdump's: a host confines its
+    tcpdump (AppArmor on Ubuntu) and the confinement follows it into the
+    sandbox, where it refused tcpdump the capture path and the play the signal
+    that stops it. A packet socket needs only the CAP_NET_RAW the sandbox
+    holds, and is stopped by an event, with no child and no signal.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.ready = threading.Event()
+        self.stop = threading.Event()
+        self.error: str | None = None
+        self.packets = 0
+        self.drops = 0
+        self.thread = threading.Thread(target=self._run, name="capture-lo", daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+        if not self.ready.wait(READY_BOUND_S):
+            raise ScenarioError("the capture on lo was not bound in time")
+        if self.error is not None:
+            raise ScenarioError(f"capture on lo: {self.error}")
+
+    def finish(self) -> None:
+        self.stop.set()
+        self.thread.join(CAPTURE_DRAIN_S + 5)
+        if self.thread.is_alive():
+            raise ScenarioError("the capture on lo did not stop")
+        if self.error is not None:
+            raise ScenarioError(f"capture on lo: {self.error}")
+        if self.drops:
+            # A pcap missing packets would judge zenohd by a wire it did not send.
+            raise ScenarioError(f"the kernel dropped {self.drops} packet(s) of the capture on lo")
+
+    def _run(self) -> None:
+        try:
+            # Protocol 0 until bound: a packet socket opened for ETH_P_ALL
+            # would take every interface's frames before bind() narrows it.
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0) as sock, \
+                    open(self.path, "wb") as out:
+                sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CAPTURE_RCVBUF)
+                sock.bind(("lo", ETH_P_ALL))
+                sock.settimeout(CAPTURE_POLL_S)
+                ancillary = socket.CMSG_SPACE(TIMESPEC.size)
+                out.write(pcap_header())
+                self.ready.set()
+                drain_until: float | None = None
+                while True:
+                    if drain_until is None and self.stop.is_set():
+                        drain_until = time.monotonic() + CAPTURE_DRAIN_S
+                    if drain_until is not None and time.monotonic() > drain_until:
+                        break
+                    try:
+                        data, ancdata, flags, address = sock.recvmsg(PCAP_SNAPLEN, ancillary)
+                    except TimeoutError:
+                        if drain_until is not None:
+                            break
+                        continue
+                    record = capture_record(data, ancdata, flags, address)
+                    if record is not None:
+                        out.write(record)
+                        self.packets += 1
+                stats = sock.getsockopt(SOL_PACKET, PACKET_STATISTICS, TPACKET_STATS.size)
+                self.drops = TPACKET_STATS.unpack(stats)[1]
+        except ScenarioError as e:
+            self.error = str(e)
+        except OSError as e:
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            self.error = f"{type(e).__name__} at line {where.lineno} ({where.line}): {e}"
+        except Exception as e:  # noqa: BLE001 - a thread that died silently would pass a cut pcap
+            self.error = f"{type(e).__name__}: {e}"
+        finally:
+            self.ready.set()
+
+
 class Stage:
     """One scenario's processes, capture and stimuli."""
 
@@ -419,7 +582,8 @@ class Stage:
         self.procs: dict[str, subprocess.Popen] = {}
         self.events: list[dict] = []
         self.configs: dict[str, str] = {}
-        self.capture: subprocess.Popen | None = None
+        self.capture: LoopbackCapture | None = None
+        self.capture_summary: dict | None = None
 
     def note(self, what: str, process: str | None = None, **detail: object) -> None:
         self.events.append({"at_ns": time.time_ns(), "mono_ns": time.monotonic_ns(),
@@ -483,41 +647,22 @@ class Stage:
         self.note("exit", name, rc=rc)
 
     def capture_start(self) -> None:
-        log = self.out / "tcpdump.log"
-        # The lane opens the capture file and tcpdump writes the pcap to its
-        # stdout (-w -). Opened by tcpdump inside the sandbox, the file was
-        # refused (Permission denied on every scenario, with and without -Z):
-        # the host's confinement of tcpdump judges the path it opens, and a
-        # descriptor it inherits is not a path it opens. -U flushes each packet.
-        with open(log, "wb") as sink, open(self.out / "capture.pcap", "wb") as pcap:
-            self.capture = subprocess.Popen(
-                ["tcpdump", "-i", "lo", "-n", "-U", "-s", "0",
-                 "-Z", pwd.getpwuid(os.getuid()).pw_name,
-                 "-w", "-", "tcp or udp"],
-                stdout=pcap, stderr=sink, start_new_session=True)
-        deadline = time.monotonic() + READY_BOUND_S
-        while "listening on" not in log.read_text(encoding="utf-8", errors="replace"):
-            if self.capture.poll() is not None:
-                raise ScenarioError(f"tcpdump exited rc={self.capture.returncode}: "
-                                    + log.read_text(encoding="utf-8", errors="replace").strip())
-            if time.monotonic() > deadline:
-                raise ScenarioError("tcpdump did not start listening on lo")
-            time.sleep(0.05)
-        self.note("capture.start", "tcpdump")
+        self.capture = LoopbackCapture(self.out / "capture.pcap")
+        self.capture.start()
+        self.note("capture.start", None, interface="lo")
 
     def capture_stop(self) -> None:
         if self.capture is None:
             return
+        # The scenario's last packets are on their way when its play returns.
         time.sleep(0.3)
-        self.note("capture.stop", "tcpdump")
-        self.capture.send_signal(signal.SIGINT)
+        self.note("capture.stop")
+        capture, self.capture = self.capture, None
         try:
-            rc = self.capture.wait(timeout=15)
-        except subprocess.TimeoutExpired as e:
-            self.capture.kill()
-            raise ScenarioError("tcpdump did not stop on SIGINT") from e
-        if rc != 0:
-            raise ScenarioError(f"tcpdump ended rc={rc}")
+            capture.finish()
+        finally:
+            self.capture_summary = {"packets": capture.packets, "drops": capture.drops,
+                                    "error": capture.error}
 
     def teardown(self) -> None:
         for proc in self.procs.values():
@@ -682,20 +827,31 @@ def play(out: Path, zenohd: Path, only: str | None) -> int:
         try:
             st.capture_start()
             sc.play(st)
-        except (ScenarioError, OSError, subprocess.SubprocessError) as e:
+        except ScenarioError as e:
             error = str(e)
+        except (OSError, subprocess.SubprocessError) as e:
+            # Not a scenario's own refusal: name the call that failed, since
+            # an errno alone ("[Errno 13] Permission denied") says nothing of
+            # which step of the play met it.
+            where = traceback.extract_tb(e.__traceback__)[-1]
+            error = f"{type(e).__name__} at line {where.lineno} ({where.line}): {e}"
         finally:
             try:
                 st.capture_stop()
-            except (ScenarioError, OSError) as e:
+            except ScenarioError as e:
                 error = error or str(e)
+            except OSError as e:
+                where = traceback.extract_tb(e.__traceback__)[-1]
+                error = error or (f"{type(e).__name__} at line {where.lineno} "
+                                  f"({where.line}), stopping the capture: {e}")
             st.teardown()
         rows = [row.__dict__ for row in CATALOGUE if row.scenario == sc.name]
         (d / "stimuli.json").write_text(json.dumps(st.events, indent=1) + "\n", encoding="utf-8")
         (d / "scenario.json").write_text(json.dumps({
             "scenario": sc.name, "summary": sc.summary, "doc": DOC, "lease_ms": LEASE_MS,
             "keep_alive": KEEP_ALIVE, "join_interval_ms": JOIN_INTERVAL_MS, "retry": RETRY,
-            "configs": st.configs, "rows": rows, "played": error is None, "error": error,
+            "configs": st.configs, "capture": st.capture_summary, "rows": rows,
+            "played": error is None, "error": error,
         }, indent=1) + "\n", encoding="utf-8")
         print(f"upstream-traces: played {sc.name}: {'ok' if error is None else error}")
         failed += error is not None
@@ -807,7 +963,7 @@ def provision_zenohd() -> Path:
 
 def lane(only: str | None) -> int:
     selected(only)
-    missing = [t for t in ("tcpdump", "bwrap", "ip", "cargo") if shutil.which(t) is None]
+    missing = [t for t in ("bwrap", "ip", "cargo") if shutil.which(t) is None]
     if missing:
         raise LaneError(f"not on PATH: {', '.join(missing)}")
     if subprocess.run(["bwrap", "--bind", "/", "/", "--unshare-user", "--unshare-net", "--", "true"],
@@ -953,6 +1109,43 @@ def _broken_docs() -> list[tuple[str, str, dict]]:
     ]
 
 
+def _frame(ethertype: int, proto_at: int, proto: int) -> bytes:
+    frame = bytearray(54)
+    frame[12:14] = ethertype.to_bytes(2, "big")
+    frame[proto_at] = proto
+    return bytes(frame)
+
+
+def _read_pcap(blob: bytes) -> tuple[int, str, list[tuple[int, int, bytes]]] | None:
+    """A classic pcap read back by the rules of crates/wz-capture/src/pcap.rs.
+
+    The first word as a little-endian u32 names the byte order and timestamp
+    unit, version 2.4 follows in that order, thiszone and sigfigs are zero,
+    the link type is the header's last word, and each record is ts_sec,
+    ts_frac, incl_len and orig_len followed by incl_len bytes.
+    """
+    magics = {0xA1B2C3D4: ("<", "us"), 0xD4C3B2A1: (">", "us"),
+              0xA1B23C4D: ("<", "ns"), 0x4D3CB2A1: (">", "ns")}
+    if len(blob) < PCAP_HEADER.size or struct.unpack_from("<I", blob)[0] not in magics:
+        return None
+    order, unit = magics[struct.unpack_from("<I", blob)[0]]
+    _, major, minor, zone, sigfigs, _, link = struct.unpack_from(order + "IHHiIII", blob)
+    if (major, minor, zone, sigfigs) != (2, 4, 0, 0):
+        return None
+    packets = []
+    at = PCAP_HEADER.size
+    while at < len(blob):
+        if len(blob) - at < PCAP_RECORD.size:
+            return None
+        sec, frac, incl, orig = struct.unpack_from(order + "IIII", blob, at)
+        data = blob[at + PCAP_RECORD.size:at + PCAP_RECORD.size + incl]
+        if len(data) != incl or orig < incl:
+            return None
+        packets.append((sec, frac, data))
+        at += PCAP_RECORD.size + incl
+    return link, unit, packets
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -1017,6 +1210,48 @@ def selftest() -> int:
         (d / "scenario.json").write_text(json.dumps({"played": False, "error": "x"}), encoding="utf-8")
         doc, why = read_capture(Path("/nonexistent"), d)
         expect(doc is None and "did not play" in (why or ""), "an unplayed scenario is read")
+
+    # The capture: one copy of each loopback packet, TCP and UDP only, and the
+    # pcap bytes of two packets as wz-analyze's reader takes them.
+    tcp4 = _frame(ETHERTYPE_IPV4, 23, 6)
+    udp4 = _frame(ETHERTYPE_IPV4, 23, 17)
+    tcp6 = _frame(ETHERTYPE_IPV6, 20, 6)
+    expect(kept(tcp4, PACKET_HOST) and kept(udp4, PACKET_HOST) and kept(tcp6, PACKET_HOST),
+           "a TCP or UDP frame received on lo is left out")
+    expect(not kept(tcp4, PACKET_OUTGOING), "the sent copy of a loopback packet is kept too")
+    expect(not kept(_frame(ETHERTYPE_IPV4, 23, 1), PACKET_HOST), "an ICMP frame is kept")
+    expect(not kept(_frame(0x0806, 23, 6), PACKET_HOST), "an ARP frame is kept")
+    expect(not kept(tcp4[:20], PACKET_HOST), "a frame shorter than its IP protocol field is kept")
+    received = ("lo", ETH_P_ALL, PACKET_HOST, 772, bytes(6))
+    sent = ("lo", ETH_P_ALL, PACKET_OUTGOING, 772, bytes(6))
+
+    def stamped(sec: int, nsec: int) -> list[tuple[int, int, bytes]]:
+        return [(socket.SOL_SOCKET, SO_TIMESTAMPNS, TIMESPEC.pack(sec, nsec))]
+
+    expect(timestamp_of(stamped(7, 9)) == (7, 9), "the kernel's timestamp is not read")
+    expect(timestamp_of([]) is None, "a timestamp is read from no ancillary data")
+    blob = pcap_header()
+    for data, anc, address in ((tcp4, stamped(1_700_000_000, 123_456_789), sent),
+                               (tcp4, stamped(1_700_000_000, 123_456_789), received),
+                               (udp4, stamped(1_700_000_001, 5), received)):
+        record = capture_record(data, anc, 0, address)
+        if record is not None:
+            blob += record
+    expect(blob[:PCAP_HEADER.size].hex() == "4d3cb2a1" "02000400" "00000000" "00000000"
+           "00000400" "01000000", f"pcap file header: {blob[:PCAP_HEADER.size].hex()}")
+    read = _read_pcap(blob)
+    expect(read == (LINKTYPE_ETHERNET, "ns", [(1_700_000_000, 123_456_789, tcp4),
+                                              (1_700_000_001, 5, udp4)]),
+           f"the pcap of two packets reads back as {read}")
+    expect(len(blob) == PCAP_HEADER.size + 2 * PCAP_RECORD.size + len(tcp4) + len(udp4),
+           f"the pcap of two packets is {len(blob)} bytes")
+    for anc, flags, what in (([], 0, "without a timestamp"),
+                             (stamped(1, 2), socket.MSG_TRUNC, "cut by the snaplen")):
+        try:
+            capture_record(tcp4, anc, flags, received)
+            expect(False, f"a frame {what} is recorded")
+        except ScenarioError:
+            pass
 
     for f in failures:
         print(f"upstream-traces selftest FAIL: {f}", file=sys.stderr)
