@@ -14,3 +14,4 @@ pub mod deepenable_audit;
 pub mod feature_closure;
 pub mod retarget_test_refs;
 pub mod test_sources;
+pub mod verify_plan;
