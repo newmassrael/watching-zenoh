@@ -199,11 +199,13 @@ impl<R: ReplySink, G: ReplySink, P: crate::bounded::LaidOut> Requesters<R, G, P>
 #[cfg(all(test, feature = "alloc"))]
 mod requester_region_tests {
     use super::{RequesterRegionRows, Requesters, REQUESTER_LINES};
-    use crate::bounded::Region;
+    use crate::bounded::Lent;
     use crate::caps;
     use crate::reply_sink::BoxedReplySink;
 
-    type RegionRequesters = Requesters<BoxedReplySink, BoxedReplySink, Region>;
+    /// Requesters of the lent policy: a region's own requesters hold no table of any byte, so a
+    /// description places a lent table's.
+    type RegionRequesters = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
 
     /// The requesters' description names the pending queries' rows at the build's bound, the
     /// snapshots' two tables where the build keeps them, and one handle to the key arena, each
@@ -224,8 +226,8 @@ mod requester_region_tests {
             assert_eq!(seqs[2].room as usize, caps::MAX_PENDING_LIVELINESS_GETS);
         }
         assert_eq!(lines.key_lines().len(), 1);
-        let end =
-            ROWS + core::mem::size_of::<RequesterRegionRows<BoxedReplySink, BoxedReplySink>>();
+        let end = ROWS
+            + core::mem::size_of::<RequesterRegionRows<BoxedReplySink, BoxedReplySink, Lent>>();
         for line in seqs {
             assert!(
                 (AT..ROWS).contains(&(line.seq as usize)),
