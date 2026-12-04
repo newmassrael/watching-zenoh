@@ -109,16 +109,18 @@ pub(crate) struct Taken<S: ZeroEmpty, E> {
     pub(crate) engine: SharedClaim<E>,
 }
 
-/// The image of the state `S` and the engine `E` taken from `memory`, its state zero: the one
-/// block of a session whose tables take their memory on use. Refused, having taken nothing, when
-/// the memory has no room for it.
+/// The image of the state `S` and the engine `E` taken from `memory`, its state and its engine's
+/// value zero, so the open counts what lies there in place: the one block of a session whose
+/// tables take their memory on use. Refused, having taken nothing, when the memory has no room for
+/// it.
 #[cfg(any(wz_on_use, test))]
 pub(crate) fn take<S: ZeroEmpty, E>(
     memory: &'static dyn ArenaMemory,
 ) -> Result<Taken<S, E>, ArenaRefused> {
     let (base, _) = take_block(Layout::new::<ImageHead<S, E>>(), None, memory)?;
     // SAFETY: the block holds an `ImageHead<S, E>` at its start, its count written, its state
-    // zero, its engine's place free, and nothing else reaches it.
+    // zero, its engine's place free and zero (`take_block` zeroes the whole head), and nothing else
+    // reaches it; the claim writes its head alone, not its value.
     Ok(unsafe { taken(base.cast()) })
 }
 
@@ -420,6 +422,22 @@ mod tests {
         assert_eq!(state_bytes(&plain.state), [0; 41], "CONTROL: written zero");
         drop((said_zero, plain));
         assert_eq!(SAID_ZERO.counts(), (1, 1));
+        assert_eq!(PLAIN.counts(), (1, 1));
+    }
+
+    /// The engine's value in an image of a memory that marks its blocks is zero, as the state is,
+    /// the claim having written its head alone: what the on-use open counts the application's
+    /// tables in place over. Turned red by a take that zeroes the state alone, or a claim that
+    /// writes over its value's place.
+    #[test]
+    fn an_images_engine_value_is_zero_where_its_claim_lies() {
+        static PLAIN: Marking = Marking::new(false);
+        let Taken { state, engine } = take::<State, Engine>(&PLAIN).expect("the memory answers");
+        // SAFETY: the engine's place is a `u64`, any bytes of which are one, inside the block the
+        // claim holds.
+        let value = unsafe { engine.value().as_ptr().read() };
+        assert_eq!(value, 0, "the engine's value is zero");
+        drop((state, engine));
         assert_eq!(PLAIN.counts(), (1, 1));
     }
 

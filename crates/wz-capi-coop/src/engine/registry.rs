@@ -928,8 +928,8 @@ mod described;
 // of the same descriptions the open walks.
 #[cfg(wz_face_spans)]
 pub(crate) use described::set_peer_bytes;
-// The registry made by value, its tables counted at the open, where they take their memory at
-// their first row.
+// The registry's application half counted where the image holds it and what builds the faces'
+// sets, their tables counted at the open, where they take their memory at their first row.
 #[cfg(wz_on_use)]
 mod counted;
 #[cfg(not(wz_on_use))]
@@ -1055,16 +1055,6 @@ pub(super) type App = SlotObserverOf<CoopSinks, RowPolicy, NoWatch>;
 /// follow it in the dropping crate, so the tables are held in `ManuallyDrop`.
 pub(super) struct AppHold {
     app: ManuallyDrop<App>,
-}
-
-impl AppHold {
-    /// The hold of `app`, made by value.
-    #[cfg(wz_on_use)]
-    pub(super) fn new(app: App) -> Self {
-        Self {
-            app: ManuallyDrop::new(app),
-        }
-    }
 }
 
 impl core::ops::Deref for AppHold {

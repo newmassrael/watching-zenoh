@@ -2419,12 +2419,21 @@ unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for MatchMemo
 impl<P: Storage> MatchMemo<P> {
     /// A memory of `memo_slots::<P>(stated)` empty slots.
     pub(crate) fn new(stated: usize) -> Self {
-        let mut slots = BoundedVec::default();
-        for _ in 0..memo_slots::<P>(stated) {
+        let mut memo = Self {
+            slots: BoundedVec::default(),
+            last_at: 0,
+        };
+        memo.make_slots(stated);
+        memo
+    }
+
+    /// Give a memory of no slots its `memo_slots::<P>(stated)` empty ones, as [`Self::new`] makes
+    /// it: what a memory of all zero bytes is made by where it lies.
+    pub(crate) fn make_slots(&mut self, stated: usize) {
+        for _ in self.slots.len()..memo_slots::<P>(stated) {
             // A fixed table's capacity is its slot count, so this never refuses.
-            let _ = slots.push(None);
+            let _ = self.slots.push(None);
         }
-        Self { slots, last_at: 0 }
     }
 
     /// The slot the last delivery was answered from or written to.

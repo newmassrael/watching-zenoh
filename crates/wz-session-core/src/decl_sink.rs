@@ -225,14 +225,12 @@ impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, Profile> {
 
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink> DeclObserverPair<D, U, crate::bounded::OnUse> {
-    /// An empty pair whose two lists hold at most `rows` rows each, under the build's bound, taken
-    /// at each list's first observer: the `MAX_DECL_OBSERVERS` a session's open resolved.
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            on_decl: BoundedVec::counted(rows),
-            on_undecl: BoundedVec::counted(rows),
-            ..Self::default()
-        }
+    /// Hold an empty pair's two lists to at most `rows` rows each, under the build's bound, taken
+    /// at each list's first observer: the `MAX_DECL_OBSERVERS` a session's open resolved, written
+    /// over a pair where it lies, whose zero bytes are lists of the build's bound.
+    pub fn count_to(&mut self, rows: usize) {
+        self.on_decl.count_to(rows);
+        self.on_undecl.count_to(rows);
     }
 }
 
@@ -249,11 +247,11 @@ unsafe impl<D, U> crate::bounded::ZeroEmpty for DeclObserverRows<D, U> {}
 /// The lines a description holds for one [`DeclObserverPair`]: its two lists' rows.
 pub const DECL_OBSERVER_LINES: usize = 2;
 
-// SAFETY: of the region policy, at all zero bytes: each list is a `LentSeq` of no rows, the quota a
-// `Limited` (`ZeroEmpty`) admitting nothing until the session states it, and the id source zero.
-// Nothing drops a value, each list holding none.
-unsafe impl<D: DeclSink, U: UndeclSink> crate::bounded::ZeroEmpty
-    for DeclObserverPair<D, U, crate::bounded::Region>
+// SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): each list is one
+// of no rows, the quota a `Limited` (`ZeroEmpty`) admitting nothing until the session states it,
+// and the id source zero. Nothing drops a value, each list holding none.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty
+    for DeclObserverPair<D, U, P>
 {
 }
 

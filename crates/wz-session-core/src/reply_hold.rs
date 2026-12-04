@@ -395,13 +395,11 @@ impl<O, P: Storage> Default for HeldReplies<O, P> {
 
 #[cfg(feature = "alloc")]
 impl<O> HeldReplies<O, crate::bounded::OnUse> {
-    /// A hold of at most `rows` rows, under the build's bound, that takes their memory at the first
-    /// reply it holds.
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            rows: BoundedVec::counted(rows),
-            refused: 0,
-        }
+    /// Hold a hold that holds nothing to at most `rows` rows, under the build's bound, their memory
+    /// taken at the first reply it holds: what an open writes over a hold where it lies, whose zero
+    /// bytes are a hold of the build's bound.
+    pub fn count_to(&mut self, rows: usize) {
+        self.rows.count_to(rows);
     }
 }
 

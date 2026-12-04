@@ -2050,6 +2050,14 @@ impl<K, T, const N: usize> SlotMap<K, T, N, crate::bounded::OnUse> {
         }
     }
 
+    /// Hold a table that has taken no rows to at most `rows` rows, as [`Self::counted`] makes one:
+    /// what an open writes over a table where it lies, whose zero bytes are a table of `N`.
+    pub fn count_to(&mut self, rows: usize) {
+        self.meta.count_to(rows);
+        self.rows.count_to(rows);
+        self.limit_to(rows);
+    }
+
     /// Whether the table took the memory of its rows.
     pub fn holds_rows(&self) -> bool {
         self.meta.holds_rows() || self.rows.holds_rows()

@@ -1548,6 +1548,12 @@ impl<T, const N: usize> BoundedVec<T, N, OnUse> {
         }
     }
 
+    /// Hold a table that has taken no rows to at most `rows` values, as [`Self::counted`] makes
+    /// one: what an open writes over a table where it lies, whose zero bytes are a table of `N`.
+    pub fn count_to(&mut self, rows: usize) {
+        self.inner.count_to(rows);
+    }
+
     /// Whether the table took its rows.
     pub fn holds_rows(&self) -> bool {
         self.inner.holds_rows()

@@ -139,18 +139,37 @@ impl<T, const N: usize> FirstUse<T, N> {
     /// A column of at most `rows` values, held to the build's `N`, that has taken no memory; one
     /// of `N` rows is all zero bytes.
     pub const fn counted(rows: usize) -> Self {
+        Self {
+            rows: None,
+            len: 0,
+            lowered: Self::lowered_by(rows),
+            _owns: PhantomData,
+        }
+    }
+
+    /// How far a count of `rows`, held to the bound, lies under the bound.
+    const fn lowered_by(rows: usize) -> u32 {
         let count = if rows < Self::BOUND as usize {
             rows as u32
         } else {
             Self::BOUND
         };
-        Self {
-            rows: None,
-            len: 0,
-            // `count` is at most the bound, chosen above.
-            lowered: Self::BOUND.wrapping_sub(count),
-            _owns: PhantomData,
+        // `count` is at most the bound, chosen above.
+        Self::BOUND.wrapping_sub(count)
+    }
+
+    /// Hold the column to at most `rows` values, under the build's `N`: what an open writes over a
+    /// column where it lies, whose zero bytes are a column of the bound. A column that took its rows
+    /// keeps the count they were taken for, which their give-back reads.
+    pub fn count_to(&mut self, rows: usize) {
+        debug_assert!(
+            self.rows.is_none(),
+            "a column is counted before its first value takes its rows"
+        );
+        if self.rows.is_some() {
+            return;
         }
+        self.lowered = Self::lowered_by(rows);
     }
 
     /// Whether the column took its rows.
@@ -1086,6 +1105,10 @@ impl PartialEq<&str> for HeapKey {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BudgetKeys(Option<NonNull<KeyBudget>>);
 
+// SAFETY: the null pointer is `None`, guaranteed for an `Option` of a `NonNull`: a handle of no
+// budget, which keeps no key and holds nothing to give back.
+unsafe impl ZeroEmpty for BudgetKeys {}
+
 impl BudgetKeys {
     /// The budget the table's keys are counted against, if it was handed one.
     pub fn budget(&self) -> Option<&KeyBudget> {
@@ -1265,6 +1288,24 @@ mod tests {
         // SAFETY: as above.
         let widest: FirstUse<u8, { usize::MAX }> = unsafe { core::mem::zeroed() };
         assert_eq!(widest.count(), u32::MAX as usize);
+    }
+
+    /// A zeroed column counted in place holds the count `counted` would have made, and a count of
+    /// the bound is all zero bytes still. Turned red by `count_to` reading its count the other way
+    /// round from `counted`, or writing a count of the bound as itself.
+    #[test]
+    fn a_zeroed_column_counted_in_place_is_the_column_counted_would_make() {
+        // SAFETY: `FirstUse` is `ZeroEmpty`: all zero bytes are a valid, empty column.
+        let mut column: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        column.count_to(3);
+        let made = FirstUse::<u64, 8>::counted(3);
+        assert_eq!((column.lowered, column.count()), (made.lowered, 3));
+        assert!(column.push(1).is_ok());
+        assert_eq!(column.free_slots(), 2);
+        // SAFETY: as above.
+        let mut bound: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        bound.count_to(100);
+        assert_eq!((bound.lowered, bound.count()), (0, 8));
     }
 
     /// Order, removal and the bulk forms keep the shape every policy's sequence keeps, and the

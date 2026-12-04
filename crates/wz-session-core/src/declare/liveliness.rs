@@ -77,10 +77,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for LivelinessRegistry<D, U
 /// watchers'.
 pub const LIVELINESS_REGISTRY_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the watchers are a `DeclObserverPair` of the
-// region policy (`ZeroEmpty`); the count of tokens not announced zero. Nothing drops a value, every list holding none.
-unsafe impl<D: DeclSink, U: UndeclSink> crate::bounded::ZeroEmpty
-    for LivelinessRegistry<D, U, crate::bounded::Region>
+// SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): the watchers are a
+// `DeclObserverPair` of it (`ZeroEmpty`); the count of tokens not announced zero. Nothing drops a
+// value, every list holding none.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty
+    for LivelinessRegistry<D, U, P>
 {
 }
 
@@ -103,13 +104,10 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> LivelinessRegistry<
 
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, crate::bounded::OnUse> {
-    /// A registry with no observer whose two observer lists hold at most `rows` rows each, taken
-    /// at each list's first observer ([`DeclObserverPair::counted`]).
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            observers: DeclObserverPair::counted(rows),
-            oversize: 0,
-        }
+    /// Hold a registry with no observer to at most `rows` rows in each observer list, taken at
+    /// each list's first observer ([`DeclObserverPair::count_to`]).
+    pub fn count_to(&mut self, rows: usize) {
+        self.observers.count_to(rows);
     }
 }
 

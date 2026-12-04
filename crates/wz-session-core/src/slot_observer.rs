@@ -942,17 +942,18 @@ pub trait LivelinessTables<Sink, Id> {
     );
 }
 
-/// An [`ObserverTables`] of the on-use policy, made with the count of each table and no memory,
-/// which each table takes at its first row ([`SlotObserverOf::counted`]).
+/// An [`ObserverTables`] of the on-use policy, whose zero bytes are tables of the build's bound and
+/// no row, counted where they lie, each table taking its memory at its first row
+/// ([`SlotObserverOf::count_at`]).
 #[cfg(feature = "alloc")]
-pub trait CountedTables: ObserverTables {
+pub trait CountedTables: ObserverTables + crate::bounded::ZeroEmpty {
     /// What the tables are counted by: how many rows of each kind.
     type Rows;
 
-    /// Tables of no entity, each of at most the rows `rows` states, under the build's bound, their
-    /// keys counted against `keys`, the session's key budget. Nothing is taken, so nothing is
-    /// refused.
-    fn counted(keys: crate::on_use::BudgetKeys, rows: Self::Rows) -> Self;
+    /// Count tables of no entity, each held to at most the rows `rows` states, under the build's
+    /// bound, their keys counted against `keys`, the session's key budget. Nothing is taken, so
+    /// nothing is refused.
+    fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: Self::Rows);
 }
 
 /// The application's tables of the storage policies: the subscriber table, the queryable registry,
@@ -1268,8 +1269,8 @@ impl<F: RowCallbacks, P: Storage>
 impl<F: RowCallbacks> CountedTables for SessionTables<F, crate::bounded::OnUse> {
     type Rows = TableRows;
 
-    fn counted(keys: crate::on_use::BudgetKeys, rows: TableRows) -> Self {
-        SessionTables::<F, crate::bounded::OnUse>::counted(keys, &rows)
+    fn count_to(&mut self, keys: crate::on_use::BudgetKeys, rows: TableRows) {
+        SessionTables::<F, crate::bounded::OnUse>::count_to(self, keys, &rows);
     }
 }
 
@@ -1625,18 +1626,48 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
 
 #[cfg(feature = "alloc")]
 impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUse, M> {
-    /// An observer with nothing registered whose application tables are each of at most the rows
-    /// `rows` states (the tables read their own of them, [`CountedTables::counted`]), under the
-    /// build's bound, taken at each table's first row, their keys counted against `keys`, the
-    /// session's key budget, and held to `limits` as [`SlotObserverOf::with_limits`] holds one.
-    /// The declaration watchers' lists hold as many rows each as `limits` admits watchers, taken
-    /// at each list's first watcher. Refused only when `limits` admits more watchers than the
-    /// build: nothing is taken here.
+    /// An observer with nothing registered, made by value as [`Self::count_at`] counts one where it
+    /// lies. Refused as it is.
     pub fn counted(
         keys: crate::on_use::BudgetKeys,
         rows: <K::Tables<crate::bounded::OnUse> as CountedTables>::Rows,
         limits: &crate::limits::SessionLimits,
     ) -> Result<Self, LendRefused>
+    where
+        K::Tables<crate::bounded::OnUse>: CountedTables,
+    {
+        let mut observer = core::mem::MaybeUninit::<Self>::zeroed();
+        // SAFETY: the place is this frame's alone, valid for writes of an observer, aligned for it
+        // and of all zero bytes; `count_at` wrote a whole observer there when it answers `Ok`.
+        unsafe {
+            Self::count_at(
+                core::ptr::NonNull::from(&mut observer).cast(),
+                keys,
+                rows,
+                limits,
+            )?;
+            Ok(observer.assume_init())
+        }
+    }
+
+    /// The observer at `at`, of all zero bytes, counted where it lies, with nothing registered: its
+    /// application tables each held to the rows `rows` states (the tables read their own of them,
+    /// [`CountedTables::count_to`]), under the build's bound, taken at each table's first row,
+    /// their keys counted against `keys`, the session's key budget, and held to `limits` as
+    /// [`SlotObserverOf::limit_to`] holds one. The declaration watchers' lists hold as many rows
+    /// each as `limits` admits watchers, taken at each list's first watcher. Refused, nothing
+    /// written, only when `limits` admits more watchers than the build: nothing is taken here.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of an observer and aligned for it, its bytes are all zero, and
+    /// nothing else reaches it. On `Ok` it holds a whole observer; refused, its bytes are as they
+    /// were.
+    pub unsafe fn count_at(
+        at: core::ptr::NonNull<Self>,
+        keys: crate::on_use::BudgetKeys,
+        rows: <K::Tables<crate::bounded::OnUse> as CountedTables>::Rows,
+        limits: &crate::limits::SessionLimits,
+    ) -> Result<(), LendRefused>
     where
         K::Tables<crate::bounded::OnUse>: CountedTables,
     {
@@ -1647,23 +1678,27 @@ impl<K: ObserverSinks, M: MatchingReport> SlotObserverOf<K, crate::bounded::OnUs
             feature = "liveliness-token"
         ))]
         let watchers = Self::decl_watcher_rows(limits)?;
-        let mut observer = Self {
-            tables: <K::Tables<crate::bounded::OnUse> as CountedTables>::counted(keys, rows),
-            #[cfg(all(feature = "alloc", feature = "switchboard"))]
-            switchboard: SwitchboardRegistry::new(),
-            #[cfg(feature = "declare-subscriber")]
-            remote_subscribers: RemoteSubscriberTable::counted(watchers),
-            #[cfg(feature = "declare-queryable")]
-            remote_queryables: RemoteQueryableTable::counted(watchers),
-            #[cfg(not(any(feature = "declare-subscriber", feature = "declare-queryable")))]
-            matching: core::marker::PhantomData,
-            #[cfg(feature = "liveliness-token")]
-            liveliness: LivelinessRegistry::counted(watchers),
+        let at = at.as_ptr();
+        // SAFETY: the caller's: the place is this call's, of all zero bytes. The two fields whose
+        // zero bytes are not a value are written first; every other is `ZeroEmpty` (the tables by
+        // `CountedTables`, each watcher table of this policy, the matching sink's marker no
+        // bytes), so the observer is whole before a reference to it is made.
+        unsafe {
+            #[cfg(feature = "switchboard")]
+            core::ptr::addr_of_mut!((*at).switchboard).write(SwitchboardRegistry::new());
             #[cfg(all(feature = "shared-application-half", feature = "liveliness-subscriber"))]
-            token_holders: TokenHolders::new(),
-        };
-        observer.limit_to(limits);
-        Ok(observer)
+            core::ptr::addr_of_mut!((*at).token_holders).write(TokenHolders::new());
+            let observer = &mut *at;
+            observer.tables.count_to(keys, rows);
+            #[cfg(feature = "declare-subscriber")]
+            observer.remote_subscribers.count_to(watchers);
+            #[cfg(feature = "declare-queryable")]
+            observer.remote_queryables.count_to(watchers);
+            #[cfg(feature = "liveliness-token")]
+            observer.liveliness.count_to(watchers);
+            observer.limit_to(limits);
+        }
+        Ok(())
     }
 }
 

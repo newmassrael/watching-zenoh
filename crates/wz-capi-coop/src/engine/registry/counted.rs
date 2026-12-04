@@ -2,11 +2,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The parts of the state of a session whose tables take their memory at their first row
-//! (`tables-on-use`): made by value at the open, each table counted from the limits the open
+//! (`tables-on-use`): the application's half counted where the image the open took zero holds it,
+//! and what builds the faces' sets made by value, each table counted from the limits the open
 //! resolved and holding no row, every key counted against the session's key budget. It keeps no
 //! table of sets: each face's set is built where the face's record lies as the face is made,
 //! counted as the plan counts a face's (`sets::SetSource`), so a face's coming takes nothing but
 //! its tables' first rows, and its going gives them back.
+
+use core::ptr::{addr_of_mut, NonNull};
 
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
@@ -16,18 +19,48 @@ use super::{App, AppHold};
 use crate::arena::{ArenaRefused, FacePeers};
 
 impl AppHold {
-    /// The application's half of a session that holds nothing and has been told nothing, made by
-    /// value: its tables of the rows `tables` counts, each holding no row until its first and held
-    /// to `limits`, every key counted against `keys`, the session's key budget. Refused when
+    /// The application's half of a session that holds nothing and has been told nothing, counted
+    /// at `at`, where the image the open took zero holds it: its tables of the rows `tables`
+    /// counts, each holding no row until its first and held to `limits`, every key counted against
+    /// `keys`, the session's key budget ([`App::count_at`]). Refused, nothing written, when
     /// `limits` admit more declaration watchers than the build.
-    pub(in crate::engine) fn counted(
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a hold and aligned for it, its bytes are all zero, and nothing
+    /// else reaches it. On `Ok` it holds a whole hold.
+    pub(in crate::engine) unsafe fn count_at(
+        at: NonNull<Self>,
+        keys: BudgetKeys,
+        tables: TableRows,
+        limits: &SessionLimits,
+    ) -> Result<(), ArenaRefused> {
+        // SAFETY: the caller's; the hold's one field is a `ManuallyDrop<App>`, an `App`'s bytes
+        // (`repr(transparent)`), inside the hold and so not null.
+        unsafe {
+            App::count_at(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app)).cast(),
+                keys,
+                tables,
+                limits,
+            )
+        }
+        .map_err(ArenaRefused::Lend)
+    }
+
+    /// The hold [`Self::count_at`] counts, made by value.
+    #[cfg(all(test, feature = "std"))]
+    fn counted(
         keys: BudgetKeys,
         tables: TableRows,
         limits: &SessionLimits,
     ) -> Result<Self, ArenaRefused> {
-        App::counted(keys, tables, limits)
-            .map(Self::new)
-            .map_err(ArenaRefused::Lend)
+        let mut hold = core::mem::MaybeUninit::<Self>::zeroed();
+        // SAFETY: the place is this frame's alone, valid for writes of a hold, aligned for it and
+        // of all zero bytes; `count_at` wrote a whole hold there when it answers `Ok`.
+        unsafe {
+            Self::count_at(NonNull::from(&mut hold).cast(), keys, tables, limits)?;
+            Ok(hold.assume_init())
+        }
     }
 }
 

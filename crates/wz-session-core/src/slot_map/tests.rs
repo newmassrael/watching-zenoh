@@ -1185,6 +1185,31 @@ fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
     assert!(!whole.holds_rows());
 }
 
+/// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
+/// `counted` made does, in both columns and in its bound, and refuses a row past it. Turned red by a
+/// `count_to` that leaves either column or the bound at the build's `N`.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_zeroed_on_use_table_counted_where_it_lies_holds_its_count() {
+    // SAFETY: an on-use `SlotMap` is `ZeroEmpty`: all zero bytes are a valid, empty table.
+    let mut map: SlotMap<Test, u32, 8, crate::bounded::OnUse> = unsafe { core::mem::zeroed() };
+    assert_eq!(
+        map.capacity(),
+        8,
+        "zero bytes are a table of the build's bound"
+    );
+    map.count_to(2);
+    assert_eq!(map.capacity(), 2);
+    assert!(!map.holds_rows(), "counting takes nothing");
+    assert!(map.insert(1).is_ok());
+    assert!(map.insert(2).is_ok());
+    assert!(map.is_full());
+    match map.insert(3) {
+        Err(CapacityFull(back)) => assert_eq!(back, 3),
+        Ok(_) => panic!("a row went in past the count"),
+    }
+}
+
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
 /// chunks made as they are needed. Turned red by a column of that policy that moves its rows when
 /// it grows, or that a limit does not bound.

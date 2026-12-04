@@ -1627,11 +1627,28 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             &plan.tables(),
         )
     };
-    // The application's tables and the faces', made by value and counted from the rows the plan
-    // counts for them, none taking a row before its first, their keys counted against the state's
-    // budget; the session's one table set holds its tokens as rows, as above.
+    let engine_at = claim.value().as_ptr();
+    // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
+    // of its lock lies inside it and is not null.
+    let core =
+        unsafe { CoreLock::state_at(NonNull::new_unchecked(addr_of_mut!((*engine_at).core))) }
+            .as_ptr();
+    // The application's tables, counted where the session keeps them, from the rows the plan counts
+    // for them, none taking a row before its first, their keys counted against the state's budget;
+    // the session's one table set holds its tokens as rows, as above. Refused before anything is
+    // written there, and nothing refuses after it.
+    // SAFETY: the engine's place lies in the image `image::take` handed zero, this open's alone, so
+    // the place of the session's application half inside it is valid for writes of one, aligned
+    // for it, of all zero bytes, and reached by nothing else.
     #[cfg(wz_on_use)]
-    let app = AppHold::counted(keys, plan.tables(), resolve_limits(config))?;
+    unsafe {
+        AppHold::count_at(
+            NonNull::new_unchecked(addr_of_mut!((*core).session.app)),
+            keys,
+            plan.tables(),
+            resolve_limits(config),
+        )?;
+    }
     let departed = registry::Departed::new();
     let TransportTables {
         links,
@@ -1651,12 +1668,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         handed,
     } = transport;
-    let engine_at = claim.value().as_ptr();
-    // SAFETY: the claim's place is valid for writes of an engine and aligned for it, so the place
-    // of its lock lies inside it and is not null.
-    let core =
-        unsafe { CoreLock::state_at(NonNull::new_unchecked(addr_of_mut!((*engine_at).core))) }
-            .as_ptr();
     // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that
     // stays there, and `core` the place of its state beside its lock, inside it: nothing refuses
     // from here, each field below is written once, from the local it was made in or by the parts'
@@ -1688,6 +1699,7 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             #[cfg(feature = "group")]
             members,
         );
+        #[cfg(not(wz_on_use))]
         addr_of_mut!((*session).app).write(app);
         addr_of_mut!((*session).departed).write(departed);
         addr_of_mut!((*session).decl_watches).write(decl_watches);
