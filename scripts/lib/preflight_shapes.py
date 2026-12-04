@@ -3627,7 +3627,7 @@ def selftest() -> int:
                      for x in shown_f if "--features " in x)
     expect("lane F: a while-read of printf's lines and a for's here-string read, one iteration at a "
            "time: each name keeps its own features", pairs_f == [
-               ("wz-g", "ga"), ("wz-h", "hb"), ("wz-one", "x,a"), ("wz-two", "x")], pairs_f)
+               ("wz-g", "ga"), ("wz-h", "hb"), ("wz-one", "a,x"), ("wz-two", "x")], pairs_f)
     expect("lane F: the builds a program prints for this run of it are the lane's",
            any(x.startswith("cd crates") and "-p wz-p " in x and "WZ_LIMIT_X=7" in x for x in shown_f)
            and f.status() == "DERIVED", (shown_f, [(u.where, u.why) for u in f.unread]))
