@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use wz_corpus::pyre::{self, Caps, Re};
+use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use crate::gate::{Context, Gate, Report};
@@ -69,50 +69,22 @@ const COUNTERS: [&str; 2] = ["checksum_invalid", "checksum_valid"];
 
 static BOUND_FROM_CALL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"let mut (\w+)\s*=\s*([\w:]*[a-z_0-9]+)\s*\(", pyre::M));
-/// The script's `\bfill_\w*checksum\s*\(`, its `\b` read by [`at_word_start`].
 static FILLS_CHECKSUM: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"fill_\w*checksum\s*\(", pyre::NONE));
-/// The script's `\bfn\s+...`, its `\b` read by [`at_word_start`].
+    LazyLock::new(|| Re::new(r"\bfill_\w*checksum\s*\(", pyre::NONE));
 static CHECKSUMMED_BUILDER: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"fn\s+([a-z_0-9]+)\s*\([^)]*\)[^{]*\{", pyre::M));
+    LazyLock::new(|| Re::new(r"\bfn\s+([a-z_0-9]+)\s*\([^)]*\)[^{]*\{", pyre::M));
 static INDEXED_WRITE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"(\w+)\[(\d+)\.\.(\d+)\]\s*\.copy_from_slice", pyre::NONE));
 const ETHERNET_HEADER: u64 = 14;
 static REFILL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"(?:set_tcp_source_port|fill_\w*checksum)\s*\(", pyre::NONE));
-/// The script's `\bassert_ne!\s*\(`, its `\b` read by [`at_word_start`].
-static DELIBERATE: LazyLock<Re> = LazyLock::new(|| Re::new(r"assert_ne!\s*\(", pyre::NONE));
+static DELIBERATE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bassert_ne!\s*\(", pyre::NONE));
 static NEXT_FN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\n\s*(?:pub )?(?:async )?fn ", pyre::NONE));
 
 const WRITE_WINDOW: usize = 40;
 const REFILL_WINDOW: usize = 15;
 const IPV4_HEADER_END: u64 = ETHERNET_HEADER + 20;
-
-/// Python's `\b` before `pattern`, a pattern whose first character is a word character: the
-/// leftmost match in `text` at or after `from` that no word character precedes, with the offset
-/// its spans are relative to.
-///
-/// Written out rather than left to `\b` because `pyre` translates `\b` into lookarounds,
-/// which send `fancy_regex` to its backtracking engine; over a source of a megabyte that engine
-/// stops at its backtrack limit and the search reads as no match, so a witness or a builder the
-/// script finds goes missing. Without the lookarounds the pattern runs on the linear engine.
-fn at_word_start<'t>(pattern: &Re, text: &'t str, from: usize) -> Option<(usize, Caps<'t>)> {
-    let mut at = from;
-    while at <= text.len() {
-        let m = pattern.search(&text[at..])?;
-        let start = at + m.start();
-        let word_before = text[..start]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c == '_' || pyre::unicode_alnum(c));
-        if !word_before {
-            return Some((at, m));
-        }
-        at = start + text[start..].chars().next().map_or(1, char::len_utf8);
-    }
-    None
-}
 
 fn witness(crate_name: &str) -> Option<(&'static str, &'static str)> {
     WITNESSES
@@ -171,15 +143,15 @@ fn witness_findings(corpus: &Corpus) -> Result<Vec<String>, String> {
             findings.push(format!("`{name}`'s row names {rel}, which is not there"));
             continue;
         };
-        let head = Re::new(&format!(r"fn {}\s*\(", pyre::escape(test)), pyre::NONE);
-        let Some((at, m)) = at_word_start(&head, src, 0) else {
+        let head = Re::new(&format!(r"\bfn {}\s*\(", pyre::escape(test)), pyre::NONE);
+        let Some(m) = head.search(src) else {
             findings.push(format!(
                 "`{name}`'s row names test `{test}`, which is not in {rel} -- a renamed test \
                  holds nothing"
             ));
             continue;
         };
-        let rest = &src[at + m.end()..];
+        let rest = &src[m.end()..];
         let body = match NEXT_FN.search(rest) {
             Some(next) => &rest[..next.start()],
             None => rest,
@@ -213,16 +185,15 @@ fn repair_for(lo: u64) -> &'static str {
 
 /// Every function in `src` whose body (to the next function's head) fills a checksum.
 fn checksummed_builders(src: &str) -> BTreeSet<String> {
-    let mut starts: Vec<(String, usize)> = Vec::new();
-    let mut from = 0;
-    while let Some((at, m)) = at_word_start(&CHECKSUMMED_BUILDER, src, from) {
-        from = at + m.end();
-        starts.push((m.g(1).to_string(), from));
-    }
+    let starts: Vec<(String, usize)> = CHECKSUMMED_BUILDER
+        .finditer(src)
+        .iter()
+        .map(|m| (m.g(1).to_string(), m.end()))
+        .collect();
     let mut out = BTreeSet::new();
     for (idx, (name, at)) in starts.iter().enumerate() {
         let end = starts.get(idx + 1).map_or(src.len(), |(_, next)| *next);
-        if at_word_start(&FILLS_CHECKSUM, &src[*at..end], 0).is_some() {
+        if FILLS_CHECKSUM.is_match(&src[*at..end]) {
             out.insert(name.clone());
         }
     }
@@ -272,7 +243,7 @@ fn edit_findings(files: &[(String, &str)]) -> (Vec<String>, usize) {
             if REFILL.is_match(&window) && window.contains(name) {
                 continue;
             }
-            if at_word_start(&DELIBERATE, &window, 0).is_some() && window.contains(name) {
+            if DELIBERATE.is_match(&window) && window.contains(name) {
                 continue;
             }
             findings.push(format!(
@@ -609,12 +580,12 @@ mod tests {
 
     #[test]
     fn packet_fixture_reads_a_word_boundary_as_python_does() {
-        assert!(at_word_start(&FILLS_CHECKSUM, "refill_tcp_checksum(", 0).is_none());
-        assert!(at_word_start(&FILLS_CHECKSUM, "\u{e9}fill_tcp_checksum(", 0).is_none());
-        assert!(at_word_start(&FILLS_CHECKSUM, "x.fill_tcp_checksum (", 0).is_some());
+        assert!(FILLS_CHECKSUM.search("refill_tcp_checksum(").is_none());
+        assert!(FILLS_CHECKSUM.search("\u{e9}fill_tcp_checksum(").is_none());
+        assert!(FILLS_CHECKSUM.search("x.fill_tcp_checksum (").is_some());
         let text = "refill_a_checksum(); fill_b_checksum(";
-        let (at, m) = at_word_start(&FILLS_CHECKSUM, text, 0).unwrap();
-        assert_eq!((at + m.start(), m.g(0)), (21, "fill_b_checksum("));
+        let m = FILLS_CHECKSUM.search(text).unwrap();
+        assert_eq!((m.start(), m.g(0)), (21, "fill_b_checksum("));
         assert_eq!(
             checksummed_builders("fn a() { fill_x_checksum(); }\nfn b() {}\nxfn c() {}\n"),
             BTreeSet::from(["a".to_string()])

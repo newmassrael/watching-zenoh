@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use wz_corpus::py;
-use wz_corpus::pyre::{self, Caps, Re};
+use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Report};
@@ -143,43 +143,17 @@ pub fn extern_c_bodies(src: &str) -> Vec<(String, String)> {
     bodies
 }
 
-/// The leftmost match of Python's `\b` followed by `rest`, at or after `from`, for a `rest` that
-/// starts with the word `word`: every such match starts at an occurrence of `word` that follows no
-/// word character, so the occurrences are tried in order with `rest` anchored at each. Returns the
-/// match's start and its groups, whose offsets count from that start.
-///
-/// Searched this way and not as one pattern: pyre writes `\b` as lookarounds, which puts the
-/// whole search on fancy-regex's backtracking VM, and over a source of a megabyte (the C door's
-/// `lib.rs`) the VM reaches its backtrack limit, which pyre reads as no match. Every pattern
-/// anchored here has no lookaround, so it runs on the regex crate's own engine.
-fn word_search<'t>(text: &'t str, word: &str, rest: &Re, from: usize) -> Option<(usize, Caps<'t>)> {
-    let is_word = |c: char| c == '_' || pyre::unicode_alnum(c);
-    let mut at = from;
-    while let Some(found) = text.get(at..).and_then(|tail| tail.find(word)) {
-        let start = at + found;
-        let after_word = text[..start].chars().next_back().is_some_and(is_word);
-        if !after_word {
-            if let Some(m) = rest.match_(&text[start..]) {
-                return Some((start, m));
-            }
-        }
-        at = start + text[start..].chars().next().map_or(1, char::len_utf8);
-    }
-    None
-}
-
 static NEXT_FN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\n\s*(?:pub )?(?:async )?fn ", pyre::NONE));
 
-/// One `fn name(` and everything up to the next `fn` at any indent, comments removed: the script's
-/// `\bfn name\s*(?:<[^>{}]*>)?\s*\(`, searched through [`word_search`].
+/// One `fn name(` and everything up to the next `fn` at any indent, comments removed.
 pub fn fn_body(src: &str, name: &str) -> Option<String> {
     let head = Re::new(
-        &format!(r"fn {}\s*(?:<[^>{{}}]*>)?\s*\(", pyre::escape(name)),
+        &format!(r"\bfn {}\s*(?:<[^>{{}}]*>)?\s*\(", pyre::escape(name)),
         pyre::NONE,
     );
-    let (start, m) = word_search(src, "fn", &head, 0)?;
-    let rest = &src[start + m.end()..];
+    let m = head.search(src)?;
+    let rest = &src[m.end()..];
     let body = match NEXT_FN.search(rest) {
         Some(next) => &rest[..next.start()],
         None => rest,
@@ -187,23 +161,20 @@ pub fn fn_body(src: &str, name: &str) -> Option<String> {
     Some(strip_comments(body))
 }
 
-/// The script's `STR_CONST` after its leading `\b`, which [`word_search`] supplies.
 static STR_CONST: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*(.*?);",
+        r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*(.*?);",
         pyre::S,
     )
 });
 
 /// Every `&str` constant of `src` as `STR_CONST.findall` gives it: (name, text), in order.
 fn str_consts(src: &str) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut at = 0;
-    while let Some((start, m)) = word_search(src, "const", &STR_CONST, at) {
-        found.push((m.g(1).to_string(), m.g(2).to_string()));
-        at = start + m.end();
-    }
-    found
+    STR_CONST
+        .finditer(src)
+        .iter()
+        .map(|m| (m.g(1).to_string(), m.g(2).to_string()))
+        .collect()
 }
 
 /// `body` with every `&str` constant it names appended as the constant's own text; a constant

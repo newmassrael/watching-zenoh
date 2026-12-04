@@ -95,25 +95,11 @@ const KINDS: [&str; 11] = [
     "codec-parity",
 ];
 
-/// Python's `re.escape`: a backslash before each character it calls special. `pyre::escape`
-/// escapes every ASCII punctuation, and `fancy_regex` reads an escaped `>` as a word boundary,
-/// which a kind's `->` would then be.
-fn re_escape(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if "()[]{}?*+-|^$\\.&~# \t\n\r\u{b}\u{c}".contains(c) {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// The claim grammar, its kind alternation derived from [`KINDS`], longest first.
 static CLAIM_RE: LazyLock<Re> = LazyLock::new(|| {
     let mut kinds = KINDS.to_vec();
     kinds.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-    let alternation: Vec<String> = kinds.iter().map(|k| re_escape(k)).collect();
+    let alternation: Vec<String> = kinds.iter().map(|k| pyre::escape(k)).collect();
     Re::new(
         &format!(
             r"^\s*//[/!]?\s*wz-proves:\s*(?P<atom>[A-Za-z0-9_-]+)\s+(?P<kind>{})\s*(?P<partial>partial)?\s*$",

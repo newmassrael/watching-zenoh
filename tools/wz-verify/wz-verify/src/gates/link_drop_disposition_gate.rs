@@ -48,23 +48,9 @@ pub fn strip_comments(text: &str) -> String {
         .join("\n")
 }
 
-/// Whether `body` names `name` as a whole word: the script's `\b<name>\b` for a name that starts
-/// and ends with a word character, as every variant does. The boundary is checked by hand
-/// rather than by `pyre`, whose `\b` is a lookaround that a backtracking engine gives up on in a
-/// large body and reports as no match.
+/// Whether `body` names `name` as a whole word.
 fn names(body: &str, name: &str) -> bool {
-    let word = |c: char| c == '_' || pyre::unicode_alnum(c);
-    let mut from = 0;
-    while let Some(at) = body.get(from..).and_then(|rest| rest.find(name)) {
-        let at = from + at;
-        let before = body[..at].chars().next_back();
-        let after = body[at + name.len()..].chars().next();
-        if !before.is_some_and(word) && !after.is_some_and(word) {
-            return true;
-        }
-        from = at + body[at..].chars().next().map_or(1, char::len_utf8);
-    }
-    false
+    Re::new(&format!(r"\b{}\b", pyre::escape(name)), pyre::NONE).is_match(body)
 }
 
 /// The byte offset of the `}` that closes the first `{` at or after `from`, as the script
