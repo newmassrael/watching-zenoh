@@ -45,3 +45,10 @@ every generated model extends, and the fix is in SCE's landing queue (item 697).
 run is `sce-codegen formal models --manifest docs/formal/transport/models.json --record`, which
 writes each holding run's count of states and the depth the symbolic run needs; until then the
 symbolic run is refused for want of that depth, as the judge refuses any such run.
+
+## Upstream runs as traces
+
+[upstream-traces.md](upstream-traces.md) is the catalogue of transport behaviours the pinned zenohd
+is recorded doing, the lane that records them (`bx --command upstream-traces`), and how a capture
+maps onto the chart's inputs and seam operations. The judge that reads those captures against the
+model above waits on SCE's ADR for observed-only traces.
