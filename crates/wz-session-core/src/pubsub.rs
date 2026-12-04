@@ -905,6 +905,18 @@ struct InboundSubInterest<P: Storage = Profile> {
     announced: bool,
 }
 
+/// A subscriber interest a peer asked, as its answer reads it: its id, the key it asks on
+/// (`None` for every key) and its three flags.
+#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+#[derive(Clone, Copy)]
+struct SubInterest<'p> {
+    id: u64,
+    pattern: Option<&'p str>,
+    aggregate: bool,
+    current: bool,
+    future: bool,
+}
+
 /// R311y530 — one staged item of a session-local subscriber interest-response
 /// chain. Deliberately two `u64`s wide at most: see `inbound_sub_interests`.
 #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
@@ -1415,32 +1427,17 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         future: bool,
     ) -> usize {
         let (peer, keys) = peer.into_parts();
-        self.respond_to_interest(
+        peer.interests.answer(
             keys,
-            &mut peer.interests,
-            interest_id,
-            pattern,
-            aggregate,
-            current,
-            future,
+            self,
+            SubInterest {
+                id: interest_id,
+                pattern,
+                aggregate,
+                current,
+                future,
+            },
         )
-    }
-
-    /// [`Self::respond_to_subscriber_interest_borrowed`] over the interest side
-    /// alone, so the owned entry can hold the keyexpr it resolved out of the
-    /// peer's other half while it runs.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-    fn respond_to_interest<Q: Storage>(
-        &mut self,
-        keys: &Q::Keys,
-        interests: &mut InterestSide<Q>,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
-    ) -> usize {
-        interests.answer(keys, self, interest_id, pattern, aggregate, current, future)
     }
 
     /// R311y530 — stage an unsolicited `DeclSubscriber` for a subscription
@@ -1694,20 +1691,9 @@ impl<C, P: Storage> SubscriberTable<C, P> {
 impl<Q: Storage> SubscriberPeer<Q> {
     /// Project a wire-decoded `Push` into a [`Sample`] and route it
     /// to the subscriptions of `subs` ([`LocalSubscribers::deliver_from_peer`]).
-    /// `is_remote` discriminates wire-arrived dispatch
-    /// ([`Locality::allows_remote`](crate::locality::Locality)) from
-    /// self-publish loopback
-    /// ([`Locality::allows_local`](crate::locality::Locality)) — the
-    /// projection + locality + pattern-match path is otherwise
-    /// byte-identical, so the wz subscriber surface sees the same
-    /// `Sample` shape regardless of origin (R227).
-    ///
-    /// Mirrors zenoh-pico's `_z_handle_network_message` dispatch
-    /// lattice: a wire-arrived Push and a loopback Push converge on
-    /// the same subscriber-side handler
-    /// (`vendor/zenoh-pico/src/session/loopback.c` 70-100 calls
-    /// `_z_handle_network_message` with a wz-equivalent
-    /// `is_remote = false` semantic).
+    /// Every Push this side is handed arrived from its peer
+    /// ([`Locality::allows_remote`](crate::locality::Locality)); the session's own publication
+    /// reaches its subscribers by the local fire, never through a peer's side.
     ///
     /// One when no subscription took the Push (none matched, the key gate refused it, or the
     /// projection dropped it), else none.
@@ -1720,35 +1706,26 @@ impl<Q: Storage> SubscriberPeer<Q> {
         cx: &mut X,
         push: &PushOwned,
         reliability: Reliability,
-        is_remote: bool,
         sender: u64,
     ) -> usize {
-        let Some(sample) = self.project_push(keys, &*subs, push, reliability, is_remote, sender)
-        else {
+        let Some(sample) = self.project_push(keys, &*subs, push, reliability, true, sender) else {
             return 1;
         };
         let sample = sample.record();
         // The rows this sample reaches are handed it in one fan-out, each told its turn.
         let mut turn = FanOut::begin();
-        let reached = if is_remote {
-            subs.deliver_from_peer(
-                sample.keyexpr,
-                self.class,
-                PeerDelivery {
-                    face: self.face,
-                    ..PeerDelivery::default()
-                },
-                |id, row| {
-                    cx.deliver(id, row, &sample, turn);
-                    turn = FanOut::later();
-                },
-            )
-        } else {
-            subs.fire_matching(sample.keyexpr, true, false, |id, row| {
+        let reached = subs.deliver_from_peer(
+            sample.keyexpr,
+            self.class,
+            PeerDelivery {
+                face: self.face,
+                ..PeerDelivery::default()
+            },
+            |id, row| {
                 cx.deliver(id, row, &sample, turn);
                 turn = FanOut::later();
-            })
-        };
+            },
+        );
         usize::from(reached == 0)
     }
 
@@ -2284,7 +2261,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // unguarded — it does not depend on the wire codec gate.
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
-            return self.dispatch_push(keys, subs, cx, push, reliability, true, 0);
+            return self.dispatch_push(keys, subs, cx, push, reliability, 0);
         }
         self.take_control_record(keys, subs, message);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
@@ -2430,7 +2407,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
             },
             None => None,
         };
-        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
+        interests.answer(
+            keys,
+            subs,
+            SubInterest {
+                id: interest_id,
+                pattern,
+                aggregate: body.ag(),
+                current,
+                future,
+            },
+        );
     }
 
     /// [`Self::respond_to_subscriber_interest`] for an `Interest` the in-place
@@ -2487,7 +2474,17 @@ impl<Q: Storage> SubscriberPeer<Q> {
             },
             None => None,
         };
-        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
+        interests.answer(
+            keys,
+            subs,
+            SubInterest {
+                id: interest_id,
+                pattern,
+                aggregate: body.ag(),
+                current,
+                future,
+            },
+        );
     }
 }
 
@@ -4646,6 +4643,11 @@ type AliasesMut<'a, P> = <PeerAliases<P> as PeerIds<KeyText<P>, <P as Storage>::
 type AliasesRef<'a, P> = crate::id_map::PairedIds<'a, PeerAliases<P>, <P as Storage>::Keys>;
 
 #[cfg(feature = "storage-profile")]
+impl<P: Storage> crate::table_view::KeyedTable for PeerNaming<P> {
+    type Keys = P::Keys;
+}
+
+#[cfg(feature = "storage-profile")]
 impl<P: Storage> PeerNaming<P> {
     /// The peer's aliases lent the side's keys, to bind and unbind: the one place the table is
     /// paired with the space its rows lie in.
@@ -4917,12 +4919,15 @@ impl<P: Storage> InterestSide<P> {
         &mut self,
         keys: &P::Keys,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterest<'_>,
     ) -> usize {
+        let SubInterest {
+            id: interest_id,
+            pattern,
+            aggregate,
+            current,
+            future,
+        } = ask;
         if !current && !future {
             // Interest FINAL — a cancellation, not a solicitation.
             self.retire(keys, interest_id);
@@ -5017,22 +5022,26 @@ impl<P: Storage> InterestSide<P> {
         &mut self,
         keys: &P::Keys,
         subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
+        ask: SubInterest<'_>,
     ) -> usize {
         #[cfg(feature = "interest-future")]
         if subs.keeps_interests() {
-            return self.answer_kept(keys, subs, interest_id, pattern, aggregate, current, future);
+            return self.answer_kept(keys, subs, ask);
         }
-        // The AGGREGATE form and the FUTURE half are a kept row's, which this answer keeps none of.
-        let _ = (aggregate, future);
+        let SubInterest {
+            id,
+            pattern,
+            aggregate,
+            current,
+            future,
+        } = ask;
+        // The AGGREGATE form and the FUTURE half are a kept row's, as are the keys it lies in,
+        // which this answer keeps none of.
+        let _ = (keys, aggregate, future);
         if !current {
             return 0;
         }
-        self.stage_concrete_chain(&*subs, interest_id, pattern)
+        self.stage_concrete_chain(&*subs, id, pattern)
     }
 
     /// Stage the CURRENT dump of interest `interest_id` on `pattern` out of `subs`: one reply
@@ -5377,14 +5386,16 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         future: bool,
     ) -> usize {
         let (table, keys) = self.parts();
-        table.answer_subscriber_interest(
+        table.interests.answer(
             keys,
             subs,
-            interest_id,
-            pattern,
-            aggregate,
-            current,
-            future,
+            SubInterest {
+                id: interest_id,
+                pattern,
+                aggregate,
+                current,
+                future,
+            },
         )
     }
 
@@ -5657,24 +5668,6 @@ impl<P: Storage> SubscriberPeer<P> {
         }
         #[cfg(feature = "declare-undeclare")]
         self.interests.retract_emptied(keys, subs);
-    }
-
-    /// Answer subscriber interest `interest_id` on `pattern` (`None` for every key) out of
-    /// `subs`, the session's own subscribers, as
-    /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] does out of its table: how
-    /// many declarations the CURRENT dump staged.
-    pub(crate) fn answer_subscriber_interest<L: LocalSubscribers + ?Sized>(
-        &mut self,
-        keys: &P::Keys,
-        subs: &mut L,
-        interest_id: u64,
-        pattern: Option<&str>,
-        aggregate: bool,
-        current: bool,
-        future: bool,
-    ) -> usize {
-        self.interests
-            .answer(keys, subs, interest_id, pattern, aggregate, current, future)
     }
 
     /// A linked peer's Interest `interest`, sent as `sender`, read for an answer its caller
@@ -11798,7 +11791,14 @@ mod local_subscribers_tests {
             table.register("a/b", |_| {}).unwrap();
             let mut peer: SubscriberPeer = SubscriberPeer::default();
             let keys = <crate::bounded::Profile as crate::bounded::Storage>::Keys::default();
-            peer.answer_subscriber_interest(&keys, &mut table, 7, Some("a/*"), false, true, true);
+            crate::table_view::TableViewMut::new(&mut peer, &keys).answer_subscriber_interest(
+                &mut table,
+                7,
+                Some("a/*"),
+                false,
+                true,
+                true,
+            );
             let answered = peer.take_staged_sub_interest_replies();
             assert!(
                 matches!(
