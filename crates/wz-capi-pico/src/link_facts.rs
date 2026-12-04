@@ -182,8 +182,9 @@ unsafe fn open_session<'a>(
 /// `Z_OK`, `out` written no further than its `struct_size`; `Z_ERR_NULL` for a NULL
 /// `session`, `link` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
 /// `Z_ERR_SESSION_CLOSED` for a closed session; `ZEXT_ERR_LINK_UNKNOWN` when no link of the
-/// session is `link` (it went since, or its ends were taken out of the value). `out` is written
-/// only with `Z_OK`.
+/// session is `link` (it went since, or its ends were taken out of the value);
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write a link's ends to compare
+/// them, as `z_info_links` answers a link it has no room for. `out` is written only with `Z_OK`.
 ///
 /// # Safety
 /// `session` is a loaned session of this library, or null; `link` is null or a link of this
@@ -207,11 +208,12 @@ pub unsafe extern "C" fn zext_link_get_facts(
             Err(code) => return code,
         };
         match facts_of_link(engine_ref(handle), link) {
-            Some(facts) => {
+            Ok(Some(facts)) => {
                 out.put(&zext_link_facts_t::of(facts));
                 Z_OK
             }
-            None => ZEXT_ERR_LINK_UNKNOWN,
+            Ok(None) => ZEXT_ERR_LINK_UNKNOWN,
+            Err(no_room) => no_room.code(),
         }
     })
 }

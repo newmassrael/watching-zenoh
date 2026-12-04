@@ -127,7 +127,8 @@ walks the session's links once, as `z_info_links` does, and counts them; nothing
 waits. Both answer `Z_OK`; `Z_ERR_NULL` for a NULL argument; `Z_EINVAL` for a `struct_size` under
 the base, nothing written; `_Z_ERR_SESSION_CLOSED` for a closed session. `zext_link_get_facts` answers
 `ZEXT_ERR_LINK_UNKNOWN` when no link of the session is the one named (it went since, or its ends
-were taken out of the value).
+were taken out of the value), and `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the heap has no room to write
+a link's ends to compare them, as `z_info_links` answers a link it has no room for.
 
 - **Role.** Read off the establishment the link ran: the session that sent the InitSyn dialled it,
   the one that answered accepted it (`SessionLinkActions::link_accepted`). A member of a group is

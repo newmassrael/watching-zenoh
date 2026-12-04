@@ -56,6 +56,7 @@ import re
 import shutil
 import signal
 import socket
+import inspect
 import subprocess
 import sys
 import time
@@ -524,6 +525,17 @@ def ext_workspace_manifest(patched: bool) -> str:
     return "\n".join(lines)
 
 
+def start_lock(src: pathlib.Path, root: pathlib.Path) -> None:
+    """Upstream's `Cargo.lock` as the starting lock of the package or workspace generated at `root`.
+
+    Every generated graph starts from it, so the third-party crates the arms share resolve to the
+    versions upstream released with: with no lock a graph takes whatever the registry holds the day
+    the lane runs, and a release after the pin changes what is measured without a change of either
+    tree here. A crate the family adds and upstream's lock lacks is resolved beside it, as a user's
+    patch would resolve it."""
+    shutil.copyfile(src / "Cargo.lock", root / "Cargo.lock")
+
+
 def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> list[str]:
     """The ecosystem crate's workspace at `ws`, and the report rows it gives: the library's unit tests
     in each of `EXT_LIB_ARMS` and each of its test files. Its sources and tests and the helper's are
@@ -541,6 +553,7 @@ def generate_ext(src: pathlib.Path, ws: pathlib.Path, deps: dict[str, str]) -> l
         resolved_manifest((helper / "Cargo.toml").read_text(encoding="utf-8"), deps, {}), encoding="utf-8"
     )
     (ws / "Cargo.toml").write_text(ext_workspace_manifest(not stock()), encoding="utf-8")
+    start_lock(src, ws)
     tests = sorted(p.stem for p in (crate / "tests").glob("*.rs"))
     clash = sorted(set(tests) & set(EXT_LIB_ARMS))
     if clash:
@@ -594,6 +607,7 @@ def generate(src: pathlib.Path, out: pathlib.Path) -> list[str]:
     )
     member = member_third_party((src / "zenoh" / "Cargo.toml").read_text(encoding="utf-8"))
     (out / "Cargo.toml").write_text(manifest(deps, member, out), encoding="utf-8")
+    start_lock(src, out)
     # The compiler the repository pins. The package is generated under `target/` of the clone on
     # a build host, where cargo finds the repository's own file by walking up, and anywhere else
     # (a scratch directory of a local run) it finds nothing and builds with whatever the machine
@@ -740,7 +754,7 @@ def generate_examples(src: pathlib.Path, out: pathlib.Path, arm: str, core_featu
         examples_manifest((pkg / "Cargo.toml").read_text(encoding="utf-8"), deps, profile, arm, core_features),
         encoding="utf-8",
     )
-    shutil.copyfile(src / "Cargo.lock", out / "Cargo.lock")
+    start_lock(src, out)
     pin = ROOT / "rust-toolchain.toml"
     if pin.is_file():
         shutil.copyfile(pin, out / "rust-toolchain.toml")
@@ -913,7 +927,7 @@ def generate_z8_examples(src: pathlib.Path, out: pathlib.Path, arm: str) -> dict
     (member / "Cargo.toml").write_text(
         resolved_manifest(ext_text, deps, {"zenoh-examples": ".."}, ext_programs), encoding="utf-8"
     )
-    shutil.copyfile(src / "Cargo.lock", out / "Cargo.lock")
+    start_lock(src, out)
     pin = ROOT / "rust-toolchain.toml"
     if pin.is_file():
         shutil.copyfile(pin, out / "rust-toolchain.toml")
@@ -1057,12 +1071,14 @@ class Running:
 
 
 class Ran(NamedTuple):
-    """What a scenario's programs did on one arm: the port it gave them, each role's lines of output
-    and how each role ended."""
+    """What a scenario's programs did on one arm: the port it gave them, each role's lines of output,
+    how each role ended and what each role that panicked said of it (`panic_reasons` of its errors),
+    which is what a row the control does not show is read by."""
 
     port: int
     lines: dict[str, list[str]]
     endings: dict[str, str]
+    panics: dict[str, list[str]] = {}
 
 
 class Unbuilt(NamedTuple):
@@ -1099,7 +1115,16 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
         role.name: (logs / f"{role.name}.out").read_text(encoding="utf-8", errors="replace").splitlines()
         for role, _running in started
     }
-    return Ran(port, lines, {role.name: running.ending() for role, running in started})
+    panics = {
+        role.name: panic_reasons((logs / f"{role.name}.err").read_text(encoding="utf-8", errors="replace"))
+        for role, _running in started
+    }
+    return Ran(
+        port,
+        lines,
+        {role.name: running.ending() for role, running in started},
+        {name: said for name, said in panics.items() if said},
+    )
 
 
 def shape(line: str) -> str:
@@ -1143,9 +1168,10 @@ def judge(row: gate.Scenario, stock: Ran | Unbuilt, wz: Ran | Unbuilt) -> tuple[
         return "control", f"the stock arm did not compile {unbuilt_text(stock)}"
     misses = [obs for obs in row.observations if not met(obs, stock)]
     if misses:
+        said = "".join(f"; its {role} panicked: {' | '.join(why)}" for role, why in sorted(stock.panics.items()))
         return "control", "the stock arm does not show " + "; ".join(
             f"{describe(obs)} (it shows {seen(obs, stock)})" for obs in misses
-        )
+        ) + said
     if isinstance(wz, Unbuilt):
         return "no-compile", unbuilt_text(wz)
     differences: list[str] = []
@@ -1646,6 +1672,9 @@ def selftest() -> int:
     assert "[patch.crates-io]" not in stock_examples and "wz-capi-core" not in stock_examples, stock_examples
     assert section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release") == (
         "[profile.release]\nlto = 1\n"), section("[a]\nx = 1\n[profile.release]\nlto = 1\n\n[b]\n", "profile.release")
+    # Every generator of a graph starts it from upstream's lock (`start_lock`).
+    for maker in (generate, generate_ext, generate_examples, generate_z8_examples):
+        assert "start_lock(src, " in inspect.getsource(maker), f"{maker.__name__} starts from no lock"
     selftest_ecosystem()
     selftest_examples_bridge()
     print("z8-upstream-suite selftest: OK")
@@ -1858,6 +1887,13 @@ def selftest_examples_bridge() -> None:
         "no-compile", "z_put: error[E0432]: unresolved import `zenoh::internal::TerminatableTask`")
     status, detail = judge(row, stock_ran._replace(lines={"sub": [], "put": []}), wz_ran)
     assert status == "control" and detail.startswith("the stock arm does not show sub =1"), (status, detail)
+    assert "panicked" not in detail, detail
+    # A control that does not show its row says what its roles that panicked said.
+    status, detail = judge(row, stock_ran._replace(endings={"sub": "stopped", "put": "exit 101"},
+                                                   panics={"put": ["1x called `Result::unwrap()` on an `Err` value"]}),
+                           wz_ran)
+    assert status == "control" and detail.endswith(
+        "; its put panicked: 1x called `Result::unwrap()` on an `Err` value"), (status, detail)
     status, _ = judge(row, unbuilt, wz_ran)
     assert status == "control", status
     # A control that fails outranks a wz arm that did not compile: the row judges nothing then.
