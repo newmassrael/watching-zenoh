@@ -3268,6 +3268,9 @@ layer_c0_test_discipline() {
     # this leg red on its own. A text read.
     _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
     _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
+    # The expected time of the units verify-once --plan prints, by bx's own model of its timings;
+    # the selftest is bx's cases of that model, on fixture rows.
+    _runci_leg unit_times.selftest -- python3 scripts/lib/unit_times.py --selftest
     # R3190 (open-debt item 791) — pre-push gate 0b2: a commit that adds a
     # home-path line and a later commit that removes it leave the tip clean
     # (gate 0b reads the checkout) while the blob is published. The selftest
