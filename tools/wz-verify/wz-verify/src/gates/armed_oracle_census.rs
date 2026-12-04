@@ -4,6 +4,10 @@
 //! `armed-oracle`: every adjudicator `run-ci.sh` arms names what a machine must already have,
 //! and `--probe` asks a machine whether it has it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! armed_oracle_census`, in place of its script. The script stays for the modules that import it
+//! (`runci_plan`), until they are ported.
+//!
 //! The port of `scripts/lib/armed_oracle_census.py`, whose docstring states the rule, the
 //! population and the closed set of oracle kinds. `--check` reads `scripts/run-ci.sh`,
 //! `.github/workflows/ci.yml` and the rows' test sources through the corpus. `--probe` and
@@ -775,6 +779,10 @@ impl Gate for ArmedOracle {
         "scripts/lib/armed_oracle_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
@@ -846,6 +854,12 @@ mod tests {
         selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL, REAL,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "armed_oracle_census");
+    }
 
     /// The files the selftest reads from the tree: the row's test and a ci.yml that arms the
     /// nested flag of the control.

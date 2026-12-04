@@ -4,6 +4,12 @@
 //! `upstream-feature-census`: the upstream `zenoh` crate's capability features as a denominator,
 //! and the wz cargo feature that answers each one as the numerator.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! upstream_feature_census`, in place of its script. The script stays for `--upstream`, which reads
+//! a machine's provisioned upstream, and for the modules that import it
+//! (`scripts/host-bench/ap_matrix`, `family_notice_gate`, `rust_api_surface`,
+//! `upstream_citation_anchor_gate`, `z8_upstream_suite`), until they are ported.
+//!
 //! The port of `scripts/lib/upstream_feature_census.py`, whose docstring states the gap (an
 //! upstream capability that grew is invisible from a wz atom), the two arms and why they are
 //! separate invocations. In its default mode (the shape arm and the pin arm, what Layer C0 and the
@@ -1075,6 +1081,10 @@ impl Gate for UpstreamFeatureCensus {
         "scripts/lib/upstream_feature_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1121,6 +1131,12 @@ impl Gate for UpstreamFeatureCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_feature_census");
+    }
 
     fn owners() -> BTreeSet<String> {
         ANSWERS

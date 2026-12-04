@@ -4,6 +4,11 @@
 //! `doc-feature-sets`: which feature configurations Layers C1bz and C1bzr document a crate under,
 //! and which the lanes that build a crate's targets build.
 //!
+//! `scripts/run-ci.sh`, `scripts/lib/nondefault-tests-gate.sh` and
+//! `scripts/lib/nondefault-features-gate.sh` run this gate as `scripts/wz-verify.sh
+//! doc_feature_sets`, in place of its script. The script stays for the modules that import it
+//! (`reduced_docs_gate`, `reduced_points_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/doc_feature_sets.py`, whose docstring (printed whole on a usage
 //! error, as [`USAGE_DOC`]) states the sets, the guard, the targets and the reduced
 //! configurations. It is a planner more than a gate: `run-ci.sh` runs its `--selftest` as a leg
@@ -1110,6 +1115,10 @@ impl Gate for DocFeatureSets {
         "scripts/lib/doc_feature_sets.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The leg `run-ci.sh` runs with no crate to name.
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
@@ -1170,6 +1179,12 @@ impl Gate for DocFeatureSets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doc_feature_sets");
+    }
 
     #[test]
     fn doc_feature_sets_sets_refusals_and_arguments_hold() {

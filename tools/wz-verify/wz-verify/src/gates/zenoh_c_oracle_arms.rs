@@ -4,6 +4,10 @@
 //! `oracle-arms`: every zenoh-c oracle prefix a lane measures is provisioned by an installer of
 //! this tree, at an arm no other prefix carries, and every installed prefix is read by a lane.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zenoh_c_oracle_arms`, in place of its script. The script stays for the modules that import it
+//! (`zenoh_c_census_arm_reach`), until they are ported.
+//!
 //! The port of `scripts/lib/zenoh_c_oracle_arms.py`, whose docstring states the rule. The
 //! archive installer's arm is `zenoh_c_archive_arm`'s one derived fact ([`ARCHIVE_ARM`]).
 //!
@@ -372,6 +376,10 @@ impl Gate for ZenohCOracleArms {
         "scripts/lib/zenoh_c_oracle_arms.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -422,6 +430,12 @@ impl Gate for ZenohCOracleArms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zenoh_c_oracle_arms");
+    }
 
     #[test]
     fn zenoh_c_oracle_arms_selftest_cases_give_both_verdicts() {

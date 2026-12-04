@@ -1497,7 +1497,7 @@ jobs:
           path: c1bzr
 
       - name: Settle the shards against the ledger, both directions
-        run: python3 scripts/lib/reduced_docs_gate.py settle c1bzr/shard-*.json
+        run: bash scripts/wz-verify.sh reduced_docs_gate settle c1bzr/shard-*.json
 
   # PREFLIGHT LINTS, ONCE A NIGHT (lane 0: rustfmt over every workspace, shellcheck over
   # the shell scripts and hooks, actionlint over the workflows). A push may hold about six of the

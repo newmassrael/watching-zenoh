@@ -4,6 +4,10 @@
 //! `upstream-link-axis`: wz's per-link `is_streamed` / `is_reliable` must be upstream's, because
 //! they answer upstream's accessors.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! upstream_link_axis_gate`, in place of its script. The script stays for the modules that import
+//! it (`platform_surface_matrix`), until they are ported.
+//!
 //! The port of `scripts/lib/upstream_link_axis_gate.py`, whose docstring (the `-h` description
 //! here too) states the two arms: the agreement arm reads wz's two `!matches!` bodies against
 //! wz's doc table, and the oracle arm reads each upstream link crate's answers at the pinned
@@ -1101,6 +1105,10 @@ impl Gate for UpstreamLinkAxis {
         "scripts/lib/upstream_link_axis_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx, false)
     }
@@ -1136,6 +1144,12 @@ impl Gate for UpstreamLinkAxis {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "upstream_link_axis_gate");
+    }
 
     #[test]
     fn upstream_link_axis_gate_selftest_holds_every_case() {

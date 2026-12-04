@@ -714,7 +714,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             list_names "$pkg" "@all" ""
             return
         fi
-        set_lines="$(python3 "$here/doc_feature_sets.py" --tests "$pkg")" || return 1
+        set_lines="$(bash "$here/../wz-verify.sh" doc_feature_sets --tests "$pkg")" || return 1
         [[ -n "$set_lines" ]] || return 1
         while read -r label set_args; do
             [[ -n "$label" ]] || continue

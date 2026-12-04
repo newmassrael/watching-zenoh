@@ -3774,7 +3774,7 @@ jobs:
         env:
           WZ_QA_REQUIRE: "1"
         run: |
-          python3 scripts/lib/oracle_pin_gate.py --check
+          bash scripts/wz-verify.sh oracle_pin_gate --check
           bash scripts/run-ci.sh --layer Qa
 
   # R311y31 — REAL Zephyr cooperative-profile boot e2e (Layer Qz). UNLIKE the
@@ -4263,7 +4263,7 @@ jobs:
           WZ_QZ_REQUIRE: "1"
           WZ_QA_REQUIRE: "1"
         run: |
-          python3 scripts/lib/oracle_pin_gate.py --check
+          bash scripts/wz-verify.sh oracle_pin_gate --check
           # shellcheck source=/dev/null  # provisioned by the venv step above
           . ~/zephyrproject/.venv/bin/activate
           bash scripts/run-ci.sh --layer Qza

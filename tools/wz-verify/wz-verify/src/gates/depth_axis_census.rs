@@ -4,6 +4,10 @@
 //! `depth-axis-census`: what the PARTIAL grades of the inventory say, as numbers rather than a
 //! sentence, each held to a pin.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! depth_axis_census`, in place of its script. The script stays for the modules that import it
+//! (`completeness_gate`, `reason_review_pin_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/depth_axis_census.py`, whose comments give each pin's history. The
 //! PARTIAL atoms are split by whether an executing test reaches their code (the join is
 //! [`atom_test_graph::graph`]'s), and every file their reasons cite is counted once, by which oracle
@@ -393,6 +397,10 @@ impl Gate for DepthAxisCensus {
         "scripts/lib/depth_axis_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The lane runs the script with no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -440,6 +448,12 @@ impl Gate for DepthAxisCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "depth_axis_census");
+    }
 
     fn corpus() -> Corpus {
         Corpus::in_memory([

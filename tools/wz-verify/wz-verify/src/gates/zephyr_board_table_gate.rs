@@ -4,6 +4,10 @@
 //! `zephyr-board-table`: the Zephyr board table (`deploy/zephyr-boards.json`) and what each row's
 //! grade may claim, read off the tree rather than off the row.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zephyr_board_table_gate`, in place of its script. The script stays for the modules that import
+//! it (`admin_node_verdict`), until they are ported.
+//!
 //! The port of `scripts/lib/zephyr_board_table_gate.py`, whose docstring states the ten checks.
 //! Its modes are the script's: none (the check), `--selftest`, and `--build-rows`, the rows
 //! Layer Qzb builds; each prints what the script prints, on the same stream, with its exit code.
@@ -2126,6 +2130,10 @@ impl Gate for ZephyrBoardTable {
         "scripts/lib/zephyr_board_table_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script checks the table when it is given no argument.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -2154,6 +2162,12 @@ impl Gate for ZephyrBoardTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zephyr_board_table_gate");
+    }
 
     fn args(argv: &[&str]) -> Vec<String> {
         argv.iter().map(|a| a.to_string()).collect()

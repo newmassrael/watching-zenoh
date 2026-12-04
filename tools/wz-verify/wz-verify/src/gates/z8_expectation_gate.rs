@@ -4,6 +4,11 @@
 //! `z8-expectation`: the tables of what upstream's tests and example programs must still do
 //! against the patched graph, and the verdicts that hold a measurement to them.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh z8_expectation_gate`, in place of
+//! its script. The script stays for `--check` and `--check-examples`, which grade a report a lane
+//! wrote, and for the modules that import it (`scripts/host-bench/ap_matrix`, `z8_upstream_suite`),
+//! until they are ported.
+//!
 //! The port of `scripts/lib/z8_expectation_gate.py`, whose docstring states both tables and every
 //! verdict. `--selftest` (the parsers and the verdicts on text, and the committed tables) and
 //! `--names` print what the script prints.
@@ -1035,6 +1040,10 @@ impl Gate for Z8Expectation {
         "scripts/lib/z8_expectation_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The static lane runs the selftest, which holds the committed tables; `--check REPORT`
     /// grades a measurement.
     fn check_args(&self) -> &'static [&'static str] {
@@ -1086,6 +1095,12 @@ mod tests {
         selftest_examples, selftest_tests, shlex_split, BAD_SCENARIOS, CLI,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "z8_expectation_gate");
+    }
 
     #[test]
     fn z8_expectation_gate_test_bridge_cases_hold() {

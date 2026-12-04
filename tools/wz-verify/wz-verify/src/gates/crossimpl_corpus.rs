@@ -3,6 +3,10 @@
 
 //! `crossimpl_corpus`: the cross-implementation proof corpus, one predicate for two consumers.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh crossimpl_corpus`, in place of its
+//! script. The script stays for the modules that import it (`binary_freshness_lint`,
+//! `crossimpl_audit`, `test_discipline_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/crossimpl_corpus.py`, whose docstring states the two questions
 //! (does a test spawn an external binary; does it witness a foreign implementation), why they
 //! are answered through the call graph and not a grep, and the proof classes. The script is a
@@ -1532,6 +1536,10 @@ impl Gate for CrossimplCorpus {
         "scripts/lib/crossimpl_corpus.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script has no `--check`: with no argument it scans the corpus and prints nothing.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -1583,6 +1591,12 @@ mod tests {
         attribute_spans, listings, scan_all, selftest, strip_code, unescape_rust_string, LIB_RS,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "crossimpl_corpus");
+    }
 
     /// A harness library whose one helper reaches zenohd through a wrapper.
     const LIB: &str = "pub mod common {\n    pub fn spawn_zenohd() -> Child {\n        let bin = zenohd_binary();\n        start(bin)\n    }\n    pub fn start(bin: PathBuf) -> Child {\n        todo()\n    }\n}\n";

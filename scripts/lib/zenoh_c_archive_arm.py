@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh zenoh_c_archive_arm by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/bump_sweep.py, lib/zenoh_c_census_arm_reach.py,
+# lib/zenoh_c_oracle_arms.py.
 
 """R2278 (no register item) — WHICH BUILD OF zenoh-c UPSTREAM SHIPS IS A
 DERIVED FACT WITH ONE HOME, AND EVERY SENTENCE THAT STATES IT IS ADJUDICATED.

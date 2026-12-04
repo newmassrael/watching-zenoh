@@ -3,6 +3,10 @@
 
 //! `gate-reason-claims`: what a gate writes in backticks inside its own tables must exist.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! gate_reason_claims`, in place of its script. The script stays for the modules that import it
+//! (`upstream_release_distance`), until they are ported.
+//!
 //! The port of `scripts/lib/gate_reason_claims.py`, whose docstring states the three classes
 //! (REGEX, FIXTURE, REASON), the arms a REASON token resolves by, the per-file budget and the
 //! pinned count of declared upstream citations. The scripts are read as Python syntax
@@ -1114,6 +1118,10 @@ impl Gate for GateReasonClaims {
         "scripts/lib/gate_reason_claims.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1159,6 +1167,12 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::PathBuf;
     use wz_corpus::{pyparse, Corpus};
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "gate_reason_claims");
+    }
 
     /// A tree that holds what the selftest asks of the real one.
     fn tree() -> Corpus {

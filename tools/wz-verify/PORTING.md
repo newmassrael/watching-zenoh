@@ -198,11 +198,11 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `anyke_reader_gate` |  |  |  |  |  | .rs text, git | wired |
 | `apfull_membership` |  |  | yes | JSON |  | cargo | not |
 | `apt_package_census` |  | yes | yes | JSON, MD | yes | cargo | not |
-| `armed_oracle_census` |  | yes |  |  |  | .rs text, cargo | not |
+| `armed_oracle_census` |  | yes |  |  |  | .rs text, cargo | wired |
 | `armed_skip_guard` |  |  |  |  |  | .rs text, git | wired |
 | `artifact_filenames` |  |  |  | JSON |  |  | not |
 | `artifact_reap` |  |  |  |  |  | .rs text, cargo | not |
-| `artifact_root` |  |  |  |  |  |  | not |
+| `artifact_root` |  |  |  |  |  |  | wired |
 | `artifact_root_lint` |  | yes |  |  |  | .rs text, git | wired |
 | `atomic_store_merge` |  |  |  | JSON | yes |  | not |
 | `attachment_capacity_witness_gate` |  |  |  |  |  | .rs text | wired |
@@ -224,7 +224,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capi_c_config_surface` |  |  |  |  |  |  | not |
 | `capi_c_config_verdict_population` |  |  |  |  |  | .rs text, git | wired |
 | `capi_c_coverage` |  |  |  |  |  | ELF tools | not |
-| `capi_c_wz_door_header` |  |  |  |  |  | .rs text, git | not |
+| `capi_c_wz_door_header` |  |  |  |  |  | .rs text, git | wired |
 | `capi_header_subsumption` |  |  |  | JSON |  |  | not |
 | `capi_library_build` | via gate_reason_claims | via nondefault_feature_legs_gate, upstream_citation_anchor_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
 | `capi_replay_abi_pin` |  |  |  |  |  | ELF tools | not |
@@ -233,7 +233,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `capture_anonymise` |  |  |  | JSON |  |  | not |
 | `cdylib_soname_gate` |  |  | yes | JSON |  | cargo, ELF tools | not |
 | `census_arm_gate_lint` |  |  |  |  |  | .rs text | wired |
-| `census_shard_plan` |  |  |  |  |  |  | not |
+| `census_shard_plan` |  |  |  |  |  |  | wired |
 | `changed_crate_packages` |  | yes |  |  | yes | .rs text, git | not |
 | `changed_gate_selftests` |  |  |  |  |  | .rs text, git | not |
 | `claude_md_upstream_pin_gate` |  |  |  | MD |  | .rs text | wired |
@@ -245,7 +245,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `count_guard_lint` | yes | yes |  |  |  | .rs text, cargo (via) | not |
 | `coverage_floor_gate` |  |  | via verify_plan | JSON |  | .rs text, cargo (via) | wired |
 | `crossimpl_audit` |  | yes |  | JSON |  | .rs text (via), cargo (via) | not |
-| `crossimpl_corpus` |  |  |  |  |  | .rs text | not |
+| `crossimpl_corpus` |  |  |  |  |  | .rs text | wired |
 | `datagram_half_lint` |  |  |  |  |  | .rs text | wired |
 | `debt_plane_census` |  |  |  | MD | yes | .rs text | not |
 | `decline_arming_gate` |  | yes |  | MD |  | git, YAML | wired |
@@ -253,7 +253,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `denied_term_lane_gate` |  | yes |  |  |  | .rs text, git | wired |
 | `deny_diagnostic_gate` |  |  |  |  |  | .rs text | wired |
 | `deploy_sessions` |  |  |  | JSON |  | YAML | not |
-| `depth_axis_census` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML, JSON, MD (via) | yes | .rs text, git, cargo (via), ELF tools (via) | not |
+| `depth_axis_census` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML, JSON, MD (via) | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
 | `deterministic_test_layer_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `differential_literal_gate` |  |  |  |  |  | .rs text | wired |
 | `discard_site_lint` |  |  |  |  |  | .rs text | wired |
@@ -261,7 +261,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `dissect_feature_census` |  |  | yes | TOML, JSON |  | cargo | wired |
 | `dissect_label_census` |  |  |  |  |  | .rs text | wired |
 | `dissect_name_census` | yes |  |  |  |  | .rs text | wired |
-| `doc_feature_sets` |  |  | yes | JSON |  | .rs text, cargo | not |
+| `doc_feature_sets` |  |  | yes | JSON |  | .rs text, cargo | wired |
 | `doc_merge_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `doc_revision_consumer_pin` |  |  |  |  |  | .rs text | wired |
 | `doclink_dependents` |  |  |  |  |  | .rs text, git | wired |
@@ -284,7 +284,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `fuzz_seeds` |  |  | via verify_plan | JSON (via) |  | .rs text, cargo (via) | wired |
 | `gate_ledger` | via gate_reason_claims | yes | via lane_digest, lane_graph, ... | TOML (via), JSON, MD (via) | via lane_decl, upstream_citation_anchor_gate, ... | .rs text (via), git, cargo (via), YAML (via), ELF tools (via) | not |
 | `gate_provenance_lint` |  |  |  |  | yes |  | not |
-| `gate_reason_claims` | yes |  |  | JSON | yes | .rs text, git | not |
+| `gate_reason_claims` | yes |  |  | JSON | yes | .rs text, git | wired |
 | `gate_test_pin_lint` |  | yes |  |  |  | .rs text | wired |
 | `genuine_axis_witness_gate` |  |  |  |  |  | .rs text | wired |
 | `git_tree` |  |  |  | MD |  | git | not |
@@ -313,7 +313,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `lane_graph` |  |  | yes | MD |  | .rs text, git (via) | not |
 | `lane_input_closure` | via gate_reason_claims | yes | via lane_digest, lane_graph, ... | TOML (via), JSON (via), MD | via lane_decl, upstream_citation_anchor_gate, ... | .rs text, git (via), cargo, YAML (via), ELF tools (via) | not |
 | `lane_locality_claim_gate` |  |  |  | JSON | yes |  | wired |
-| `lane_reach_gate` |  | yes |  |  |  | .rs text | not |
+| `lane_reach_gate` |  | yes |  |  |  | .rs text | wired |
 | `lanes_gate` | via gate_reason_claims | yes | via lane_graph, wz_config, ... | TOML (via), JSON (via), MD | via lane_decl, upstream_citation_anchor_gate, ... | .rs text (via), git (via), cargo (via), YAML, ELF tools (via) | not |
 | `layer_direction_gate` | yes |  | yes |  |  | .rs text | wired |
 | `layer_e_oracle_scope_gate` |  | yes |  |  |  | .rs text | not |
@@ -323,7 +323,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `literal_key_gate` |  |  |  | TOML |  | .rs text, git | wired |
 | `literal_wire_flag_lint` |  |  |  |  |  | .rs text | wired |
 | `log_facade_gate` | yes |  | via cargo_workspaces, doc_feature_sets | JSON (via) |  | .rs text, cargo (via) | wired |
-| `logic_census_coverage_gate` |  |  |  | MD |  | .rs text, git | not |
+| `logic_census_coverage_gate` |  |  |  | MD |  | .rs text, git | wired |
 | `loop_milestone` |  |  |  | JSON | yes | git | not |
 | `mcast_egress_callers_gate` |  |  | yes | TOML, JSON |  | .rs text, git, cargo | wired |
 | `merge_tests` |  |  |  |  |  | .rs text, git | not |
@@ -338,11 +338,11 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `negotiated_axis_witness_gate` |  |  |  |  |  | .rs text | wired |
 | `no_allocator_link_gate` |  |  | yes | JSON |  | .rs text, cargo, ELF tools | not |
 | `no_heap_ratchet_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
-| `nondefault_feature_legs_gate` |  | yes |  | MD |  | .rs text | not |
+| `nondefault_feature_legs_gate` |  | yes |  | MD |  | .rs text | wired |
 | `nostd_workspace_members` |  |  | yes | JSON |  | cargo | wired |
 | `offline_build` |  |  | yes | JSON |  | .rs text, git, cargo | not |
 | `one_sided_wait_lint` |  |  |  |  |  | .rs text | wired |
-| `oracle_pin_gate` |  |  |  | JSON |  |  | not |
+| `oracle_pin_gate` |  |  |  | JSON |  |  | wired |
 | `oracle_provenance_gate` |  |  |  |  |  | .rs text | wired |
 | `oracle_store` |  |  |  | JSON (via) |  | git (via) | not |
 | `own_space_witness_lint` |  |  |  |  |  | .rs text | wired |
@@ -368,14 +368,14 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `qemu_guest_clock_gate` | yes |  |  | MD |  | .rs text, git | wired |
 | `reason_citation_gate` |  |  |  | JSON | yes | .rs text, git | not |
 | `reason_review_pin_gate` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML (via), JSON, MD | via depth_axis_census, upstream_citation_anchor_gate, ... | .rs text, git, cargo (via), ELF tools (via) | not |
-| `reduced_docs_gate` |  |  | yes | JSON |  | .rs text, cargo, ELF tools (via) | not |
+| `reduced_docs_gate` |  |  | yes | JSON |  | .rs text, cargo, ELF tools (via) | wired |
 | `reduced_points_gate` |  |  | yes | JSON |  | .rs text, git, cargo, ELF tools (via) | not |
 | `release_proof_ledger_gate` | via gate_reason_claims | via nondefault_feature_legs_gate, upstream_citation_anchor_gate | via upstream_switch_map, wz_config, ... | TOML (via), JSON (via), MD | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `released_port_gate` | yes |  |  |  |  | .rs text, git | wired |
 | `relicense_spdx` |  |  |  |  | yes | .rs text, git | not |
 | `replication_fingerprint_recipe_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `replication_log_funnel_gate` |  |  |  |  |  | .rs text | wired |
-| `resource_budget_gate` |  |  |  | JSON |  | .rs text (via), ELF tools (via) | not |
+| `resource_budget_gate` |  |  |  | JSON |  | .rs text (via), ELF tools (via) | wired |
 | `root_relative_exclusion_lint` |  |  |  |  |  | .rs text, git | wired |
 | `round_descriptor` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML, JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `round_fed_gate_reach` |  | yes |  |  | yes | .rs text, git | wired |
@@ -385,7 +385,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `runci_plan` |  | yes |  |  |  | YAML | not |
 | `runtime_mutable_surface_gate` | yes |  |  | JSON (via) |  | .rs text | not |
 | `rust_api_surface` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
-| `rust_comments` |  |  |  |  |  | .rs text | not |
+| `rust_comments` |  |  |  |  |  | .rs text | wired |
 | `sce_autoroll` |  |  |  | TOML, JSON, MD |  | .rs text, git | not |
 | `sce_codegen_spawn_lint` |  |  |  |  |  | .rs text, git | wired |
 | `sce_feature_model` |  |  | yes | JSON |  | cargo | not |
@@ -403,7 +403,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `soft_job_gate` |  |  | yes | JSON |  | git, YAML | not |
 | `solo_plane_page_lint` |  |  |  |  |  | .rs text | wired |
 | `stack_bound_gate` |  |  |  | JSON |  | .rs text, git, ELF tools | wired |
-| `stack_frame_gate` |  |  |  |  |  | .rs text, ELF tools | not |
+| `stack_frame_gate` |  |  |  |  |  | .rs text, ELF tools | wired |
 | `stalled_run_watch` |  |  |  | JSON |  |  | not |
 | `store_reader_lane_lint` |  | yes |  |  | yes |  | wired |
 | `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
@@ -413,7 +413,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `tcp_tuning_seam_gate` |  |  |  |  |  | .rs text | wired |
 | `test_discipline_gate` |  | via lane_reach_gate, layer_e_oracle_scope_gate |  |  |  | .rs text | not |
 | `test_double_knob_gate` |  |  |  |  |  | .rs text, git | wired |
-| `text_owner_gate` |  |  |  | JSON |  | ELF tools | not |
+| `text_owner_gate` |  |  |  | JSON |  | ELF tools | wired |
 | `token_plane_parity_gate` | via atom_test_graph, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via atom_test_graph, upstream_feature_census, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `totality_debt_gate` | yes |  |  | MD |  | .rs text | wired |
 | `transport_stats_surface_gate` |  |  |  |  |  | .rs text | wired |
@@ -424,8 +424,8 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `unwired_lane_lint` |  | yes |  |  |  |  | not |
 | `upstream_carries_the_surface` | via deepenable_audit |  |  | JSON |  | .rs text (via) | not |
 | `upstream_citation_anchor_gate` | via gate_reason_claims | yes | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
-| `upstream_feature_census` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
-| `upstream_link_axis_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
+| `upstream_feature_census` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | wired |
+| `upstream_link_axis_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `upstream_link_config_keys_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `upstream_reads_the_surface` | via deepenable_audit, gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `upstream_release_distance` | via gate_reason_claims |  |  | JSON | via gate_reason_claims | .rs text (via), git | not |
@@ -442,11 +442,11 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `workspace_exclude_lane_gate` |  | yes | yes |  |  |  | wired |
 | `wz_config` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML, JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo, ELF tools (via) | not |
 | `wz_package` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via build_normalization, wz_config, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git, cargo, ELF tools (via) | not |
-| `z8_expectation_gate` |  |  |  |  |  |  | not |
+| `z8_expectation_gate` |  |  |  |  |  |  | wired |
 | `z8_upstream_suite` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo, ELF tools (via) | not |
-| `zenoh_c_archive_arm` | via gate_reason_claims | yes | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | not |
+| `zenoh_c_archive_arm` | via gate_reason_claims | yes | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
 | `zenoh_c_census_arm_reach` | via gate_reason_claims | yes | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via zenoh_c_archive_arm, upstream_citation_anchor_gate, ... | .rs text, git (via), cargo (via), ELF tools (via) | not |
-| `zenoh_c_oracle_arms` | via gate_reason_claims | yes | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via zenoh_c_archive_arm, upstream_citation_anchor_gate, ... | .rs text (via), git, cargo (via), ELF tools (via) | not |
+| `zenoh_c_oracle_arms` | via gate_reason_claims | yes | via wz_config, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via zenoh_c_archive_arm, upstream_citation_anchor_gate, ... | .rs text (via), git, cargo (via), ELF tools (via) | wired |
 | `zenoh_stats_golden` |  |  |  |  |  | cargo | wired |
-| `zephyr_board_table_gate` |  | yes |  | JSON, MD | yes |  | not |
+| `zephyr_board_table_gate` |  | yes |  | JSON, MD | yes |  | wired |
 | `zephyr_cargo_lines` |  |  |  | JSON |  | cargo | not |

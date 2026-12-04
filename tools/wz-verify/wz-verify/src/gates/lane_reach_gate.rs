@@ -4,6 +4,10 @@
 //! `lane-reach`: every integration-test fixture with tests is run by some lane, either by name
 //! (`--test <stem>` in `run-ci.sh`) or by Layer E's `--ignored` sweep.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! lane_reach_gate`, in place of its script. The script stays for the modules that import it
+//! (`test_discipline_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/lane_reach_gate.py`, whose docstring states the two routes and why
 //! an unreadable input exits 2. It is run with `--check` or `--selftest` alone, as the script
 //! reads its argv.
@@ -365,6 +369,10 @@ impl Gate for LaneReach {
         "scripts/lib/lane_reach_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => report(check(corpus, &cx.root().to_string_lossy())),
@@ -393,6 +401,12 @@ impl Gate for LaneReach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_reach_gate");
+    }
 
     #[test]
     fn lane_reach_every_selftest_arm_behaves_as_claimed() {

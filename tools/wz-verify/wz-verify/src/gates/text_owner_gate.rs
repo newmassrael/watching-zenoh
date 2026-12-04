@@ -4,6 +4,11 @@
 //! `text-owner`: the text of a final MCU image, told by who owns each symbol, held against the
 //! rows of `deploy/text_budget.json`.
 //!
+//! `scripts/run-ci.sh` and `scripts/kit-lane.sh` (`--list`) run this gate as `scripts/wz-verify.sh
+//! text_owner_gate`, in place of its script. The script stays for `--check` and `--emit`, which
+//! read an ELF a build made, and for the modules that import it (`kit_size_delta`), until they are
+//! ported.
+//!
 //! The port of `scripts/lib/text_owner_gate.py`, whose docstring states what is held and who owns
 //! a symbol. The static modes (`--selftest`, `--list`) print what the script prints; the owner
 //! reader, the fold and the rule are ported whole, since the selftest drives them.
@@ -406,6 +411,10 @@ impl Gate for TextOwner {
         "scripts/lib/text_owner_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The static lane runs `--selftest`; `--check KEY` judges a built image.
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
@@ -482,6 +491,12 @@ mod tests {
     };
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "text_owner_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh logic_census_coverage_gate
+# by every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/completeness_gate.py.
 """R4542 (no register item) -- every crate is read by a slice of the logic census, or
 left out with a reason.
 

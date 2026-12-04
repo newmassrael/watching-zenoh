@@ -4,6 +4,10 @@
 //! `capi-c-wz-door-header`: every wz-own door of each C surface is declared in its header, and
 //! every declaration there has a door, the prefix read from the header's own include guard.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! capi_c_wz_door_header`, in place of its script. The script stays for the modules that import it
+//! (`capi_c_abi_pin`), until they are ported.
+//!
 //! The port of `scripts/lib/capi_c_wz_door_header.py`, whose docstring states why both
 //! directions are errors and why both populations must be non-empty.
 //!
@@ -256,6 +260,10 @@ impl Gate for CapiCWzDoorHeader {
         "scripts/lib/capi_c_wz_door_header.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script takes no argument but `--selftest`.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -295,6 +303,12 @@ mod tests {
         declared, exported, is_rs, prefix_of, run, selftest_failure, src_of, SELFTEST_HEADER,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "capi_c_wz_door_header");
+    }
 
     const HEADER: &str = "crates/wz-capi-c/include/wz_capi_c.h";
 

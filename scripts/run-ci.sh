@@ -2422,7 +2422,7 @@ layer_c0_test_discipline() {
     # stopped reading answers "no reason" for every test -- which is silence, not
     # a violation. The fixture holds the shapes the line-oriented reader this
     # replaced would have got wrong, and asserts that reader still misses them.
-    _runci_leg crossimpl_corpus.selftest -- python3 scripts/lib/crossimpl_corpus.py --selftest
+    _runci_leg crossimpl_corpus.selftest -- bash scripts/wz-verify.sh crossimpl_corpus --selftest
     # R2585 — the binary-dep, skip-token NAMING and skip-token OWNERSHIP arms,
     # which lived HERE as a bash loop and a Python heredoc until this round. The
     # push hook's gate 2z ran a population DERIVED from `scripts/lib` modules,
@@ -2452,8 +2452,8 @@ layer_c0_test_discipline() {
     # discipline to the FILE". Reachability is structural instead: the fn names,
     # the `#[ignore]`s, the token list scraped from Layer E's own sweep, and the
     # `--test` names on run-ci.sh's non-comment lines.
-    _runci_leg lane_reach_gate.selftest -- python3 scripts/lib/lane_reach_gate.py --selftest
-    _runci_leg lane_reach_gate --after lane_reach_gate.selftest -- python3 scripts/lib/lane_reach_gate.py --check
+    _runci_leg lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --selftest
+    _runci_leg lane_reach_gate --after lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --check
     # R311y606 — the PYTHON-FLOOR lint, FIRST because every check below it is
     # a python script and their answers are only as portable as the interpreter
     # that runs them. R311y605 landed `import tomllib` (stdlib from 3.11) in
@@ -2548,8 +2548,8 @@ layer_c0_test_discipline() {
     # nothing saying so. Every tracked crate must have a row in the census's crate table, read
     # by a slice that names it or excluded with a kind and a reason. Enforcement MEASURED by
     # deleting one row of the real table.
-    _runci_leg logic_census_coverage_gate.selftest -- python3 scripts/lib/logic_census_coverage_gate.py --selftest
-    _runci_leg logic_census_coverage_gate --after logic_census_coverage_gate.selftest -- python3 scripts/lib/logic_census_coverage_gate.py --check
+    _runci_leg logic_census_coverage_gate.selftest -- bash scripts/wz-verify.sh logic_census_coverage_gate --selftest
+    _runci_leg logic_census_coverage_gate --after logic_census_coverage_gate.selftest -- bash scripts/wz-verify.sh logic_census_coverage_gate --check
     # The deterministic test layer (docs/deterministic-tests.md section 5). A unit test is a
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
@@ -2666,7 +2666,7 @@ layer_c0_test_discipline() {
     # the root is unset, which is how every other lane runs. Layer Ero measures
     # the rule on one lane; this reads every tracked script, gate and crate for the
     # spellings that bypass it.
-    _runci_leg artifact_root.selftest -- python3 scripts/lib/artifact_root.py --selftest
+    _runci_leg artifact_root.selftest -- bash scripts/wz-verify.sh artifact_root --selftest
     # Carries N30, N31 and N32 -- the exact reap of scripts/sweep-target.sh. It
     # runs only after a full gate with WZ_ARTIFACT_LOG set, which no lane does,
     # so these selftests are where its path from cargo's messages to the delete
@@ -2747,11 +2747,11 @@ layer_c0_test_discipline() {
     # frame reader driven over each prologue shape and the rule over the Round
     # 3318 frame, and every image's declared stack read once from its source.
     # The ELF half runs in Layer Q (Q.frt, Q.frt2), where the images are built.
-    _runci_leg stack_frame_gate.selftest -- python3 scripts/lib/stack_frame_gate.py --selftest
-    _runci_leg stack_frame_gate.population --after stack_frame_gate.selftest -- python3 scripts/lib/stack_frame_gate.py --population
+    _runci_leg stack_frame_gate.selftest -- bash scripts/wz-verify.sh stack_frame_gate --selftest
+    _runci_leg stack_frame_gate.population --after stack_frame_gate.selftest -- bash scripts/wz-verify.sh stack_frame_gate --population
     # The text of an image told by who owns it: the symbol reader and the rule driven over a small
     # table. The ELF half is the kit lane's build step, where the images are built.
-    _runci_leg text_owner_gate.selftest -- python3 scripts/lib/text_owner_gate.py --selftest
+    _runci_leg text_owner_gate.selftest -- bash scripts/wz-verify.sh text_owner_gate --selftest
     # The ceiling of the kit images under zenoh-pico's (docs/upstream-parity.md D8): the pairs read off
     # the matrix, the stack reader and the rule, over synthetic outputs. The ELF half is Layer Qzk's.
     _runci_leg pico_ceiling_gate.selftest -- python3 scripts/lib/pico_ceiling_gate.py --selftest
@@ -2806,8 +2806,8 @@ layer_c0_test_discipline() {
     # R3449 -- the resource budget (a committed figure per image): each image whose worst chain
     # the stack gate commits has a row of figures the kit measured, the row copies that chain, and a
     # measured peak lies under it. No hardware here; `--measure` is the kit lane's.
-    _runci_leg resource_budget_gate.selftest -- python3 scripts/lib/resource_budget_gate.py --selftest
-    _runci_leg resource_budget_gate --after resource_budget_gate.selftest -- python3 scripts/lib/resource_budget_gate.py --check
+    _runci_leg resource_budget_gate.selftest -- bash scripts/wz-verify.sh resource_budget_gate --selftest
+    _runci_leg resource_budget_gate --after resource_budget_gate.selftest -- bash scripts/wz-verify.sh resource_budget_gate --check
     # The stack bound of the fixed-memory images with the calls through a register followed: its rules driven
     # on a small model here; the images themselves are held by `kit-lane.sh build`, where the ELF is.
     _runci_leg stack_bound_gate.selftest -- bash scripts/wz-verify.sh stack_bound_gate --selftest
@@ -3105,7 +3105,7 @@ layer_c0_test_discipline() {
     # and that declaration reds when it BECOMES a name. Note the ext_name sweep
     # STRIPS comments where the census above deliberately does not: this one
     # excuses citations, and over-collection is unsafe in that direction.
-    _runci_leg rust_comments -- python3 scripts/lib/rust_comments.py
+    _runci_leg rust_comments -- bash scripts/wz-verify.sh rust_comments
     _runci_leg dissect_name_census.selftest -- bash scripts/wz-verify.sh dissect_name_census --selftest
     _runci_leg dissect_name_census --after dissect_name_census.selftest -- bash scripts/wz-verify.sh dissect_name_census
     # R2186 (no register item) — A LIST WRITTEN IN THE SOURCE MUST NOT BE
@@ -3245,8 +3245,8 @@ layer_c0_test_discipline() {
     # the run-ci log confirms which lane prints `archive-arm:`. A sentence that
     # names a lane is checkable by running that lane, which is why it is worth
     # correcting rather than deleting.)
-    _runci_leg zenoh_c_archive_arm.selftest -- python3 scripts/lib/zenoh_c_archive_arm.py --selftest
-    _runci_leg zenoh_c_archive_arm --after zenoh_c_archive_arm.selftest -- python3 scripts/lib/zenoh_c_archive_arm.py --check
+    _runci_leg zenoh_c_archive_arm.selftest -- bash scripts/wz-verify.sh zenoh_c_archive_arm --selftest
+    _runci_leg zenoh_c_archive_arm --after zenoh_c_archive_arm.selftest -- bash scripts/wz-verify.sh zenoh_c_archive_arm --check
     # The oracle installer's `--inputs` listing is a contract a host that
     # fetches its own inputs reads instead of copying the installer's rules.
     # Driven here against a fixture pin and the shipped one, in a sandbox with
@@ -3271,8 +3271,8 @@ layer_c0_test_discipline() {
     # Beside the archive gate, in Layer C0, for the same reason it is: `--check`
     # reads nothing but the tree, so it runs on every push instead of skipping
     # green wherever no oracle happens to be installed.
-    _runci_leg zenoh_c_oracle_arms.selftest -- python3 scripts/lib/zenoh_c_oracle_arms.py --selftest
-    _runci_leg zenoh_c_oracle_arms --after zenoh_c_oracle_arms.selftest -- python3 scripts/lib/zenoh_c_oracle_arms.py --check
+    _runci_leg zenoh_c_oracle_arms.selftest -- bash scripts/wz-verify.sh zenoh_c_oracle_arms --selftest
+    _runci_leg zenoh_c_oracle_arms --after zenoh_c_oracle_arms.selftest -- bash scripts/wz-verify.sh zenoh_c_oracle_arms --check
     # R2282 (open-debt item 620) — and a per-arm CEILING no lane runs is a
     # number nobody re-measures. The sibling above asks what each oracle prefix
     # is FOR; this one asks which of `zenoh_c_abi_symbol_census.rs::BASELINES`'s
@@ -3577,8 +3577,8 @@ layer_c0_test_discipline() {
     # reaches for it. `--probe [--host H]` is the other half and belongs to a
     # person about to send a lane somewhere, because what a hosted runner has
     # and what a build box has are different facts.
-    _runci_leg armed_oracle_census.selftest -- python3 scripts/lib/armed_oracle_census.py --selftest
-    _runci_leg armed_oracle_census --after armed_oracle_census.selftest -- python3 scripts/lib/armed_oracle_census.py --check
+    _runci_leg armed_oracle_census.selftest -- bash scripts/wz-verify.sh armed_oracle_census --selftest
+    _runci_leg armed_oracle_census --after armed_oracle_census.selftest -- bash scripts/wz-verify.sh armed_oracle_census --check
     # R2247 (open-debt item 598) — the OTHER side of the same flag. The census
     # above walks the armings this file SETS; this walks the ones a lane READS,
     # and asks whether every branch that declines to run reads its own. C1ce
@@ -3783,8 +3783,8 @@ layer_c0_test_discipline() {
     # not declared is invisible to every compiler. Both differences are errors
     # and they differ: an undeclared door makes a consumer write its own
     # extern, while a declaration with no door LINKS and fails at load.
-    _runci_leg capi_c_wz_door_header.selftest -- python3 scripts/lib/capi_c_wz_door_header.py --selftest >/dev/null
-    _runci_leg capi_c_wz_door_header --after capi_c_wz_door_header.selftest -- python3 scripts/lib/capi_c_wz_door_header.py
+    _runci_leg capi_c_wz_door_header.selftest -- bash scripts/wz-verify.sh capi_c_wz_door_header --selftest >/dev/null
+    _runci_leg capi_c_wz_door_header --after capi_c_wz_door_header.selftest -- bash scripts/wz-verify.sh capi_c_wz_door_header
     # R3440 (drop-in and extension are separate namespaces) -- the pico drop-in
     # header declares only what zenoh-pico's own header declares at the pin, read
     # through the preprocessor under three configurations, and zext.h only
@@ -3839,8 +3839,8 @@ layer_c0_test_discipline() {
     # reason table, a budget left standing above the real count, and a fixture
     # table given one reader outside the closure -- which turns it into a
     # reason table and takes its seven fixture literals with it.
-    _runci_leg gate_reason_claims.selftest -- python3 scripts/lib/gate_reason_claims.py --selftest >/dev/null
-    _runci_leg gate_reason_claims --after gate_reason_claims.selftest -- python3 scripts/lib/gate_reason_claims.py
+    _runci_leg gate_reason_claims.selftest -- bash scripts/wz-verify.sh gate_reason_claims --selftest >/dev/null
+    _runci_leg gate_reason_claims --after gate_reason_claims.selftest -- bash scripts/wz-verify.sh gate_reason_claims
     # R2218 (open-debt item 200) — the DEPTH axis, as numbers.
     #
     # Item 200's complaint is that breadth is closed and depth has no
@@ -3864,8 +3864,8 @@ layer_c0_test_discipline() {
     # FLOOR. It flagged two atoms whose reasons are dense with state and merely
     # spell it in other words, which is the sweep failing rather than the
     # grades.
-    _runci_leg depth_axis_census.selftest -- python3 scripts/lib/depth_axis_census.py --selftest >/dev/null
-    _runci_leg depth_axis_census --after depth_axis_census.selftest -- python3 scripts/lib/depth_axis_census.py
+    _runci_leg depth_axis_census.selftest -- bash scripts/wz-verify.sh depth_axis_census --selftest >/dev/null
+    _runci_leg depth_axis_census --after depth_axis_census.selftest -- bash scripts/wz-verify.sh depth_axis_census
     # R311y887 (open-debt item 361) — and what a bounded read's OUTPUT must
     # contain, which is the gate above one layer in.
     #
@@ -4296,7 +4296,7 @@ layer_c0_test_discipline() {
     # holds its report to the table of what each file must still do: the parsers and the verdicts,
     # on synthetic text, before the lane that needs a network and an hour uses them.
     _runci_leg z8_upstream_suite.selftest -- python3 scripts/lib/z8_upstream_suite.py --selftest
-    _runci_leg z8_expectation_gate.selftest -- python3 scripts/lib/z8_expectation_gate.py --selftest
+    _runci_leg z8_expectation_gate.selftest -- bash scripts/wz-verify.sh z8_expectation_gate --selftest
     # The build configuration is declared once (deploy/wz-config.toml; everything else is
     # generated from it): the capability graph and the limits an image can state for itself. The
     # generated Kconfig files, the generated limit values, caps.rs's bindings and the three C ABI
@@ -4485,7 +4485,7 @@ layer_c0_test_discipline() {
     _runci_leg c1cn_part_binding --after c1cn_part_binding.selftest -- bash scripts/wz-verify.sh c1cn_part_binding
     # The census shards' plan: a partition of the members dealt by measured cost.
     # The selftest holds the partition property and reads the committed weights.
-    _runci_leg census_shard_plan.selftest -- python3 scripts/lib/census_shard_plan.py --selftest
+    _runci_leg census_shard_plan.selftest -- bash scripts/wz-verify.sh census_shard_plan --selftest
     # A sharded job's matrix lists exactly the shards its count names: a shard dropped from the
     # list leaves every job green and its part of the work run by nobody.
     _runci_leg shard_matrix_binding.selftest -- bash scripts/wz-verify.sh shard_matrix_binding --selftest
@@ -4610,8 +4610,8 @@ layer_c0_test_discipline() {
     # arms run first on fixtures; the real table is then read against the
     # per-board settings, this file's lanes and the hosted jobs. Layer Qzb builds
     # exactly the rows this gate says are BUILT or HARDWARE.
-    _runci_leg zephyr_board_table_gate.selftest -- python3 scripts/lib/zephyr_board_table_gate.py --selftest
-    _runci_leg zephyr_board_table_gate --after zephyr_board_table_gate.selftest -- python3 scripts/lib/zephyr_board_table_gate.py
+    _runci_leg zephyr_board_table_gate.selftest -- bash scripts/wz-verify.sh zephyr_board_table_gate --selftest
+    _runci_leg zephyr_board_table_gate --after zephyr_board_table_gate.selftest -- bash scripts/wz-verify.sh zephyr_board_table_gate
     # Open-debt item 876 — the admin node's verdict steps, which Layers Qa and
     # Qza run under QEMU and a lab runs against a board. The selftest drives
     # them against a fake node step by step (each step's fault reds it, and
@@ -4647,8 +4647,8 @@ layer_c0_test_discipline() {
     # other gates on this layer do not have: the upstream arm is the half NO
     # machine without a zenoh checkout exercises, so without it that arm's
     # failure branches would have a population of zero on most runs.
-    _runci_leg upstream_feature_census.selftest -- python3 scripts/lib/upstream_feature_census.py --selftest
-    _runci_leg upstream_feature_census --after upstream_feature_census.selftest -- python3 scripts/lib/upstream_feature_census.py
+    _runci_leg upstream_feature_census.selftest -- bash scripts/wz-verify.sh upstream_feature_census --selftest
+    _runci_leg upstream_feature_census --after upstream_feature_census.selftest -- bash scripts/wz-verify.sh upstream_feature_census
     # R3406 -- the same census for the other two originals wz replaces: every zenoh-pico
     # `Z_FEATURE_*` switch and every zenoh-c cargo feature, judged once against the drop-in
     # crates (a complete map: an unclassified switch fails). The pico arm reads the vendor
@@ -4689,8 +4689,8 @@ layer_c0_test_discipline() {
     # binary returns OK. The selftest additionally drives the classes a live
     # tree cannot produce on demand (mute binary, metadata disagreeing with the
     # binary beside it, an all-absent population armed and unarmed).
-    _runci_leg oracle_pin_gate.selftest -- python3 scripts/lib/oracle_pin_gate.py --selftest
-    _runci_leg oracle_pin_gate --after oracle_pin_gate.selftest -- python3 scripts/lib/oracle_pin_gate.py --check
+    _runci_leg oracle_pin_gate.selftest -- bash scripts/wz-verify.sh oracle_pin_gate --selftest
+    _runci_leg oracle_pin_gate --after oracle_pin_gate.selftest -- bash scripts/wz-verify.sh oracle_pin_gate --check
     # The repairer beside that grader, which the gate's docstring places here: the
     # selftest drives its decisions and the source-tree predicate build-zenohd.sh
     # asks before building (open-debt item 768, over git trees it makes); `--check`
@@ -4943,8 +4943,8 @@ layer_c0_test_discipline() {
     # here; the ORACLE arm needs a zenoh source tree and is REQUIRED in Layer Z,
     # which provisions one. Without a checkout this run says so rather than
     # reporting a green that would read as "wz agrees with upstream".
-    _runci_leg upstream_link_axis_gate.selftest -- python3 scripts/lib/upstream_link_axis_gate.py --selftest
-    _runci_leg upstream_link_axis_gate --after upstream_link_axis_gate.selftest -- python3 scripts/lib/upstream_link_axis_gate.py --check
+    _runci_leg upstream_link_axis_gate.selftest -- bash scripts/wz-verify.sh upstream_link_axis_gate --selftest
+    _runci_leg upstream_link_axis_gate --after upstream_link_axis_gate.selftest -- bash scripts/wz-verify.sh upstream_link_axis_gate --check
     # R2363 (open-debt item 15) — every locator config key an upstream link
     # crate declares is either read by wz or named as that atom's residual.
     # The SELFTEST runs here because it needs nothing; the CHECK's whole
@@ -5045,8 +5045,8 @@ layer_c0s_test_lane_discipline() {
     _runci_leg barrier_needle_gate --after barrier_needle_gate.selftest -- bash scripts/wz-verify.sh barrier_needle_gate --check
     _runci_leg lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate --selftest
     _runci_leg lane_feature_membership_gate --after lane_feature_membership_gate.selftest -- bash scripts/wz-verify.sh lane_feature_membership_gate
-    _runci_leg nondefault_feature_legs_gate.selftest -- python3 scripts/lib/nondefault_feature_legs_gate.py --selftest
-    _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- python3 scripts/lib/nondefault_feature_legs_gate.py --check
+    _runci_leg nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --selftest
+    _runci_leg nondefault_feature_legs_gate --after nondefault_feature_legs_gate.selftest -- bash scripts/wz-verify.sh nondefault_feature_legs_gate --check
     _runci_legs_close
 }
 
@@ -13809,8 +13809,8 @@ layer_z8_upstream_suite() {
         rows=(--all)
     fi
     local names scenarios
-    names="$(python3 scripts/lib/z8_expectation_gate.py --names ${rows[@]+"${rows[@]}"})" || return 1
-    scenarios="$(python3 scripts/lib/z8_expectation_gate.py --names --examples ${rows[@]+"${rows[@]}"})" || return 1
+    names="$(bash scripts/wz-verify.sh z8_expectation_gate --names ${rows[@]+"${rows[@]}"})" || return 1
+    scenarios="$(bash scripts/wz-verify.sh z8_expectation_gate --names --examples ${rows[@]+"${rows[@]}"})" || return 1
     if [[ -n "$part" ]]; then
         # The names are words by construction, so they are left to split.
         # shellcheck disable=SC2086
@@ -16420,7 +16420,7 @@ layer_c1bf_cargo_clippy_all_features() {
         echo "  C1bf: $ran configuration(s) of shard $shard of $shards clippied, at the targets each declares"
     }
     _runci_legs_open C1bf || return 1
-    _runci_leg doc-feature-sets-selftest -- python3 scripts/lib/doc_feature_sets.py --selftest
+    _runci_leg doc-feature-sets-selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
     _runci_leg allfeat-plan-selftest -- bash scripts/wz-verify.sh allfeat_clippy_plan --selftest
     _runci_leg plan --after allfeat-plan-selftest -- _c1bf_plan
     _runci_leg clippy --after doc-feature-sets-selftest,plan -- _c1bf_clippy
@@ -17124,7 +17124,7 @@ layer_c1bz_docs_resolve() {
     _c1bz_check_subset || return 1
     # The control group first: the function that decides what to measure is held in both
     # directions (a hole in the sets refused, a stale refusal refused) before it is trusted.
-    python3 scripts/lib/doc_feature_sets.py --selftest || return 1
+    bash scripts/wz-verify.sh doc_feature_sets --selftest || return 1
     # crate:expected-broken-links. Absent from this list means ZERO is expected.
     #
     # ONE `crate:count` PER LINE AND NOTHING ELSE -- this string is read
@@ -17627,7 +17627,7 @@ layer_c1bz_docs_resolve() {
 _c1bz_count_findings() {
     local crate=$1 sets label n total=0
     local -a args
-    sets="$(python3 scripts/lib/doc_feature_sets.py "$crate")" || {
+    sets="$(bash scripts/wz-verify.sh doc_feature_sets "$crate")" || {
         echo "  C1bz FAIL: $crate declares documentation sets that do not hold together" >&2
         return 1
     }
@@ -17681,10 +17681,10 @@ layer_c1bzr_reduced_docs_resolve() {
     # the measurement leans on both, because the configurations it documents are
     # `doc_feature_sets.py`'s and the findings it holds are `reduced_docs_gate.py`'s.
     _runci_legs_open C1bzr || return 1
-    _runci_leg doc_feature_sets.selftest -- python3 scripts/lib/doc_feature_sets.py --selftest
-    _runci_leg reduced_docs_gate.selftest -- python3 scripts/lib/reduced_docs_gate.py --selftest
+    _runci_leg doc_feature_sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
+    _runci_leg reduced_docs_gate.selftest -- bash scripts/wz-verify.sh reduced_docs_gate --selftest
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
-        python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
+        bash scripts/wz-verify.sh reduced_docs_gate measure --out "$out" \
         --shard "$shard" --shards "$shards" "${only[@]}"
     if [[ "$shards" != 1 || ${#only[@]} -gt 0 ]]; then
         _runci_legs_close || return 1
@@ -17693,7 +17693,7 @@ layer_c1bzr_reduced_docs_resolve() {
         return 0
     fi
     _runci_leg reduced_docs_gate.settle --after reduced_docs_gate.measure -- \
-        python3 scripts/lib/reduced_docs_gate.py settle "$out"
+        bash scripts/wz-verify.sh reduced_docs_gate settle "$out"
     _runci_legs_close
 }
 
@@ -23804,7 +23804,7 @@ layer_z_zenohd_interop() {
     # wz's SHM establishment to 1.10.0 the SAME rollback reds the leg instead.
     # The direction flipped; what did not change is that the LANE could not tell
     # you which zenohd it had been talking to. This can.
-    if ! python3 scripts/lib/oracle_pin_gate.py --check --require; then
+    if ! bash scripts/wz-verify.sh oracle_pin_gate --check --require; then
         echo "  Layer Z FAIL: an oracle this lane relies on is not at the pin" >&2
         return 1
     fi
@@ -23853,7 +23853,7 @@ layer_z_zenohd_interop() {
     # SOURCE tree. `--require` is what makes a missing checkout a FAIL instead of
     # the skip C0 prints — a skip that reported green here would be the shape
     # open-debt 581 condition 3 names, and this is the lane that has no excuse.
-    if ! python3 scripts/lib/upstream_link_axis_gate.py --check --require; then
+    if ! bash scripts/wz-verify.sh upstream_link_axis_gate --check --require; then
         echo "  Layer Z FAIL: wz's link streamed/reliable axes disagree with upstream" >&2
         return 1
     fi
@@ -24123,7 +24123,7 @@ layer_z_zenohd_interop() {
     # installed answer beside it. Read off the ambient env it would merely happen
     # to agree whenever the caller had exported the same override, which is a
     # coincidence where the comment in `upstream_anchors` claims a guarantee.
-    WZ_ZENOHD_BIN="$zenohd" python3 scripts/lib/upstream_feature_census.py --upstream
+    WZ_ZENOHD_BIN="$zenohd" bash scripts/wz-verify.sh upstream_feature_census --upstream
     local census_rc=$?
     if [[ $census_rc -eq 2 ]]; then
         echo "  Z FAIL: the capability-feature census could not READ its input," \
@@ -28317,7 +28317,7 @@ layer_c1cc_api_compat_c() {
     # Layer C0 already adjudicated the tree's SENTENCES against the constant.
     # This is the other half — the constant against UPSTREAM — and it can only
     # run where upstream is, which is here.
-    python3 scripts/lib/zenoh_c_archive_arm.py --derive --require || return 1
+    bash scripts/wz-verify.sh zenoh_c_archive_arm --derive --require || return 1
     # R3406 -- the zenoh-c half of the upstream switch map, against the checkout this lane
     # has just established: a cargo feature zenoh-c grew or dropped is seen here or nowhere.
     python3 scripts/lib/upstream_switch_map.py --zenoh-c || return 1
@@ -30752,7 +30752,7 @@ _qzb_companion_seam() {
 
 layer_qzb_zephyr_board_matrix() {
     local rows rc
-    rows="$(python3 scripts/lib/zephyr_board_table_gate.py --build-rows)" \
+    rows="$(bash scripts/wz-verify.sh zephyr_board_table_gate --build-rows)" \
         || { echo "  Qzb FAIL — the board table could not be read (its gate says why above)" >&2; return 1; }
     [[ -n "$rows" ]] \
         || { echo "  Qzb FAIL — the table has no BUILT or HARDWARE row; a lane with no population is not a pass" >&2; return 1; }

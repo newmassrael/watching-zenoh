@@ -4,6 +4,10 @@
 //! `reduced-docs`: every crate's docs build in its reduced configurations, or spend exactly the
 //! ledger.
 //!
+//! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh reduced_docs_gate`, in place
+//! of its script. The script stays for `measure`, `weights` and `ledger --write`, which build or
+//! write, and for the modules that import it (`reduced_points_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/reduced_docs_gate.py`, whose docstring states what is measured, what
 //! a finding and a refusal are, why the ledger is read in both directions and how the shards are
 //! dealt. Its pure modes are ported: `settle` and `ledger` over the shard files `measure` wrote,
@@ -1146,6 +1150,10 @@ impl Gate for ReducedDocs {
         "scripts/lib/reduced_docs_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -1180,6 +1188,12 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
     use wz_corpus::scratch::TempDir;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "reduced_docs_gate");
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

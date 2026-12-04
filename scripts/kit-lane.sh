@@ -577,7 +577,7 @@ PY
     # The text of the image told by who owns it, held to the rows of deploy/text_budget.json; an image
     # with no row is not held, and a compare build is not the gate's.
     local text_rows
-    text_rows="$(python3 "$ROOT/scripts/lib/text_owner_gate.py" --list)"
+    text_rows="$(bash "$ROOT/scripts/wz-verify.sh" text_owner_gate --list)"
     if is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$text_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then

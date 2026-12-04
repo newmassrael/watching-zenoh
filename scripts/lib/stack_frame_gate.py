@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh stack_frame_gate by every
+# caller of the gate. This file stays for --check, which reads an ELF a build
+# made, a driver's work the port refuses, and for the modules that import it
+# until they are ported: kit-lane.sh, lib/image_top_report.py,
+# lib/resource_budget_gate.py, lib/stack_bound_gate.py.
 
 """R3320 (no register item) -- no stack frame of a final MCU image may be larger
 than half the stack the image declares for its task.

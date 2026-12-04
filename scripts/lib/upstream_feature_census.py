@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh upstream_feature_census by
+# every caller of the gate. This file stays for --upstream, which reads a
+# machine's provisioned upstream, a driver's work the port refuses, and for the
+# modules that import it until they are ported: host-bench/ap_matrix.py,
+# lib/family_notice_gate.py, lib/rust_api_surface.py,
+# lib/upstream_citation_anchor_gate.py, lib/z8_upstream_suite.py.
 
 """R2162 (no register item) — the upstream `zenoh` crate's CAPABILITY FEATURES
 as a denominator, and the wz cargo feature that answers each one as the

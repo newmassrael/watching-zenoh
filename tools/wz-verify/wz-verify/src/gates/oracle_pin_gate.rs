@@ -3,6 +3,10 @@
 
 //! `oracle-pin-gate`: every zenohd oracle this tree builds answers with the pinned version.
 //!
+//! `scripts/run-ci.sh` and CI run this gate as `scripts/wz-verify.sh oracle_pin_gate`, in place of
+//! its script. The script stays for the modules that import it (`scripts/formal/upstream_traces`,
+//! `ensure_zenohd_at_pin`, `oracle_store`), until they are ported.
+//!
 //! The port of `scripts/lib/oracle_pin_gate.py`, whose docstring states the defect, why the
 //! version is the binary's own answer, the derived population (the `INSTALL_DIR=` assignments of
 //! `scripts/build-zenohd.sh`) and the four classes. Like the script, it runs each oracle's
@@ -459,6 +463,10 @@ impl Gate for OraclePin {
         "scripts/lib/oracle_pin_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
@@ -511,6 +519,12 @@ impl Gate for OraclePin {
 #[cfg(test)]
 mod tests {
     use super::{pin, population, selftest_run, CLI, FAKE_SCRIPT};
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "oracle_pin_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

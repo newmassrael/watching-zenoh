@@ -5,6 +5,10 @@
 //! reason; every file of a crate a slice reads is cited by a slice's rows, or left out with a
 //! reason.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! logic_census_coverage_gate`, in place of its script. The script stays for the modules that
+//! import it (`completeness_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/logic_census_coverage_gate.py`, whose docstring states both levels
 //! and their findings. Its output is that script's, byte for byte, on a tree where the two
 //! readers agree.
@@ -765,6 +769,10 @@ impl Gate for LogicCensusCoverage {
         "scripts/lib/logic_census_coverage_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let result = cx.corpus().map_err(|e| e.to_string()).and_then(coverage);
         let (found, counts) = match result {
@@ -841,6 +849,12 @@ impl Gate for LogicCensusCoverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "logic_census_coverage_gate");
+    }
 
     #[test]
     fn logic_census_coverage_gate_every_selftest_expectation_holds() {

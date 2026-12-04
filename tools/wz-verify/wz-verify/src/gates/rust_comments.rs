@@ -3,6 +3,10 @@
 
 //! `rust_comments`: the selftest of the one scanner that knows a Rust comment is not data.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh rust_comments`, in place of its
+//! script. The script stays for the modules that import it (`atom_test_graph`, `count_guard_lint`,
+//! `deepenable_audit`, `gate_reason_claims`, `guarded_count_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/rust_comments.py`, whose docstring records the sweeps that read a
 //! comment's text as code and why a single left-to-right scan replaced two regexes. The script is
 //! a module other scripts import; run, it is its selftest and nothing else. `strip_comments`
@@ -303,6 +307,10 @@ impl Gate for RustComments {
         "scripts/lib/rust_comments.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -338,6 +346,12 @@ impl Gate for RustComments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "rust_comments");
+    }
 
     #[test]
     fn rust_comments_selftest_holds() {

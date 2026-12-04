@@ -4,6 +4,11 @@
 //! `census-shard-plan`: which census members a hosted Layer C1cn shard examines, which test legs
 //! a Layer C1bnl shard runs and which cases a Layer C1cs shard builds, dealt by measured cost.
 //!
+//! `scripts/run-ci.sh` and `scripts/lib/nondefault-tests-gate.sh` run this gate as
+//! `scripts/wz-verify.sh census_shard_plan`, in place of its script. The script stays for the
+//! modules that import it (`capability_cost_gate`, `capacity_text_gate`, `inline_copies_gate`,
+//! `nondefault_legs`, `size_ledger_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/census_shard_plan.py`, whose docstring states why the split is by
 //! cost and what the weights may decide. It computes a plan from a table and the member list on
 //! stdin and runs nothing; with no argument it refuses, as the script does, so that is the gate's
@@ -321,6 +326,10 @@ impl Gate for CensusShardPlan {
         "scripts/lib/census_shard_plan.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -354,6 +363,12 @@ impl Gate for CensusShardPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "census_shard_plan");
+    }
 
     #[test]
     fn census_shard_plan_deals_heaviest_first_to_the_least_loaded() {

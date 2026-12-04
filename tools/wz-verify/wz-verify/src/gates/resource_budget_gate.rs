@@ -4,6 +4,11 @@
 //! `resource-budget`: the resource budget of an image is a committed figure, and a change that
 //! moves it moves the row.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! resource_budget_gate`, in place of its script. The script stays for `--measure`, which reads a
+//! kit run's serial log, and for the modules that import it (`scripts/kit-lane.sh`), until they are
+//! ported.
+//!
 //! The port of the static modes of `scripts/lib/resource_budget_gate.py`, whose docstring states
 //! what each row of `deploy/resource_budget.json` holds: `--check` (the table covers the stack
 //! gate's population, copies its figure, and a measured peak lies under the static chain and the
@@ -1005,6 +1010,10 @@ impl Gate for ResourceBudget {
         "scripts/lib/resource_budget_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -1055,6 +1064,12 @@ impl Gate for ResourceBudget {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "resource_budget_gate");
+    }
 
     #[test]
     fn resource_budget_gate_table_rules_hold() {

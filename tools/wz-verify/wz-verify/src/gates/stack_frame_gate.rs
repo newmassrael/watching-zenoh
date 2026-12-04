@@ -4,6 +4,11 @@
 //! `stack-frame`: no stack frame of a final MCU image may be larger than half the stack the
 //! image declares for its task, and the worst chain of direct calls stays at its committed figure.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! stack_frame_gate`, in place of its script. The script stays for `--check`, which reads an ELF a
+//! build made, and for the modules that import it (`scripts/kit-lane.sh`, `image_top_report`,
+//! `resource_budget_gate`, `stack_bound_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/stack_frame_gate.py`, whose docstring states the rule. The static
 //! modes (`--population`, `--selftest`, `--list`) print what the script prints; the frame reader,
 //! the chain reader and both rules are ported whole, since the selftest drives them.
@@ -881,6 +886,10 @@ impl Gate for StackFrame {
         "scripts/lib/stack_frame_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The static lane runs `--population`; `--check KEY` judges a built image.
     fn check_args(&self) -> &'static [&'static str] {
         &["--population"]
@@ -954,6 +963,12 @@ mod tests {
         FIXTURE, IMAGES, MIN_FRAMED_FUNCTIONS, PEAK_TOLERANCE,
     };
     use std::collections::HashMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "stack_frame_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

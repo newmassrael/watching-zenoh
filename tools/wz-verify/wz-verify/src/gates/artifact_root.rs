@@ -3,6 +3,9 @@
 
 //! `artifact_root`: where a product of this checkout is.
 //!
+//! `scripts/run-ci.sh` runs this gate as `scripts/wz-verify.sh artifact_root`, in place of its
+//! script. The script stays for the 22 modules that import it, until they are ported.
+//!
 //! The port of `scripts/lib/artifact_root.py`, the Python reading of the one rule
 //! `scripts/lib/artifact-root.sh` states: a product of the tree path `<rel>` is at
 //! `<checkout>/<rel>` when `WZ_ARTIFACT_ROOT` is unset or empty, and at `$WZ_ARTIFACT_ROOT/<rel>`
@@ -177,6 +180,10 @@ impl Gate for ArtifactRoot {
         "scripts/lib/artifact_root.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The leg `run-ci.sh` runs.
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
@@ -225,6 +232,12 @@ impl Gate for ArtifactRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "artifact_root");
+    }
 
     #[test]
     fn artifact_root_selftest_has_no_failure() {

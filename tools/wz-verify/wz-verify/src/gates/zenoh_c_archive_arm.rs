@@ -4,6 +4,10 @@
 //! `archive-arm`: which build of zenoh-c upstream publishes is a derived fact with one home, and
 //! every sentence of the tree that states it is adjudicated against it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! zenoh_c_archive_arm`, in place of its script. The script stays for the modules that import it
+//! (`bump_sweep`, `zenoh_c_census_arm_reach`, `zenoh_c_oracle_arms`), until they are ported.
+//!
 //! The port of `scripts/lib/zenoh_c_archive_arm.py`, whose docstring states the rule, the
 //! population and why the fact is data bound to the pin. `--arm`, `--check`, `--derive` and
 //! `--selftest` print what the script prints, on the same streams, with the same exit codes.
@@ -1729,6 +1733,10 @@ impl Gate for ZenohCArchiveArm {
         "scripts/lib/zenoh_c_archive_arm.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let mut report = Report::default();
         match cmd_check(cx, &mut report) {
@@ -1805,6 +1813,12 @@ impl Gate for ZenohCArchiveArm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "zenoh_c_archive_arm");
+    }
 
     fn all_pass(cases: Cases) {
         let failed: Vec<&str> = cases
