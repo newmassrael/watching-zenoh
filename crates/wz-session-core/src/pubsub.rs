@@ -346,6 +346,11 @@ pub struct SubscriberTable<C, P: Storage = Profile> {
     /// the image's key set and drops the rest, counted by reason. Starts as the build's
     /// `key-set` policy ([`KeyGate::of_build`]); see [`Self::set_key_gate`].
     key_gate: KeyGate<'static>,
+    /// Whether a peer's subscriber Interest is answered by subscription and nothing of it kept,
+    /// as the session's creator said ([`Self::keep_interests`]): `false`, keeping them, for a
+    /// table told nothing.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    drops_interests: bool,
     /// Where the subscriptions keep their patterns ([`Storage::Keys`]): the session's key arena
     /// on the lent policy ([`Self::lent`]). A pattern with no room there is refused as a full
     /// table refuses the subscription ([`RegisterError::TableFull`]).
@@ -962,6 +967,8 @@ impl<C, P: Storage> Default for SubscriberTable<C, P> {
                 <crate::limits::MatchMemoSlots as crate::limit_binding::LimitSpec>::DEFAULT,
             ),
             key_gate: KeyGate::of_build(),
+            #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+            drops_interests: false,
             keys: Default::default(),
         }
     }
@@ -971,6 +978,16 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// The bytes one subscription takes in the table's storage: its pattern's text with it where
     /// the storage policy keeps the text in the row, and its sink as the table holds it.
     pub const ROW_BYTES: usize = core::mem::size_of::<Subscriber<C, P>>();
+
+    /// Keep a row of each subscriber Interest a peer asks, for its FUTURE half and its AGGREGATE
+    /// form, or answer it by subscription and keep nothing of it, as zenoh-pico's multicast answer
+    /// does, as `keeps` says: whether the session answers its peers' Interests or its
+    /// `interest-future` policy is on, told by the session's creator before a peer asks one, as
+    /// the cooperative engine's tables are told.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    pub fn keep_interests(&mut self, keeps: bool) {
+        self.drops_interests = !keeps;
+    }
 
     /// Hold the table to the `MAX_SUBSCRIPTIONS` its creator resolved: a registration that would
     /// leave more subscriptions than `quota` admits is refused ([`RegisterError::TableFull`]),
@@ -5127,6 +5144,11 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
 
     fn has_local_matching(&self, key: &str) -> bool {
         any_local_match(&self.subscribers, key)
+    }
+
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    fn keeps_interests(&self) -> bool {
+        !self.drops_interests
     }
 
     #[cfg(feature = "shared-application-half")]
@@ -10608,6 +10630,43 @@ mod local_subscribers_tests {
 
     /// The subscriber table reads as the session's local subscribers: its ids, patterns and
     /// origins, the count that moves with them, and the sinks a key reaches from each origin.
+    /// A table told to keep no peer's Interest answers a FUTURE subscriber Interest by
+    /// subscription and keeps no row of it, so a subscription declared later is told nothing; the
+    /// CONTROL is the same Interest on a table told nothing, which keeps the row and tells the later
+    /// subscription. Red on `SubscriberTable::keeps_interests` not reading what `keep_interests`
+    /// was told.
+    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
+    #[test]
+    fn a_table_told_to_keep_no_interest_keeps_no_row_of_one() {
+        for keeps in [false, true] {
+            let mut table = SubscriberTable::<BoxedSink>::new();
+            if !keeps {
+                table.keep_interests(false);
+            }
+            table.register("a/b", |_| {}).unwrap();
+            let mut peer: SubscriberPeer = SubscriberPeer::default();
+            peer.answer_subscriber_interest(&mut table, 7, Some("a/*"), false, true, true);
+            let answered = peer.take_staged_sub_interest_replies();
+            assert!(
+                matches!(
+                    answered.last(),
+                    Some(SubInterestReply::Final { interest_id: 7 })
+                ),
+                "keeps {keeps}: the CURRENT half is answered and ends with its Final"
+            );
+            assert_eq!(peer.interest_count(), usize::from(keeps), "keeps {keeps}");
+            let later = table.register("a/c", |_| {}).unwrap();
+            peer.stage_registered(&table, later.as_u64());
+            let told = peer.take_staged_sub_interest_replies();
+            assert_eq!(
+                told.iter()
+                    .any(|item| matches!(item, SubInterestReply::Concrete { interest_id: 7, .. })),
+                keeps,
+                "keeps {keeps}: the later subscription is told the Interest's peer"
+            );
+        }
+    }
+
     #[test]
     fn the_table_reads_as_the_sessions_local_subscribers() {
         let mut table = SubscriberTable::<BoxedSink>::new();

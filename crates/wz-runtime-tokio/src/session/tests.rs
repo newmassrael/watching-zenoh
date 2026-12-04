@@ -9336,6 +9336,17 @@ fn publisher_get_matching_status_true_for_a_session_local_subscriber() {
 
 /// The session opened with `policy`, over the recording driver, as [`build_session`] opens one with
 /// the fixture's.
+#[cfg(any(
+    feature = "declare-subscriber",
+    all(feature = "query-get", feature = "query-queryable"),
+    all(
+        feature = "codec-declare",
+        feature = "declare-queryable",
+        feature = "declare-final",
+        feature = "query-queryable",
+        feature = "liveliness-token"
+    )
+))]
 fn build_session_under(
     policy: wz_session_core::policy::SessionPolicy,
 ) -> (TokioSession, Arc<RecordingLinkDriver>) {
@@ -11782,6 +11793,86 @@ fn a_peers_queryable_interest_is_answered_with_the_queryable_and_a_final_on_the_
         (Some(7), "final".to_string()),
         "the interest ends with the final carrying its id: {answers:?}"
     );
+}
+
+/// A unicast session answers its peer's Interest only under its `interest-answer` policy: under
+/// zenoh's value (on) the queryable the Interest reaches and its Final go on the wire, and under
+/// zenoh-pico's (off) nothing does, as zenoh-pico's unicast session answers none. Red on
+/// `dispatch_iteration_event_with` not dropping the Interest unread where the policy is off, or
+/// dropping it where it is on.
+#[cfg(all(
+    feature = "codec-declare",
+    feature = "declare-queryable",
+    feature = "declare-final",
+    feature = "query-queryable",
+    any(feature = "liveliness-token", feature = "declare-subscriber")
+))]
+#[test]
+fn a_unicast_session_answers_a_peers_interest_only_under_its_interest_answer_policy() {
+    use wz_session_core::interest_build::{build_interest_kinds_with_aggregate, InterestKinds};
+    use wz_session_core::policy::{Original, SessionPolicy};
+
+    for (original, answers) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        assert_eq!(policy.interest_answer(), answers, "{original:?}");
+        let (session, driver) = build_session_under(policy);
+        mark_session_established(&session);
+        let _queryable = session
+            .declare_queryable("lat", QueryableOptions::default(), |_, _| {})
+            .expect("a literal key declares");
+        let baseline = driver.frame_count();
+        let interest = build_interest_kinds_with_aggregate(
+            /*interest_id=*/ 7,
+            InterestKinds::QUERYABLES,
+            /*current=*/ true,
+            /*future=*/ false,
+            /*aggregate=*/ false,
+            /*keyexpr_mapping_id=*/ 0,
+            Some("lat"),
+        )
+        .expect("a literal key builds");
+        let outcome = vec![wz_session_core::network_message::NetworkMessage::Interest(
+            interest,
+        )];
+        crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+            session.dispatch_iteration_event(event)
+        });
+        let idle = wz_session_core::driver_loop::DriverLoopOutcome::SideEffectOnly;
+        session.dispatch_iteration_event(crate::session_glue::IterationEvent::Poll(&idle));
+
+        let answered = wire_declares_since(&driver, baseline);
+        if answers {
+            assert_eq!(
+                answered.last(),
+                Some(&(Some(7), "final".to_string())),
+                "{original:?}: the Interest is answered and ends with its final: {answered:?}"
+            );
+        } else {
+            assert!(
+                answered.is_empty(),
+                "{original:?}: a session that answers no Interest sends nothing: {answered:?}"
+            );
+        }
+    }
+}
+
+/// A session keeps a row of its peer's subscriber Interest where it answers its peer or its
+/// `interest-future` policy is on, zenoh's values, and keeps none under zenoh-pico's, as the
+/// cooperative engine's sessions are told. Red on `Session::new` not telling the tables.
+#[cfg(feature = "declare-subscriber")]
+#[test]
+fn a_session_keeps_its_peers_interests_only_under_its_policies() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    use wz_session_core::pubsub::LocalSubscribers;
+    for (original, keeps) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let (session, _driver) = build_session_under(SessionPolicy::of_original(original));
+        let kept = session
+            .observer()
+            .lock()
+            .unwrap()
+            .read_app(|app| LocalSubscribers::keeps_interests(app.subscribers));
+        assert_eq!(kept, keeps, "{original:?}");
+    }
 }
 
 /// R2959 — a token's retraction names its key only when asked, and then in the

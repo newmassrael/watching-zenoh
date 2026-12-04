@@ -514,14 +514,15 @@ scout-wildcard-ask = ["wz-session-core/carries-scout-wildcard-ask"]
 # A unicast `udp/` endpoint a peer listens on (`wz-capi-pico/udp-listen`): this engine's runtime
 # listens on `udp/` whatever is named, so the feature only carries the capability's name.
 udp-listen = []
-# The answer to a peer's Interest on a unicast face (`wz-capi-pico/interest-answer`): this engine's
-# runtime takes the session core with the answer named, so the feature only carries the
-# capability's name.
-interest-answer = []
-# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`): this
-# engine's runtime takes the session core with it named, so the feature only carries the
-# capability's name.
-interest-future = []
+# The answer to a peer's Interest on a unicast face (`wz-capi-pico/interest-answer`,
+# `wz-capi-c/interest-answer`): this engine's runtime takes the session core with the answer named
+# and answers where the session's policy of the same name is on, which the carrier lets a stage
+# after the build select.
+interest-answer = ["wz-session-core/carries-interest-answer"]
+# What the answer to a peer's subscriber Interest keeps (`wz-capi-pico/interest-future`,
+# `wz-capi-c/interest-future`): this engine's runtime takes the session core with it named and
+# keeps a row where the session's policy of the same name or its `interest-answer` policy is on.
+interest-future = ["wz-session-core/carries-interest-future"]
 # One link to a remote node when both dial (`wz-capi-pico/link-admission`): this engine's runtime
 # admits its links through its own registry whatever is named, so the feature only carries the
 # capability's name.

@@ -1142,6 +1142,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("local-queryable", Original::Zenoh, "on"),
     ("scout-wildcard-ask", Original::ZenohC, "on"),
     ("scout-wildcard-ask", Original::Zenoh, "on"),
+    ("interest-future", Original::ZenohC, "on"),
+    ("interest-future", Original::Zenoh, "on"),
+    ("interest-answer", Original::ZenohC, "on"),
+    ("interest-answer", Original::Zenoh, "on"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1496,6 +1500,8 @@ impl SessionPolicy {
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
+            interest_future: Bound::inside(InterestFuture::of_original(original)),
+            interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -7126,6 +7132,28 @@ impl InterestFuture {
     );
 }
 
+impl InterestFuture {
+    /// Whether the build's environment states `interest-future` (`WZ_POLICY_INTEREST_FUTURE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_FUTURE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     InterestFuture::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -7245,6 +7273,28 @@ impl InterestAnswer {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl InterestAnswer {
+    /// Whether the build's environment states `interest-answer` (`WZ_POLICY_INTEREST_ANSWER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_ANSWER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(

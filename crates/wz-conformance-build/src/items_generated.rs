@@ -128,8 +128,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
     ("config-limits", &["core", "pico"]),
-    ("interest-future", &["core", "pico"]),
-    ("interest-answer", &["core", "pico"]),
+    ("interest-future", &["core", "pico", "c"]),
+    ("interest-answer", &["core", "pico", "c"]),
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),
     ("interceptors", &["core", "c"]),
@@ -935,6 +935,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh", "on"),
     ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh-c", "on"),
     ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh", "on"),
+    ("WZ_POLICY_INTEREST_FUTURE", "zenoh-c", "on"),
+    ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
+    ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
+    ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
 ];
 
 /// The features through which a build on the cooperative engine selects a policy after

@@ -1507,6 +1507,34 @@ const WIRE_QUERIES: u64 = 1;
 pub(crate) type QueryFinals =
     std::sync::Mutex<wz_session_core::query_plane::FinalHolds<wz_session_core::bounded::OnUse>>;
 
+/// Whether `event` is a peer's Interest lent where its frame lies: what a unicast session whose
+/// `interest-answer` policy is off drops unread. A build that reads no frame lends none.
+#[cfg(feature = "transport-unicast")]
+fn lends_an_interest(event: &crate::session_glue::IterationEvent<'_, '_>) -> bool {
+    #[cfg(feature = "codec-frame")]
+    {
+        matches!(
+            event,
+            wz_session_core::driver_loop::IterationEvent::InPlace(record) if record.interest().is_some()
+        )
+    }
+    #[cfg(not(feature = "codec-frame"))]
+    {
+        let _ = event;
+        false
+    }
+}
+
+/// Whether a session under `policy` keeps a row of each subscriber Interest its peers ask, to
+/// answer what is declared later: where it answers its unicast peers' Interests or its
+/// `interest-future` policy is on, as the cooperative engine's sessions keep them. Off, an
+/// Interest is answered by subscription and nothing of it is kept, as zenoh-pico's multicast
+/// answer does.
+#[cfg(feature = "declare-subscriber")]
+fn keeps_peer_interests(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    policy.interest_future() || policy.interest_answer()
+}
+
 /// The rows of a session's queries, held to `most`, the session's `MAX_PENDING_FINALS` its
 /// observer was stated; taken at the first query. The table's storage holds a count past the
 /// build's bound, or none stated, to that bound (`BoundedVec::counted`).
@@ -3665,7 +3693,15 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         policy: wz_session_core::policy::SessionPolicy,
         #[cfg(feature = "codec-push")] tx: crate::multicast_pipeline::MulticastTxProducer,
     ) -> Self {
+        // A member's Interest is answered whatever the policies say, as zenoh-pico answers on its
+        // multicast transport; what is kept of it is the session's to say, told before the group
+        // dispatches anything.
         let local_live = R::with_mutex_mut(&observer, |o| {
+            #[cfg(feature = "declare-subscriber")]
+            o.with_app(|app| {
+                app.subscribers
+                    .keep_interests(keeps_peer_interests(&policy))
+            });
             o.read_app(|app| app.subscribers.local_live())
         });
         let querier_max_pending_queries =
@@ -4522,7 +4558,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             &policy,
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
+        // Told before the session dispatches anything, so no peer's Interest arrives first.
         let local_live = R::with_mutex_mut(&observer, |o| {
+            #[cfg(feature = "declare-subscriber")]
+            o.with_app(|app| {
+                app.subscribers
+                    .keep_interests(keeps_peer_interests(&policy))
+            });
             o.read_app(|app| app.subscribers.local_live())
         });
         let querier_max_pending_queries =
@@ -5275,6 +5317,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // `declarations_synced` reports on; the registries below read the same final for their own
         // interests, so this notes it without claiming it.
         self.actions().note_declare_finals_in(event);
+        // A session whose `interest-answer` policy is off answers no Interest its peer sends on
+        // this face, as zenoh-pico's unicast session answers none
+        // (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`): the
+        // Interest is dropped unread, before any table reads it.
+        if !self.policy.interest_answer() && lends_an_interest(&event) {
+            return;
+        }
         // What the dispatch owes the shared subscriber callbacks it matches is handed over when
         // this span ends, after the locks below are let go and before what the dispatch staged on
         // the queue runs, which is what the rows staged behind ([`sample_round`]).

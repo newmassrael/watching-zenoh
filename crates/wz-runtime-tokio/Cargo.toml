@@ -2192,9 +2192,12 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # (`zenoh_config`, `RouterForwarder::with_south_partition`).
 # `handshake-regions`: the region name and the bound of each handshake, which this runtime's nodes
 # place their faces by.
-# `interest-future`: a session of this runtime answers the Interests its peer asks, in every
-# mode, and keeps each to answer what is declared later (it brings `interest-answer`); its nodes
-# take sessions and join groups.
+# `interest-future`: a session of this runtime has the code that answers the Interests its peer
+# asks and keeps each to answer what is declared later (it brings `interest-answer`); its nodes
+# take sessions and join groups. A session answers on a unicast face where its `interest-answer`
+# policy is on, and keeps a row where that or its `interest-future` policy is; `carries-interest-*`
+# keep both values of each selectable, so zenoh's own (on) is the one a session opened as zenoh's
+# takes.
 # `policy-selection`: the runtime resolves the policies of a zenoh document (`zenoh_config`), so
 # every value a build does not leave out of a policy's domain stays selectable.
 # `link-wire-reports`: this runtime's drivers queue their writes (the writer queues) and a QUIC
@@ -2210,7 +2213,7 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # The reading of a socket's `std::io::Error` into why its link went, the table the cooperative
 # engine reads its host's numbers through too.
 wz-link-cause = { path = "../wz-link-cause", features = ["std"] }
-wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "declaration-sync-watch", "link-admission", "shared-application-half", "carries-local-subscriber", "carries-local-queryable"] }
+wz-session-core = { path = "../wz-session-core", features = ["alloc", "deferred-fire", "rx-shared-bytes", "transport-tx-lend", "action-trace", "south-subregions", "handshake-regions", "interest-future", "policy-selection", "link-wire-reports", "declaration-sync-watch", "link-admission", "shared-application-half", "carries-local-subscriber", "carries-local-queryable", "carries-interest-future", "carries-interest-answer"] }
 # The admin space a node answers from (§5.23): the `local_data` view, every admin leg and the
 # config-write decoder, the server layer's (server-layer split, step 7). Pulled by
 # `adminspace-core`, which every admin feature here composes.

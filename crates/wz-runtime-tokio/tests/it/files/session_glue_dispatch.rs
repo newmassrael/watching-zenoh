@@ -102,7 +102,9 @@ fn fixture_params() -> SessionInitParams {
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz_runtime_tokio::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        ),
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32])
             .expect("32-byte test key valid")

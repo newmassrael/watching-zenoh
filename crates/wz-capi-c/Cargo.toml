@@ -122,6 +122,10 @@ default = [
     # session delivers them (`deploy/wz-config.toml`, `local-subscriber`, `local-queryable`).
     "local-subscriber",
     "local-queryable",
+    # The answer to a peer's Interest on a unicast face and the row it keeps, as zenoh-c's session
+    # answers and keeps them (`deploy/wz-config.toml`, `interest-answer`, `interest-future`).
+    "interest-answer",
+    "interest-future",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -151,6 +155,22 @@ local-subscriber = [
 local-queryable = [
     "wz-capi-core/local-queryable",
     "wz-session-core/carries-local-queryable",
+]
+# The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
+# and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
+# subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
+# `interest-answer` and `interest-future` policies turn each on, and the zenoh-c original's own
+# values are on (`deploy/wz-config.toml`).
+interest-answer = [
+    "peer",
+    "interest-future",
+    "wz-capi-core/interest-answer",
+    "wz-session-core/carries-interest-answer",
+]
+interest-future = [
+    "peer",
+    "wz-capi-core/interest-future",
+    "wz-session-core/carries-interest-future",
 ]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core/query"]
