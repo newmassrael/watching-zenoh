@@ -2763,12 +2763,17 @@ impl<
     /// bookkeeping falls due ([`Self::service_due`]): its transport's ([`UnicastTransport::due_ms`]:
     /// the handshake's, the lease's, the keep-alive's and the application layer's) and the
     /// runtime's next timer. A Router the transport is lent keeps the deadline of
-    /// its chains with its owner, which sweeps it. `None` when nothing is armed.
+    /// its chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
+    /// machine finished is due at once: the service that ends it is all it owes
+    /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
     pub fn due_ms<R: RxReassembly>(
         &mut self,
         transport: &mut UnicastTransport<R>,
         now_ms: u64,
     ) -> Option<u64> {
+        if self.engine.is_in_final_state() {
+            return Some(now_ms);
+        }
         let session = transport.due_ms(&self.engine, &self.actions, now_ms);
         let runtime = self
             .runtime
@@ -4688,6 +4693,47 @@ mod wake_budget_tests {
         assert!(
             engine.is_in_final_state(),
             "a machine that has ended takes nothing more"
+        );
+    }
+
+    /// A session whose machine finished is due at once, whatever its transport's timers say: the
+    /// service that ends it is all it owes, and a step that finished it by what it took served
+    /// nothing. CONTROL: the established session it was is not due at that instant. Turned red by a
+    /// `LinkSession::due_ms` that reads the transport's timers alone, which a finished session's
+    /// leave at no time.
+    #[cfg(feature = "session-unicast-open")]
+    #[test]
+    fn a_finished_session_is_due_at_once() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Initiator,
+            max_iters: None,
+        };
+        let link = Rc::new(Recording::default());
+        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
+            .expect("the heap has room");
+        let engine = &mut pump.session.engine;
+        engine.process_event(E::InitAckReceived);
+        engine.process_event(E::OpenAckReceived);
+        assert_ne!(
+            pump.due_ms(now_ms),
+            Some(now_ms),
+            "CONTROL: the established session is not due at once"
+        );
+        let engine = &mut pump.session.engine;
+        engine.process_event(E::LeaseExpired);
+        engine.process_event(E::LinkLost);
+        assert!(engine.is_in_final_state(), "CONTROL: the machine finished");
+        assert_eq!(
+            pump.due_ms(now_ms),
+            Some(now_ms),
+            "the finished session is due at once"
         );
     }
 

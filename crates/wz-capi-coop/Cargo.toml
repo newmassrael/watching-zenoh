@@ -167,6 +167,7 @@ default = [
     "multicast-send-hold",
     "accept-cookie",
     "face-send-places",
+    "concurrent-reads",
     "engine-rows",
     "multicast-beside-unicast",
 ]
@@ -184,6 +185,18 @@ std = [
 # program that calls one session from two threads at once orders those calls itself, as it does
 # on zenoh-pico's single-threaded arm.
 threads = []
+# `concurrent-reads`: reads of one session from several threads at once (a program's read beside the
+# read task, or several program threads), which lead and follow each other on the reader's seat
+# (`src/engine/leader_seat.rs`): the read in the seat waits on every face no other read steps,
+# claims the faces its pass owes a turn and stands up, and steps them while the next read leads, so
+# faces are stepped in parallel, each by one thread at a time. Off, which is zenoh-pico's contract of one read task a session
+# (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`, which reads
+# the transport's buffer under no lock), the session has one reader: the read task for its whole
+# run, or one program read at a time, and a read beside it finds the reader's seat taken and reads
+# nothing (`ReaderSeat`). The pico ABI's capability of the same name (deploy/wz-config.toml) turns
+# it on, which the zenoh-pico preset leaves off. Only a build with a
+# read task beside the program's calls reads from two threads, so it asks for `threads`.
+concurrent-reads = ["threads"]
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built

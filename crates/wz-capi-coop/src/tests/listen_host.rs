@@ -83,7 +83,7 @@ fn read_state(side: &Engine) -> String {
         "quiet waits {}/{} (last bound {} ms, {} at nothing, {} ended ready, {} at bound), \
          kept {}, polls {}, quiet steps {}, face turns {}, walk looks {}, pump reads {}, \
          quiet faces {}, faces up {}, holds input {}, owes write {}, due word {}, \
-         not quiet at looks: {}, keep-alives sent {}",
+         keep-alives sent {}",
         load(&takes.quiet_waits_begun),
         load(&takes.quiet_waits_ended),
         load(&takes.quiet_wait_bound_ms),
@@ -101,14 +101,13 @@ fn read_state(side: &Engine) -> String {
         side.holds_input(),
         side.owes_write(),
         side.quiet_due_word(),
-        takes.not_quiet_named(),
         load(&takes.keep_alives),
     )
 }
 
 /// [`until`] for an event of read tasks: past [`STALL`] the run stalled, and the message carries
 /// what each of `sides`' tasks counted of itself ([`read_state`]), half a second apart, so a
-/// stall names whether a task waits on and on or spins, and what its looks found unquiet.
+/// stall names whether a task waits on and on or spins.
 fn until_reporting(what: &str, sides: &[(&str, &Engine)], mut done: impl FnMut() -> bool) {
     let stalled = Instant::now() + STALL;
     while !done() {
@@ -218,7 +217,7 @@ fn client(endpoint: &str, id: u8) -> Stepped {
 /// from each client in turn, each its own batch, are each read by a step of its own face in that
 /// run, and cost the faces a few turns between them, not one a batch. The CONTROL is the takes,
 /// one a put at least. Turned red by a pass that steps no face with no look where a second face
-/// does not rest (`CoopEngine::quiet_reading`), or a wait that leaves a face's link out
+/// does not rest (`CoopEngine::face_pass`), or a wait that leaves a face's link out
 /// (`LinkSupervisor::idle_wait`), whose puts would then wait for the deadline.
 #[test]
 fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
@@ -324,10 +323,173 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
     );
 }
 
+/// A listener's read task reads its one quiet client face with no look while a chain stands
+/// staged in the face's Router, as it does between two fragments of one message: a run of puts,
+/// each its own batch, costs the face a few turns, not one a batch. The chain's deadline is the
+/// face's pump's due, served by the step that comes then, not a look at every pass. CONTROL: a
+/// chain is open in the face's Router before each put, and the takes are one a put at least.
+/// Turned red by a staged chain that arms the face's life (`CoopEngine::arm_life`) rather than
+/// its pump's due, or keeps the face from being stepped with no look (`CoopEngine::step_owed`).
+#[test]
+fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::Fragment;
+
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let row = (0..listener.direct_faces().0)
+        .find(|row| listener.face_rx_paths(*row).is_some())
+        .expect("CONTROL: a row holds the client's face");
+    // One fragment of the reliable channel's chain at `sn`, more to come: it begins a chain, or
+    // goes on with the one open, in the client face's Router; the chains open after it.
+    let stage = |sn: u64| {
+        listener
+            .with_face_chain_router(row, |router, now_ms| {
+                let _ = router.ingest(
+                    Fragment {
+                        peer_key: &[0x5c; 16],
+                        reliable: true,
+                        sn,
+                        more: 1,
+                        payload: b"part",
+                        priority: Priority::DEFAULT,
+                        markers: FragmentMarkers::NONE,
+                    },
+                    wz_session_core::sn::mask_from_res(0x02),
+                    now_ms,
+                    |_| {},
+                );
+                router.active_chains()
+            })
+            .expect("the row holds a face")
+    };
+    let from = heard.load(Ordering::SeqCst);
+    let (turns, takes) = (
+        listener.takes.face_turns.load(Ordering::SeqCst),
+        listener.takes.pump_reads.load(Ordering::SeqCst),
+    );
+    for n in 1..=PUTS {
+        assert!(
+            stage(n as u64) > 0,
+            "CONTROL: a chain is open before put {n}"
+        );
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let turns = listener.takes.face_turns.load(Ordering::SeqCst) - turns;
+    let takes = listener.takes.pump_reads.load(Ordering::SeqCst) - takes;
+    assert!(takes >= PUTS, "CONTROL: one take a put at least, {takes}");
+    assert!(
+        turns * 4 < PUTS,
+        "the face was turned {turns} times for {PUTS} batches with a chain staged"
+    );
+}
+
+/// A chain staged in a quiet face's Router ends at its deadline though nothing more comes on the
+/// face: the step that comes when the face's pump is due ends the chains past theirs, the
+/// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
+/// a step that neither ends the chains past their deadline nor counts their deadline in the
+/// pump's due (`CoopEngine::walk_pump`), whose chain would then stand for the face's life.
+#[test]
+fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
+
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc4);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let row = (0..listener.direct_faces().0)
+        .find(|row| listener.face_rx_paths(*row).is_some())
+        .expect("CONTROL: a row holds the client's face");
+    let begun = listener
+        .with_face_chain_router(row, |router, now_ms| {
+            router.ingest(
+                Fragment {
+                    peer_key: &[0x5d; 16],
+                    reliable: true,
+                    sn: 1,
+                    more: 1,
+                    payload: b"part",
+                    priority: Priority::DEFAULT,
+                    markers: FragmentMarkers::NONE,
+                },
+                wz_session_core::sn::mask_from_res(0x02),
+                now_ms,
+                |_| {},
+            )
+        })
+        .expect("the row holds a face");
+    assert_eq!(begun, IngestOutcome::Begun, "CONTROL: the chain is open");
+    let open_chains = || {
+        listener
+            .with_face_chain_router(row, |router, _| router.active_chains())
+            .expect("the row holds a face")
+    };
+    until_reporting(
+        "the staged chain to end at its deadline",
+        &[("listener", &*listener)],
+        || open_chains() == 0,
+    );
+}
+
 /// A listener's read task waits for its one quiet face's batches on the set it kept, gathering
 /// nothing under the session's lock for each: a run of puts, each its own batch, is waited for on
 /// the kept set at least once for every two puts. CONTROL: one take a put at least. Turned red by a
-/// read task that gathers its wait under the lock at every pass (`CoopEngine::kept_pass`
+/// read task that gathers its wait under the lock at every pass (`CoopEngine::pass_on_kept`
 /// answering `Gather`), or that ends its run on the kept set at its own face's input.
 #[test]
 fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
@@ -375,6 +537,69 @@ fn a_quiet_faces_batches_are_waited_for_on_the_kept_set() {
     assert!(
         kept * 2 >= PUTS,
         "{kept} waits on the kept set for {PUTS} batches"
+    );
+}
+
+/// A pass of the read task that its kept set serves steps the face it owns by that face's row,
+/// with no walk of the rows to turn it: a run of puts to a quiet face is read by passes that
+/// reach no row through `face_pass`. CONTROL: the run went on the kept set, one kept pass for
+/// every two puts at least, and each put was taken. Turned red by a kept pass that turns the rows
+/// as a gathered pass does (`CoopEngine::turn_rows` reached with a kept pass), one row walked a
+/// put.
+#[test]
+fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
+    const PUTS: usize = 40;
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 1_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            "demo/quiet/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    put(&peer);
+    until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    let from = heard.load(Ordering::SeqCst);
+    let takes = &listener.takes;
+    let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+    let (kept, passes, reads) = (
+        read(&takes.kept_turns),
+        read(&takes.face_passes),
+        read(&takes.pump_reads),
+    );
+    for n in 1..=PUTS {
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+    }
+    let kept = read(&takes.kept_turns) - kept;
+    let passes = read(&takes.face_passes) - passes;
+    let reads = read(&takes.pump_reads) - reads;
+    assert!(reads >= PUTS, "CONTROL: one take a put at least, {reads}");
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} kept passes for {PUTS} puts"
+    );
+    assert!(
+        passes * 4 < PUTS,
+        "{passes} rows walked to turn for {PUTS} puts, {kept} of them on the kept set"
     );
 }
 
@@ -512,7 +737,7 @@ fn a_connection_arriving_during_a_quiet_read_is_taken_at_once() {
 /// deadline is never past the look's reading and `idle_wait_ms`, however far the face's own due
 /// lies, so the wait the stop finds under way was asked that bound at most, and has come back once
 /// the stop returns. CONTROL: the face was found quiet and its quiet read was waiting. Turned red
-/// by a deadline without that bound (`CoopEngine::quiet_until`), whose wait would be asked the
+/// by a deadline without that bound (`CoopEngine::pass_on_kept`), whose wait would be asked the
 /// time to the pump's keep-alive.
 #[test]
 fn the_read_tasks_stop_ends_a_quiet_read_within_one_wait_bound() {
@@ -596,7 +821,7 @@ fn a_faces_keep_alive_runs_no_bookkeeping() {
 /// whose lease is short and whose wait bound is long keeps its one client's link up across eight
 /// KeepAlives while nothing but keep-alives crosses it. CONTROL: the face was found quiet, and
 /// the listener waited in quiet reads meanwhile. Turned red by a quiet read whose deadline
-/// leaves out the pump's due (`CoopEngine::quiet_until`, or the run's own after each step),
+/// leaves out the pump's due (`CoopEngine::timers_due_us`, or the run's own after each step),
 /// which would wait past the lease the client holds the listener to, and so lose the link before
 /// the KeepAlives are sent.
 #[test]
@@ -920,7 +1145,7 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its two takes of the
 /// session's lock, the dispatch of the sample and the put's decision, stand for zenoh-pico's two
 /// takes of its session's mutexes. The read pass reads the session's own due off the word its last
-/// hold left, with no take (`CoopEngine::quiet_now_us`), and neither hold reads that due anew:
+/// hold left, with no take (`SessionDue`), and neither hold reads that due anew:
 /// the dispatch and the put change nothing it is read off (`Core::left_due_ms`).
 const ONE_TRIP: Work = Work {
     takes: 2,
@@ -972,9 +1197,9 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
 /// sample on [`PING`] with a put on [`PONG`] from its callback; a client asks and hears the
 /// answer; each trip is read from both read tasks at rest to both at rest. CONTROL: every answer
 /// was taken by the listener's session. Turned red by a second wait or a whole turn a message
-/// costs (`CoopEngine::kept_pass` answering `Gather`), a lock take more or less on either side
-/// (a pass that takes the lock for the session's dues, `CoopEngine::quiet_dues`, as zenoh-pico's
-/// read task does not), a run's end that takes the lock after the callback
+/// costs (`CoopEngine::pass_on_kept` answering `Gather`), a lock take more or less on either side
+/// (a pass that takes the lock for the session's entry where none came, `CoopEngine::end_pass`,
+/// as zenoh-pico's read task does not), a run's end that takes the lock after the callback
 /// (`DirectSink::drain_pushes`), a put held for another thread rather than written in its own
 /// call, or a hold that reads the session's due whatever it changed (`Core::left_due_ms`).
 #[test]
@@ -1150,11 +1375,93 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
     );
 }
 
+/// Where reads lead and follow each other, a program's read that leads while the read task steps
+/// the one face, its row lent, waits on the session's wake and not on that face, and is woken when
+/// the task gives the row back, long before its bound of 60 s: the face's input is the task's to
+/// read. The put's callback holds the task's step, and the program's read is made only then, with
+/// the row lent and the seat left free: a read made before the put waits for the seat as a
+/// follower and leads at the task's next stand-up, which any end of the task's pass makes, so it
+/// may be the one that reads the put. CONTROL: the program's read leads, the one reader inside a
+/// pass, while the callback holds the task. Turned red by a give-back that rings no wake
+/// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
+/// on the lent face, whose input ends it at once and again.
+#[cfg(wz_leaders)]
+#[test]
+fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (into, held) = (entered.clone(), release.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        into.store(true, Ordering::SeqCst);
+                        let stalled = Instant::now() + STALL;
+                        while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc3);
+    until_known(&peer);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    put(&peer);
+    until("the put's callback entered", || {
+        entered.load(Ordering::SeqCst)
+    });
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| {
+            let read = SessionDrive::read(&*listener, false);
+            (read, Instant::now())
+        });
+        until_reporting(
+            "CONTROL: the program's read leading while the task steps the face",
+            &[("listener", &*listener)],
+            || {
+                assert!(
+                    !read.is_finished(),
+                    "the program's read returned before the task gave the face back"
+                );
+                listener.takes.readers_inside.load(Ordering::SeqCst) == 1
+            },
+        );
+        // The leader is in its wait once it has gathered it; the margin lets it begin.
+        std::thread::sleep(Duration::from_millis(100));
+        let released = Instant::now();
+        release.store(true, Ordering::SeqCst);
+        until("the program's read woken", || read.is_finished());
+        let (read, returned) = read.join().expect("the program's read");
+        assert!(read.is_ok(), "the program's read answers the session open");
+        let took = returned.duration_since(released);
+        assert!(
+            took < Duration::from_secs(10),
+            "the give-back woke the program's read, not its bound ({took:?})"
+        );
+    });
+    drop(peer);
+}
+
 /// A program's read made while the read task sits in the reader's seat reads nothing and answers
 /// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
 /// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
 /// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
 /// that waits for the seat (its bound, which is long).
+#[cfg(not(wz_leaders))]
 #[test]
 fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
     const BOUND_MS: u32 = 5_000;
@@ -1201,7 +1508,9 @@ impl Drop for StopOnDrop<'_> {
 /// Two program threads read a listening session of two client links, each in a loop, with no read
 /// task: every put each client sends is handed out once, in the order it was sent, one reader
 /// at most is ever inside a pass, and every read returns within the session's wait bound, the
-/// one that found the seat taken as well. CONTROL: both threads read, and a read found the seat
+/// one that found the seat taken as well. Where reads do not run beside each other a read is
+/// refused the seat; where they lead and follow each other it follows, and no face is stepped by
+/// two reads at once. CONTROL: both threads read, and, with one reader, a read found the seat
 /// taken. Turned red by a read that reads beside another (a face handed between readers, or two
 /// readers' records counted twice), or one that waits for the seat past its bound.
 #[test]
@@ -1240,7 +1549,10 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
         )
         .expect("the listener declares the subscriber");
     let count = || heard.lock().unwrap().len();
-    let refused = listener.takes.seat_refusals.load(Ordering::SeqCst);
+    #[cfg(not(wz_leaders))]
+    let found_taken = || listener.takes.seat_refusals.load(Ordering::SeqCst);
+    #[cfg(not(wz_leaders))]
+    let refused = found_taken();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let reads = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..2)
@@ -1287,9 +1599,16 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             "thread {reader}'s read outlived the bound of {BOUND_MS} ms ({longest:?})"
         );
     }
+    #[cfg(not(wz_leaders))]
     assert!(
-        listener.takes.seat_refusals.load(Ordering::SeqCst) > refused,
+        found_taken() > refused,
         "CONTROL: a read found the seat taken"
+    );
+    #[cfg(wz_leaders)]
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
     );
     assert_eq!(
         listener.takes.readers_most.load(Ordering::SeqCst),
@@ -1309,6 +1628,91 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             "client {from}'s puts, each handed out once, in order"
         );
     }
+}
+
+/// Where reads lead and follow each other, two faces are processed in parallel by two reads: the
+/// read stepping one face stands up from the reader's seat before its step, so the other read leads
+/// the next pass, claims the second face and steps it while the first step runs. Each put's
+/// callback waits for the other's to begin; the second put is sent once the first callback runs.
+/// Two program threads read in a loop, with no read task. CONTROL: both puts heard. Turned red by
+/// a read that steps the faces it claimed while it sits in the seat (`CoopEngine::lead`), whose
+/// callbacks then run one after the other, each waiting out its bound, or by a face stepped by two
+/// reads at once (`Takes::rows_stepped_twice`).
+#[cfg(wz_leaders)]
+#[test]
+fn two_faces_are_processed_in_parallel() {
+    const BOUND_MS: u32 = 200;
+    let listener = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa3),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        max_faces: 2,
+        idle_wait_ms: BOUND_MS,
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (calls, highest, count) = (inside.clone(), most.clone(), heard.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        let stalled = Instant::now() + Duration::from_secs(10);
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    SessionDrive::read(&*listener, false).expect("the session stays open");
+                }
+            });
+        }
+        let stopping = StopOnDrop(&stop);
+        let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+        for peer in &peers {
+            until_known(peer);
+        }
+        put(&peers[0]);
+        until("the first callback running", || {
+            inside.load(Ordering::SeqCst) == 1
+        });
+        put(&peers[1]);
+        until("both puts heard", || heard.load(Ordering::SeqCst) == 2);
+        drop(stopping);
+        drop(peers);
+    });
+    SessionDrive::close(&*listener);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "CONTROL: both puts heard");
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        2,
+        "the two faces' callbacks ran at once"
+    );
+    assert!(listener.takes.steps_most.load(Ordering::SeqCst) >= 2);
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
 }
 
 /// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
@@ -1664,4 +2068,197 @@ fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     )
     .expect("the peer declares a write filter")
     .id
+}
+
+/// Where reads do not run beside each other, the read task gives the reader's seat up with its
+/// run: once the task stops, a program's step sits in the seat and reads the links itself, and the
+/// put after it is heard by that step. CONTROL: the put before the stop is heard by the read task.
+/// Turned red by a task that keeps the seat past its run (`ReaderBody::run`), whose step after the
+/// stop is refused the seat (`seat_refusals` moved) and waits on no link.
+#[cfg(not(wz_leaders))]
+#[test]
+fn a_step_after_the_read_task_stops_takes_the_seat() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 300;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc5);
+    until_known(&peer);
+    put(&peer);
+    until("CONTROL: the put heard by the read task", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let refused = listener.takes.seat_refusals.load(Ordering::SeqCst);
+    let polls = listener.takes.polls.load(Ordering::SeqCst);
+    SessionDrive::step_once(&*listener, 10).expect("a step once the task stopped");
+    assert_eq!(
+        listener.takes.seat_refusals.load(Ordering::SeqCst),
+        refused,
+        "the step after the stop sits in the seat: the task gave it up"
+    );
+    assert!(
+        listener.takes.polls.load(Ordering::SeqCst) > polls,
+        "it waits on the links itself"
+    );
+    put(&peer);
+    for _ in 0..200 {
+        if heard.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        SessionDrive::step_once(&*listener, 10).expect("the session stays open");
+    }
+    assert_eq!(
+        heard.load(Ordering::SeqCst),
+        2,
+        "the put after the stop heard by the program's steps"
+    );
+    drop(peer);
+}
+
+/// A program's reads keep the wait set across reads as the read task keeps it across its passes:
+/// a run of puts read by a loop of the program's steps, with no read task, is waited for on the
+/// kept set, and the steps gather a wait under the session's lock for few of them. CONTROL: the
+/// steps waited on the kept set, one wait there for every two puts at least. Turned red by a read
+/// that hands its steady set back as it ends (`turn_rows` keeping the set for the read task's next
+/// pass alone), or, where reads lead and follow each other, by a give-back that tells the set
+/// nothing of its turns (`CoopEngine::tell_kept`), whose next read gathers its wait whole, one
+/// gather a put at least.
+#[test]
+fn the_programs_steps_keep_the_wait_set_across_reads() {
+    const PUTS: usize = 40;
+    let listener = open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa2),
+        listen: vec!["tcp/127.0.0.1:0".to_owned()],
+        idle_wait_ms: 1_000,
+        lease_ms: 60_000,
+        ..client_config()
+    });
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let (kept, gathers) = std::thread::scope(|scope| {
+        let stepping = scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = SessionDrive::step_once(&*listener, 50);
+            }
+        });
+        let peer = client(&endpoint, 0xc7);
+        until_known(&peer);
+        put(&peer);
+        until("the put heard", || heard.load(Ordering::SeqCst) > 0);
+        until("the listener's face found quiet", || {
+            listener.quiet_faces() == 1
+        });
+        let from = heard.load(Ordering::SeqCst);
+        let takes = &listener.takes;
+        let read = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let (kept, gathers) = (read(&takes.kept_waits), read(&takes.pass_gathers));
+        for n in 1..=PUTS {
+            put(&peer);
+            until("the put heard", || heard.load(Ordering::SeqCst) >= from + n);
+        }
+        let counted = (
+            read(&takes.kept_waits) - kept,
+            read(&takes.pass_gathers) - gathers,
+        );
+        stop.store(true, Ordering::SeqCst);
+        stepping.join().expect("the program's steps");
+        drop(peer);
+        counted
+    });
+    SessionDrive::close(&*listener);
+    assert!(
+        kept * 2 >= PUTS,
+        "CONTROL: {kept} waits on the kept set for {PUTS} batches"
+    );
+    assert!(
+        gathers * 4 < PUTS,
+        "{gathers} waits gathered under the lock for {PUTS} batches, {kept} on the kept set"
+    );
+}
+
+/// A reach of a face's slot made while the read task waits for that face's input takes the slot at
+/// once: the task holds a face's slot across the pass that steps the face, not across its wait, so
+/// the reach returns long before the task's bound, and the put after it is heard. CONTROL: the
+/// reach finds the client's face. Turned red by a wait that holds the slots of the faces it waits
+/// on (`CoopEngine::pump`'s held slot in a session that listens), which keeps the reach for the
+/// task's bound, or by a pass that does not give the slot back, which hears no put.
+#[cfg(any(feature = "time-base", feature = "query"))]
+#[test]
+fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
+    let (listener, endpoint) = listening(|config| {
+        config.idle_wait_ms = 60_000;
+        config.lease_ms = 60_000;
+    });
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peer = client(&endpoint, 0xc6);
+    until_known(&peer);
+    until("the listener's face found quiet", || {
+        listener.quiet_faces() == 1
+    });
+    until("the read task waiting", || in_quiet_wait(&listener));
+    let started = Instant::now();
+    let found = (0..listener.direct_faces().0).any(|row| listener.face_rx_paths(row).is_some());
+    let took = started.elapsed();
+    assert!(found, "CONTROL: a row holds the client's face");
+    assert!(
+        took < Duration::from_secs(10),
+        "the hold waited ({took:?}) for the read task's bound"
+    );
+    put(&peer);
+    until("the put heard by the read task after the hold", || {
+        heard.load(Ordering::SeqCst) == 1
+    });
+    drop(peer);
 }

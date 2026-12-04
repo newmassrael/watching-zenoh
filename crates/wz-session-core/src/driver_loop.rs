@@ -2202,6 +2202,7 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
     // The record closure reads some of the walk's fields, the walk below is handed others.
     let (rules, payload) = (walk.rules, walk.payload);
     let (reliable, sn, priority, may_stop) = (walk.reliable, walk.sn, walk.priority, walk.may_stop);
+    let lends = walk.lends;
     #[cfg(feature = "alloc")]
     let has_ext = walk.has_ext;
     #[cfg(feature = "rx-shared-bytes")]
@@ -2239,6 +2240,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         rules,
         payload,
         |one| {
+            // A walk that lends nothing has read the record to step over it.
+            if !lends {
+                return Ok(true);
+            }
             // One place makes the record and hands it on, whichever column it goes on with.
             report_lent_record(
                 one,
@@ -2279,6 +2284,10 @@ pub(crate) fn walk_lent_payload<F: EventSink + ?Sized>(
         #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
         admit,
     );
+    // Nothing was handed, so nothing is owed and no frame is told.
+    if !lends {
+        return walked;
+    }
     // What the host put off for the records it was handed is owed whatever the walk answers.
     on_event.end_records();
     let walked = walked?;
@@ -2333,6 +2342,9 @@ pub struct LentWalk<'a> {
     pub(crate) sn: u64,
     pub(crate) priority: crate::qos::Priority,
     pub(crate) may_stop: bool,
+    /// Whether the walk lends its records: one that does not reads each only to step over it,
+    /// tells nothing and answers how far the records went ([`Self::unlent`]).
+    pub(crate) lends: bool,
     #[cfg(feature = "alloc")]
     pub(crate) has_ext: bool,
     #[cfg(all(
@@ -2408,6 +2420,7 @@ impl<'a> LentWalk<'a> {
             sn,
             priority,
             may_stop,
+            lends: true,
             #[cfg(feature = "alloc")]
             has_ext: false,
             #[cfg(all(
@@ -2468,6 +2481,20 @@ impl<'a> LentWalk<'a> {
     #[cfg(all(feature = "alloc", feature = "session-unicast"))]
     pub(crate) fn with_ext(self, has_ext: bool) -> Self {
         Self { has_ext, ..self }
+    }
+
+    /// The same walk reading each record only to step over it: no record is lent, asked of or
+    /// counted, no empty frame is told and the host's end of the records is not called, and the
+    /// walk answers how far into the payload the records went. Where a receive must know where a
+    /// `Frame` it dropped ends in its batch, it is read by the one record reader the records it
+    /// lends go through, and no second walk of records is built for it.
+    #[cfg(all(feature = "session-unicast", feature = "storage-profile"))]
+    pub(crate) fn unlent(self) -> Self {
+        Self {
+            lends: false,
+            may_stop: false,
+            ..self
+        }
     }
 
     /// The same walk, its payload lying in `frame`, which each record is handed with.

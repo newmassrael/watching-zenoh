@@ -1391,9 +1391,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             plane,
             #[cfg(feature = "queryable")]
             generation: face.generation,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
-            #[cfg(wz_interest_future)]
-            settled: 0,
         };
         face.seat = Some(JoinSeat {
             seat: GroupSeat {
@@ -2141,6 +2140,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 id,
                 names,
                 groups: Some(gone),
+                ..
             } if told.retracts() => {
                 // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
                 let what = kind.on_group(false);
@@ -3164,8 +3164,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         // every session it builds; the session is its one writer while it is lent, and the slot
         // takes it back as it lets the session go (`Self::let_go`, `Self::leave`), while a session
         // built anew is lent it again only through this. A cell word is reached under the
-        // session's lock alone, as the session is stepped and its face reads it.
-        unsafe { DueLend::new(row_due) }
+        // session's lock alone, as the session is stepped and its face reads it. No bound is lent:
+        // the group's due is read off its row's word by the group's own (`GroupFace::due_us`).
+        unsafe { DueLend::new(row_due, None) }
     }
 
     /// Lend the row's due word to the group's current join, whose face reads it.
@@ -4457,7 +4458,7 @@ mod place_tests {
     /// to the sink, which answers whether it takes another.
     struct SinkHand<'e>(&'e mut dyn EventSink);
 
-    impl RecordHand for SinkHand<'_> {
+    impl EventSink for SinkHand<'_> {
         fn record(&mut self, record: wz_session_core::driver_loop::InPlaceRecord<'_, '_>) {
             self.0.record(record);
         }
@@ -4478,6 +4479,8 @@ mod place_tests {
             self.0.takes_another()
         }
     }
+
+    impl RecordHand for SinkHand<'_> {}
 
     impl StepReader for SinkHand<'_> {
         fn walk<X: FaceRx>(&mut self, reads: &mut X, now_ms: u64) {
@@ -4854,7 +4857,7 @@ mod place_tests {
         let again = join_cells();
         place.build(GroupSessionSeed {
             // SAFETY: `row` outlives the place, and only the session it is lent to writes it.
-            due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row)) }),
+            due: Some(unsafe { DueLend::new(core::ptr::NonNull::from(&row), None) }),
             ..seed(&second, &again)
         });
         assert_eq!(wait_due_ms(&row), 0, "lent to be read at once");
