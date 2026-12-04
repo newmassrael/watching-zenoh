@@ -98,20 +98,19 @@ const NAMED_ALLOCATION_ERRORS: [ZResult; 1] = [Z_ERR_SYSTEM_OUT_OF_MEMORY];
 #[global_allocator]
 static ALLOCATOR: Injecting = Injecting;
 
-/// The fewest blocks of the last window still live while the process settled: the lowest count
-/// seen, once no lower one has been seen for `quiet`, or at `longest`. A thread that is ending
-/// frees what it held as it ends, so a single reading taken at once would count it.
-fn settled_window_blocks(quiet: Duration, longest: Duration) -> u64 {
+/// How long the blocks a call made may take to be let go of once its sessions are closed: a
+/// session's keepalive task ends at its next wake, within one lease (10 s by default).
+const SETTLE_BOUND: Duration = Duration::from_secs(10);
+
+/// The blocks of the last window still live once the process settled: none as soon as none are,
+/// or the fewest seen within `longest`. A thread or a task that is ending lets go of what it held
+/// as it ends, so a single reading taken at once would count it.
+fn settled_window_blocks(longest: Duration) -> u64 {
     let start = Instant::now();
     let mut lowest = window_blocks_live();
-    let mut lowest_at = start;
-    while start.elapsed() < longest && lowest_at.elapsed() < quiet {
+    while lowest != 0 && start.elapsed() < longest {
         std::thread::sleep(Duration::from_millis(20));
-        let now = window_blocks_live();
-        if now < lowest {
-            lowest = now;
-            lowest_at = Instant::now();
-        }
+        lowest = lowest.min(window_blocks_live());
     }
     lowest
 }
@@ -230,6 +229,13 @@ fn run_once(call: Call, point: u64) {
     count_panics();
     end_at_once_on_abort();
     unsafe {
+        // For z_open, a pair opened and closed first: what the process makes once for its life at
+        // a session's first dial (the runtime's threads for it, a lock table grown to their
+        // number) is then made outside the window, which follows the open's own blocks.
+        if call == Call::Open {
+            let (balanced, dropped) = Pair::open(true).close();
+            assert!(balanced && dropped, "the pair opened first closes whole");
+        }
         // What opening the sessions allocates, the reading that shows the counter sees the heap
         // where the call is held to no allocation.
         open_window(0);
@@ -311,7 +317,7 @@ fn run_once(call: Call, point: u64) {
         // The blocks made in the call that are still live once everything is closed, read where
         // they are judged: a run whose call returned after its failure, and the run with no failure.
         let left = if seen.fired || point == 0 {
-            settled_window_blocks(Duration::from_millis(300), Duration::from_secs(3))
+            settled_window_blocks(SETTLE_BOUND)
         } else {
             0
         };
