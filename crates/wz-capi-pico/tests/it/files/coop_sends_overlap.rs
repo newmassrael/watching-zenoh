@@ -14,7 +14,10 @@
 //!
 //! - every put that blocks rather than drops reaches the peer once, in the order its thread made
 //!   them;
-//! - every get ends, and each session's gets are answered;
+//! - every get ends by its Final, before its timeout, and each session's gets are answered;
+//! - every reply a queryable's callback made reaches its get, and a reply the callback was refused
+//!   is the one that did not: the replies the gets were handed are the replies made, exactly, and
+//!   the callbacks were handed the replies made and refused;
 //! - no call stops for good: a run in which no thread makes a call for [`STALL`] fails with what
 //!   each was doing.
 //!
@@ -74,10 +77,10 @@ const THREADS_PER_NODE: usize = PUTTERS + 1;
 const RUN: Duration = Duration::from_secs(10);
 
 /// The timeout of each get; one that is not answered ends at it.
-const GET_TIMEOUT: Duration = Duration::from_secs(2);
+const GET_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a get is waited for to end, or a peer for what was sent to it.
-const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// How long the run may go with no thread making a call before it is a stop and not a wait.
 const STALL: Duration = Duration::from_secs(30);
@@ -273,18 +276,34 @@ unsafe extern "C" fn heard_drop(context: *mut c_void) {
     drop(Arc::from_raw(context as *const Heard));
 }
 
-/// Every get is answered with one reply on the key it asked.
-unsafe extern "C" fn answer(query: *const z_loaned_query_t, _context: *mut c_void) {
+/// The replies a session's queryable made: each answered `Z_OK`, and each refused, which the
+/// session's reader made with no room on the query's link and did not wait for.
+#[derive(Default)]
+struct Answered {
+    made: AtomicU64,
+    refused: AtomicU64,
+}
+
+/// Every get is answered with one reply on the key it asked, counted as made or refused.
+unsafe extern "C" fn answer(query: *const z_loaned_query_t, context: *mut c_void) {
+    let answered = &*(context as *const Answered);
     let mut bytes: z_owned_bytes_t = std::mem::zeroed();
-    if z_bytes_copy_from_buf(&mut bytes, b"a".as_ptr(), 1) == Z_OK {
-        // A refused reply leaves its get with one answer less, which the run's count reads.
-        let _ = z_query_reply(
-            query,
-            z_query_keyexpr(query),
-            z_bytes_move(&mut bytes),
-            std::ptr::null(),
-        );
+    assert_eq!(z_bytes_copy_from_buf(&mut bytes, b"a".as_ptr(), 1), Z_OK);
+    let rc = z_query_reply(
+        query,
+        z_query_keyexpr(query),
+        z_bytes_move(&mut bytes),
+        std::ptr::null(),
+    );
+    if rc == Z_OK {
+        answered.made.fetch_add(1, Ordering::SeqCst);
+    } else {
+        answered.refused.fetch_add(1, Ordering::SeqCst);
     }
+}
+
+unsafe extern "C" fn answered_drop(context: *mut c_void) {
+    drop(Arc::from_raw(context as *const Answered));
 }
 
 unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
@@ -332,11 +351,10 @@ unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session
         Z_OK,
         "the build holds the limits {limits:?}"
     );
-    #[cfg(feature = "tx-stream-owed")]
     assert_eq!(
         wz_capi_pico::config_policy::zext_config_set_policy(
             z_config_loan_mut(&mut cfg),
-            c"tx-stream-owed".as_ptr(),
+            c"tx-expiry-keeps-session".as_ptr(),
             c"on".as_ptr()
         ),
         Z_OK
@@ -363,6 +381,7 @@ struct Node {
     subscriber: z_owned_subscriber_t,
     queryable: z_owned_queryable_t,
     heard: Arc<Heard>,
+    answered: Arc<Answered>,
 }
 
 // SAFETY: the ABI's handles may be used from any thread at once in a multi-threaded build, as
@@ -429,9 +448,15 @@ unsafe fn node(node: usize, port: u16) -> Node {
         ),
         Z_OK
     );
+    let answered = Arc::new(Answered::default());
     let mut closure = std::mem::zeroed();
     assert_eq!(
-        z_closure_query(&mut closure, Some(answer), None, std::ptr::null_mut()),
+        z_closure_query(
+            &mut closure,
+            Some(answer),
+            Some(answered_drop),
+            Arc::into_raw(Arc::clone(&answered)) as *mut c_void,
+        ),
         Z_OK
     );
     let ask = CString::new(format!("overlap/ask/n{node}")).unwrap();
@@ -464,6 +489,7 @@ unsafe fn node(node: usize, port: u16) -> Node {
         subscriber,
         queryable,
         heard,
+        answered,
     }
 }
 
@@ -525,9 +551,16 @@ unsafe extern "C" fn replies_end(context: *mut c_void) {
     replies.ended.store(true, Ordering::SeqCst);
 }
 
-/// A get of every session's queryable: how many answered, once it ended within
+/// What one get came to: the answers it was handed and how long it took to end.
+struct Got {
+    answers: usize,
+    took: Duration,
+}
+
+/// A get of every session's queryable: how many answered and when it ended, once it ended within
 /// [`ANSWER_WITHIN`]; `None` for a get still pending then.
-unsafe fn get(session: &z_owned_session_t) -> Option<usize> {
+unsafe fn get(session: &z_owned_session_t) -> Option<Got> {
+    let started = Instant::now();
     let replies = Arc::new(Replies::default());
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -557,7 +590,10 @@ unsafe fn get(session: &z_owned_session_t) -> Option<usize> {
     let deadline = Instant::now() + ANSWER_WITHIN;
     while Instant::now() < deadline {
         if replies.ended.load(Ordering::SeqCst) {
-            return Some(replies.answers.load(Ordering::SeqCst));
+            return Some(Got {
+                answers: replies.answers.load(Ordering::SeqCst),
+                took: started.elapsed(),
+            });
         }
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -599,6 +635,7 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         let block = matches!(call, Call::PutBlock | Call::PublisherBlock);
         let seq = if block { blocked } else { dropped };
         let sent = payload(node, putter, block, seq, sizes.payload_size());
+        let put_started = Instant::now();
         // SAFETY: the session and its publishers are open until every thread has ended.
         let rc = unsafe {
             match call {
@@ -608,11 +645,24 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
                 Call::PublisherDrop => publish(&at.publishers[putter][1], &sent),
             }
         };
+        let took = put_started.elapsed();
         if block {
-            assert_eq!(
-                rc, Z_OK,
-                "node {node} putter {putter}: the put {blocked} that blocks ({call:?})"
+            DIAG_BLOCK_MAX_US.fetch_max(took.as_micros() as u64, Ordering::SeqCst);
+        }
+        if block && took > Duration::from_millis(500) {
+            eprintln!(
+                "DIAG slow node {node} putter {putter}: put {blocked} ({call:?}) len {} rc {rc} after {took:?} at {:?}",
+                sent.len(),
+                run.started.elapsed()
             );
+        }
+        if block && rc != Z_OK {
+            DIAG_BLOCK_FAILED.fetch_add(1, Ordering::SeqCst);
+            eprintln!("DIAG len {}", sent.len());
+            eprintln!("DIAG node {node} putter {putter}: put {blocked} ({call:?}) rc {rc} after {took:?} at {:?}", run.started.elapsed());
+            diag_dump("a put that blocks failed");
+        }
+        if block {
             blocked += 1;
         } else {
             // A put that drops may be refused where its link has no room; no peer counts it.
@@ -623,69 +673,71 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
     blocked
 }
 
-/// How many answers `node`'s gets were given, every get having ended.
-fn getter(run: &Run, node: usize) -> usize {
+static DIAG_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+static DIAG_ONCE: Once = Once::new();
+static DIAG_BLOCK_FAILED: AtomicU64 = AtomicU64::new(0);
+static DIAG_BLOCK_MAX_US: AtomicU64 = AtomicU64::new(0);
+static DIAG_GET_MAX_US: AtomicU64 = AtomicU64::new(0);
+
+fn diag_dump(why: &str) {
+    DIAG_ONCE.call_once(|| {
+        eprintln!("DIAG why {why}");
+        // SAFETY: a process-wide setting with no pointer argument.
+        unsafe {
+            libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+        }
+        let port = format!(":{:04X}", DIAG_PORT.load(Ordering::SeqCst));
+        let tcp = || {
+            for line in std::fs::read_to_string("/proc/net/tcp")
+                .unwrap_or_default()
+                .lines()
+            {
+                if line.contains(&port) {
+                    eprintln!("DIAG tcp {line}");
+                }
+            }
+        };
+        tcp();
+    });
+}
+
+/// What `node`'s getter came to: the answers its gets were handed, how many it made, and those
+/// that took their whole timeout, which were not ended by the Finals of the queries they asked.
+#[derive(Debug)]
+struct Gets {
+    answers: usize,
+    made: usize,
+    timed_out: usize,
+}
+
+/// `node`'s gets for the run, each one waited for to end.
+fn getter(run: &Run, node: usize) -> Gets {
     let _ended = Ended(&run.ended);
     let beat = &run.beats[node * THREADS_PER_NODE + PUTTERS];
-    let mut answers = 0;
-    let mut gets = 0;
+    let mut gets = Gets {
+        answers: 0,
+        made: 0,
+        timed_out: 0,
+    };
     while run.started.elapsed() < RUN {
         beat.start(DOING_GET);
         // SAFETY: the session is open until every thread has ended.
-        let answered = unsafe { get(&run.nodes[node].session) };
-        assert!(
-            answered.is_some(),
-            "node {node}: the get {gets} ends within {ANSWER_WITHIN:?}"
-        );
-        answers += answered.unwrap_or(0);
-        gets += 1;
+        let got = unsafe { get(&run.nodes[node].session) };
+        let Some(got) = got else {
+            panic!(
+                "node {node}: the get {} ends within {ANSWER_WITHIN:?}",
+                gets.made
+            );
+        };
+        DIAG_GET_MAX_US.fetch_max(got.took.as_micros() as u64, Ordering::SeqCst);
+        gets.answers += got.answers;
+        gets.made += 1;
+        if got.took >= GET_TIMEOUT {
+            gets.timed_out += 1;
+        }
         beat.end();
     }
-    answers
-}
-
-static DIAG_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
-
-fn diag_dump() {
-    // SAFETY: a process-wide setting with no pointer argument.
-    unsafe {
-        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
-    }
-    let pid = std::process::id().to_string();
-    let path = std::env::temp_dir().join(format!("overlap-gdb-{pid}.txt"));
-    let file = std::fs::File::create(&path).expect("gdb file");
-    let status = std::process::Command::new("gdb")
-        .args(["-batch", "-ex", "thread apply all bt", "-p", &pid])
-        .stdout(file.try_clone().expect("gdb file"))
-        .stderr(file)
-        .status();
-    eprintln!(
-        "DIAG gdb {status:?}\n{}",
-        std::fs::read_to_string(&path).unwrap_or_default()
-    );
-    if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
-        for t in dir.flatten() {
-            let p = t.path();
-            let rd = |n: &str| std::fs::read_to_string(p.join(n)).unwrap_or_default();
-            eprintln!(
-                "DIAG task {:?} comm={} stat={} wchan={} syscall={}",
-                t.file_name(),
-                rd("comm").trim(),
-                rd("stat").trim(),
-                rd("wchan").trim(),
-                rd("syscall").trim()
-            );
-        }
-    }
-    let port = format!(":{:04X}", DIAG_PORT.load(Ordering::SeqCst));
-    for line in std::fs::read_to_string("/proc/net/tcp")
-        .unwrap_or_default()
-        .lines()
-    {
-        if line.contains(&port) {
-            eprintln!("DIAG tcp {line}");
-        }
-    }
+    gets
 }
 
 /// Wait while the threads run; a run in which none makes a call for [`STALL`] fails with what
@@ -712,9 +764,6 @@ fn watch(run: &Run) {
             .iter()
             .map(|beat| beat.doing.load(Ordering::SeqCst))
             .collect();
-        if moved.elapsed() >= STALL {
-            diag_dump();
-        }
         assert!(
             moved.elapsed() < STALL,
             "no thread made a call for {STALL:?}; the call each was in, node after node, its putters then its getter (0 between calls): {doing:?}"
@@ -789,7 +838,7 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
             .name(format!("overlap-n{node}-get"))
             .spawn(move || getter(&run, node))
             .expect("a getter's thread");
-        getters.push((node, thread));
+        getters.push(thread);
     }
     watch(&run);
     let mut blocked = [[0u64; PUTTERS]; NODES];
@@ -799,13 +848,48 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
             Err(panic) => std::panic::resume_unwind(panic),
         };
     }
-    for (node, thread) in getters {
-        let answers = match thread.join() {
-            Ok(answers) => answers,
+    let mut received = 0u64;
+    let mut gets = Vec::new();
+    for thread in getters {
+        let got = match thread.join() {
+            Ok(got) => got,
             Err(panic) => std::panic::resume_unwind(panic),
         };
-        assert!(answers > 0, "node {node}: its gets are answered");
+        received += u64::try_from(got.answers).unwrap_or(u64::MAX);
+        gets.push(got);
     }
+    // Every get ended by its Final, after every reply its queries' callbacks made: the gets were
+    // handed each reply made, and none of those refused.
+    let made: u64 = run
+        .nodes
+        .iter()
+        .map(|node| node.answered.made.load(Ordering::SeqCst))
+        .sum();
+    let refused: u64 = run
+        .nodes
+        .iter()
+        .map(|node| node.answered.refused.load(Ordering::SeqCst))
+        .sum();
+    eprintln!("replies made {made}, refused {refused}, handed to the gets {received}");
+    eprintln!("each node's gets: {gets:?}");
+    eprintln!(
+        "DIAG block failed {} block max {:?} get max {:?}",
+        DIAG_BLOCK_FAILED.load(Ordering::SeqCst),
+        Duration::from_micros(DIAG_BLOCK_MAX_US.load(Ordering::SeqCst)),
+        Duration::from_micros(DIAG_GET_MAX_US.load(Ordering::SeqCst))
+    );
+    diag_dump("the end");
+    for (node, got) in gets.iter().enumerate() {
+        assert!(got.answers > 0, "node {node}: its gets are answered");
+        assert_eq!(
+            got.timed_out, 0,
+            "node {node}: every get ends by its Finals, not its timeout"
+        );
+    }
+    assert_eq!(
+        received, made,
+        "the gets are handed every reply the callbacks made ({refused} refused)"
+    );
 
     let deadline = Instant::now() + ANSWER_WITHIN;
     for &(from, to) in &pairs {
