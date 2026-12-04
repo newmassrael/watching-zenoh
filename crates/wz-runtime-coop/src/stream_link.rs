@@ -1930,7 +1930,6 @@ impl<C: CellFlag> SessionDatagramLink for StreamFlow<C> {
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         if let Some(tx) = self.tx.try_hold() {
             if self.owes_held(&tx) {

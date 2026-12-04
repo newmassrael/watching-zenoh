@@ -462,7 +462,6 @@ impl<P: SessionDatagramLink> SessionDatagramLink for RoundGate<P> {
     }
 
     // What the session owes the stack is written whatever the round holds, as `owes_write` says.
-    #[cfg(feature = "listen")]
     fn write_owed_now(&self) {
         self.pump.write_owed_now()
     }

@@ -102,7 +102,6 @@ pub trait LinkReadiness {
     fn fact_waits_for_buffer(&self) -> bool;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self);
 }
 
@@ -124,7 +123,6 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.waits_for_buffer()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
     }
@@ -299,7 +297,6 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {}
 
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
@@ -572,7 +569,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -655,7 +651,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -738,7 +733,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -3393,7 +3387,6 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
         self.0.owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.0.write_owed_now()
     }

@@ -394,7 +394,6 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> SessionDat
         on_flow!(self, flow => flow.owes_write_if_free())
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         on_flow!(self, flow => flow.write_owed_now())
     }

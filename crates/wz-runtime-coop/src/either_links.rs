@@ -403,7 +403,6 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.owes_write_if_free())
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         on_side!(EitherPump, self, link => link.write_owed_now())
     }

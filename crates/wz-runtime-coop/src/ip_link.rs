@@ -301,7 +301,6 @@ where
         on_added!(self, link => link.owes_write_if_free())
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         on_added!(self, link => link.write_owed_now())
     }
@@ -894,7 +893,6 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.0.write_owed_now();
     }
