@@ -19,14 +19,14 @@
 //!    the script on stderr, exit 2.
 //! 2. The Rust sources an anchor is read in are the corpus's tracked files and those of each
 //!    checked-out submodule's own HEAD (`Corpus::submodule`), where the script asks
-//!    `git ls-files --recurse-submodules` and, in a copy of a tree with no git, walks the disk. The
-//!    script's control of that walk has no counterpart here, so the selftest drives 56 controls
-//!    where the script drives 57, and its last line says 56.
+//!    `git ls-files --recurse-submodules`. A tree the corpus cannot read (a copy with no git) is
+//!    walked and read from the disk, as the script reads it.
 //! 3. A control that fails prints the two values in Rust's `Debug` form, not Python's `repr`.
 //! 4. A contract or budget document that cannot be read or parsed ends the script in a traceback;
 //!    here it ends with `stack-bound: FAIL -- <path>: <why>` on stderr, exit 1.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use serde_json::{json, Value};
@@ -628,13 +628,94 @@ fn derived_stack(bound: i64) -> i64 {
     -((-need).div_euclid(STACK_UNIT)) * STACK_UNIT
 }
 
-/// Where a rule's anchor is read: the tree, or the list of sources a test names.
+/// The directories a walk of a tree with no git leaves out: a build's, git's and node's.
+const NOT_SOURCE: [&str; 3] = ["target", ".git", "node_modules"];
+
+/// The Rust sources under `root`, as sorted paths from it, the directories of `NOT_SOURCE` left
+/// out: how a copy of a tree with no repository to ask is read.
+fn walked_sources(root: &Path) -> Vec<String> {
+    let mut walked = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !NOT_SOURCE.contains(&name.as_str()) {
+                    pending.push(path);
+                }
+            } else if name.ends_with(".rs") {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let parts: Vec<String> = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect();
+                    walked.push(parts.join("/"));
+                }
+            }
+        }
+    }
+    walked.sort();
+    walked
+}
+
+/// Where a rule's anchor is read: the tree, a copy of one with no git, or the list of sources a
+/// test names.
 struct Sources<'c> {
     corpus: Option<&'c Corpus>,
+    /// The top of a tree the corpus cannot read, walked and read from the disk.
+    copy: Option<&'c Path>,
     tracked: Option<Vec<String>>,
 }
 
-impl Sources<'_> {
+impl<'c> Sources<'c> {
+    /// The tree of `cx`: its corpus, or the disk under its root when no corpus can be read.
+    fn of(cx: &'c Context) -> Self {
+        match cx.corpus() {
+            Ok(corpus) => Sources::of_corpus(corpus),
+            Err(_) => Sources {
+                corpus: None,
+                copy: Some(cx.root()),
+                tracked: None,
+            },
+        }
+    }
+
+    /// The tree a corpus reads.
+    fn of_corpus(corpus: &'c Corpus) -> Self {
+        Sources {
+            corpus: Some(corpus),
+            copy: None,
+            tracked: None,
+        }
+    }
+
+    /// The text of a file of the tree; none when it is no file.
+    fn text(&self, path: &str) -> Result<Option<String>, String> {
+        if let Some(corpus) = self.corpus {
+            return corpus
+                .text(path)
+                .map(|t| t.map(str::to_string))
+                .map_err(|e| e.to_string());
+        }
+        let Some(root) = self.copy else {
+            return Ok(None);
+        };
+        let file = root.join(path);
+        if !file.is_file() {
+            return Ok(None);
+        }
+        std::fs::read(&file)
+            .map(|bytes| Some(py::universal_newlines(&String::from_utf8_lossy(&bytes))))
+            .map_err(|e| e.to_string())
+    }
+
     /// The Rust sources of the repository and of its checked-out submodules, as paths from the
     /// root.
     fn tracked(&self) -> Vec<String> {
@@ -642,7 +723,7 @@ impl Sources<'_> {
             return tracked.clone();
         }
         let Some(corpus) = self.corpus else {
-            return Vec::new();
+            return self.copy.map(walked_sources).unwrap_or_default();
         };
         let mut out: Vec<String> = corpus
             .files()
@@ -667,7 +748,8 @@ impl Sources<'_> {
     /// The lines of a tracked source; empty when it is no file.
     fn lines(&self, path: &str) -> Vec<String> {
         let Some(corpus) = self.corpus else {
-            return Vec::new();
+            let text = self.text(path).ok().flatten().unwrap_or_default();
+            return py::splitlines(&text).into_iter().map(str::to_string).collect();
         };
         let text = match corpus.text(path) {
             Ok(Some(text)) => Some(text.to_string()),
@@ -876,8 +958,8 @@ fn verdicts(
 }
 
 /// A JSON document of the tree.
-fn document(corpus: &Corpus, path: &str) -> Result<Value, String> {
-    let text = match corpus.text(path) {
+fn document(sources: &Sources, path: &str) -> Result<Value, String> {
+    let text = match sources.text(path) {
         Ok(Some(text)) => text,
         Ok(None) => return Err(format!("{path}: not a file of the tree")),
         Err(e) => return Err(format!("{path}: {e}")),
@@ -885,16 +967,12 @@ fn document(corpus: &Corpus, path: &str) -> Result<Value, String> {
     py::json_loads(text.as_bytes()).map_err(|e| format!("{path}: {e}"))
 }
 
-fn contract_mode(corpus: &Corpus) -> Report {
-    let contract = match document(corpus, CONTRACTS) {
+fn contract_mode(sources: &Sources) -> Report {
+    let contract = match document(sources, CONTRACTS) {
         Ok(contract) => contract,
         Err(e) => return Report::refused(format!("stack-bound: FAIL -- {e}")),
     };
-    let sources = Sources {
-        corpus: Some(corpus),
-        tracked: None,
-    };
-    let problems = contract_problems(&contract, &sources);
+    let problems = contract_problems(&contract, sources);
     let mut report = Report::default();
     for p in &problems {
         report.out(format!("stack-bound: contract: {p}"));
@@ -920,8 +998,8 @@ fn contract_mode(corpus: &Corpus) -> Report {
     report
 }
 
-fn list_mode(corpus: &Corpus) -> Report {
-    let budget = match document(corpus, BUDGET) {
+fn list_mode(sources: &Sources) -> Report {
+    let budget = match document(sources, BUDGET) {
         Ok(budget) => budget,
         Err(e) => return Report::refused(format!("stack-bound: FAIL -- {e}")),
     };
@@ -1007,9 +1085,31 @@ fn with(rule: &Value, key: &str, value: Value) -> Value {
     out
 }
 
+/// The sources of a copy of a tree with no git that holds one source and one under a build's
+/// directory, as `Sources` reads them.
+fn walked_copy() -> Result<Vec<String>, String> {
+    let copy = wz_corpus::scratch::TempDir::new("wz-stack-bound-copy-").map_err(|e| e.to_string())?;
+    let write = |rel: &str, text: &str| -> Result<(), String> {
+        let path = copy.path.join(rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|e| e.to_string())
+    };
+    write("crates/a/src/lib.rs", "fn f() {}\n")?;
+    write("crates/a/target/debug/gen.rs", "fn g() {}\n")?;
+    let sources = Sources {
+        corpus: None,
+        copy: Some(copy.path.as_path()),
+        tracked: None,
+    };
+    Ok(sources.tracked())
+}
+
 fn no_sources() -> Sources<'static> {
     Sources {
         corpus: None,
+        copy: None,
         tracked: Some(Vec::new()),
     }
 }
@@ -1315,6 +1415,7 @@ fn anchor_controls(c: &mut Controls) {
 fn contract_controls(c: &mut Controls, corpus: Option<&Corpus>) {
     let sources = Sources {
         corpus,
+        copy: None,
         tracked: Some(vec!["scripts/lib/stack_bound_gate.py".to_string()]),
     };
     let problems = |w: Value, extra: Option<(&str, Value)>| {
@@ -1374,6 +1475,11 @@ fn contract_controls(c: &mut Controls, corpus: Option<&Corpus>) {
         "a rule id used twice is refused",
         contract_problems(&twice, &sources).len(),
         1,
+    );
+    c.eq(
+        "a tree with no git is walked, a build's directory left out",
+        walked_copy(),
+        Ok(vec!["crates/a/src/lib.rs".to_string()]),
     );
     c.eq(
         "norm: generics",
@@ -1480,14 +1586,11 @@ impl Gate for StackBound {
             return self.selftest(cx);
         }
         if args.flag("contract") || args.flag("list") {
-            let corpus = match cx.corpus() {
-                Ok(corpus) => corpus,
-                Err(e) => return Report::refused(format!("stack-bound: FAIL -- {e}")),
-            };
+            let sources = Sources::of(cx);
             return if args.flag("contract") {
-                contract_mode(corpus)
+                contract_mode(&sources)
             } else {
-                list_mode(corpus)
+                list_mode(&sources)
             };
         }
         let key = args
@@ -1564,7 +1667,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert_eq!(
             report.stdout,
-            "stack-bound selftest: every rule driven, 56 controls hold\n"
+            "stack-bound selftest: every rule driven, 57 controls hold\n"
         );
     }
 
@@ -1574,7 +1677,7 @@ mod tests {
             BUDGET,
             r#"{"images": {"b": {"static_bound_bytes": 1}, "a": {"peak_stack_bytes": 2}, "c": {"static_bound_bytes": 3}}}"#,
         )]);
-        let report = list_mode(&corpus);
+        let report = list_mode(&Sources::of_corpus(&corpus));
         assert_eq!(report.stdout, "b\nc\n");
         assert_eq!(report.code, 0);
     }
@@ -1588,7 +1691,7 @@ mod tests {
             ),
             ("crates/x/src/lib.rs", "fn f() { go(); }\n"),
         ]);
-        let report = contract_mode(&good);
+        let report = contract_mode(&Sources::of_corpus(&good));
         assert_eq!(
             report.stdout,
             "stack-bound: contract OK: 2 rule(s), 1 by anchor, 1 by a position in a pinned library\n"
@@ -1601,7 +1704,7 @@ mod tests {
             ),
             ("crates/x/src/lib.rs", "fn f() { go(); }\n"),
         ]);
-        let report = contract_mode(&bad);
+        let report = contract_mode(&Sources::of_corpus(&bad));
         assert_eq!(report.code, 1);
         assert!(report.stdout.starts_with(
             "stack-bound: contract: rule `a` anchors on `gone(`, which no line of lib.rs holds"

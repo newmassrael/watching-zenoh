@@ -66,9 +66,8 @@ const LINKS: &str = "io/zenoh-links";
 /// The upstream source directory of `zenoh-link-commons`.
 const COMMONS_SRC: &str = "io/zenoh-link-commons/src";
 
-/// zenoh-pico's config option macros, in the vendored header this tree builds.
-const PICO_CONFIG_HEADER: &str = "vendor/zenoh-pico/include/zenoh-pico/config.h.in";
-/// The submodule that header is in, and the header below it.
+/// zenoh-pico's config option macros are in the vendored header this tree builds: the submodule
+/// it is in, and the header below it. The script's `PICO_CONFIG_HEADER` is the two joined.
 const PICO_SUBMODULE: &str = "vendor/zenoh-pico";
 const PICO_HEADER_IN_SUBMODULE: &str = "include/zenoh-pico/config.h.in";
 
@@ -1456,8 +1455,8 @@ fn check_into(cx: &Context, require: bool, report: &mut Report) -> Result<u8, St
     if pico.is_empty() {
         report.out(format!(
             "upstream-link-config-keys: FAIL -- paired no upstream key with a zenoh-pico macro \
-             from {PICO_CONFIG_HEADER}, so the pico spelling of READ graded nothing (is the \
-             submodule initialised?)"
+             from {PICO_SUBMODULE}/{PICO_HEADER_IN_SUBMODULE}, so the pico spelling of READ graded \
+             nothing (is the submodule initialised?)"
         ));
         return Ok(1);
     }

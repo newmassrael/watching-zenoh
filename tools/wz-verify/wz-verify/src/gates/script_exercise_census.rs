@@ -159,11 +159,6 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "run by hand, or through bx on a build host, to read a red of pico-upstream-windows",
     ),
     (
-        "scripts/provision-zephyr.sh",
-        "provisions the Zephyr workspace and SDK at the pins ci.yml states; the hosted jobs provision with steps of their own",
-        "run by bx as the zephyr tools' install (bx.toml), and by hand with --check",
-    ),
-    (
         "scripts/qnx-toolchain-env.sh",
         "sourced at a QNX SDP the caller provides; no lane has one",
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
@@ -440,8 +435,10 @@ static INVOCATION: LazyLock<Re> = LazyLock::new(|| {
             r"(?:",
             r"(?<![\w.-])(?:python3?(?:\.\d+)?|bash|sh|source|exec)(?:\s+-[A-Za-z]+)*\s+",
             r"|",
-            r"(?:(?P<bol>^\s*)|[;&|]\s*|\$\(\s*|!\s+|\b(?:then|do|else)\s+|=\(\s*)",
+            r"(?:(?P<bol>^\s*)|[;&|]\s*|\$\(\s*|!\s+|\b(?:then|do|else|if)\s+|=\(\s*)",
             r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\.\s+)?",
+            // `timeout <duration>` runs the command after it, as the lanes start QEMU.
+            r#"(?:timeout\s+(?:-[-\w=]+\s+)*\"?\$?\{?[\w.]+\}?\"?\s+)?"#,
             r#"(?:\"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"?\s+)?"#,
             r"|",
             r"\b[A-Za-z_][A-Za-z0-9_]*=",
@@ -910,7 +907,7 @@ fn check(corpus: &Corpus, report: bool) -> Report {
     out
 }
 
-const FIXTURE_RUN_CI: &str = "#!/usr/bin/env bash\n# python3 scripts/lib/commented.py\nlayer_c0() {\n    _runci_legs_open C0 || return 1\n    _runci_leg a -- python3 scripts/lib/a.py\n    _runci_leg b.selftest -- python3 scripts/lib/b.py --selftest\n    _runci_leg both.selftest -- python3 scripts/lib/both.py --selftest\n    _runci_leg both --after both.selftest -- python3 scripts/lib/both.py --check\n    _runci_leg h.selftest -- bash scripts/h.sh --selftest\n    bash scripts/c.sh\n    local script=\"scripts/lib/d.sh\"\n    out=\"$(python3 -I scripts/lib/subst.py --list)\"\n    echo \"  provision it with: bash scripts/lib/echoed.sh\" >&2\n    echo \"a message that runs over\" \\\n        \"two lines: bash scripts/lib/continued.sh\" >&2\n    echo \"a message over two lines\n  scripts/lib/multiline.sh is named in it\"\n    git diff --quiet -- \\\n        'scripts/lib/argument.sh' 2>/dev/null\n    cat >\"$x\" <<'EOF'\npython3 scripts/lib/heredoc.py\nEOF\n    awk '\n        python3 scripts/lib/awk.py\n    ' \"$f\"\n    bash dup.sh\n    cp x.sh scripts/lib/copied.sh\n    _runci_legs_close\n}\n";
+const FIXTURE_RUN_CI: &str = "#!/usr/bin/env bash\n# python3 scripts/lib/commented.py\nlayer_c0() {\n    _runci_legs_open C0 || return 1\n    _runci_leg a -- python3 scripts/lib/a.py\n    _runci_leg b.selftest -- python3 scripts/lib/b.py --selftest\n    _runci_leg both.selftest -- python3 scripts/lib/both.py --selftest\n    _runci_leg both --after both.selftest -- python3 scripts/lib/both.py --check\n    _runci_leg h.selftest -- bash scripts/h.sh --selftest\n    bash scripts/c.sh\n    local script=\"scripts/lib/d.sh\"\n    out=\"$(python3 -I scripts/lib/subst.py --list)\"\n    echo \"  provision it with: bash scripts/lib/echoed.sh\" >&2\n    echo \"a message that runs over\" \\\n        \"two lines: bash scripts/lib/continued.sh\" >&2\n    echo \"a message over two lines\n  scripts/lib/multiline.sh is named in it\"\n    git diff --quiet -- \\\n        'scripts/lib/argument.sh' 2>/dev/null\n    cat >\"$x\" <<'EOF'\npython3 scripts/lib/heredoc.py\nEOF\n    awk '\n        python3 scripts/lib/awk.py\n    ' \"$f\"\n    bash dup.sh\n    timeout 40 scripts/lib/timed.sh -x\n    if timeout \"$t\" scripts/lib/iffed.sh; then :; fi\n    cp x.sh scripts/lib/copied.sh\n    _runci_legs_close\n}\n";
 
 /// The selftest's tree.
 const FIXTURE: &[(&str, &str)] = &[
@@ -936,6 +933,8 @@ const FIXTURE: &[(&str, &str)] = &[
     ("scripts/lib/e.sh", "true\n"),
     ("scripts/lib/subst.py", "pass\n"),
     ("scripts/inline.sh", "true\n"),
+    ("scripts/lib/timed.sh", "true\n"),
+    ("scripts/lib/iffed.sh", "true\n"),
     ("scripts/lib/block.py", "pass\n"),
     ("scripts/action.sh", "true\n"),
     ("scripts/lib/commented.py", "pass\n"),
@@ -974,6 +973,8 @@ const EXPECT: &[(&str, &[&str])] = &[
             "scripts/lib/subst.py",
             "scripts/lib/called.sh",
             "scripts/inline.sh",
+            "scripts/lib/timed.sh",
+            "scripts/lib/iffed.sh",
             "scripts/lib/block.py",
             "scripts/action.sh",
         ],
@@ -1221,7 +1222,7 @@ mod tests {
             .map(|(label, _)| label)
             .collect();
         assert_eq!(failed, Vec::<&String>::new());
-        assert_eq!(arms.len(), 67);
+        assert_eq!(arms.len(), 69);
     }
 
     #[test]
@@ -1323,6 +1324,6 @@ mod tests {
         assert_eq!(ok.code, 0);
         assert!(ok
             .stdout
-            .ends_with("script-exercise-census selftest: 67/67 arm(s) pass\n"));
+            .ends_with("script-exercise-census selftest: 69/69 arm(s) pass\n"));
     }
 }
