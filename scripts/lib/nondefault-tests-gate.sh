@@ -1521,8 +1521,13 @@ tests::arena::"
     # crate's, with no filter. The subscriber hosted on an engine's port and its tests (a scripted
     # engine) are compiled only with `engine-host`. MEASURED: 64 passed with all of them.
     # `advanced-retention` joins: the sweep of the sources that went away and its tests.
+    # `callback-outlet` joins: beside `engine-host` the machine links its callbacks only with it,
+    # so without it the file that counts what the machine allocates as it hands samples on
+    # (`advanced_delivery_allocations`, four tests) is compiled by no row; the census named all
+    # four unclaimed. The crate's unit tests compile the outlet in either way.
     "wz-ext-pubsub|hook|transport-shm,advanced-publisher,advanced-history,advanced-retention,\
-engine-host,pubsub-qos,pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|"
+callback-outlet,engine-host,pubsub-qos,pubsub-encoding,pubsub-attachment,\
+ext-pubsub-sample-miss-detection|"
     # The same crate without the sweep, as the zenoh-pico preset builds it (its
     # `advanced-source-retention` off): the hosted subscriber starts no retention job and keeps a
     # quiet source, and the host's tests read the events of that build. NOT YET MEASURED.
