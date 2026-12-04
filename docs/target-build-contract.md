@@ -179,7 +179,7 @@ library a row bundles from the SDK, whether or not an artifact needs it today, s
 row is checked against its SDK before the build that first needs it.
 
 **T6. Every artifact carries an ABI stamp, readable without running it.** An ELF note
-(section `.note.wz.abi`, owner `wz`, type 1, written by `crates/wz-abi-stamp`) holds
+(section `.note.zext.abi`, owner `zext`, type 1, written by `crates/wz-abi-stamp`) holds
 one JSON object with `schema`, `family`, `revision` and, for the C ABI libraries, the
 layout arm. A note and not a symbol, as measured: the note is present in the debug
 and the release (thin LTO) build of the three artifacts, survives `strip`, and is read

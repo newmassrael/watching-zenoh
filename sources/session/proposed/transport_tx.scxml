@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  transport_tx: the frame sends of the proposed transport machine (`transport.scxml` beside it)
+  as one seam, the document form of SCE ADR 0170 D1 (`sce:kind="seam"`). DRAFT: the SCE this
+  repository pins predates seams, so no lane reads this directory (`scripts/c11-lane.sh` and the
+  code generation read `sources/*/*.scxml` and named stems of `sources/session`, never one
+  directory below), so no lane checks it.
+
+  Layering. The seam sits on the standard link seam `sce:std/link/link_tx.scxml` (ADR 0170's
+  `sce:std/link/tx`): its world's `transmit` is that seam's operation `tx` restated, with the
+  same result (`tx_result`) and the same postcondition over the bytes the link last sent. A seam
+  document imports enumerations alone (SCE `forge/seam.rs` reads its imports of kind `enum`;
+  `<sce:import kind="seam">` is a statechart's, ADR 0170 order step 6 item 1), so the layering is
+  written as the restated call, and the deployment's adapter from this world to a `link_tx` body is
+  below the seam (ADR 0170 D2, D7). The restated frame is `bytes[2048]`, not `link_tx`'s
+  `bytes[64]`: an InitAck carries a cookie of up to 128 bytes (the generated `cookie` cap in
+  wz-session-core), so a handshake frame does not fit 64 bytes. 2048 is the fixed-memory build's
+  unicast batch bound; one transport message never exceeds one batch.
+
+  The world also holds the transport codec: `encode` and `encode_close` write one frame and state
+  its header (message id and the A flag, wz-codecs `T_MID_*` and `FLAG_T_*_A`). Which bytes a frame
+  of a kind holds (zid, resolution, lease, cookie, extensions) is the codec's correctness, judged
+  where the codec is, not here; what this seam states is that the frame handed to the link is the
+  one frame encoded, of the kind the operation names, and that the link was handed exactly one.
+  `frames` counts the frames the link took, so a body that hands a second frame breaks the
+  postcondition of the operation that sent it. It is a uint64, whose range holds every count a
+  link reaches (a million frames a second for over 500,000 years); at its last value the world's
+  contract admits no further `sent`, which no run reaches.
+
+  The abstract state is `open`, as `link_tx`'s: every operation requires the link open. No
+  operation here closes it; the link's life is the transport_link seam's (see the classification
+  below), and the frame condition keeps `open` unchanged by every operation of this one.
+
+  No operation states `<sce:returns within>`. The transport machine owns no bound on one send: its
+  deadlines bound the peer's answers, and the link seam below states none. A send that may wait is
+  the deployment's socket timeout, which a contract here would have to be loosened by, never
+  tightened; that bound is an open question for the link seam, not this one.
+
+  A declared failure is `dropped`: the link did not take the frame, and nothing of it was sent.
+  The caller handles it as an outcome (ADR 0170 D1). On the SCE this draft was written against
+  (main b32714e51a04), an operation with a result is called by `<invoke type="sce:seam">` alone,
+  and a call does not carry an enumeration result yet (order step 6, item 3); the machine's
+  `<sce:action name="send_*">` call sites move to invocations when it does.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="seam" name="transport_tx">
+  <sce:import kind="enum" src="sce:std/link/tx_result.scxml" as="tx_result"/>
+  <sce:import kind="enum" src="sce:std/seam/init_outcome.scxml" as="init_outcome"/>
+
+  <sce:world>
+    <sce:world-state>
+      <!-- The frame the codec last wrote, and its header as the codec stated it. -->
+      <sce:field name="encoded" type="bytes[2048]" initial=""/>
+      <sce:field name="encoded_mid" type="uint8" initial="0"/>
+      <sce:field name="encoded_ack" type="bool" initial="false"/>
+      <sce:field name="encoded_reason" type="uint8" initial="0"/>
+      <!-- What the link last sent, and how many frames it took. -->
+      <sce:field name="sent" type="bytes[2048]" initial=""/>
+      <sce:field name="frames" type="uint64" initial="0"/>
+    </sce:world-state>
+
+    <!-- The codec: one frame of the message `mid` (1 INIT, 2 OPEN, 4 KEEP_ALIVE, 7 JOIN), its
+         A flag `ack` where the message has one. Its body comes from what the world holds of the
+         session (zid, resolution, batch size, lease, initial sequence number, the cookie it
+         mints and the one it echoes). CLOSE is `encode_close`, which carries its reason. -->
+    <sce:call name="encode" result="bytes[2048]">
+      <sce:param name="mid" type="uint8"/>
+      <sce:param name="ack" type="bool"/>
+      <sce:require cond="mid === 1 || mid === 2 || ((mid === 4 || mid === 7) &amp;&amp; !ack)"/>
+      <sce:ensure cond="encoded === result &amp;&amp; encoded_mid === mid &amp;&amp; encoded_ack === ack"/>
+    </sce:call>
+    <sce:call name="encode_close" result="bytes[2048]">
+      <sce:param name="reason" type="uint8"/>
+      <sce:ensure cond="encoded === result &amp;&amp; encoded_mid === 3 &amp;&amp; !encoded_ack &amp;&amp; encoded_reason === reason"/>
+    </sce:call>
+
+    <!-- sce:std/link/link_tx.scxml's `tx`, restated at the transport's frame bound, with the count
+         of frames the link took. -->
+    <sce:call name="transmit" result="enum:tx_result">
+      <sce:param name="bytes" type="bytes[2048]"/>
+      <sce:ensure cond="result === tx_result.sent ? (sent === bytes &amp;&amp; frames === old(frames) + 1) : (sent === old(sent) &amp;&amp; frames === old(frames))"/>
+    </sce:call>
+  </sce:world>
+
+  <sce:state>
+    <sce:field name="open" type="bool" initial="true"/>
+  </sce:state>
+
+  <sce:init result="enum:init_outcome">
+    <sce:fails outcome="refused"/>
+  </sce:init>
+
+  <!-- Link, dial role: the first handshake frame (SentInitSyn). -->
+  <sce:operation name="send_init_syn" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 1 &amp;&amp; !world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Link, dial role: the answer to an InitAck, echoing its cookie (GotInitAck). -->
+  <sce:operation name="send_open_syn" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 2 &amp;&amp; !world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Link, taken role: the answer to an InitSyn, with the cookie the world mints (SentInitAck). -->
+  <sce:operation name="send_init_ack_with_cookie" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 1 &amp;&amp; world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Link, taken role: the answer to an OpenSyn that establishes the session. -->
+  <sce:operation name="send_open_ack" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 2 &amp;&amp; world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Established: one KeepAlive on a silent tick. -->
+  <sce:operation name="send_keep_alive" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 4 &amp;&amp; !world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Closing: one Close carrying the reason the machine holds, a close reason code of
+       wz-session-core's CloseReason (0 generic to 7 connection to self). The reason is a value
+       of the machine's datamodel, passed here; this seam chooses none. -->
+  <sce:operation name="send_close_frame_with_reason" result="enum:tx_result">
+    <sce:param name="reason" type="uint8"/>
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:require cond="reason &lt;= 7"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 3 &amp;&amp; !world.encoded_ack &amp;&amp; world.encoded_reason === reason &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!-- Group row: the JOIN beacon, on entering GroupRunning and on every join.tick. -->
+  <sce:operation name="send_join" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.sent === world.encoded &amp;&amp; world.encoded_mid === 7 &amp;&amp; !world.encoded_ack &amp;&amp; world.frames === old(world.frames) + 1) : (world.sent === old(world.sent) &amp;&amp; world.frames === old(world.frames))"/>
+  </sce:operation>
+
+  <!--
+    The other actions of transport.scxml, and where each goes. A seam decides nothing (SCE ADR
+    0169 D11, ADR 0170 D5 clause 3), so an action that only records a value is the machine's own
+    datamodel, and an action that acts on the link's life is an operation of a second seam.
+
+    transport_link, a seam of its own (the link's life, below the machine):
+    - dial_endpoint (Dialing entry): dial the endpoint the host holds next.
+    - give_up_dial (dial.timeout): abandon the dial in flight; the host answers with the event
+      that names what follows (dial.next, dial.exhausted, dial.ended).
+    - release_link (Released, Departing, handshake.held): close this link's send gate and let it
+      go; the host classifies what follows.
+    - let_go (link.close while dialling or opening): drop the link without a Close.
+    - lose_link (link.lost when established).
+    - open_multicast_link (GroupOpening) and release_multicast_link (GroupStopped).
+    - end_session (dial.ended): the session ends with its last link.
+    Each one sets this seam's `open` where it ends a link, which is why the two seams' abstract
+    states have to be read together by the machine's model (an open question for SCE: a seam whose
+    abstract state is another seam's field).
+
+    Datamodel, not operations (each is a write the machine makes; the value it writes is read by
+    a later operation as an argument):
+    - set_close_reason_generic, set_close_reason_invalid, set_close_reason_expired: an
+      `<assign location="close_reason">` of a uint8 field, passed to send_close_frame_with_reason
+      as its `reason`. Today the body also keeps a first-staged-wins rule; that rule is a
+      decision and moves into the machine's guard.
+    - record_established_at: the instant of establishment as a field of the machine. Today's
+      body also opens the established gate the supervisor replays declarations through; that half
+      is an operation of the session seam named below, not a write.
+    - init_rx_seq (MemberActive entry): the member's expected sequence number as a field, written
+      from the JOIN the host decoded.
+
+    Neither, named for the next documents:
+    - enable_rx_tx_regions (notice), bring_up, enter_running: the session's own operations on
+      the rest of the stack (the regions, the router face, the group's running state), a session
+      seam above the transport.
+    - free_pool_slots (notice): the pool's, the lending link seam (`sce:std/link/lend`, ADR 0111).
+    - emit_peer_lost: the member's loss told upward, the same session seam.
+  -->
+</scxml>

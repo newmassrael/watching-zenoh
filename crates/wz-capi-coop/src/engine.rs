@@ -9682,23 +9682,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 #[cfg(not(wz_on_use))]
                 tables,
             )?,
-            // The first region that admits the config where one does; the config's own rows
-            // otherwise.
-            #[cfg(feature = "runtime-plan")]
-            PlanFrom::RegionsElseConfig { regions, held } => match regions.admitted(&config) {
-                Ok(region) => Self::by_region(
-                    region,
-                    #[cfg(not(wz_on_use))]
-                    &links,
-                ),
-                Err(_) => Self::from_config(
-                    #[cfg(not(wz_on_use))]
-                    &links,
-                    held,
-                    #[cfg(not(wz_on_use))]
-                    tables,
-                )?,
-            },
         };
         #[cfg(not(wz_on_use))]
         let runtime_bytes = from.places().runtime;
@@ -9875,7 +9858,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(wz_on_use)]
         let (runtime, local) = tables
             .made(clock.clone())
-            .ok_or_else(|| heap_refused(tables.rows().reserved_bytes()))?;
+            .ok_or_else(|| heap_refused(RuntimeTables::ROWS.reserved_bytes()))?;
         // The runtime is the session's alone: it and its local set go into the `Core` made below
         // and into no other value, the opening frame owns them until the `Core` is behind its
         // `CoreLock`, and from then on every spawn, pass and handle of its tasks is reached under
@@ -17984,8 +17967,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopDriv
 /// links it opens its sessions over, and so the engine's type, whatever its build adds to the
 /// host's.
 pub trait ComposedLinks {
-    /// The links `with_tls` makes.
-    type WithTls<S>;
+    /// The links `with_tls` makes, which hold the secure channel `S` dials beside the host's
+    /// sockets.
+    type WithTls<S: wz_runtime_coop::stream_link::StreamDial>;
     /// The links `with_groups` makes.
     type WithGroups<J>;
     /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
@@ -17998,15 +17982,23 @@ pub trait ComposedLinks {
     /// a wrapping stack makes is placed as a variant of the same one type, so the sessions read
     /// every link of the build with no table between. [`Self::Closed`] is these over no kind.
     type ClosedOver<K>;
+    /// The place every link of these holds its socket in (`wz_runtime_coop::erased_socket`).
+    type Place;
+    /// The links `placed_in` makes, holding their sockets in the place `Q` the ABI states for
+    /// these and the links beside them, so the drivers of all are one body.
+    type PlacedIn<Q>;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F, P> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F, P>
 where
+    U: wz_runtime_coop::udp_link::DatagramSocket,
+    D: wz_runtime_coop::stream_link::StreamDial,
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
-    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F>;
+    type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
+        wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F, P>;
     type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
     #[cfg(not(feature = "group"))]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -18016,6 +18008,7 @@ where
         G,
         N,
         wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
+        P,
     >;
     #[cfg(feature = "group")]
     type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
@@ -18028,7 +18021,10 @@ where
             group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
             K,
         >,
+        P,
     >;
+    type Place = P;
+    type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F, Q>;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopEngine<L, C> {

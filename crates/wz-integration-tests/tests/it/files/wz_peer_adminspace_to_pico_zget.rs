@@ -253,7 +253,7 @@ fn wz_peer_adminspace_decoded_by_pico_z_get() {
     // had never received a live reply. Everything else about this document is
     // proven inside this tree, where the emitter and the reader are the same code;
     // this assertion is the only one where a foreign decoder is what reads it.
-    let surface_key = format!("{root}/wz/surface");
+    let surface_key = format!("{root}/{}", wz_session_core::wz_root::ADMIN_SURFACE_LEG);
     let surface_line = out
         .lines()
         .find(|l| l.contains(&format!("('{surface_key}':")))

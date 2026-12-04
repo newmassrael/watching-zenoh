@@ -4206,8 +4206,9 @@ static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 };
 
 /// The publisher's kind of the declaration body: the options' moved encoding taken first, then the
-/// publisher declared ([`PlainPublisher::declare_on`]), whose filter's row is all there is of it,
-/// and its handle written whole into `out`; refused, nothing is declared or written.
+/// publisher declared ([`PlainPublisher::declare_on`]) on the set of links its door admitted,
+/// which its write filter keeps, the filter's row all there is of it, and its handle written whole
+/// into `out`; refused, by that admission or the declaration, nothing is declared or written.
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for publisher options; `out` is a writable publisher block.
@@ -4216,9 +4217,10 @@ unsafe fn declare_publisher_into(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const c_void,
     out: *mut c_void,
+    links: DoorLinks,
 ) -> Result<(), ZResult> {
     // SAFETY: the caller's.
-    unsafe { declare_publisher_with(zs, keyexpr, options, out, DoorLinks::NONE, DoorNode::NONE) }
+    unsafe { declare_publisher_with(zs, keyexpr, options, out, links, DoorNode::NONE) }
 }
 
 /// [`z_declare_publisher`] with what `zext_declare_publisher` states beside its options: every
