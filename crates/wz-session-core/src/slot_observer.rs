@@ -333,7 +333,9 @@ pub trait RequesterTables {
     fn drain_prunes<S: LivelinessGetPrune>(&mut self, sink: &S);
 }
 
-impl<R: ReplySink, G: ReplySink, P: Storage> RequesterTables for Requesters<R, G, P> {
+impl<R: ReplySink, G: ReplySink, P: crate::bounded::SeqsGrow> RequesterTables
+    for Requesters<R, G, P>
+{
     #[cfg(feature = "liveliness-get")]
     fn claims(&self, interest_id: u64) -> bool {
         self.liveliness_gets.has_pending(interest_id)
@@ -4750,7 +4752,7 @@ mod placed_tests {
     //! session's limits: what bounds each table, where their keys lie, and that the tables answer
     //! a peer side of another policy.
     use super::*;
-    use crate::bounded::Region;
+    use crate::bounded::{Lent, Region};
     use crate::key_arena::{KeyArena, KeySpace};
     use crate::limit_binding::LimitSpec;
     use crate::limits::SessionLimits;
@@ -5129,17 +5131,18 @@ mod placed_tests {
         assert_eq!(held, [(7, std::string::String::from("live/a"))]);
     }
 
-    /// The requesters of one face, with the heap profile's reply sinks, of the region policy.
-    type Placing = Requesters<BoxedReplySink, BoxedReplySink, Region>;
+    /// The requesters of one face, with the heap profile's reply sinks, of the lent policy: a
+    /// region's own requesters hold no rows, so a description places a lent table's.
+    type Placing = Requesters<BoxedReplySink, BoxedReplySink, Lent>;
 
     /// A face's requesters, their rows and their key arena, in a block of their own.
     struct PlacedRequesters {
         requesters: Placing,
-        rows: RequesterRegionRows<BoxedReplySink, BoxedReplySink>,
+        rows: RequesterRegionRows<BoxedReplySink, BoxedReplySink, Lent>,
         keys: KeyArena<PLACED_KEY_BYTES>,
     }
 
-    /// Requesters of the region policy placed by their description in a zeroed block the test
+    /// Requesters of the lent policy placed by their description in a zeroed block the test
     /// process leaks, held to `limits`, the keys their gets are gated on kept in at most
     /// `key_bytes` of the block's key arena, with that arena's space.
     fn requesters_in(limits: &SessionLimits, key_bytes: usize) -> (Placing, KeySpace) {
@@ -5212,19 +5215,6 @@ mod placed_tests {
         assert!(requesters.replies.unregister(1));
         assert!(requesters.replies.has_room());
         hold(&mut requesters, 3).expect("the room given back holds the next");
-    }
-
-    /// A requester of the region policy that no description placed has no room, and refuses a get
-    /// before anything is put in it.
-    #[test]
-    fn an_unplaced_requester_refuses_every_get_before_holding_it() {
-        let mut requesters = Placing::default();
-        assert!(!requesters.replies.has_room());
-        assert!(matches!(
-            hold(&mut requesters, 1),
-            Err(RegisterError::TableFull)
-        ));
-        assert!(requesters.replies.is_empty());
     }
 
     /// The patterns of a placed observer's subscriptions lie in the key arena it was handed, a

@@ -26,7 +26,7 @@
 
 use alloc::vec::Vec;
 
-use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, Storage};
+use crate::bounded::{BoundedVec, CapacityFull, Lent, OnUse, SeqsGrow};
 use crate::byte_cells::{zeroed_bytes, ByteBuf, LentByteCells};
 use crate::publish_options::{PublishEncoding, PublishOptions};
 use crate::qos::Priority;
@@ -218,7 +218,7 @@ impl<const WORDS: usize, P: LegStorage> HandedLeg<WORDS, P> {
 /// publish's bytes lie in, claimed as a publish is kept and given back once it is sent. A type, so a
 /// session that lends its tables at the open names no allocation, and one whose tables take their
 /// memory on use names no lent table.
-pub trait LegStorage: Storage {
+pub trait LegStorage: SeqsGrow {
     /// What the table's places are taken from; by [`Default`], none.
     type Places: Default;
 

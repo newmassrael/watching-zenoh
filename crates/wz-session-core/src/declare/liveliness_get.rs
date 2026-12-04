@@ -64,7 +64,7 @@
 //!    [`wz_codecs::declare::DeclareOwned`] + resolve its keyexpr through
 //!    the shared peer table, then funnel through the no-heap SSOT.
 
-use crate::bounded::{BoundedVec, Profile, Storage};
+use crate::bounded::{BoundedVec, Profile, SeqsGrow, Storage};
 use crate::caps;
 use crate::registry_error::RegisterError;
 use crate::reply_sink::{ReplyKind, ReplyRef, ReplySink};
@@ -432,7 +432,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         interest_id: u64,
         deadline_ms: Option<u64>,
         sink: C,
-    ) -> Result<bool, RegisterError> {
+    ) -> Result<bool, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         if self.pending.iter().any(|p| p.interest_id == interest_id) {
             return Ok(false);
         }
@@ -567,7 +570,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// fire-then-remove contract; a liveliness get expects exactly one
     /// terminator (one CURRENT Interest to one peer), so there is no
     /// `remaining_finals` counter.
-    pub fn dispatch_final(&mut self, interest_id: u64) -> bool {
+    pub fn dispatch_final(&mut self, interest_id: u64) -> bool
+    where
+        P: SeqsGrow,
+    {
         self.fire_final_for(interest_id)
     }
 
@@ -612,7 +618,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
             .min()
     }
 
-    pub fn sweep_timed_out(&mut self, now_ms: u64) -> usize {
+    pub fn sweep_timed_out(&mut self, now_ms: u64) -> usize
+    where
+        P: SeqsGrow,
+    {
         // R311ig — no-alloc take-then-fire via the shared
         // `BoundedVec::take_next_where` seam (mirror of
         // ReplyRegistry::sweep_timed_out): take one expired entry out, then
@@ -675,7 +684,10 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     /// Returns `true` when an entry was fired + removed. Order-preserving
     /// (a `BoundedVec` partition) though only a single entry can match a
     /// fresh-allocated id.
-    fn fire_final_for(&mut self, interest_id: u64) -> bool {
+    fn fire_final_for(&mut self, interest_id: u64) -> bool
+    where
+        P: SeqsGrow,
+    {
         // R311ig — no-alloc take-then-fire via the shared
         // `BoundedVec::take_next_where` seam (see `sweep_timed_out`).
         let mut any = false;
@@ -729,7 +741,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         declare: &DeclareOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
+    ) where
+        P: SeqsGrow,
+    {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         let interest_id = match declare.interest_id.as_option().copied() {
             Some(id) => id,
@@ -815,7 +829,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         declare: &wz_codecs::declare::DeclareView<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
+    ) where
+        P: SeqsGrow,
+    {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         let peer_keyexpr_table = peer_keyexpr_table.into();
         let Some(interest_id) = declare.interest_id.as_option().copied() else {
@@ -858,7 +874,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
+    ) where
+        P: SeqsGrow,
+    {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         for message in messages {
             if let NetworkMessage::Declare(declare) = message {
@@ -878,7 +896,9 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         &mut self,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-    ) {
+    ) where
+        P: SeqsGrow,
+    {
         if let Some(declare) = record.declare() {
             self.dispatch_declare_view(
                 declare,

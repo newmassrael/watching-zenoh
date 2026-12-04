@@ -97,11 +97,12 @@ use alloc::string::String;
 // a subset no lane built until Layer C1bj. Fully qualifying removes the
 // coupling rather than restating it in a longer cfg.
 
-#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-use crate::bounded::SeqBacking;
 use crate::bounded::{
-    Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, Storage,
+    Arena, BoundedString, BoundedVec, KeyMaker, KeyUnkept, LendRefused, Lent, Profile, SeqsGrow,
+    Storage,
 };
+#[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
+use crate::bounded::{SeqBacking, SeqGrow};
 // Not every build reads a held chain here: the arms that do are gated on the body codecs.
 use crate::caps;
 #[cfg(feature = "storage-profile")]
@@ -1163,7 +1164,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_sink_linked(keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
     }
 
@@ -1176,7 +1180,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         links: RowLinks,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -2652,10 +2659,8 @@ impl<P: Storage> MatchMemo<P> {
     /// Give a memory of no slots its `memo_slots::<P>(stated)` empty ones, as [`Self::new`] makes
     /// it: what a memory of all zero bytes is made by where it lies.
     pub(crate) fn make_slots(&mut self, stated: usize) {
-        for _ in self.slots.len()..memo_slots::<P>(stated) {
-            // A fixed table's capacity is its slot count, so this never refuses.
-            let _ = self.slots.push(None);
-        }
+        // A policy whose tables hold no values keeps no slot, as `memo_slots` answers for it.
+        let _ = P::when_grows(MakeSlots { memo: self, stated });
     }
 
     /// The slot the last delivery was answered from or written to.
@@ -2689,6 +2694,27 @@ impl<P: Storage> MatchMemo<P> {
         ((hash ^ (hash >> 15)) as usize)
             .checked_rem(self.slot_count())
             .unwrap_or(0)
+    }
+}
+
+/// A memory given its empty slots ([`MatchMemo::make_slots`]), run where its policy's tables hold
+/// values ([`Storage::when_grows`]).
+struct MakeSlots<'a, P: Storage> {
+    memo: &'a mut MatchMemo<P>,
+    stated: usize,
+}
+
+impl<P: Storage> crate::bounded::GrowsWith<P> for MakeSlots<'_, P> {
+    type Out = ();
+
+    fn run(self)
+    where
+        P: SeqsGrow,
+    {
+        for _ in self.memo.slots.len()..memo_slots::<P>(self.stated) {
+            // A fixed table's capacity is its slot count, so this never refuses.
+            let _ = self.memo.slots.push(None);
+        }
     }
 }
 
@@ -2885,47 +2911,98 @@ pub(crate) fn fire_into_memoized<R: SubscriberRows, P: Storage>(
         }
     }
     memo.last_at = 0;
-    // Not remembered at this epoch: match it with the scan, noting each hit. A key
-    // that cannot be matched at all (deeper than the bound) delivers to nobody and is not
-    // remembered.
-    let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
-    let mut every_hit_noted = true;
-    let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
-        // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
-        // cut to fit would name another subscriber, so a key that matched one there is
-        // delivered by this scan and not remembered (a table of a fixed-capacity build never
-        // holds one; see the assertion beside `MatchMemo`).
-        match u16::try_from(position) {
-            Ok(position) => {
-                // At most one position per subscriber, and the table holds `MAX_SUBSCRIPTIONS`.
-                let _ = hits.push(position);
-            }
-            Err(_) => every_hit_noted = false,
-        }
-    }) else {
-        return 0;
-    };
-    if !every_hit_noted {
-        return fired;
-    }
-    // A key longer than a fixed slot holds is delivered as matched and not remembered; the slot
-    // it would have taken keeps what it had.
-    let mut text: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P> = BoundedString::default();
-    if text.push_str(key).is_err() {
-        return fired;
-    }
-    // `slot_of` answers a slot of the table, which is not empty here.
-    let Some(entry) = memo.slots.get_mut(at) else {
-        return fired;
-    };
-    *entry = Some(MemoSlot {
+    // Not remembered at this epoch: match it with the scan, noting each hit where the policy's
+    // tables hold values (one whose tables hold none has no slot, and returned above).
+    let unremembered = match P::when_grows(Remember {
+        rows,
+        memo,
+        at,
         epoch,
+        key,
         heard,
-        key: text,
-        hits,
-    });
-    memo.answered_by(at);
-    fired
+        deliver,
+    }) {
+        Ok(fired) => return fired,
+        Err(unremembered) => unremembered,
+    };
+    scan_subscribers(unremembered.rows, key, heard, unremembered.deliver, |_| {}).unwrap_or(0)
+}
+
+/// A key matched afresh by the scan, its hits noted and kept in the memory's slot `at`: the half
+/// of [`fire_into_memoized`] that puts values in the memory, run where its policy's tables hold
+/// values ([`Storage::when_grows`]).
+struct Remember<'a, 'k, R, P: Storage, D> {
+    rows: &'a mut R,
+    memo: &'a mut MatchMemo<P>,
+    at: usize,
+    epoch: u64,
+    key: &'k str,
+    heard: HeardFrom,
+    deliver: D,
+}
+
+impl<R, P, D> crate::bounded::GrowsWith<P> for Remember<'_, '_, R, P, D>
+where
+    R: SubscriberRows,
+    P: Storage,
+    D: FnMut(R::RowId, RowAccess<'_, R::Sink>),
+{
+    type Out = usize;
+
+    fn run(self) -> usize
+    where
+        P: SeqsGrow,
+    {
+        let Self {
+            rows,
+            memo,
+            at,
+            epoch,
+            key,
+            heard,
+            deliver,
+        } = self;
+        // A key that cannot be matched at all (deeper than the bound) delivers to nobody and is
+        // not remembered.
+        let mut hits: BoundedVec<u16, { caps::MAX_SUBSCRIPTIONS }, P> = BoundedVec::default();
+        let mut every_hit_noted = true;
+        let Some(fired) = scan_subscribers(rows, key, heard, deliver, |position| {
+            // A slot keeps a position in 16 bits. A heap table can grow past that, and a position
+            // cut to fit would name another subscriber, so a key that matched one there is
+            // delivered by this scan and not remembered (a table of a fixed-capacity build never
+            // holds one; see the assertion beside `MatchMemo`).
+            match u16::try_from(position) {
+                Ok(position) => {
+                    // At most one position per subscriber, and the table holds `MAX_SUBSCRIPTIONS`.
+                    let _ = hits.push(position);
+                }
+                Err(_) => every_hit_noted = false,
+            }
+        }) else {
+            return 0;
+        };
+        if !every_hit_noted {
+            return fired;
+        }
+        // A key longer than a fixed slot holds is delivered as matched and not remembered; the
+        // slot it would have taken keeps what it had.
+        let mut text: BoundedString<{ caps::MATCH_MEMO_KEY_BYTES }, P> = BoundedString::default();
+        if text.push_str(key).is_err() {
+            return fired;
+        }
+        // `slot_of` answers a slot of the table, which is not empty here.
+        let Some(entry) = memo.slots.get_mut(at) else {
+            return fired;
+        };
+        *entry = Some(MemoSlot {
+            epoch,
+            heard,
+            key: text,
+            hits,
+        });
+        memo.answered_by(at);
+        fired
+    }
 }
 
 /// Deliver a peer's message on a key whose answer `mark` keeps
@@ -5850,7 +5927,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
     }
 
@@ -5863,7 +5943,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         allowed_origin: crate::locality::Locality,
         links: RowLinks,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         let (peer, keys) = peer.into_parts();
         let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
@@ -6306,7 +6389,10 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         sink: C,
-    ) -> Result<SubscriptionId, RegisterError> {
+    ) -> Result<SubscriptionId, RegisterError>
+    where
+        P: SeqsGrow,
+    {
         self.table.register_sink_for(
             crate::table_view::TableViewMut::new(&mut self.peer, &self.keys),
             keyexpr_pattern,
@@ -6762,6 +6848,17 @@ mod tests {
         assert_eq!(OwnZid::NONE.held(), None);
         let set = OwnZid::of(&[1, 2, 3]).unwrap();
         assert_eq!(set.held(), Some(&[1_u8, 2, 3][..]));
+    }
+
+    /// A match memory of the region policy, whose tables hold no values, is made no slot whatever
+    /// its creator states, so every key is matched by the scan. Turned red by a region memory that
+    /// holds a slot.
+    #[test]
+    fn a_region_match_memory_is_made_no_slot() {
+        let mut memo = MatchMemo::<crate::bounded::Region>::new(8);
+        memo.make_slots(8);
+        assert_eq!(memo.slot_count(), 0);
+        assert!(memo.slots.is_empty());
     }
 
     /// A match memory of all zero bytes remembers no answer; one answered remembers its slot until

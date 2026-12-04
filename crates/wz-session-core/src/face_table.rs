@@ -23,7 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 
 #[cfg(feature = "alloc")]
 use crate::bounded::OnUse;
-use crate::bounded::{BoundedVec, Lent, PlacedRows, Profile, Storage, TableLender};
+use crate::bounded::{BoundedVec, Lent, PlacedRows, Profile, SeqsGrow, Storage, TableLender};
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
 use crate::face_plane::{Announced, FaceReports, Untold, UntoldChange};
 use crate::session_zid::SessionZid;
@@ -707,7 +707,10 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
 
     /// The row a new peer takes: the first one a peer that went freed, else the row past the last
     /// written, written now as free; `None` where every row the table was given is held.
-    fn free_row(&mut self) -> Option<usize> {
+    fn free_row(&mut self) -> Option<usize>
+    where
+        P: SeqsGrow,
+    {
         let held = self.rows.len();
         let at = match self.rows.iter().position(Option::is_none) {
             Some(freed) => freed,
@@ -777,7 +780,10 @@ impl<const PN: usize, const FN: usize, P: Storage> PeerRows<PN, FN, P> {
     /// A row of face `face`'s peer `facts`, last of the face's chain, which a face that holds
     /// none takes now from the free ones: `None` where every row is held, or where the face holds
     /// no chain and every chain is held.
-    fn add(&mut self, face: usize, facts: PeerFacts) -> Option<PeerId> {
+    fn add(&mut self, face: usize, facts: PeerFacts) -> Option<PeerId>
+    where
+        P: SeqsGrow,
+    {
         let slot = self
             .chain_at(face)
             .or_else(|| self.chains.iter().position(Option::is_none))?;
@@ -893,7 +899,10 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, const PN: usize, const FN: usize,
     /// A row for peer `facts` of the face place `at` holds, last in the order its peers came: its
     /// key, `None` for a place no face holds, where every row of the peers is held, or where the
     /// face holds no peer yet and every chain of the peers is another face's.
-    pub fn add_peer(&mut self, at: usize, facts: PeerFacts) -> Option<PeerId> {
+    pub fn add_peer(&mut self, at: usize, facts: PeerFacts) -> Option<PeerId>
+    where
+        P: SeqsGrow,
+    {
         self.kind(at)?;
         self.peers.add(at, facts)
     }

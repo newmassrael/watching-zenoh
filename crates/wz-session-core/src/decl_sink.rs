@@ -49,7 +49,7 @@
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
 
-use crate::bounded::{BoundedVec, Profile, SeqBacking, Storage, VecColumn, VecRows};
+use crate::bounded::{BoundedVec, Profile, SeqBacking, SeqGrow, Storage, VecColumn, VecRows};
 use crate::caps;
 use crate::registry_error::RegisterError;
 

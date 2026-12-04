@@ -36,7 +36,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-use wz_session_core::bounded::{BoundedVec, Lent, OnUse, Storage};
+use wz_session_core::bounded::{BoundedVec, Lent, OnUse, SeqsGrow, Storage};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use wz_session_core::byte_cells::ByteBuf;
 use wz_session_core::byte_cells::CellFlag;
@@ -1411,7 +1411,7 @@ impl<H> PortRows<OnUse, H> {
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<P: Storage, H> PortRows<P, H> {
+impl<P: SeqsGrow, H> PortRows<P, H> {
     fn row_mut(&mut self, port: u32, peer: SocketAddr) -> Option<&mut PortPeerRow> {
         self.peers
             .iter_mut()
@@ -1645,7 +1645,7 @@ pub type BookParts<S, R, Reads> = (PortRows<S, <R as PortStore>::Held>, Reads);
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 pub trait PortSource<F: CellFlag> {
     /// The storage of the book's rows.
-    type Rows: Storage;
+    type Rows: SeqsGrow;
 
     /// What each port reads into and holds its peers' datagrams in.
     type Rx: PortStore;

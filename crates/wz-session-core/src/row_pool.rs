@@ -81,9 +81,9 @@ use core::marker::PhantomData;
 use core::mem::{align_of, needs_drop, size_of};
 use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 
+use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, SeqsGrow, ARENA_ALIGN};
 #[cfg(feature = "alloc")]
-use crate::bounded::SeqBacking;
-use crate::bounded::{Arena, BoundedVec, CapacityFull, LendRefused, Storage, ARENA_ALIGN};
+use crate::bounded::{SeqBacking, SeqGrow};
 use crate::slot_map::{ChainCounts, ChainSlots};
 
 /// No row: the end of a list and of the free list.
@@ -1225,7 +1225,7 @@ pub trait RowList<T> {
     }
 }
 
-impl<T, const N: usize, P: Storage> RowList<T> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow> RowList<T> for BoundedVec<T, N, P> {
     fn len(&self) -> usize {
         <[T]>::len(self)
     }
@@ -1388,7 +1388,7 @@ pub trait PeerSeq<T, H>: Default {
     }
 }
 
-impl<T, const N: usize, P: Storage, H> PeerSeq<T, H> for BoundedVec<T, N, P> {
+impl<T, const N: usize, P: SeqsGrow, H> PeerSeq<T, H> for BoundedVec<T, N, P> {
     type Mut<'a>
         = &'a mut Self
     where
