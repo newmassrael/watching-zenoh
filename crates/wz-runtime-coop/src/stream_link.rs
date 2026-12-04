@@ -674,6 +674,30 @@ impl StreamFraming {
         }
     }
 
+    /// How many bytes `part`, the part of a unit a receive holds, lacks of its unit, where the
+    /// part alone tells: `None` where it does not, or where nothing is lacking. A link that
+    /// shares its receive buffer reads no more than that (`StreamFlow::room_end`).
+    #[cfg(feature = "session-unicast-accept")]
+    fn rest(&self, part: &[u8]) -> Option<usize> {
+        match self {
+            Self::LengthPrefix => {
+                let whole = part.first_chunk::<STREAM_BATCH_LENGTH_BYTES>().map_or(
+                    STREAM_BATCH_LENGTH_BYTES,
+                    |prefix| {
+                        usize::from(u16::from_le_bytes(*prefix))
+                            .saturating_add(STREAM_BATCH_LENGTH_BYTES)
+                    },
+                );
+                whole.checked_sub(part.len()).filter(|&rest| rest > 0)
+            }
+            // A WebSocket's head and a serial frame's end are not told by a fixed length.
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => None,
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => None,
+        }
+    }
+
     /// The batch the last consuming [`Self::front`] answered has been passed over: the bytes
     /// behind it are the next unit's.
     fn passed(&self) {
@@ -1409,7 +1433,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             // after the part was moved to the front of the buffer, and the receive then ends on
             // that part (`Behind::Part`) with nothing spent before it; so the next receive goes
             // straight to this read again, moves nothing (nothing lies before the part) and hands it
-            // the same room of the same buffer, which it neither gives back while the read is
+            // the same room of the same buffer (its end fixed by the part, `Self::room_end`), which it neither gives back while the read is
             // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
@@ -1418,6 +1442,31 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             self.socket.try_read(room)
         }
+    }
+
+    /// Where the room a read for the rest of the batch `bytes[..held]` is part of ends. A link
+    /// whose buffer is a pool's reads no further than the end of that batch, as zenoh-pico reads
+    /// the rest of a peer's batch into a buffer of the batch's length
+    /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `read_size = _z_link_socket_recv_zbuf(ztu->_common._link, &peer->flow_buff, peer->_socket);`):
+    /// read on into the next batch, a link whose peer keeps sending would end every read inside a
+    /// batch and hold its buffer for as long as its peer sends, while a link of the pool that
+    /// holds none reads nothing and its peer's sends wait. Bounded, the buffer holds whole batches
+    /// once the read completes the part, and goes back once they are handed over. A buffer that
+    /// holds nothing yet, and one of the link's own, is read to its end. The end is fixed by
+    /// `held` and the part's bytes alone, so a read posted into the room is handed the same room
+    /// again while the part waits for it.
+    #[inline(always)]
+    fn room_end(&self, bytes: &[u8], held: usize, pooled: bool) -> usize {
+        #[cfg(feature = "session-unicast-accept")]
+        if pooled && held > 0 {
+            if let Some(rest) = self.framing.rest(bytes.get(..held).unwrap_or_default()) {
+                return held.saturating_add(rest).min(bytes.len());
+            }
+        }
+        #[cfg(not(feature = "session-unicast-accept"))]
+        let _ = (held, pooled);
+        bytes.len()
     }
 
     /// Whether the stream has a read posted into the buffer, completed or not: what keeps a
@@ -1450,6 +1499,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // sent waits in the stack (`SessionDatagramLink::waits_for_buffer`).
         // The count of the buffer's holders is read beside its bytes, so a payload that shares the
         // buffer is seen where the link would write below where it has read to.
+        let pooled = buf.pooled();
         let Some((mut bytes, mut holders)) = buf.bytes_watched() else {
             return false;
         };
@@ -1545,7 +1595,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         held = held.wrapping_sub(start);
                         start = 0;
                     }
-                    match self.read_room(bytes.get_mut(held..).unwrap_or_default()) {
+                    let room = self.room_end(bytes, held, pooled);
+                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default()) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
                             break Behind::Unread;
@@ -1571,7 +1622,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
         // does a buffer a read is posted into, which the stack may still write.
-        if buf.pooled() && start == held && !self.read_is_posted() {
+        if pooled && start == held && !self.read_is_posted() {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
@@ -2870,6 +2921,67 @@ mod tests {
         assert_eq!(received(&a).as_deref(), Some(&b"kept"[..]), "lent again");
         assert_eq!(pool.in_use(), 0, "and let go");
         assert_eq!(received(&b).as_deref(), Some(&b"waits"[..]));
+    }
+
+    /// Over a pool of one buffer, a link that holds part of a batch, its length cut in two, while
+    /// its peer has sent the next batch behind it reads only the rest of the one it holds: once
+    /// that is handed over the buffer is free, the other link that waited for it reads its batch,
+    /// and the next batch waits in the stream, whole, until the link is read again. CONTROL: a
+    /// link with a buffer of its own reads the next batch with the rest, and hands it over with
+    /// no read. Turned red by a receive that reads a pooled buffer to its end (`room_end` not
+    /// bounding it), whose buffer then holds the next batch and stays held while the other link
+    /// waits.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_link_over_a_pool_reads_only_the_rest_of_the_batch_it_holds_part_of() {
+        let (first, next) = (batch(b"first"), batch(b"next"));
+        let rest_and_next = [&first[1..], next.as_slice()].concat();
+
+        let control = link();
+        queue(&control, &first[..1]);
+        assert_eq!(received(&control), None);
+        queue(&control, &rest_and_next);
+        assert_eq!(received(&control).as_deref(), Some(&b"first"[..]));
+        let reads = control.pipe().reads.get();
+        assert_eq!(received(&control).as_deref(), Some(&b"next"[..]));
+        assert_eq!(
+            control.pipe().reads.get(),
+            reads,
+            "CONTROL: a buffer of the link's own read the next batch with the rest"
+        );
+
+        let pool = pool(1);
+        let (a, b) = (pooled(pool), pooled(pool));
+        queue(&a, &first[..1]);
+        assert_eq!(received(&a), None, "half a length");
+        queue(&b, &batch(b"other"));
+        assert_eq!(received(&b), None, "no buffer to read into");
+        assert!(b.waits_for_buffer());
+        queue(&a, &rest_and_next);
+        assert_eq!(received(&a).as_deref(), Some(&b"first"[..]));
+        assert_eq!(
+            *a.pipe().pieces.borrow(),
+            [batch(b"next")],
+            "the next batch waits in the stream, whole"
+        );
+        assert_eq!(pool.in_use(), 0, "the link holds nothing of its own");
+        assert!(!b.waits_for_buffer(), "the buffer is free");
+        assert_eq!(received(&b).as_deref(), Some(&b"other"[..]));
+        assert_eq!(received(&a).as_deref(), Some(&b"next"[..]));
+        assert_eq!(pool.in_use(), 0);
+    }
+
+    /// The bytes a part of a unit lacks, as a link over a pool reads for them: the rest of the
+    /// length first, then the rest of the batch it counts; nothing for a whole batch.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn the_rest_of_a_length_prefixed_part_is_told_by_its_length() {
+        let framing = StreamFraming::LengthPrefix;
+        let wire = batch(b"abc");
+        assert_eq!(framing.rest(&wire[..1]), Some(1), "half a length");
+        assert_eq!(framing.rest(&wire[..2]), Some(3));
+        assert_eq!(framing.rest(&wire[..4]), Some(1));
+        assert_eq!(framing.rest(&wire), None, "the batch is whole");
     }
 
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
