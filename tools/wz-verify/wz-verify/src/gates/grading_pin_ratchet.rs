@@ -15,6 +15,8 @@
 //! 2. An inventory entry whose `reason` is a non-empty value that is not a string: Python dies
 //!    with a `TypeError`; the port reads it as no reason.
 
+use std::cmp::Ordering;
+
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
@@ -178,24 +180,26 @@ fn run(cx: &Context, count_only: bool, list: bool) -> Report {
         count - partial,
         reasons.len()
     ));
-    if count > BUDGET {
-        report.out(format!(
+    // A ratchet both ways: above the budget an atom fell back to the stale version, below it
+    // the budget must come down with it. At a budget of 0 only the first can happen.
+    let failure = match count.cmp(&BUDGET) {
+        Ordering::Greater => format!(
             "  grading-pin-ratchet: FAIL {count} > {BUDGET} -- an atom is graded against \
              {STALE_VERSION}, which the tree does not pin. Re-measure it against the pin and move \
              its declaration; do NOT raise the budget, and do NOT substitute the version string, \
              which makes the claim true only in its letters. Run with --list to see which atoms \
              are in the population."
-        ));
-        report.code = 1;
-        return report;
-    }
-    if count < BUDGET {
-        report.out(format!(
+        ),
+        Ordering::Less => format!(
             "  grading-pin-ratchet: FAIL {count} < {BUDGET} -- this commit re-measured an atom \
              against the pin, which is the direction this ratchet is for. Lower BUDGET to {count} \
              in scripts/lib/grading_pin_ratchet.py, in this same commit, and say in the note \
              above which atom moved and what the re-measurement changed."
-        ));
+        ),
+        Ordering::Equal => String::new(),
+    };
+    if !failure.is_empty() {
+        report.out(failure);
         report.code = 1;
         return report;
     }
