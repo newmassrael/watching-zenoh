@@ -5,18 +5,21 @@
 //!
 //!     wz-verify [--root DIR] <gate> [ARGS...]
 //!     wz-verify [--root DIR] run <gate>...
+//!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
 //!     wz-verify list
 //!
 //! `<gate>` is the Python module's name (`policy_read_gate`). It takes the script's own
 //! arguments and prints what the script prints, with the script's exit code, so a byte diff of
 //! the two outputs is the parity check. `run` holds several gates to the tree in one process,
 //! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
-//! once for all of them. `list` names every gate and the script it ports. The tree is the git
+//! once for all of them. `parity` runs a gate and its script on the same arguments and compares
+//! the bytes (`parity.rs`). `list` names every gate and the script it ports. The tree is the git
 //! top level of the current directory unless `--root` names one.
 
 mod decl;
 mod gate;
 mod gates;
+mod parity;
 mod text;
 
 use std::io::Write;
@@ -27,6 +30,7 @@ use gate::{Context, Gate, Report};
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
+       wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
        wz-verify list
 a gate is named by its Python module; `wz-verify list` names them all";
 
@@ -52,7 +56,7 @@ fn cli(args: Vec<String>) -> u8 {
         }
     }
     let Some(command) = args.next() else {
-        return usage_error("wz-verify", "name a gate, run or list");
+        return usage_error("wz-verify", "name a gate, run, parity or list");
     };
     if command == "-h" || command == "--help" {
         println!("{USAGE}");
@@ -69,6 +73,9 @@ fn cli(args: Vec<String>) -> u8 {
     let cx = Context::new(root);
     if command == "run" {
         return run(&cx, &rest);
+    }
+    if command == "parity" {
+        return parity::command(&cx, gates::ALL, &rest);
     }
     match gate(&command) {
         Some(gate) => emit(gate.main(&cx, &rest)),

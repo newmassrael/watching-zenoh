@@ -3,7 +3,7 @@
 
 //! What a gate is, what it is handed and what it gives back.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use wz_corpus::{Corpus, Error};
@@ -239,6 +239,11 @@ impl Context {
             root,
             corpus: OnceLock::new(),
         }
+    }
+
+    /// The top level of the tree.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// The tree's work tree, read once for every gate of the process.

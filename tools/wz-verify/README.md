@@ -79,7 +79,11 @@ question. What this tool saves comes from one process lexing and parsing each fi
 ## Parity with the Python gates
 
 The Python gates stay authoritative. Parity is shown by running both on the same tree and
-diffing the bytes:
+diffing the bytes. `wz-verify parity <module> [-- ARGS...]` does it for one gate: it runs
+`python3 -I scripts/lib/<module>.py ARGS` in the root and the gate in process, compares stdout,
+stderr and the exit code byte for byte, prints the first differing line of each stream, and exits
+0 when all three agree, 1 otherwise. `wz-verify parity --all` does it for every registered gate
+with its `check_args` (the scripts run side by side, the gates over one corpus). By hand:
 
 ```
 for g in policy_read_gate limit_read_gate; do
