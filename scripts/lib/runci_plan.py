@@ -209,6 +209,15 @@ PREP = re.compile(r"^bash (scripts/(?:build|install|provision)-[\w.-]+\.sh)((?: 
 # A lane line of a hosted step, the only form `ci.yml` writes.
 LANE = re.compile(r"^bash scripts/run-ci\.sh --layer ([A-Za-z0-9]+)$")
 
+# The Rust release the upstream oracles are built with is not the tree's own (rust-toolchain.toml),
+# so bx gives it to a machine as a tool, `[tools.rust-upstream-zenoh]` of bx.toml, and asks it of
+# a unit whose argv holds one of that table's `needed_by` strings. A lane whose hosted job runs one
+# of these provisioning lines before it builds the oracle with that release on a machine whose store
+# lacks it, so `--check` holds the strings to those lanes, both ways (`upstream_rust_findings`).
+BX_TOML = Path("bx.toml")
+UPSTREAM_RUST_TOOL = "rust-upstream-zenoh"
+UPSTREAM_RUST_PREP = ("scripts/build-zenohd.sh", "scripts/install-zenoh-c-arm.sh")
+
 # The namespace sandbox a lane wraps a witness in when the machine gives it no sudo, and the bx
 # capability that is tested the way the sandbox is used: bwrap with the same three capabilities
 # in an unprivileged user and network namespace, `ip netns add` and a veth pair moved into it
@@ -473,6 +482,42 @@ def hosted_runs(workflows: dict | list[dict]) -> dict[str, Hosted]:
                     prep.append(p)
         merged[lane] = Hosted(env, prep)
     return merged
+
+
+def tool_needed_by(bx: str, tool: str) -> list[str] | None:
+    """The `needed_by` strings of `[tools.<tool>]` in the text of bx.toml, `None` when it has no
+    such table. bx's own reader takes every value on one line, so the one line is read here too."""
+    table = re.search(rf"(?ms)^\[tools\.{re.escape(tool)}\]\n(.*?)(?=^\[|\Z)", bx)
+    if table is None:
+        return None
+    line = re.search(r"(?m)^needed_by\s*=\s*\[(.*)\]\s*$", table.group(1))
+    return re.findall(r'"([^"]*)"', line.group(1)) if line else []
+
+
+def upstream_rust_findings(hosted: dict[str, Hosted], needed_by: list[str] | None) -> list[str]:
+    """Where the `needed_by` of the upstream Rust tool and the lanes that build an upstream oracle
+    part: a lane whose hosted job runs a line of `UPSTREAM_RUST_PREP` before it and whose unit holds
+    none of the strings, and a string that no such lane's unit holds."""
+    tool = f"[tools.{UPSTREAM_RUST_TOOL}] of {BX_TOML}"
+    if needed_by is None:
+        return [f"there is no {tool}, so no machine is given the release the upstream oracles build with"]
+    building = {
+        lane: " ".join(unit(lane, Asks())["argv"])
+        for lane, h in hosted.items()
+        if any(argv[0] in UPSTREAM_RUST_PREP for _, argv in h.prep)
+    }
+    found = [
+        f"lane {lane} builds an upstream oracle before it runs, and no needed_by string of {tool} "
+        f"is in its unit's argv ({argv})"
+        for lane, argv in sorted(building.items())
+        if not any(s in argv for s in needed_by)
+    ]
+    found += [
+        f"needed_by string {s!r} of {tool} is in the unit of no lane that builds an upstream oracle"
+        for s in needed_by
+        if not any(s in argv for argv in building.values())
+    ]
+    return found
 
 
 def _artifact_named(step: dict, action: str) -> str | None:
@@ -826,6 +871,29 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("--only with an unknown lane was planned instead of refused")
+    # The upstream Rust tool's `needed_by` is read from its own table only, and held to the lanes
+    # whose job builds an upstream oracle before them (A and C1 here), both ways.
+    bx_fx = (
+        '[tools.other]\nneeded_by = ["--layer Other"]\n\n'
+        f'[tools.{UPSTREAM_RUST_TOOL}]\nversion = "1.0.0"\nneeded_by = ["--layer A", "--layer Gone"]\n\n'
+        "[commands]\nx = \"y\"\n"
+    )
+    assert tool_needed_by(bx_fx, UPSTREAM_RUST_TOOL) == ["--layer A", "--layer Gone"], bx_fx
+    assert tool_needed_by(bx_fx, "other") == ["--layer Other"], bx_fx
+    assert tool_needed_by(bx_fx, "absent") is None, bx_fx
+    cases += 1
+    assert upstream_rust_findings(hosted, ["--layer A", "--layer C1"]) == [], (
+        "a needed_by that names every lane building an upstream oracle, and nothing else, was refused"
+    )
+    cases += 1
+    got = upstream_rust_findings(hosted, tool_needed_by(bx_fx, UPSTREAM_RUST_TOOL))
+    assert len(got) == 2 and "lane C1 " in got[0] and "'--layer Gone'" in got[1], (
+        f"a lane the tool is not asked of and a string no such lane holds gave {got}"
+    )
+    cases += 1
+    got = upstream_rust_findings(hosted, None)
+    assert len(got) == 1 and "there is no" in got[0], got
+    cases += 1
     print(f"runci_plan selftest: {cases} cases pass")
     return 0
 
@@ -856,6 +924,12 @@ def main() -> int:
         print(f"runci_plan: {e}", file=sys.stderr)
         return 2
     if args.check:
+        bx = BX_TOML.read_text(encoding="utf-8") if BX_TOML.is_file() else ""
+        findings = upstream_rust_findings(hosted, tool_needed_by(bx, UPSTREAM_RUST_TOOL))
+        for line in findings:
+            print(f"runci_plan: FAIL -- {line}", file=sys.stderr)
+        if findings:
+            return 1
         print(f"runci_plan: OK -- {len(units)} unit(s) of [checks.ci] planned from the lanes of {RUNCI}")
         return 0
     for u in units:
