@@ -2227,6 +2227,13 @@ def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copyfile(src, dst)
 
 
+def source_text(src: pathlib.Path) -> str:
+    """A source of the tree that the package ships changed, as its bytes are: decoded as UTF-8 with
+    its line ends kept. Python's text mode turns a CRLF into a LF, so a header read that way would
+    ship with line ends other than the checkout's, which on Windows (`core.autocrlf`) are CRLF."""
+    return src.read_bytes().decode("utf-8")
+
+
 def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Licensing | None = None) -> None:
     """Copy a C source of the package, its `#include` of wz's own header written with the name
     `header` the package gives it (`with_ext_header`) and, for one the package ships, its licence
@@ -2237,7 +2244,7 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Lic
         return
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
-    text = with_ext_header(src.read_text(encoding="utf-8"), header)
+    text = with_ext_header(source_text(src), header)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
@@ -2249,7 +2256,7 @@ def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licens
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(licensed_text(named_text(src.read_text(encoding="utf-8"), naming), licensing),
+    dst.write_text(licensed_text(named_text(source_text(src), naming), licensing),
                    encoding="utf-8", newline="")
 
 
@@ -3793,15 +3800,28 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         src = pathlib.Path(tmp) / "src" / "h.h"
         src.parent.mkdir()
-        src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
+        src.write_bytes(b'/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n')
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
         copy_text_named(src, kept, Naming(), licensing)
         copy_text_named(src, named, renamed, licensing)
         expect("wz's headers ship byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
-               and named.read_text(encoding="utf-8")
-               == '/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+               and named.read_bytes() == b'/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        # A Windows checkout's sources end their lines with CRLF (`core.autocrlf`): what the package
+        # ships of them keeps those line ends, renamed or not.
+        crlf = pathlib.Path(tmp) / "src" / "crlf.h"
+        crlf.write_bytes(b'/* zext.h */\r\n#include "zext.h"\r\n')
+        crlf_kept, crlf_named, crlf_example = (pathlib.Path(tmp) / where / "crlf.h"
+                                               for where in ("kept-crlf", "named-crlf", "example-crlf"))
+        copy_text_named(crlf, crlf_kept, Naming(), licensing)
+        copy_text_named(crlf, crlf_named, renamed, licensing)
+        copy_named(crlf, crlf_example, renamed.ext_header, licensing)
+        expect("a header and an example of CRLF line ends ship with them, under the default names and the "
+               "package's",
+               crlf_kept.read_bytes() == crlf.read_bytes()
+               and crlf_named.read_bytes() == b'/* pinned_ext.h */\r\n#include "pinned_ext.h"\r\n'
+               and crlf_example.read_bytes() == b'/* zext.h */\r\n#include "pinned_ext.h"\r\n')
         stage = pathlib.Path(tmp) / "stage"
         (stage / "include" / "zext").mkdir(parents=True)
         (stage / "config").mkdir()
