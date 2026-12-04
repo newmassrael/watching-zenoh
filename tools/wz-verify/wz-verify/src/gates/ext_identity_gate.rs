@@ -12,13 +12,20 @@
 //!
 //! 1. The population is what the corpus lists under `crates/` and `sources/` (README, case 12);
 //!    Python reads `git ls-files -- crates sources`, tracked only.
-//! 2. The two verbose patterns (`ID_READ`, `NON_CODE`) are written on one line each, and the raw
-//!    string arm's named group and its back-reference are numbered; they match what Python's do.
+//! 2. The patterns that run over a whole file or a line of unbounded length run on the linear
+//!    engine (`regex`), with the classes `pyre` gives Python's `\w` and `\s`: a lookbehind is
+//!    a consumed character before the match or a check of it, a `\b` a check of the character
+//!    next to it, and `NON_CODE` a scanner that tries its five branches in their order. Python's
+//!    engine has no backtrack limit; `pyre`'s gives up past 1,000,000 backtracks in one search
+//!    and reads that as no match, which on a large file dropped every read in it.
 //! 3. `-h` prints the usage only (README, case 15).
+//! 4. A corpus that cannot be read prints the FAIL line and the corpus's error, exit 1, where
+//!    Python's `git ls-files` raises.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use regex::Regex;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
@@ -31,40 +38,159 @@ static RUST_SOURCE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"^crates/[^/]+/src/.+\.rs$", pyre::NONE));
 static SCXML_SOURCE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^sources/.+\.scxml$", pyre::NONE));
 
-/// A read of the 4-bit id field: the accessor, the free function, or a header masked with the
-/// four-bit mask.
-static ID_READ: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(
-        r"\.ext_id\(\)|(?<![\w.])(?:[\w:]+::)?ext_id\(|\w*header\w*(?:\(\))?\s*&\s*(?:0x0?[fF]\b|15\b|(?:EXT_)?ID_MASK\b)",
-        pyre::NONE,
+/// The classes `pyre` gives Python's `\w` and `\s`.
+const WORD: &str = r"\p{L}\p{N}_";
+const SPACE: &str = r"\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
+
+/// A pattern on the linear engine, `@W` and `@S` standing for the word and space classes.
+fn linear(pattern: &str) -> Regex {
+    let pattern = pattern.replace("@W", WORD).replace("@S", SPACE);
+    Regex::new(&pattern).unwrap_or_else(|e| panic!("{pattern:?} does not compile: {e}"))
+}
+
+/// Python's `\w`, as `pyre` reads it.
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && pyre::unicode_alnum(c))
+}
+
+/// Whether `ID_READ` finds a read of the 4-bit id field: the accessor, the free function, or a
+/// header masked with the four-bit mask. Only whether it matches is read, so the lookbehind
+/// `(?<![\w.])` is the character before, consumed, and each `\b` the character after.
+static ID_READ: LazyLock<Regex> = LazyLock::new(|| {
+    linear(
+        r"\.ext_id\(\)|(?:\A|[^@W.])(?:[@W:]+::)?ext_id\(|[@W]*header[@W]*(?:\(\))?[@S]*&[@S]*(?:0x0?[fF]|15|(?:EXT_)?ID_MASK)(?:[^@W]|\z)",
     )
 });
 
-/// An `entry-id` attribute that names the 4-bit id field of a chain's header.
-static SCXML_ID_ENTRY: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r#"entry-id\s*=\s*["'][^"']*\bext_id\b"#, pyre::NONE));
+/// Whether an `entry-id` attribute names the 4-bit id field of a chain's header
+/// (`entry-id\s*=\s*["'][^"']*\bext_id\b`).
+static SCXML_ID_ENTRY: LazyLock<Regex> =
+    LazyLock::new(|| linear(r#"entry-id[@S]*=[@S]*["'](?:[^"']*[^"'@W])?ext_id(?:[^@W]|\z)"#));
 
-static FN_DECL: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bfn\s+(\w+)\s*[<(]", pyre::NONE));
+/// `\bfn\s+(\w+)\s*[<(]`, its first match's name.
+static FN_DECL: LazyLock<Regex> = LazyLock::new(|| linear(r"(?:\A|[^@W])fn[@S]+([@W]+)[@S]*[<(]"));
 
-/// A test-only item: `#[cfg(test)]`, `#[cfg(all(test, ..))]` or `#[test]`.
-static TEST_ATTR: LazyLock<Re> =
-    LazyLock::new(|| Re::new(r"#\[(?:cfg\((?:all\()?\s*test\b|test\])", pyre::NONE));
+/// A test-only item, `#\[(?:cfg\((?:all\()?\s*test\b|test\])`, without its `\b`: group 1 is
+/// the `test` the boundary follows.
+static TEST_ATTR: LazyLock<Regex> =
+    LazyLock::new(|| linear(r"#\[(?:cfg\((?:all\()?[@S]*(test)|test\])"));
 
-static TEST_MOD_DECL: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(
-        r"#\[cfg\((?:all\()?\s*test\b[^\]]*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;",
-        pyre::NONE,
+/// `#\[cfg\((?:all\()?\s*test\b[^\]]*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;` without its
+/// `\b`: group 1 starts where the boundary is, group 2 is the module.
+static TEST_MOD_DECL: LazyLock<Regex> = LazyLock::new(|| {
+    linear(
+        r"#\[cfg\((?:all\()?[@S]*test([^\]]*)\][@S]*(?:pub(?:\([^)]*\))?[@S]+)?mod[@S]+([@W]+)[@S]*;",
     )
 });
 
-/// Comments, string literals and char literals: one alternation, scanned left to right.
-static NON_CODE: LazyLock<Re> = LazyLock::new(|| {
-    Re::new(
-        r#"//[^\n]*|/\*.*?\*/|(?<!\w)b?r(#*)".*?"\1|(?<!\w)b?"(?:\\.|[^"\\])*"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'"#,
-        pyre::S,
-    )
-});
-static BLANKABLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[^\n]", pyre::NONE));
+/// Whether a `\b` holds right after a word character that ends at `at`.
+fn word_ends_at(text: &str, at: usize) -> bool {
+    !text[at..].chars().next().is_some_and(is_word)
+}
+
+/// The `(start, end)` of the first test attribute at or after `pos`.
+fn test_attr_at(text: &str, mut pos: usize) -> Option<(usize, usize)> {
+    while pos <= text.len() {
+        let m = TEST_ATTR.captures_at(text, pos)?;
+        let whole = m.get(0)?;
+        match m.get(1) {
+            Some(test) if !word_ends_at(text, test.end()) => pos = whole.start() + 1,
+            _ => return Some((whole.start(), whole.end())),
+        }
+    }
+    None
+}
+
+/// The module of every `#[cfg(test)] mod <name>;`, in order, as `finditer` finds them.
+fn test_mod_names(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut pos = 0;
+    while pos <= text.len() {
+        let Some(m) = TEST_MOD_DECL.captures_at(text, pos) else {
+            break;
+        };
+        let (Some(whole), Some(after_test), Some(name)) = (m.get(0), m.get(1), m.get(2)) else {
+            break;
+        };
+        if word_ends_at(text, after_test.start()) {
+            names.push(name.as_str());
+            pos = whole.end();
+        } else {
+            pos = whole.start() + 1;
+        }
+    }
+    names
+}
+
+/// The end of the comment, string literal or char literal `NON_CODE` matches at `at`, its
+/// branches tried in their order:
+/// `//[^\n]*`, `/\*.*?\*/`, `(?<!\w)b?r(#*)".*?"\1`, `(?<!\w)b?"(?:\\.|[^"\\])*"` and
+/// `'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'`, with `.` taking a newline.
+fn non_code_at(text: &str, at: usize) -> Option<usize> {
+    let rest = &text[at..];
+    // The end of `tail`, a suffix of `text`, after `len` bytes of it.
+    let end_in = |tail: &str, len: usize| text.len() - tail.len() + len;
+    if rest.starts_with("//") {
+        return Some(at + rest.find('\n').unwrap_or(rest.len()));
+    }
+    if let Some(body) = rest.strip_prefix("/*") {
+        if let Some(k) = body.find("*/") {
+            return Some(end_in(body, k + 2));
+        }
+    }
+    let lead = usize::from(rest.starts_with('b'));
+    if rest[lead..].starts_with(['r', '"']) && !text[..at].chars().next_back().is_some_and(is_word)
+    {
+        if let Some(after_r) = rest[lead..].strip_prefix('r') {
+            let hashes = after_r.len() - after_r.trim_start_matches('#').len();
+            if let Some(body) = after_r[hashes..].strip_prefix('"') {
+                let close = format!("\"{}", &after_r[..hashes]);
+                if let Some(k) = body.find(&close) {
+                    return Some(end_in(body, k + close.len()));
+                }
+            }
+        }
+        if let Some(body) = rest[lead..].strip_prefix('"') {
+            let mut chars = body.char_indices();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '"' => return Some(end_in(body, i + 1)),
+                    '\\' if chars.next().is_none() => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let body = rest.strip_prefix('\'')?;
+    let closed = |len: usize| body[len..].starts_with('\'').then(|| end_in(body, len + 1));
+    let first = body.chars().next()?;
+    if first != '\\' {
+        return if first == '\'' || first == '\n' {
+            None
+        } else {
+            closed(first.len_utf8())
+        };
+    }
+    let esc = &body[1..];
+    let hex = |s: &str| s.bytes().take_while(u8::is_ascii_hexdigit).count();
+    if let Some(digits) = esc.strip_prefix('x') {
+        if hex(digits) >= 2 {
+            if let Some(end) = closed(4) {
+                return Some(end);
+            }
+        }
+    }
+    if let Some(digits) = esc.strip_prefix("u{") {
+        let n = hex(digits);
+        if n > 0 && digits[n..].starts_with('}') {
+            if let Some(end) = closed(3 + n + 1) {
+                return Some(end);
+            }
+        }
+    }
+    closed(1 + esc.chars().next()?.len_utf8())
+}
+
 static BRACE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[{}]", pyre::NONE));
 static XML_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"<!--.*?-->", pyre::S));
 
@@ -166,12 +292,27 @@ type Files = BTreeMap<String, String>;
 type Sites = BTreeMap<(String, String), Vec<usize>>;
 
 fn blank(s: &str) -> String {
-    BLANKABLE.sub_str(s, " ")
+    s.chars().map(|c| if c == '\n' { c } else { ' ' }).collect()
 }
 
 /// Comments, string literals and char literals blanked, every newline kept.
 fn blank_comments(text: &str) -> String {
-    NON_CODE.sub(text, |m| blank(m.whole()))
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut at = 0;
+    while at < text.len() {
+        match non_code_at(text, at) {
+            Some(end) => {
+                out.push_str(&text[copied..at]);
+                out.push_str(&blank(&text[at..end]));
+                copied = end;
+                at = end;
+            }
+            None => at += text[at..].chars().next().map_or(1, char::len_utf8),
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Every test-only item blanked, attribute through its matched closing brace.
@@ -180,11 +321,10 @@ fn strip_tests(text: &str) -> String {
     let mut copied = 0;
     let mut pos = 0;
     loop {
-        let Some(m) = TEST_ATTR.search(&text[pos..]) else {
+        let Some((start, after)) = test_attr_at(text, pos) else {
             pieces.push_str(&text[copied..]);
             return pieces;
         };
-        let (start, after) = (pos + m.start(), pos + m.end());
         let brace = text[after..].find('{').map(|k| k + after);
         let semi = text[after..].find(';').map(|k| k + after);
         let Some(brace) = brace.filter(|b| semi.is_none_or(|s| s >= *b)) else {
@@ -240,9 +380,9 @@ fn test_files(files: &Files) -> BTreeSet<String> {
             continue;
         }
         let here = module_dir(rel);
-        for m in TEST_MOD_DECL.finditer(text) {
-            found.insert(join(&here, &format!("{}.rs", m.g(1))));
-            found.insert(join(&here, &format!("{}/mod.rs", m.g(1))));
+        for name in test_mod_names(text) {
+            found.insert(join(&here, &format!("{name}.rs")));
+            found.insert(join(&here, &format!("{name}/mod.rs")));
         }
     }
     found
@@ -257,16 +397,16 @@ fn sites(files: &Files) -> Sites {
     let skip = test_files(&code_only);
     let mut found = Sites::new();
     for (rel, text) in &code_only {
-        if skip.contains(rel) || ID_READ.search(text).is_none() {
+        if skip.contains(rel) || !ID_READ.is_match(text) {
             continue;
         }
         let mut current = "<module>".to_string();
         let stripped = strip_tests(text);
         for (n, code) in py::splitlines(&stripped).into_iter().enumerate() {
-            if let Some(decl) = FN_DECL.search(code) {
-                current = decl.g(1).to_string();
+            if let Some(name) = FN_DECL.captures(code).and_then(|decl| decl.get(1)) {
+                current = name.as_str().to_string();
             }
-            if current == "ext_id" || ID_READ.search(code).is_none() {
+            if current == "ext_id" || !ID_READ.is_match(code) {
                 continue;
             }
             found
@@ -282,7 +422,7 @@ fn scxml_findings(files: &Files) -> Vec<String> {
     let mut found = Vec::new();
     for (rel, text) in files {
         for (n, line) in py::splitlines(text).into_iter().enumerate() {
-            if SCXML_ID_ENTRY.search(line).is_some() {
+            if SCXML_ID_ENTRY.is_match(line) {
                 found.push(format!("{rel}:{}: {}", n + 1, py::strip(line)));
             }
         }
@@ -387,10 +527,13 @@ fn tracked(corpus: &Corpus) -> (Files, Files) {
 }
 
 fn check(cx: &Context) -> Report {
-    let corpus = match cx.corpus() {
-        Ok(corpus) => corpus,
-        Err(e) => return Report::refused(format!("ext-identity gate: FAIL\n  {e}")),
-    };
+    match cx.corpus() {
+        Ok(corpus) => check_corpus(corpus),
+        Err(e) => Report::refused(format!("ext-identity gate: FAIL\n  {e}")),
+    }
+}
+
+fn check_corpus(corpus: &Corpus) -> Report {
     let (rust, scxml) = tracked(corpus);
     let found = sites(&rust);
     let errors = judge(&rust, &scxml, Some(&found));
@@ -648,6 +791,121 @@ mod tests {
         assert_eq!(blank_comments("r#\"x\"# y"), "       y");
         assert_eq!(module_dir("crates/a/src/lib.rs"), "crates/a/src");
         assert_eq!(module_dir("crates/a/src/ok.rs"), "crates/a/src/ok");
+    }
+
+    /// One search of the backtracking engine gives up past 1,000,000 backtracks and reads that
+    /// as no match; a file this long dropped its reads, its comments and its test modules.
+    #[test]
+    fn ext_identity_reads_a_large_file_to_its_end() {
+        let filler =
+            "    let header_bytes_of_this_frame = frame_header_length + 1;\n".repeat(20_000);
+        let text = format!(
+            "fn filler() {{\n{filler}}}\nfn walk(e: &E) -> u8 {{\n    \
+             // a comment naming e.ext_id() is prose\n    e.ext_id()\n}}\n\
+             #[cfg(test)]\nmod tests {{\n    fn t(e: &E) {{ e.ext_id(); }}\n}}\n"
+        );
+        assert!(text.len() > 1_000_000);
+        let rel = "crates/a/src/big.rs".to_string();
+        let found = sites(&Files::from([(rel.clone(), text)]));
+        assert_eq!(
+            found,
+            Sites::from([((rel, "walk".to_string()), vec![20_005])])
+        );
+    }
+
+    #[test]
+    fn ext_identity_check_names_what_it_fails_on() {
+        let corpus = Corpus::in_memory([("crates/a/src/lib.rs", "fn f() {}\n")]);
+        let report = check_corpus(&corpus);
+        assert_eq!(report.code, 1);
+        assert_eq!(
+            report.stderr,
+            "ext-identity gate: FAIL\n  read 1 crate source file(s) and 0 SCXML file(s), fewer \
+             than the 200 / 20 this tree has: a gate that found nothing to judge must not report \
+             OK\n"
+        );
+        let mut files: Vec<(String, String)> = (0..MIN_RUST_FILES)
+            .map(|i| (format!("crates/x/src/f{i}.rs"), "fn f() {}\n".to_string()))
+            .collect();
+        files.extend(
+            (0..MIN_SCXML_FILES).map(|i| (format!("sources/c{i}.scxml"), "<scxml/>\n".to_string())),
+        );
+        let report = check_corpus(&Corpus::in_memory(files));
+        assert_eq!(report.code, 1);
+        let lines: Vec<&str> = report.stderr.lines().collect();
+        assert_eq!(lines.len(), 1 + CLASSIFIED.len(), "{}", report.stderr);
+        assert_eq!(lines[0], "ext-identity gate: FAIL");
+        assert!(lines[1..]
+            .iter()
+            .all(|line| line.starts_with("  ")
+                && line.ends_with("reads no id any more; remove its row")));
+        assert!(report.stdout.is_empty());
+    }
+
+    #[test]
+    fn ext_identity_holds_each_boundary_python_holds() {
+        assert!(ID_READ.is_match("e.ext_id()"));
+        assert!(ID_READ.is_match("a::ext_id(h)"));
+        assert!(!ID_READ.is_match("a.ext_id(h)"));
+        assert!(!ID_READ.is_match("next_id(h)"));
+        assert!(ID_READ.is_match("header & 0xF"));
+        assert!(ID_READ.is_match("self.header() & EXT_ID_MASK;"));
+        assert!(!ID_READ.is_match("header & 0x0Fu8"));
+        assert!(!ID_READ.is_match("header & 155"));
+        let name = |line: &str| {
+            FN_DECL
+                .captures(line)
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+        };
+        assert_eq!(name("pub fn walk<'a>(e: &'a E)"), Some("walk".to_string()));
+        assert_eq!(name("xfn a("), None);
+        assert!(SCXML_ID_ENTRY.is_match(r#"<c entry-id="header.ext_id"/>"#));
+        assert!(SCXML_ID_ENTRY.is_match("<c entry-id = 'ext_id'/>"));
+        assert!(!SCXML_ID_ENTRY.is_match(r#"<c entry-id="header.ext_ids"/>"#));
+        assert!(!SCXML_ID_ENTRY.is_match(r#"<c entry-id="my_ext_id"/>"#));
+        assert_eq!(
+            test_mod_names(
+                "#[cfg(test)]\npub(crate) mod a;\n#[cfg(testing)] mod b;\n#[cfg(all(test, x))] mod c;\n"
+            ),
+            ["a", "c"]
+        );
+        assert_eq!(
+            strip_tests("#[cfg(testing)]\nfn f() { 1 }\n#[test]\nfn g() { 2 }\n"),
+            format!(
+                "#[cfg(testing)]\nfn f() {{ 1 }}\n{}\n{}\n",
+                " ".repeat(7),
+                " ".repeat(12)
+            )
+        );
+    }
+
+    #[test]
+    fn ext_identity_scans_comments_and_literals_in_the_branch_order() {
+        assert_eq!(
+            blank_comments("xr\"a // b\""),
+            format!("xr\"a {}", " ".repeat(5))
+        );
+        assert_eq!(
+            blank_comments("r##\"a\"#b\"## z"),
+            format!("{} z", " ".repeat(11))
+        );
+        assert_eq!(
+            blank_comments("b\"\\\"\" z"),
+            format!("{} z", " ".repeat(5))
+        );
+        assert_eq!(
+            blank_comments("'\\u{41}' '\\x41' 'a: x"),
+            format!("{} {} 'a: x", " ".repeat(8), " ".repeat(6))
+        );
+        assert_eq!(blank_comments("'\\'' x"), format!("{} x", " ".repeat(4)));
+        assert_eq!(blank_comments("'\u{e9}' z"), format!("{} z", " ".repeat(3)));
+        assert_eq!(blank_comments("/* x"), "/* x");
+        assert_eq!(
+            blank_comments("/* \"q */ \"r\""),
+            format!("{} {}", " ".repeat(8), " ".repeat(3))
+        );
+        assert_eq!(blank_comments("\"a\nb\" c"), "  \n   c");
     }
 
     #[test]
