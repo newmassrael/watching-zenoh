@@ -4,14 +4,21 @@
 //! `coop-critical-section`: a crate built on the cooperative runtime enters a critical section
 //! only through the runtime's door.
 //!
-//! The port of `scripts/lib/coop_critical_section_gate.py`, whose docstring states the rule and
-//! its population: every workspace member with a normal dependency on `wz-runtime-coop`, and
-//! the runtime, as `cargo metadata` of the `crates/` workspace reads them; their `src/**.rs`
-//! minus what exists only in a test build (`subsystem_spawn_gate`'s reader); and the places
-//! that call or import `critical_section::{with, acquire, release}`, rename the crate or glob
-//! import it, anywhere but in [`ALLOWED`].
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! coop_critical_section_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate built on the cooperative runtime enters a critical section only through the runtime's
+//! door, `wz-runtime-coop`'s `cs::with`, because what a section is depends on the build and a host
+//! library links no `critical-section` implementation. The population is every workspace member
+//! with a normal dependency on `wz-runtime-coop`, and the runtime itself, as `cargo metadata` of
+//! the `crates/` workspace reads them: their `src/**.rs` without what exists only in a test build
+//! (`subsystem_spawn_gate`'s reader). A call or import of `critical_section::{with, acquire,
+//! release}`, a rename of the crate or a glob import of it anywhere but in `ALLOWED` is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. A crate's sources are the files the corpus holds under its `src` directory (the tracked
 //!    files); the script walks the disk. A source directory is one the corpus holds a file
@@ -516,6 +523,10 @@ impl Gate for CoopCriticalSection {
         "scripts/lib/coop_critical_section_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -542,6 +553,12 @@ impl Gate for CoopCriticalSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "coop_critical_section_gate");
+    }
 
     #[test]
     fn coop_critical_section_gate_every_fixture_row_holds() {

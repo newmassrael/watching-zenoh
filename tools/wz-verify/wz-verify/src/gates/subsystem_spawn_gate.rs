@@ -5,8 +5,7 @@
 //!
 //! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
 //! subsystem_spawn_gate`. It is the port of the script of the same name, whose output it gave byte
-//! for byte; the script now keeps only `cfg_test_spans` and `cfg_test_files`, the reader of
-//! test-only code the gates that import it share, and the rule is this file's.
+//! for byte; that script is deleted, and the rule is this file's.
 //!
 //! # The rule
 //!

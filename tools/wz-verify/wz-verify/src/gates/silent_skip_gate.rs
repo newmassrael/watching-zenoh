@@ -4,11 +4,23 @@
 //! `silent_skip_gate`: a test that runs by default must not pass by skipping a fixture its
 //! lane requires.
 //!
-//! The port of `scripts/lib/silent_skip_gate.py`, whose docstring states the rule, the door, the
-//! arming and the populations. Exit codes: 0 green, 1 a finding, 2 the gate cannot see its
-//! subject (and a command line other than `--check` or `--selftest`).
+//! The gate the pre-push hook and Layer C0s of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! silent_skip_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. Exit codes: 0 green, 1 a finding, 2
+//! the gate cannot see its subject (and a command line other than `--check` or `--selftest`).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A test that runs by default must not pass by skipping a fixture its lane requires. A skip site
+//! is a `print!`-family call whose first string literal begins with `skip`, followed at once by
+//! `return` or `None`; it is in scope when its function is, or is reachable by name within the
+//! crate from, a test that is not `#[ignore]`d, or is reachable from no test at all. An in-scope
+//! skip site must reach a door, a `"<WORD>_REQUIRE"` literal in its function or one it calls, and
+//! the door must be armed by a non-comment line of `scripts/run-ci.sh` or a workflow's `env:`. A
+//! test that bails out on a helper's `None` needs the helper to hold a skip site. A population of
+//! zero is exit 2.
+//!
+//! # Differences from the script
 //!
 //! 1. The two views of a file are the corpus's (`SourceFile::stripped`), whose comments are
 //!    blanked, where the script removes them (`rust_comments.strip_comments`). Offsets are bytes
@@ -497,6 +509,10 @@ impl Gate for SilentSkipGate {
         "scripts/lib/silent_skip_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let (sources, armed) = match load(cx) {
             Ok(loaded) => loaded,
@@ -682,6 +698,12 @@ fn case_offsets() -> Vec<(&'static str, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "silent_skip_gate");
+    }
 
     fn holds(case: Case) {
         for (label, cond) in case() {

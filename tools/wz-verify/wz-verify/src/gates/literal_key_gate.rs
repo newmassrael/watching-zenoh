@@ -3,12 +3,20 @@
 
 //! `literal-key`: no shipped path builds a cookie signing key from a literal.
 //!
-//! The port of `scripts/lib/literal_key_gate.py`, whose docstring states why the property is held
-//! per site rather than counted per file, how a site is classed and the blind spots. With no
-//! argument (as `run-ci.sh` runs it), with `--root ROOT` and with `--selftest` it prints what the
-//! script prints, on the same streams, with the same exit codes.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! literal_key_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! No shipped path builds a cookie signing key from a literal. The population is every site of the
+//! needle in the tracked `*.rs` files with a `/src/` component under `crates/` or `deploy/`,
+//! outside `tests/` directories, and a population of zero is a finding. A site inside an item whose
+//! `cfg` requires `test`, or in a file reachable only through such an item (followed through
+//! `#[cfg(test)] mod name;` declarations), is allowed with no row; a site in a file named in the
+//! exemption table is held to that file's count both ways; any other site is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files, not `git ls-files`: a file git does not ignore
 //!    and nobody has added yet is read too, and a module a declaration names is looked for among
@@ -979,6 +987,10 @@ impl Gate for LiteralKeyGate {
         "scripts/lib/literal_key_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1028,6 +1040,12 @@ impl Gate for LiteralKeyGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "literal_key_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

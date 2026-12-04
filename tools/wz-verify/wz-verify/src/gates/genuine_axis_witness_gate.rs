@@ -4,12 +4,22 @@
 //! `genuine-axis`: how many handshake-negotiated axes are witnessed by a test that drives a
 //! foreign implementation, as a ratcheted number.
 //!
-//! The port of `scripts/lib/genuine_axis_witness_gate.py`, whose docstring states why it stands
-//! beside [`super::negotiated_axis_witness_gate`] and what it checks. Neither derivation is
-//! written here: the axes are that gate's ([`axes_of`]), the foreign corpus
-//! [`super::crossimpl_corpus`]'s, and this file is the join and the floor.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! genuine_axis_witness_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. Neither derivation is
+//! written here: the axes are [`super::negotiated_axis_witness_gate`]'s ([`axes_of`]), the foreign
+//! corpus [`super::crossimpl_corpus`]'s, and this file is the join and the floor.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! How many handshake-negotiated axes are witnessed by a test that drives a foreign implementation
+//! is a ratcheted number. Neither derivation is this gate's: the axes are
+//! `negotiated_axis_witness_gate`'s and the tests that can witness a foreign implementation are
+//! `crossimpl_corpus`'s; an axis counts when one of its witnesses is such a test. The count must
+//! equal `GENUINE_AXIS_FLOOR`: below it an axis lost its foreign witness, above it the floor is
+//! raised in the same commit.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's `.rs` files (tracked, and untracked but not ignored), where
 //!    the script walks the disk; a driven binary's `src` directory is one that holds a file of
@@ -532,6 +542,10 @@ impl Gate for GenuineAxisWitness {
         "scripts/lib/genuine_axis_witness_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -560,6 +574,12 @@ impl Gate for GenuineAxisWitness {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "genuine_axis_witness_gate");
+    }
 
     #[test]
     fn genuine_axis_selftest_arms_hold() {

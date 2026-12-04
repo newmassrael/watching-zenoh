@@ -4,9 +4,19 @@
 //! `limit-read`: a table reads its limit from the snapshot its creator hands it, never from the
 //! build, except to size its storage.
 //!
-//! The port of `scripts/lib/limit_read_gate.py`, whose docstring states the rule, what a read is
-//! and the population. Its output is that gate's, byte for byte, on a tree where the two readers
-//! agree; `tools/wz-verify/README.md` lists where they do not.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! limit_read_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. `tools/wz-verify/README.md` lists
+//! where the script's reader of the tree and this one disagree.
+//!
+//! # The rule
+//!
+//! A table reads its limit from the snapshot its creator hands it (`SessionLimits`,
+//! `RuntimeLimits`), never from the build, except to size its storage. A read of the build's
+//! constant `caps::<LIMIT>` other than a const-generic argument or an array length is a finding,
+//! unless the site is in `ALLOWED` with its reason or the limit is declared read from the build
+//! (`read = "build"` in `deploy/wz-config.toml`). The declaration and `ALLOWED` are held to the
+//! code both ways, so both shrink with it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -652,6 +662,10 @@ impl Gate for LimitRead {
         "scripts/lib/limit_read_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn lists(&self) -> bool {
         true
     }
@@ -1084,6 +1098,12 @@ mod tests {
     };
     use std::collections::BTreeMap;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "limit_read_gate");
+    }
 
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());

@@ -3,10 +3,20 @@
 
 //! `artifact-root-lint`: a product path is named through the artifact root, never past it.
 //!
-//! The port of `scripts/lib/artifact_root_lint.py`, whose docstring states the rule, what is
-//! graded in each language and the exemptions. `scripts/run-ci.sh` runs it with no argument.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! artifact_root_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A product path is named through the artifact root, so that with `WZ_ARTIFACT_ROOT` set nothing
+//! is written into the checkout and nothing is read from a directory nobody wrote. Tracked shell,
+//! Python and Rust files are read with comment lines left out: a shell product path rooted at the
+//! checkout through a variable or written as a relative product word, a Python join rooted at the
+//! checkout or a `Path("target/...")` literal, and a Rust `.join`/`.push` of a target directory off
+//! the artifact helpers are each a finding unless the line is listed with its reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `scripts/` and `crates/` (README, case 12);
 //!    Python reads `git ls-files -- scripts crates`, tracked only.
@@ -381,6 +391,10 @@ impl Gate for ArtifactRootLint {
         "scripts/lib/artifact_root_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -410,6 +424,12 @@ impl Gate for ArtifactRootLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "artifact_root_lint");
+    }
 
     #[test]
     fn artifact_root_lint_selftest_prints_what_each_run_prints() {

@@ -5,10 +5,19 @@
 //! non-test read of an extension header's id field in a crate's `src` is classified, and no codec
 //! chain names its entries by the id.
 //!
-//! The port of `scripts/lib/ext_identity_gate.py`, whose docstring states the defect, the
-//! population and the kinds a site may be. `scripts/run-ci.sh` runs it with `--check`.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! ext_identity_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A reader tells an extension by its identity (the id, the mandatory bit and the encoding
+//! together, upstream's `iext::eid`), never by its 4-bit id, so that a look-alike is not taken for
+//! the declared extension. A site is any non-test read of the 4-bit id field of an extension header
+//! in a crate's `src`: the `.ext_id()` accessor, the `ext_id(..)` function, or a header masked with
+//! the four-bit mask. A site not listed with the reason it may read the id alone is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `crates/` and `sources/` (README, case 12);
 //!    Python reads `git ls-files -- crates sources`, tracked only.
@@ -680,6 +689,10 @@ impl Gate for ExtIdentity {
         "scripts/lib/ext_identity_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -714,6 +727,12 @@ impl Gate for ExtIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "ext_identity_gate");
+    }
 
     #[test]
     fn ext_identity_reds_every_red_case() {

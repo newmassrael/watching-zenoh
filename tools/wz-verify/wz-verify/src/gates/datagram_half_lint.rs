@@ -4,12 +4,19 @@
 //! `datagram-half lint`: a function of the analysis crate that walks `flows()` names the datagram
 //! half too.
 //!
-//! The port of `scripts/lib/datagram_half_lint.py`, whose docstring states the defect (a walk of
-//! the stream half alone returns an empty result over a datagram capture), why a static scan, and
-//! the in-body opt-out. Its output is that script's, byte for byte, on a tree where the two readers
-//! agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! datagram_half_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A walk over the stream half of a dissection (`flows()`) must also walk the datagram half
+//! (`datagram_flows()`), because a reader that forgets it produces an empty result rather than an
+//! error, and an empty result reads like a capture that carried nothing. A function that names one
+//! half and not the other is a finding unless it opts out with its reason. The scan says that the
+//! function names the other half, not that it walks it well.
+//!
+//! # Differences from the script
 //!
 //! 1. The files scanned are the corpus's `crates/wz-analyze/**.rs` (the tracked ones), where the
 //!    Python walks the directory and reads an untracked file too.
@@ -163,6 +170,10 @@ impl Gate for DatagramHalfLint {
         "scripts/lib/datagram_half_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -186,6 +197,12 @@ impl Gate for DatagramHalfLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "datagram_half_lint");
+    }
 
     fn lint_of(files: &[(&str, &str)]) -> Report {
         lint(&Corpus::in_memory(files.iter().copied()))

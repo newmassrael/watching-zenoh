@@ -17,8 +17,8 @@ has no store `debt-` id for `gate_provenance_lint.py` to resolve.
 The file stays only until its importers are ported, and holds only what they use:
 
     upstream_root, checkout_at_pin   the one resolver of the pinned checkout:
-                                     ap_matrix, close_reason_gate,
-                                     cookie_carrier_gate, family_notice_gate,
+                                     ap_matrix, cookie_carrier_gate,
+                                     family_notice_gate,
                                      replication_fingerprint_recipe_gate,
                                      rust_api_surface, serde_format_surface_gate,
                                      sn_resolution_words, store_reasons_resolve,

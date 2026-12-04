@@ -4,14 +4,23 @@
 //! `barrier-needle`: an e2e barrier must not wait on a string that no producer in the tree can
 //! print.
 //!
-//! The port of `scripts/lib/barrier_needle_gate.py`, whose docstring states the population (every
-//! needle handed to `wait_for_substring` or to a wrapper derived to a fixed point), what counts as a
-//! producer (the non-test literals of the crates' sources, every C source, the vendored
-//! zenoh-pico tree, the C probes embedded in tests and the printf formats of the shell scripts),
-//! the exact matcher and the two declarations. Exit codes: 0 green, 1 a finding, 2 the gate
-//! cannot see its subject (and a command line other than `--check` or `--selftest`).
+//! The gate the pre-push hook and Layer C0s of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! barrier_needle_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. Exit codes: 0 green, 1 a finding,
+//! 2 the gate cannot see its subject (and a command line other than `--check` or `--selftest`).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An end-to-end barrier must not wait on a string no producer in the tree can print. The needles
+//! are every argument handed to `wait_for_substring` and to any wrapper that forwards one of its
+//! own parameters into it, derived to a fixed point, read as a literal, a `format!` template or an
+//! identifier resolved to a `const` or `let` in the same file; any other argument is unreadable and
+//! a finding. The producers are the string literals of the non-test `crates/*/src/**` code of every
+//! crate that is not test support, of the tracked C sources and the vendored zenoh-pico tree, and
+//! the C probes embedded in tests, each read as a template whose placeholders print one token. A
+//! needle that is no substring of what some template can print is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's: the tracked files of the tree (a staged addition included), in
 //!    git's order, where the script asks `git ls-files --cached --others --exclude-standard`
@@ -2548,6 +2557,10 @@ impl Gate for BarrierNeedleGate {
         "scripts/lib/barrier_needle_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => run(corpus),
@@ -2578,6 +2591,12 @@ impl Gate for BarrierNeedleGate {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "barrier_needle_gate");
+    }
 
     fn run_rows(group: fn(&mut Rows)) -> Rows {
         let mut rows = Rows::default();

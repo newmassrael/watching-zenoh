@@ -4,9 +4,19 @@
 //! `log-facade`: a crate a library without a logger can link reaches the `log` facade only
 //! through the session core's diagnostics (`wz_session_core::diag`).
 //!
-//! The port of `scripts/lib/log_facade_gate.py`, whose docstring states why, the population (every
-//! member of the `crates` workspace but the host crates of `EXEMPT`, minus test-only files and
-//! items, and their manifests' normal dependencies) and what is refused.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! log_facade_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! A crate that a library without a logger can link reaches the `log` facade only through the
+//! session core's diagnostics (`diag_warn!`, `diag_debug!`), which compile to nothing without
+//! `wz-session-core`'s `log` feature. The population is every member of the `crates` workspace but
+//! `EXEMPT`, whose rows must be a host's alone (outside the graphs `host_lock_gate` reads, and
+//! calling the facade): their `src/**.rs` without what exists only in a test build, and their
+//! manifests' normal dependencies. A facade macro called by its path, an import from the facade, or
+//! a dependency on `log` outside `ALLOWED` is a finding.
 //!
 //! Deliberate differences, the ones of `host_lock_gate`'s port, whose metadata and trees this
 //! reads:
@@ -759,6 +769,10 @@ impl Gate for LogFacade {
         "scripts/lib/log_facade_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -794,6 +808,12 @@ impl Gate for LogFacade {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "log_facade_gate");
+    }
 
     #[test]
     fn log_facade_gate_fixture_rows_hold() {

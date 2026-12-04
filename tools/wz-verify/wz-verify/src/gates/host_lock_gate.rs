@@ -4,11 +4,20 @@
 //! `host-lock`: a crate the cooperative C ABI links holds the host's lock (`wz-host-sync`),
 //! never `std`'s.
 //!
-//! The port of `scripts/lib/host_lock_gate.py`, whose docstring states why, the population (what
-//! `cargo tree -e normal` resolves for `wz-capi-pico` under its cooperative documentation sets,
-//! minus test-only files and items) and what is refused.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! host_lock_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A crate the cooperative C ABI links holds the host's lock (`wz-host-sync`'s `Mutex`, `Condvar`
+//! and `RwLock`), never `std`'s, because `std` boxes its lock on first take on hosts where the lock
+//! is a pthread object, and the library takes no memory once a session is open. The population is
+//! the union of what `cargo tree -e normal` resolves for `wz-capi-pico` under its cooperative
+//! documentation sets, the host's and the Zephyr image's: their `src/**.rs` without what exists
+//! only in a test build. A name of `std`'s lock outside the one file that chooses it is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. A crate's sources are the tracked `.rs` files under its `src`, where the script walks the
 //!    disk; a crate with none is "no source directory".
@@ -571,6 +580,10 @@ impl Gate for HostLock {
         "scripts/lib/host_lock_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -606,6 +619,12 @@ impl Gate for HostLock {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "host_lock_gate");
+    }
 
     #[test]
     fn host_lock_gate_fixture_rows_hold() {

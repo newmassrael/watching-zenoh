@@ -4,10 +4,20 @@
 //! `json-integer-cell`: every JSON cell that takes the integer door is named where a consumer
 //! reads about it -- the integer paragraph of the dissect header and its document's revision row.
 //!
-//! The port of `scripts/lib/json_integer_cell_gate.py`, whose docstring states what it checks
-//! and what it does not see. `scripts/run-ci.sh` and the hook run it with no argument.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! json_integer_cell_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every JSON cell that takes the integer door (`u64_into` and its allocating form) is named where
+//! a consumer reads about it. The sites are derived: every call of a door in the non-test code of a
+//! crate under `crates/`, by its enclosing function, with comments, strings and test modules masked
+//! out. `CELLS` must declare exactly as many cells for each function as it has calls, and each
+//! declared cell must be named in the revision row of its document and in the integer paragraph of
+//! the public header.
+//!
+//! # Differences from the script
 //!
 //! 1. The writers read are the corpus's files matching `crates/*/src/**/*.rs`; Python globs the
 //!    working tree, untracked files included (README, case 12).
@@ -1035,6 +1045,10 @@ impl Gate for JsonIntegerCell {
         "scripts/lib/json_integer_cell_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -1067,6 +1081,12 @@ impl Gate for JsonIntegerCell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "json_integer_cell_gate");
+    }
 
     #[test]
     fn json_integer_cell_selftest_passes() {

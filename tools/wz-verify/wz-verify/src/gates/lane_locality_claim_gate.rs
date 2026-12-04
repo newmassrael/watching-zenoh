@@ -4,13 +4,22 @@
 //! `lane-locality`: a live atom reason that calls a run-ci lane local-only must agree with the
 //! workflow that runs it.
 //!
-//! The port of `scripts/lib/lane_locality_claim_gate.py`, whose docstring states the defect, the
-//! two derived populations and the ratchet. The claims are every local-only assertion in a live
-//! `inventory_entries` reason of the store, with the lanes named around it; the hosted set is
-//! every `--layer <X>` of the hosted workflows; a violation is a claim about a hosted lane,
-//! and their count must equal [`FALSE_LOCALITY_CLAIMS`].
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! lane_locality_claim_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The claims are every
+//! local-only assertion in a live `inventory_entries` reason of the store, with the lanes named
+//! around it; the hosted set is every `--layer <X>` of the hosted workflows; a violation is a
+//! claim about a hosted lane, and their count must equal [`FALSE_LOCALITY_CLAIMS`].
 //!
-//! Differences:
+//! # The rule
+//!
+//! A live atom reason that calls a run-ci lane local-only must agree with the workflow that runs
+//! it. The claims are every local-only assertion in a live `inventory_entries` reason of the store,
+//! with the lanes named around it; the hosted set is every `--layer <X>` of
+//! `.github/workflows/ci.yml`. A claim about a hosted lane is false and holds its atom below its
+//! real grade; the count of such claims must equal `FALSE_LOCALITY_CLAIMS`, which only falls.
+//!
+//! # Differences from the script
 //! 1. `--repo` names the tree the gate reads; one other than the corpus's root is refused (exit
 //!    2), since the corpus is the only reader here.
 //! 2. A store or workflow that is missing or not readable is a refusal on stderr, exit 1, where
@@ -239,6 +248,10 @@ impl Gate for LaneLocalityClaimGate {
         "scripts/lib/lane_locality_claim_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -291,6 +304,12 @@ impl Gate for LaneLocalityClaimGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_locality_claim_gate");
+    }
 
     fn pairs(items: &[(&str, &str)]) -> Pairs {
         items

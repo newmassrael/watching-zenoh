@@ -3,12 +3,19 @@
 
 //! `discard-site`: every site that discards captured evidence accounts for it.
 //!
-//! The port of `scripts/lib/discard_site_lint.py`, whose docstring states the defect, what is
-//! flagged and why the window is the removal's own block. Its output is that script's, byte for
-//! byte, on a tree where the two readers agree. The script takes no option and reads no argv, so
-//! neither does this.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! discard_site_lint`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. It takes no option and reads no argv.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every site that discards captured evidence accounts for it. A removal from a collection inside
+//! `crates/wz-capture/src/**` (`.drain(`, `.remove(`, `.pop(`, `.pop_front(`, `.swap_remove(`,
+//! `.retain(`) whose statement window holds no accounting token is a finding unless it is
+//! registered with its reason. `mem::take` is not a removal in this sense: it moves the whole
+//! collection to a caller that still holds it.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files under the scanned directories and the
 //!    untracked ones git does not ignore, where the Python globs the disk (an ignored `.rs` file
@@ -739,6 +746,10 @@ impl Gate for DiscardSite {
         "scripts/lib/discard_site_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -807,6 +818,12 @@ impl Gate for DiscardSite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "discard_site_lint");
+    }
 
     #[test]
     fn discard_site_lint_window_is_the_removals_own_block() {

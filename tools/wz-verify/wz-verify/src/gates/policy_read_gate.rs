@@ -3,9 +3,22 @@
 
 //! `policy-read`: a machine reads a policy from the snapshot it is handed, never from the build.
 //!
-//! The port of `scripts/lib/policy_read_gate.py`, whose docstring states the rule, what a read of
-//! the build is and the population. Its output is that gate's, byte for byte, on a tree where the
-//! two readers agree; `tools/wz-verify/README.md` lists where they do not.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! policy_read_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. `tools/wz-verify/README.md` lists
+//! where the script's reader of the tree and this one disagree.
+//!
+//! # The rule
+//!
+//! A machine reads a policy from the snapshot it is handed (`SessionPolicy`), never from the build.
+//! A creator resolves the snapshot of its scope once, from the build defaults, and hands it to the
+//! machines it creates, so a read of the build is a claim to be a creator: every such read in the
+//! crates' production code is at a site `ALLOWED` lists with its reason, or it is a finding, and a
+//! listed site that no longer reads the build is a finding too. A read of the build is
+//! `SessionPolicy::from_build()`, `defaults()` or `default()`, a value type's `default()` or
+//! `stated()`, and the `Default` of a struct that holds one, placed where the compiler takes the
+//! build's value; the value types are read from the generated module. The population is every `.rs`
+//! file under `crates/` but the generated module, the integration tests and the test-only code.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -397,6 +410,10 @@ impl Gate for PolicyRead {
         "scripts/lib/policy_read_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -660,6 +677,12 @@ mod tests {
     };
     use std::collections::HashSet;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "policy_read_gate");
+    }
 
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());

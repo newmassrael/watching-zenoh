@@ -4,11 +4,20 @@
 //! `doc-merge`: a module is documented in its own file: a `mod NAME;` whose file opens with
 //! inner docs (`//!`) carries no outer doc (`///`) of its own.
 //!
-//! The port of `scripts/lib/doc_merge_gate.py`, whose docstring states why rustdoc merges the
-//! two texts, what is refused and the population. Its output is that script's, byte for byte,
-//! on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! doc_merge_gate`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A module is documented in its own file: a `mod NAME;` whose file opens with an inner doc carries
+//! no outer doc of its own, because rustdoc reads the two as one text and resolves its links in the
+//! parent's scope. A declaration at any depth of inline modules with an outer doc in the run of
+//! attributes, comments and blank lines above it (`///`, `/** */`, `#[doc = ..]`, or `doc` under
+//! `cfg_attr`) is a finding when the file the compiler reads the module from opens with an inner
+//! doc.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's: the tracked files under `crates/` and the untracked ones
 //!    git does not ignore. The script lists `git ls-files -- crates`, tracked files alone.
@@ -621,6 +630,10 @@ impl Gate for DocMerge {
         "scripts/lib/doc_merge_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -655,6 +668,12 @@ impl Gate for DocMerge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "doc_merge_gate");
+    }
 
     #[test]
     fn doc_merge_holds_every_fixture_row() {

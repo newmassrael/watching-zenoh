@@ -4,11 +4,21 @@
 //! `claude-md-upstream-pin`: `CLAUDE.md` and the Rust constants that hand the pin out state the
 //! upstream version `UPSTREAM_VERSION` holds.
 //!
-//! The port of `scripts/lib/claude_md_upstream_pin_gate.py`, whose docstring states the seven
-//! rules. The constant is read from the census module's Python syntax (`wz_corpus::pyparse`),
-//! never by a pattern over its text.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! claude_md_upstream_pin_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. The constant is read
+//! from the census module's Python syntax (`wz_corpus::pyparse`), never by a pattern over its text.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The upstream version `CLAUDE.md` states is the pin the tree enforces. The `## External
+//! references` section must hold at least one bullet that names `UPSTREAM_VERSION`; every such
+//! bullet states at least one version-shaped token, and every such token equals the constant in
+//! `upstream_feature_census.py`. A section or a bullet that is missing, or a bullet that names the
+//! constant and states no number, is a finding: a population of zero is a measurement that did not
+//! happen.
+//!
+//! # Differences from the script
 //!
 //! 1. A census module that does not parse is refused with the parser's reason in the
 //!    parentheses, not CPython's `SyntaxError` text.
@@ -525,6 +535,10 @@ impl Gate for ClaudeMdUpstreamPin {
         "scripts/lib/claude_md_upstream_pin_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus, cx.root()),
@@ -568,6 +582,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::{Path, PathBuf};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "claude_md_upstream_pin_gate");
+    }
 
     #[test]
     fn claude_md_upstream_pin_gate_grades_every_document_row() {

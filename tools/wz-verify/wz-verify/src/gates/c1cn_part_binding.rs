@@ -4,9 +4,19 @@
 //! `c1cn-part-binding`: Layer C1cn is split into a census half and a builds half in one hosted
 //! workflow, and both halves run, the builds in exactly one job.
 //!
-//! The port of `scripts/lib/c1cn_part_binding.py`, whose docstring states the three checks.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! c1cn_part_binding`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Layer C1cn is split into a census half and a builds half (`WZ_C1CN_PART`), and the workflow must
+//! run both. Every job that runs `--layer C1cn` sets `WZ_C1CN_PART` to `census` or `builds`;
+//! exactly one job sets `builds`; at least one sets `census`, and a census job names its shard
+//! (`WZ_CENSUS_SHARD`) and the shard count (`WZ_CENSUS_SHARDS`). Dropping the builds job would stop
+//! the feature builds while every job stays green, and running it twice pays for nothing.
+//!
+//! # Differences from the script
 //!
 //! 1. A workflow, `jobs` or `env` value that is no mapping, which the script fails on with a
 //!    traceback (`.get` or `.items` of a list), reads here as an empty mapping.
@@ -325,6 +335,10 @@ impl Gate for C1cnPartBinding {
         "scripts/lib/c1cn_part_binding.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     /// The script takes no argument but `--selftest`.
     fn check_args(&self) -> &'static [&'static str] {
         &[]
@@ -362,6 +376,12 @@ mod tests {
     use super::{findings, job, map, run, s, selftest_failure, workflow, Y};
     use std::path::Path;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "c1cn_part_binding");
+    }
 
     #[test]
     fn c1cn_part_binding_selftest_holds() {

@@ -4,13 +4,24 @@
 //! `close-reason`: the discriminants of wz's `CloseReason` are the numbers upstream's `reason`
 //! module gives the same reasons, and zenoh-pico's `_Z_CLOSE_*` defines agree with upstream.
 //!
-//! The port of `scripts/lib/close_reason_gate.py`, whose docstring names the upstream file, the
-//! defect this gate exists for and how the two sides are matched (by name, not position). The
-//! pinned checkout is [`pinned`]'s, the anchor gate's resolver, as the script delegates to it.
-//! The script reads its argv by hand (`--selftest`, `--check`, `--require`, any order), and
-//! so does this port: it always runs its selftest first.
+//! The gate the pre-push hook and Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh close_reason_gate`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's. The pinned
+//! checkout is [`pinned`]'s, the anchor gate's resolver, as the script delegated to it. The script
+//! read its argv by hand (`--selftest`, `--check`, `--require`, any order), and so does this port:
+//! it always runs its selftest first.
 //!
-//! Differences:
+//! # The rule
+//!
+//! wz's `CloseReason` numbers are upstream's. Upstream names the reason byte's values in one place,
+//! `commons/zenoh-protocol/src/transport/close.rs` @ `pub const UNRESPONSIVE`; each upper-case
+//! const is matched by name to the
+//! camel-case variant of wz's enum (`crates/wz-session-core/src/close_reason.rs`), whose
+//! discriminants go onto the wire unchanged. A reason upstream has and wz lacks, a variant upstream
+//! lacks, and a number that differs are each a finding, and so is either side yielding no entry,
+//! since a parser that matched nothing reads like an enum that matches everything.
+//!
+//! # Differences from the script
 //! 1. The zenoh-pico header is the file at the submodule's own HEAD (`Corpus::submodule`),
 //!    where the script reads its working tree; an uninitialised submodule defers in both.
 //! 2. A missing `close_reason.rs` reads as no variant (a finding), where the script dies with a
@@ -436,6 +447,10 @@ impl Gate for CloseReasonGate {
         "scripts/lib/close_reason_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -470,6 +485,12 @@ impl Gate for CloseReasonGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "close_reason_gate");
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
