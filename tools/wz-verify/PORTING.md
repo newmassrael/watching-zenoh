@@ -138,8 +138,14 @@ written with no look-around: `\b`, `\B`, `$` outside MULTILINE and every look-ar
 wide (`(?=C)`, `(?!C)`, `(?<=C)`, `(?<!C)` with `C` a class or single characters, maybe with `\Z`,
 `$` or `^`) become conditions on the characters beside a place (`pyre/bound.rs`). A pattern
 whose top-level branch opens with a wider fixed-width look-behind is searched branch by branch.
-Only what neither can write runs on fancy_regex's VM, whose step limit makes a long search an
-error rather than an answer. These are the patterns of `wz-verify/src` left there (found by grep
+Only what neither can write runs on fancy_regex's VM. Its search is not run over the text:
+the pattern with each look-around and boundary read as true and each backreference as any text
+runs on the automata, and the VM runs anchored at each place a match of that starts, leftmost
+first, until one matches. Every match of the pattern starts at such a place, so the answer is
+the VM's own, and its step limit bounds the work at one place rather than over the whole text;
+a pattern the crate cannot read even so (an atomic group, a conditional) is searched by the VM
+over the text, where a long search can reach the limit, an error rather than an answer. These
+are the patterns of `wz-verify/src` left on the VM (found by grep
 of `(?=`, `(?!`, `(?<=`, `(?<!` and backreferences), each with what it needs:
 
 | Where | Pattern | Why the VM |

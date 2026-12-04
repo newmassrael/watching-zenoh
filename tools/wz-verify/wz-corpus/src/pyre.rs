@@ -29,10 +29,10 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::OnceLock;
 
-use fancy_regex::Regex;
+use fancy_regex::{Regex, RegexInput};
 use regex_automata::util::captures::Captures;
 use regex_automata::{meta, Anchored, Input};
-use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look};
+use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look, Repetition};
 
 use bound::{Bounds, Ctx};
 
@@ -155,6 +155,10 @@ pub struct Re {
     /// A pattern the regex crate cannot read whole because a top-level branch opens with a
     /// fixed-width look-behind: each branch on the crate, its look-behind checked by hand.
     branches: Option<Vec<Branch>>,
+    /// For a pattern on the VM, an automaton whose matches start at least wherever the
+    /// pattern's do (`start_finder`): the VM's search runs anchored at those places only. None
+    /// when the crate cannot read even that.
+    starts: Option<meta::Regex>,
 }
 
 /// Group 0 and the numbered groups of a match, each a span or none.
@@ -224,6 +228,41 @@ fn run(re: &meta::Regex, text: &str, from: usize, anchored: bool) -> Option<Capt
 /// The pattern's source as the regex crate's syntax reads it, when it can.
 fn syntax_tree(source: &str, flags: Flags) -> Option<Hir> {
     regex_syntax::parse(&translate(source, flags, Dialect::Tree)).ok()
+}
+
+/// An automaton whose matches start at least wherever the pattern's do on the VM: the pattern
+/// with its look-arounds and boundaries read as true and its backreferences as any text. None
+/// when the crate cannot read even that (an atomic group, a conditional).
+fn start_finder(source: &str, flags: Flags) -> Option<meta::Regex> {
+    let tree = regex_syntax::parse(&translate(source, flags, Dialect::Relaxed)).ok()?;
+    build(&relaxed(&tree))
+}
+
+/// `hir` with each assertion that is not the crate's exactly (a boundary, a CRLF `$`, a
+/// look-around group) read as true, and with no groups, which only finding starts needs.
+fn relaxed(hir: &Hir) -> Hir {
+    match hir.kind() {
+        HirKind::Look(Look::Start | Look::End | Look::StartLF | Look::EndLF) => hir.clone(),
+        HirKind::Look(_) => Hir::empty(),
+        HirKind::Capture(group)
+            if group
+                .name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(bound::AROUND_GROUP)) =>
+        {
+            Hir::empty()
+        }
+        HirKind::Capture(group) => relaxed(&group.sub),
+        HirKind::Concat(subs) => Hir::concat(subs.iter().map(relaxed).collect()),
+        HirKind::Alternation(alts) => Hir::alternation(alts.iter().map(relaxed).collect()),
+        HirKind::Repetition(rep) => Hir::repetition(Repetition {
+            min: rep.min,
+            max: rep.max,
+            greedy: rep.greedy,
+            sub: Box::new(relaxed(&rep.sub)),
+        }),
+        HirKind::Empty | HirKind::Literal(_) | HirKind::Class(_) => hir.clone(),
+    }
 }
 
 impl Native {
@@ -563,6 +602,11 @@ impl Re {
         } else {
             None
         };
+        let starts = if native.is_none() && branches.is_none() {
+            start_finder(body, flags)
+        } else {
+            None
+        };
         Re {
             pattern: pattern.to_string(),
             anchored: build(format!(r"\A(?:{rust})")),
@@ -571,6 +615,7 @@ impl Re {
             groups,
             native,
             branches,
+            starts,
         }
     }
 
@@ -609,12 +654,46 @@ impl Re {
 
     fn fancy<'t>(&self, anchor: Anchor, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
         let re = match anchor {
-            Anchor::Search => &self.search,
+            Anchor::Search => match &self.starts {
+                Some(starts) => return self.at_starts(starts, text, at),
+                None => &self.search,
+            },
             Anchor::Start => &self.anchored,
             Anchor::Full => &self.full,
         };
+        self.vm(re, RegexInput::new(text).from_pos(at))
+    }
+
+    /// The VM's search from `at`, run anchored at each place a match of `starts` starts,
+    /// leftmost first. Every match of the pattern starts at such a place, so the first place
+    /// where the VM matches is the one its own search finds, with the same match; the VM's
+    /// backtracking limit then bounds the work at one place, not over the whole text.
+    fn at_starts<'t>(
+        &self,
+        starts: &meta::Regex,
+        text: &'t str,
+        at: usize,
+    ) -> Result<Option<Caps<'t>>> {
+        let mut from = at;
+        while let Some(start) = starts.search(&Input::new(text).span(from..text.len())) {
+            let start = start.start();
+            let input = RegexInput::new(text).from_pos(start).anchored(true);
+            if let Some(found) = self.vm(&self.search, input)? {
+                return Ok(Some(found));
+            }
+            let Some(next) = text[start..].chars().next() else {
+                break;
+            };
+            from = start + next.len_utf8();
+        }
+        Ok(None)
+    }
+
+    /// The VM's match for `input`; an error when it reaches its backtracking limit first.
+    fn vm<'t>(&self, re: &Regex, input: RegexInput<'t, str>) -> Result<Option<Caps<'t>>> {
+        let text = input.haystack();
         let found = re
-            .captures_from_pos(text, at)
+            .captures_input(input)
             .map_err(|e| self.refusal(text, e))?;
         Ok(found.map(|found| {
             let spans = (0..found.len())
@@ -923,7 +1002,13 @@ enum Dialect {
     /// The crate's syntax tree, which `bound` rewrites: as for the crate, with each look-around a
     /// group named for it (`bound::AROUND_GROUP`).
     Tree,
+    /// As `Tree`, with a backreference read as any text: a pattern with more matches than the
+    /// VM's, for `start_finder`.
+    Relaxed,
 }
+
+/// Any text, the superset `Dialect::Relaxed` writes for a backreference.
+const ANY_TEXT: &str = "(?s:.*?)";
 
 /// The pattern as `dialect` writes it.
 fn translate(pattern: &str, flags: Flags, dialect: Dialect) -> String {
@@ -953,6 +1038,12 @@ fn translate(pattern: &str, flags: Flags, dialect: Dialect) -> String {
                     continue;
                 };
                 match n {
+                    '1'..='9' if dialect == Dialect::Relaxed => {
+                        out.push_str(ANY_TEXT);
+                        while chars.get(i + 2).is_some_and(char::is_ascii_digit) {
+                            i += 1;
+                        }
+                    }
                     'w' => out.push_str(word),
                     'W' => out.push_str(&format!("[^{word}]")),
                     's' => out.push_str(space),
@@ -978,7 +1069,14 @@ fn translate(pattern: &str, flags: Flags, dialect: Dialect) -> String {
                 i += 2;
             }
             '[' => i = class(&chars, i, &mut out, flags),
-            '(' if dialect == Dialect::Tree && chars.get(i + 1) == Some(&'?') => {
+            '(' if dialect == Dialect::Relaxed && chars[i..].starts_with(&['(', '?', 'P', '=']) => {
+                out.push_str(ANY_TEXT);
+                let close = chars[i..].iter().position(|&c| c == ')');
+                i = close.map_or(chars.len(), |close| i + close + 1);
+            }
+            '(' if matches!(dialect, Dialect::Tree | Dialect::Relaxed)
+                && chars.get(i + 1) == Some(&'?') =>
+            {
                 let kind = match (chars.get(i + 2), chars.get(i + 3)) {
                     (Some('='), _) => Some(("ahead", 3)),
                     (Some('!'), _) => Some(("ahead.not", 3)),
@@ -1739,6 +1837,114 @@ mod tests {
             assert_eq!(re.plan(), plan, "{pattern}");
             assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
         }
+    }
+
+    /// The least backtrack limit, at most 64, under which `finditer` of `pattern` over `text` completes.
+    fn least_limit(pattern: &str, text: &str) -> usize {
+        (1..=64)
+            .find(|&limit| {
+                Re::with_backtrack_limit(pattern, NONE, limit)
+                    .try_finditer(text)
+                    .is_ok()
+            })
+            .unwrap_or_else(|| panic!("{pattern} needs a backtrack limit above 64 over {text:?}"))
+    }
+
+    // A pattern on the VM runs anchored at each place a match of its relaxed form starts, so
+    // its backtrack limit bounds the work at one place: the limit one copy of a text needs is
+    // the limit four megabytes of copies need. The answers are CPython 3.12's over one copy,
+    // and CPython gives the same over every copy of it and none over the barren text, whose
+    // failing starts cost the VM's own search over the whole text more than that limit.
+    #[test]
+    fn pyre_a_look_ahead_on_the_vm_spends_its_backtrack_limit_per_start() {
+        const PATTERN: &str = r"\b(?:const|static)\s+(?!mut\b)([A-Za-z_]\w*)\s*:[^=]*=\s*";
+        const UNIT: &str = concat!(
+            "// the const and static items of a file\n",
+            "static mut COUNTER: u32 = 0;\n",
+            "pub const LIMIT: usize = 8;\n",
+            "static   mut SPACED: u8 = 6;\n",
+            "const mut_ok: i8 = 4;\n",
+            "static  mutable : &str = \"x\";\n",
+            "nonconst hidden: u8 = 3;\n",
+            "\u{e9}const accent: u8 = 7;\n",
+            "const fn helper() -> u8 { 1 }\n",
+            "pub(crate) static \u{dc}n\u{ef}code: u8 = 2;\n",
+            "const SPLIT:\n    u8\n    = 9;\n",
+            "static mut\n    LATER: u8 = 5;\n",
+            "const TAIL: u8 = 1; // ends the unit\n",
+        );
+        let python = "73-94,79-84 126-145,132-138 148-173,156-163 294-320,300-305 353-370,359-363";
+        let barren = "static   mut COUNTER: u32 = 0;\n";
+        let limit = least_limit(PATTERN, &format!("{UNIT}{barren}"));
+        let re = Re::with_backtrack_limit(PATTERN, NONE, limit);
+        assert_eq!(re.plan(), Plan::Fancy);
+        assert_eq!(found(&re, UNIT), python);
+        let copies = 4 * 1024 * 1024 / UNIT.len() + 1;
+        let shifted = |copy: usize| {
+            let shift = copy * UNIT.len();
+            python.split(' ').map(move |m| {
+                let spans = m.split(',').map(|span| {
+                    let (start, end) = span.split_once('-').expect("a span");
+                    let at = |n: &str| n.parse::<usize>().expect("an offset") + shift;
+                    format!("{}-{}", at(start), at(end))
+                });
+                spans.collect::<Vec<_>>().join(",")
+            })
+        };
+        let want = (0..copies).flat_map(shifted).collect::<Vec<_>>().join(" ");
+        let long = UNIT.repeat(copies);
+        assert!(
+            found(&re, &long) == want,
+            "the matches over {} bytes are not one copy's, copy after copy",
+            long.len()
+        );
+        let barren = barren.repeat(4 * 1024 * 1024 / barren.len() + 1);
+        assert!(re
+            .try_search(&barren)
+            .expect("each start within the limit")
+            .is_none());
+        assert!(
+            re.search.captures_from_pos(&barren, 0).is_err(),
+            "the VM's own search over the barren text stays within {limit}: nothing is pinned"
+        );
+    }
+
+    // A backreference is any text in the relaxed form; the VM decides the match at each start.
+    // The answers are CPython 3.12's; the barren text has none in CPython.
+    #[test]
+    fn pyre_a_backreference_on_the_vm_is_tried_where_its_relaxed_form_starts() {
+        let quotes = "a \"one\" 'two' \"three' 'four\" \"5\" \"abc 'x'";
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                r#"(["'])(\w+)\1"#,
+                quotes,
+                "2-7,2-3,3-6 8-13,8-9,9-12 29-32,29-30,30-31 38-41,38-39,39-40",
+            ),
+            (
+                r#"(?P<q>["'])\w+(?P=q)"#,
+                quotes,
+                "2-7,2-3 8-13,8-9 29-32,29-30 38-41,38-39",
+            ),
+            (
+                r"(\w)\1",
+                "aabbc abba x11",
+                "0-2,0-1 2-4,2-3 7-9,7-8 12-14,12-13",
+            ),
+        ];
+        for &(pattern, text, python) in cases {
+            let re = Re::new(pattern, NONE);
+            assert_eq!(re.plan(), Plan::Fancy, "{pattern}");
+            assert!(re.starts.is_some(), "{pattern} has no relaxed form");
+            assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
+        }
+        let (pattern, barren) = (r#"(["'])(\w+)\1"#, "\"abcdef ");
+        let re = Re::with_backtrack_limit(pattern, NONE, least_limit(pattern, barren));
+        let barren = barren.repeat(4 * 1024 * 1024 / barren.len() + 1);
+        assert!(re
+            .try_search(&barren)
+            .expect("each start within the limit")
+            .is_none());
+        assert!(re.search.captures_from_pos(&barren, 0).is_err());
     }
 
     #[test]
