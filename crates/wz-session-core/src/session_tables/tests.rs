@@ -98,7 +98,7 @@ type Tables = SessionTables<Calls>;
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The one table of entities itself, apart from its rows: its bound and its memory.
-    fn subscribers_table(&self) -> &Subscribers<F, P> {
+    pub(crate) fn subscribers_table(&self) -> &Subscribers<F, P> {
         &self.subscribers
     }
 
@@ -106,6 +106,17 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn write_filters(&self) -> WriteFiltersRef<'_, P> {
         self.kept_write_filters()
             .expect("the tables keep write filters")
+    }
+
+    /// The matching listeners, on tables that keep them.
+    fn matching_listeners(&self) -> MatchingListenersRef<'_, F> {
+        self.kept_matching()
+            .expect("the tables keep matching listeners")
+    }
+
+    /// The key expressions the session declared, as the id space a peer's key is resolved in.
+    fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
+        crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs())
     }
 
     /// The pending gets, on tables that keep them.
@@ -5138,7 +5149,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
             suffix: None,
         });
     let spaces = MappingSpaces::<Static, Static>::for_aliases(&peer, None);
-    let own = Some(OwnSpace::of_keyexprs(tables.keyexprs()));
+    let own = Some(tables.declared_space());
     let mut out = KeyexprBuf::new();
     assert_eq!(
         resolve_wireexpr_into_over(&sender, spaces, own, &mut out),

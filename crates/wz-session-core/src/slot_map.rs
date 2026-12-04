@@ -2323,7 +2323,7 @@ where
     P::SlotColumns<T, N>: SlotColumns<T, Lend = ()>,
 {
     pub(crate) fn insert(&mut self, value: T) -> Result<Handle<K>, CapacityFull<T>> {
-        self.lend_for_insert(()).insert(value)
+        self.lend_for_insert(Default::default()).insert(value)
     }
 
     pub(crate) fn insert_with<A>(
@@ -2331,95 +2331,96 @@ where
         parts: A,
         make: impl FnOnce(A) -> T,
     ) -> Result<Handle<K>, A> {
-        self.lend_for_insert(()).insert_with(parts, make)
+        self.lend_for_insert(Default::default())
+            .insert_with(parts, make)
     }
 
     pub(crate) fn vacant(&mut self) -> Option<Vacant<'_, K, T>> {
-        self.lend_for_insert(()).into_vacant()
+        self.lend_for_insert(Default::default()).into_vacant()
     }
 
     pub(crate) fn get(&self, handle: Handle<K>) -> Option<&T> {
-        self.lend_ref(()).get(handle)
+        self.lend_ref(Default::default()).get(handle)
     }
 
     pub(crate) fn get_mut(&mut self, handle: Handle<K>) -> Option<&mut T> {
-        self.lend(()).into_mut(handle)
+        self.lend(Default::default()).into_mut(handle)
     }
 
     pub(crate) fn entry(&mut self, handle: Handle<K>) -> Option<Entry<'_, K, T>> {
-        self.lend(()).into_entry(handle)
+        self.lend(Default::default()).into_entry(handle)
     }
 
     pub(crate) fn contains(&self, handle: Handle<K>) -> bool {
-        self.lend_ref(()).contains(handle)
+        self.lend_ref(Default::default()).contains(handle)
     }
 
     pub(crate) fn holds_slot(&self, handle: Handle<K>) -> bool {
-        self.lend_ref(()).holds_slot(handle)
+        self.lend_ref(Default::default()).holds_slot(handle)
     }
 
     pub(crate) fn remove(&mut self, handle: Handle<K>) -> Option<Removal<T>> {
-        self.lend(()).remove(handle)
+        self.lend(Default::default()).remove(handle)
     }
 
     pub(crate) fn discard(&mut self, handle: Handle<K>) -> Option<Discarded> {
-        self.lend(()).discard(handle)
+        self.lend(Default::default()).discard(handle)
     }
 
     pub(crate) fn pin(&mut self, handle: Handle<K>) -> Option<Pinned<K>> {
-        self.lend(()).pin(handle)
+        self.lend(Default::default()).pin(handle)
     }
 
     pub(crate) fn pinned(&self, pinned: &Pinned<K>) -> Option<&T> {
-        self.lend_ref(()).pinned(pinned)
+        self.lend_ref(Default::default()).pinned(pinned)
     }
 
     pub(crate) fn unpin(&mut self, pinned: Pinned<K>) -> Option<T> {
-        self.lend(()).unpin(pinned)
+        self.lend(Default::default()).unpin(pinned)
     }
 
     pub(crate) fn release(&mut self, handle: Handle<K>) -> Option<T> {
-        self.lend(()).release(handle)
+        self.lend(Default::default()).release(handle)
     }
 
     pub(crate) fn rank_of(&self, handle: Handle<K>) -> Option<usize> {
-        self.lend_ref(()).rank_of(handle)
+        self.lend_ref(Default::default()).rank_of(handle)
     }
 
     pub(crate) fn slots(&self) -> Slots<'_> {
-        self.lend_ref(()).slots()
+        self.lend_ref(Default::default()).slots()
     }
 
     pub(crate) fn nth_live(&self, rank: usize) -> Option<(Handle<K>, &T)> {
-        self.lend_ref(()).nth_live(rank)
+        self.lend_ref(Default::default()).nth_live(rank)
     }
 
     pub(crate) fn next_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &T)> {
-        self.lend_ref(()).next_from(cursor)
+        self.lend_ref(Default::default()).next_from(cursor)
     }
 
     pub(crate) fn next_retired_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &T)> {
-        self.lend_ref(()).next_retired_from(cursor)
+        self.lend_ref(Default::default()).next_retired_from(cursor)
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Handle<K>, &T)> + '_ {
-        self.lend_ref(()).iter()
+        self.lend_ref(Default::default()).iter()
     }
 
     pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (Handle<K>, &mut T)> + '_ {
-        self.lend(()).into_iter_mut()
+        self.lend(Default::default()).into_iter_mut()
     }
 
     pub(crate) fn handle_over(&self, at: *const u8) -> Option<Handle<K>> {
-        self.lend_ref(()).handle_over(at)
+        self.lend_ref(Default::default()).handle_over(at)
     }
 
     pub(crate) fn raw(&mut self) -> RawSlots<'_> {
-        self.lend(()).into_raw()
+        self.lend(Default::default()).into_raw()
     }
 
     pub(crate) fn raw_for_insert(&mut self) -> RawSlots<'_> {
-        self.lend_for_insert(()).into_raw()
+        self.lend_for_insert(Default::default()).into_raw()
     }
 }
 

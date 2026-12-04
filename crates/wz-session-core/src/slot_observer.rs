@@ -5181,12 +5181,12 @@ mod on_use_tests {
     fn an_on_use_observer_holds_the_subscriptions_its_count_gives_it() {
         let budget = budget(256);
         let mut observer = counted_observer(1, budget, &SessionLimits::defaults());
-        assert!(!observer.tables.subscribers().holds_rows());
+        assert!(!observer.tables.subscribers_table().holds_rows());
         observer
             .tables
             .declare_subscriber("demo/a", Locality::Any, KeyForm::default(), sink())
             .expect("the one row is free");
-        assert!(observer.tables.subscribers().holds_rows());
+        assert!(observer.tables.subscribers_table().holds_rows());
         let refused = observer
             .tables
             .declare_subscriber("demo/b", Locality::Any, KeyForm::default(), sink())
