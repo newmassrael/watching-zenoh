@@ -6360,7 +6360,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         )
     }
 
-    /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
     /// Keep the keys of every row the tables make from here on in `keys` ([`Storage::Keys`]): the
     /// session's key arena, on the lent and the region policies. Tables of no key arena keep no
     /// key, so a declaration that needs one is refused until they are handed one; a key a row holds
@@ -6375,6 +6374,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         P::lend_field(self.rows, core::mem::offset_of!(SessionRows<F, P>, held))
     }
 
+    /// What the tables' set lends the pending gets' table ([`Self::keyexprs_lend`]).
     fn pending_gets_lend(&self) -> SlotsLend<PendingGet<F, P>, PENDING_GET_ROWS, P> {
         P::lend_field::<SessionRows<F, P>, SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>(
             self.rows,
