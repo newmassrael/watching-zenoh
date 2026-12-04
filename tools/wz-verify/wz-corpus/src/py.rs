@@ -106,6 +106,66 @@ pub fn is_alnum(c: char) -> bool {
     crate::pyre::unicode_alnum(c)
 }
 
+/// Whether `digits` is Python's `digitpart`: ASCII digits with single underscores between them.
+fn is_digitpart(digits: &str) -> bool {
+    !digits.is_empty()
+        && !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__")
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+}
+
+/// `int(text)` of a base-10 string: blanks around it, a sign, digits with single underscores
+/// between them; none when `int` refuses it or its value is past an `i64`. A decimal digit of
+/// another script, which Python reads, is refused.
+pub fn int(text: &str) -> Option<i64> {
+    if !is_int(text) {
+        return None;
+    }
+    let clean: String = strip(text).chars().filter(|c| *c != '_').collect();
+    clean.parse().ok()
+}
+
+/// Whether `int(text)` reads `text` in base 10, whatever the size of its value.
+pub fn is_int(text: &str) -> bool {
+    let body = strip(text);
+    is_digitpart(body.strip_prefix(['+', '-']).unwrap_or(body))
+}
+
+/// `float(text)`: blanks around it, a sign, then `inf`, `infinity` or `nan` in any case, or
+/// digits with single underscores between them, a point, an exponent; none when `float` refuses
+/// it. A digit of another script, which Python reads, is refused.
+pub fn float(text: &str) -> Option<f64> {
+    let body = strip(text);
+    let unsigned = body.strip_prefix(['+', '-']).unwrap_or(body);
+    let word = unsigned.to_ascii_lowercase();
+    if !matches!(word.as_str(), "inf" | "infinity" | "nan") {
+        let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+            Some(at) => (&unsigned[..at], Some(&unsigned[at + 1..])),
+            None => (unsigned, None),
+        };
+        let (whole, fraction) = match mantissa.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (mantissa, None),
+        };
+        let parts_read = match fraction {
+            None => is_digitpart(whole),
+            Some(fraction) => {
+                (whole.is_empty() || is_digitpart(whole))
+                    && (fraction.is_empty() || is_digitpart(fraction))
+                    && !(whole.is_empty() && fraction.is_empty())
+            }
+        };
+        let exponent_read =
+            exponent.is_none_or(|e| is_digitpart(e.strip_prefix(['+', '-']).unwrap_or(e)));
+        if !parts_read || !exponent_read {
+            return None;
+        }
+    }
+    let clean: String = body.chars().filter(|c| *c != '_').collect();
+    clean.parse().ok()
+}
+
 /// Text decoded the way `bytes.decode("utf-8", "replace")` decodes it.
 pub fn decode_replace(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
@@ -665,6 +725,67 @@ pub fn py_repr_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each text with what CPython 3.12's `int()` (none: refused; `Some(None)`: read, past an
+    /// `i64`) and `float()` (its `repr`) give for it.
+    #[test]
+    fn py_int_and_float_read_what_python_reads() {
+        let cases: &[(&str, Option<Option<i64>>, Option<&str>)] = &[
+            (" 12 ", Some(Some(12)), Some("12.0")),
+            ("1_000", Some(Some(1000)), Some("1000.0")),
+            ("1__0", None, None),
+            ("_1", None, None),
+            ("1_", None, None),
+            ("+7", Some(Some(7)), Some("7.0")),
+            ("-0", Some(Some(0)), Some("-0.0")),
+            ("", None, None),
+            (" ", None, None),
+            ("0x10", None, None),
+            ("012", Some(Some(12)), Some("12.0")),
+            ("1.5", None, Some("1.5")),
+            ("abc", None, None),
+            ("99999999999999999999", Some(None), Some("1e+20")),
+            (" -2.5e3 ", None, Some("-2500.0")),
+            ("1_0.2_5", None, Some("10.25")),
+            ("1_.5", None, None),
+            ("1._5", None, None),
+            (".5", None, Some("0.5")),
+            ("5.", None, Some("5.0")),
+            (".", None, None),
+            ("e5", None, None),
+            ("1e", None, None),
+            ("1e+_5", None, None),
+            ("1e_5", None, None),
+            ("INF", None, Some("inf")),
+            ("-Infinity", None, Some("-inf")),
+            ("nan", None, Some("nan")),
+            ("+NaN", None, Some("nan")),
+            ("infx", None, None),
+            ("1E5", None, Some("100000.0")),
+            ("0x1p3", None, None),
+            ("1_e5", None, None),
+            ("1e5_0", None, Some("1e+50")),
+            ("+.5e-3", None, Some("0.0005")),
+            ("\t7\n", Some(Some(7)), Some("7.0")),
+        ];
+        for (text, want_int, want_float) in cases {
+            assert_eq!(is_int(text), want_int.is_some(), "is_int({text:?})");
+            assert_eq!(int(text), want_int.flatten(), "int({text:?})");
+            let got = float(text);
+            match want_float {
+                None => assert_eq!(got, None, "float({text:?})"),
+                Some(repr) => {
+                    let want: f64 = repr.parse().unwrap();
+                    let got = got.unwrap_or_else(|| panic!("float({text:?}) refused"));
+                    assert!(
+                        got == want && got.is_sign_negative() == want.is_sign_negative()
+                            || got.is_nan() && want.is_nan(),
+                        "float({text:?}) = {got}, want {repr}"
+                    );
+                }
+            }
+        }
+    }
 
     fn esc(hex: &str) -> String {
         format!("{}u{hex}", '\\')

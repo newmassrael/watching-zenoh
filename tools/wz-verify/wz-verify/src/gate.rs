@@ -135,6 +135,8 @@ pub const STANDARD: Cli = Cli {
     ],
     groups: &[],
     epilog: None,
+    add_help: true,
+    raw_description: false,
 };
 
 /// [`STANDARD`] and `--list [LIMIT]` (`nargs="?"`, `const=""`).
@@ -147,6 +149,8 @@ pub const STANDARD_LISTING: Cli = Cli {
     ],
     groups: &[],
     epilog: None,
+    add_help: true,
+    raw_description: false,
 };
 
 /// The `main` of a gate that takes `--check`, `--selftest` and maybe `--list [LIMIT]`: its argv

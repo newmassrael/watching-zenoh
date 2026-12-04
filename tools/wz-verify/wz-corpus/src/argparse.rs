@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A script's argparse, declared as a table and read as CPython 3.12's `argparse` reads an argv:
-//! the options and positionals a script adds (`store_true`, one value, `nargs="?"`), its
-//! mutually exclusive groups, an option abbreviated to a unique prefix, `--`, the help `-h`
-//! prints, and every `ap.error` text with exit 2. The parse follows `_parse_known_args` step for
+//! the options and positionals a script adds (`store_true`, one value, `nargs="?"`,
+//! `nargs="+"`), a `type=int` or `type=float` check, a `default`, its mutually exclusive
+//! groups, an option abbreviated to a unique prefix, `--`, the help `-h` prints (with
+//! `add_help=False` and `RawDescriptionHelpFormatter`), `parse_known_args`, and every
+//! `ap.error` text with exit 2. The parse follows `_parse_known_args` step for
 //! step (an argv sorted into options and arguments first, then consumed in turn), so its quirks
 //! are argparse's too.
 //!
@@ -12,8 +14,11 @@
 //! 1. The width help and usage wrap at is `COLUMNS` less 2 when `COLUMNS` is a positive integer,
 //!    else 78. Python asks the terminal of its stdout when `COLUMNS` is unset; a gate's stdout
 //!    is a pipe wherever it is judged, where Python takes 80 too.
-//! 2. No `type`, `choices`, `default`, `action="append"`, `nargs` beyond none, one and `?`, and
-//!    no subparsers: a script that has them keeps its own `main`.
+//! 2. No `choices`, `action="append"`, `nargs` beyond none, one, `?` and `+`, and no
+//!    subparsers: a script that has them keeps its own `main`. A `type` other than `int` and
+//!    `float` (`pathlib.Path`) cannot refuse a string, so the table leaves the value a string and
+//!    the port converts it; a `default` the script computes at run time is the port's too, given
+//!    when the value is absent.
 //! 3. A help string may use `%%` and `%(prog)s`, `%(dest)s`, `%(metavar)s`, `%(const)s`,
 //!    `%(default)s` and `%(required)s`; another key is the port's error and panics.
 
@@ -52,6 +57,18 @@ pub enum Kind {
     /// `nargs="?"`: one argument or none. An option given bare takes `constant` (`const=`); a
     /// positional not given is absent.
     Optional { constant: Option<&'static str> },
+    /// `nargs="+"`: one argument or more.
+    Many,
+}
+
+/// The `type=` that can refuse an argument; the value is kept as written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conv {
+    Text,
+    /// `type=int`: [`py::int`] must read it.
+    Int,
+    /// `type=float`: [`py::float`] must read it.
+    Float,
 }
 
 /// One `add_argument`.
@@ -67,6 +84,9 @@ pub struct Arg {
     pub metavar: Option<&'static str>,
     /// `required=True` of an option; a positional of [`Kind::Value`] is required by its kind.
     pub required: bool,
+    pub conv: Conv,
+    /// `default=` as a string, the value of an argument not given.
+    pub default: Option<&'static str>,
 }
 
 impl Arg {
@@ -78,6 +98,8 @@ impl Arg {
             help: None,
             metavar: None,
             required: false,
+            conv: Conv::Text,
+            default: None,
         }
     }
 
@@ -102,6 +124,38 @@ impl Arg {
     /// A positional that takes one argument.
     pub const fn positional(dest: &'static str) -> Arg {
         Arg::value(&[], dest)
+    }
+
+    /// `nargs="+"`.
+    pub const fn many(flags: &'static [&'static str], dest: &'static str) -> Arg {
+        Arg {
+            kind: Kind::Many,
+            ..Arg::flag(flags, dest)
+        }
+    }
+
+    /// `type=int`.
+    pub const fn int(self) -> Arg {
+        Arg {
+            conv: Conv::Int,
+            ..self
+        }
+    }
+
+    /// `type=float`.
+    pub const fn float(self) -> Arg {
+        Arg {
+            conv: Conv::Float,
+            ..self
+        }
+    }
+
+    /// `default=text`.
+    pub const fn default(self, text: &'static str) -> Arg {
+        Arg {
+            default: Some(text),
+            ..self
+        }
     }
 
     pub const fn help(self, text: &'static str) -> Arg {
@@ -161,6 +215,7 @@ impl Arg {
             Kind::Flag => String::new(),
             Kind::Value => name,
             Kind::Optional { .. } => format!("[{name}]"),
+            Kind::Many => format!("{name} [{name} ...]"),
         }
     }
 
@@ -185,6 +240,22 @@ impl Arg {
             (Kind::Optional { .. }, false) => "(A?)",
             (Kind::Value, true) => "(-*A-*)",
             (Kind::Optional { .. }, true) => "(-*A?-*)",
+            (Kind::Many, false) => "(A[A]*)",
+            (Kind::Many, true) => "(-*A[A-]*)",
+        }
+    }
+
+    /// `_get_value`'s check of one argument string.
+    fn convert(&self, text: &str) -> Result<(), String> {
+        let (name, read) = match self.conv {
+            Conv::Text => return Ok(()),
+            Conv::Int => ("int", py::is_int(text)),
+            Conv::Float => ("float", py::float(text).is_some()),
+        };
+        if read {
+            Ok(())
+        } else {
+            Err(format!("invalid {name} value: {}", py::py_repr_str(text)))
         }
     }
 }
@@ -197,13 +268,66 @@ pub struct Group {
 }
 
 /// A script's `ArgumentParser`: its description, its arguments in the order it adds them (`-h`
-/// comes first, as argparse adds it), its mutually exclusive groups and its epilog.
+/// comes first, as argparse adds it, unless `add_help=False`), its mutually exclusive groups and
+/// its epilog, and whether the description and epilog are printed as written
+/// (`formatter_class=RawDescriptionHelpFormatter`) rather than filled.
 #[derive(Clone, Copy, Debug)]
 pub struct Cli {
     pub description: Option<&'static str>,
     pub args: &'static [Arg],
     pub groups: &'static [Group],
     pub epilog: Option<&'static str>,
+    pub add_help: bool,
+    pub raw_description: bool,
+}
+
+impl Cli {
+    /// A parser of `args`, with `-h` and the default formatter, no description, groups or
+    /// epilog.
+    pub const fn new(args: &'static [Arg]) -> Cli {
+        Cli {
+            description: None,
+            args,
+            groups: &[],
+            epilog: None,
+            add_help: true,
+            raw_description: false,
+        }
+    }
+
+    pub const fn description(self, text: &'static str) -> Cli {
+        Cli {
+            description: Some(text),
+            ..self
+        }
+    }
+
+    pub const fn groups(self, groups: &'static [Group]) -> Cli {
+        Cli { groups, ..self }
+    }
+
+    pub const fn epilog(self, text: &'static str) -> Cli {
+        Cli {
+            epilog: Some(text),
+            ..self
+        }
+    }
+
+    /// `add_help=False`.
+    pub const fn without_help(self) -> Cli {
+        Cli {
+            add_help: false,
+            ..self
+        }
+    }
+
+    /// `formatter_class=argparse.RawDescriptionHelpFormatter`.
+    pub const fn raw_description(self) -> Cli {
+        Cli {
+            raw_description: true,
+            ..self
+        }
+    }
 }
 
 static HELP: Arg = Arg::flag(&["-h", "--help"], "help").help("show this help message and exit");
@@ -213,6 +337,7 @@ static HELP: Arg = Arg::flag(&["-h", "--help"], "help").help("show this help mes
 enum Got {
     Flag(bool),
     Text(Option<String>),
+    Many(Option<Vec<String>>),
 }
 
 /// The namespace `parse_args` gives back.
@@ -234,16 +359,35 @@ impl Args {
     pub fn flag(&self, dest: &str) -> bool {
         match self.got(dest) {
             Got::Flag(on) => *on,
-            Got::Text(_) => panic!("{dest} takes a value, not a flag"),
+            _ => panic!("{dest} takes a value, not a flag"),
         }
     }
 
-    /// An argument that takes a value: none when it was not given (or given bare with no `const`).
+    /// An argument that takes a value: its `default` when it was not given, none when it has
+    /// none (or was given bare with no `const`).
     pub fn value(&self, dest: &str) -> Option<&str> {
         match self.got(dest) {
             Got::Text(value) => value.as_deref(),
-            Got::Flag(_) => panic!("{dest} is a flag, not a value"),
+            _ => panic!("{dest} is no one-value argument"),
         }
+    }
+
+    /// A `nargs="+"` argument: none when it was not given.
+    pub fn values(&self, dest: &str) -> Option<&[String]> {
+        match self.got(dest) {
+            Got::Many(values) => values.as_deref(),
+            _ => panic!("{dest} is no nargs=\"+\" argument"),
+        }
+    }
+
+    /// A `type=int` argument, as `int()` read it.
+    pub fn int(&self, dest: &str) -> Option<i64> {
+        self.value(dest).and_then(py::int)
+    }
+
+    /// A `type=float` argument, as `float()` read it.
+    pub fn float(&self, dest: &str) -> Option<f64> {
+        self.value(dest).and_then(py::float)
     }
 }
 
@@ -279,12 +423,32 @@ impl Cli {
         self.error_at(prog, message, width())
     }
 
+    /// `parse_known_args(argv)`: the namespace and the arguments it did not know, or what the
+    /// script prints and its exit code when it stops there.
+    pub fn parse_known(&self, prog: &str, argv: &[String]) -> Result<(Args, Vec<String>), Exit> {
+        self.parse_known_at(prog, argv, width())
+    }
+
+    /// [`Cli::parse_known`] at a help width of `width` columns (`COLUMNS` less 2).
+    pub fn parse_known_at(
+        &self,
+        prog: &str,
+        argv: &[String],
+        width: usize,
+    ) -> Result<(Args, Vec<String>), Exit> {
+        let mut run = Run::new(self, prog, argv, width)?;
+        run.consume()?;
+        let extras = std::mem::take(&mut run.extras);
+        Ok((run.finish()?, extras))
+    }
+
     fn error_at(&self, prog: &str, message: &str, width: usize) -> Exit {
         Exit::error(&self.usage_at(prog, width), prog, message)
     }
 
     fn actions(&self) -> Vec<&Arg> {
-        std::iter::once(&HELP).chain(self.args.iter()).collect()
+        let help = self.add_help.then_some(&HELP);
+        help.into_iter().chain(self.args.iter()).collect()
     }
 
     /// The groups as indices into [`Cli::actions`].
@@ -408,7 +572,7 @@ impl Cli {
             .unwrap_or(0);
         let mut parts: Vec<String> = vec![format!("{}\n\n", self.usage_at(prog, width))];
         if let Some(description) = self.description {
-            parts.push(format_text(description, prog, width));
+            parts.push(format_text(description, prog, width, self.raw_description));
         }
         let sections = [("positional arguments", true), ("options", false)];
         for (title, positional) in sections {
@@ -431,7 +595,7 @@ impl Cli {
             }
         }
         if let Some(epilog) = self.epilog {
-            parts.push(format_text(epilog, prog, width));
+            parts.push(format_text(epilog, prog, width, self.raw_description));
         }
         let joined = parts.concat();
         let collapsed = Re::new(r"\n\n\n+", NONE).sub_str(&joined, "\n\n");
@@ -449,13 +613,17 @@ fn collapse(text: &str) -> String {
     py::strip(&spaced).to_string()
 }
 
-/// `_format_text` at the root: the text filled to the width, then a blank line.
-fn format_text(text: &str, prog: &str, width: usize) -> String {
+/// `_format_text` at the root: the text filled to the width (or as written, `raw`), then a
+/// blank line.
+fn format_text(text: &str, prog: &str, width: usize, raw: bool) -> String {
     let text = if text.contains("%(prog)") {
         percent(text, &|key| (key == "prog").then(|| prog.to_string()))
     } else {
         text.to_string()
     };
+    if raw {
+        return format!("{text}\n\n");
+    }
     let lines = py::wrap(&collapse(&text), width.max(11));
     format!("{}\n\n", lines.join("\n"))
 }
@@ -511,16 +679,13 @@ fn expand_help(action: &Arg, prog: &str) -> String {
         "const" => Some(match action.kind {
             Kind::Optional { constant } => constant.unwrap_or("None").to_string(),
             Kind::Flag => "True".to_string(),
-            Kind::Value => "None".to_string(),
+            Kind::Value | Kind::Many => "None".to_string(),
         }),
-        "default" => Some(
-            if action.kind == Kind::Flag {
-                "False"
-            } else {
-                "None"
-            }
-            .to_string(),
-        ),
+        "default" => Some(match (action.default, action.kind) {
+            (Some(text), _) => text.to_string(),
+            (None, Kind::Flag) => "False".to_string(),
+            (None, _) => "None".to_string(),
+        }),
         "required" => Some(if action.required { "True" } else { "False" }.to_string()),
         _ => None,
     })
@@ -671,6 +836,7 @@ impl<'c> Run<'c> {
             .iter()
             .map(|a| match a.kind {
                 Kind::Flag => Got::Flag(false),
+                Kind::Many => Got::Many(None),
                 _ => Got::Text(None),
             })
             .collect();
@@ -834,9 +1000,13 @@ impl<'c> Run<'c> {
 
     /// `_match_argument` of an option against the pattern that follows it.
     fn match_option(&self, action: usize, pattern: &str) -> Result<usize, Exit> {
-        let wanted = Re::new(self.actions[action].nargs_pattern(), NONE);
+        let arg = self.actions[action];
+        let wanted = Re::new(arg.nargs_pattern(), NONE);
         match wanted.match_(pattern) {
             Some(found) => Ok(found.g(1).len()),
+            None if arg.kind == Kind::Many => {
+                Err(self.argument_error(action, "expected at least one argument"))
+            }
             None => Err(self.argument_error(action, "expected one argument")),
         }
     }
@@ -850,8 +1020,14 @@ impl<'c> Run<'c> {
                 strings.remove(k);
             }
         }
+        for text in &strings {
+            if let Err(message) = arg.convert(text) {
+                return Err(self.argument_error(action, &message));
+            }
+        }
         let value = match arg.kind {
             Kind::Flag => Got::Flag(true),
+            Kind::Many => Got::Many(Some(strings)),
             Kind::Optional { constant } if strings.is_empty() => {
                 Got::Text(if arg.is_positional() {
                     None
@@ -864,6 +1040,7 @@ impl<'c> Run<'c> {
         let non_default = match &value {
             Got::Flag(_) => true,
             Got::Text(text) => text.is_some(),
+            Got::Many(values) => values.is_some(),
         };
         if non_default {
             self.non_default.insert(action);
@@ -876,7 +1053,7 @@ impl<'c> Run<'c> {
                 }
             }
         }
-        if action == 0 {
+        if self.cli.add_help && action == 0 {
             return Err(Exit {
                 stdout: self.cli.help_at(self.prog, self.width),
                 ..Exit::default()
@@ -1038,12 +1215,20 @@ impl<'c> Run<'c> {
                 self.extras.join(" ")
             )));
         }
+        let skip = usize::from(self.cli.add_help);
+        let seen = &self.seen;
         let values = self
             .actions
             .iter()
             .zip(self.values)
-            .skip(1)
-            .map(|(a, got)| (a.dest, got))
+            .enumerate()
+            .skip(skip)
+            .map(|(i, (a, got))| match (got, a.default) {
+                (Got::Text(None), Some(default)) if !seen.contains(&i) => {
+                    (a.dest, Got::Text(Some(default.to_string())))
+                }
+                (got, _) => (a.dest, got),
+            })
             .collect();
         Ok(Args { values })
     }
@@ -1062,6 +1247,8 @@ mod tests {
         ],
         groups: &[],
         epilog: None,
+        add_help: true,
+        raw_description: false,
     };
 
     const PROBE: Cli = Cli {
@@ -1094,6 +1281,8 @@ mod tests {
             },
         ],
         epilog: None,
+        add_help: true,
+        raw_description: false,
     };
 
     const POS: Cli = Cli {
@@ -1106,6 +1295,8 @@ mod tests {
         ],
         groups: &[],
         epilog: None,
+        add_help: true,
+        raw_description: false,
     };
 
     const AMB: Cli = Cli {
@@ -1116,6 +1307,8 @@ mod tests {
         ],
         groups: &[],
         epilog: None,
+        add_help: true,
+        raw_description: false,
     };
 
     enum Want {
@@ -1766,5 +1959,316 @@ mod tests {
             expand_help(&Arg::flag(&["--x"], "x").help("%(choices)s"), "p.py")
         });
         assert!(unknown.is_err());
+    }
+
+    const MANY: Cli = Cli::new(&[
+        Arg::many(&["--check"], "check")
+            .metavar("OUTCOMES")
+            .help("judge outcomes files"),
+        Arg::value(&["--jobs"], "jobs")
+            .int()
+            .default("1")
+            .help("built at once, %(default)s by default"),
+        Arg::value(&["--ratio"], "ratio").float(),
+        Arg::value(&["--table"], "table").default("t.toml"),
+        Arg::many(&[], "files"),
+    ])
+    .description("Line one.\n\n  indented   two\n")
+    .raw_description();
+
+    const NOHELP: Cli = Cli::new(&[
+        Arg::flag(&["--check"], "check"),
+        Arg::flag(&["--probe"], "probe"),
+        Arg::value(&["--host"], "host"),
+    ])
+    .groups(&[Group {
+        dests: &["check", "probe"],
+        required: true,
+    }])
+    .without_help();
+
+    enum Value {
+        B(bool),
+        S(Option<&'static str>),
+        L(Option<&'static [&'static str]>),
+        I(Option<i64>),
+        F(Option<f64>),
+    }
+    use Value::{B, F, I, L, S};
+
+    /// One argv as CPython 3.12's argparse read it at COLUMNS=80 (\`parse_known_args\` when
+    /// \`known\`): what it printed, its exit code, the namespace and the extras it gave.
+    struct Seen {
+        cli: &'static Cli,
+        prog: &'static str,
+        known: bool,
+        argv: &'static [&'static str],
+        stdout: &'static str,
+        stderr: &'static str,
+        code: u8,
+        namespace: &'static [(&'static str, Value)],
+        extra: Option<&'static [&'static str]>,
+    }
+
+    #[test]
+    fn cli_reads_nargs_plus_types_defaults_and_known_args_as_argparse_does() {
+        let seen = [
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["-h"],
+            stdout: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\n\nLine one.\n\n  indented   two\n\npositional arguments:\n  files\n\noptions:\n  -h, --help            show this help message and exit\n  --check OUTCOMES [OUTCOMES ...]\n                        judge outcomes files\n  --jobs JOBS           built at once, 1 by default\n  --ratio RATIO\n  --table TABLE\n",
+            stderr: "",
+            code: 0,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--check"],
+            stdout: "",
+            stderr: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\nmany_gate.py: error: argument --check: expected at least one argument\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--check", "a", "b", "x"],
+            stdout: "",
+            stderr: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\nmany_gate.py: error: the following arguments are required: files\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["x", "--check", "a", "b"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", L(Some(&["a", "b"]))), ("jobs", I(Some(1))), ("ratio", F(None)), ("table", S(Some("t.toml"))), ("files", L(Some(&["x"])))],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--jobs", "x", "y"],
+            stdout: "",
+            stderr: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\nmany_gate.py: error: argument --jobs: invalid int value: 'x'\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--jobs=3", "y"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", L(None)), ("jobs", I(Some(3))), ("ratio", F(None)), ("table", S(Some("t.toml"))), ("files", L(Some(&["y"])))],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--ratio", "1e3", "y"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", L(None)), ("jobs", I(Some(1))), ("ratio", F(Some(1000.0))), ("table", S(Some("t.toml"))), ("files", L(Some(&["y"])))],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--ratio", "z", "y"],
+            stdout: "",
+            stderr: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\nmany_gate.py: error: argument --ratio: invalid float value: 'z'\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["y", "--", "--z"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", L(None)), ("jobs", I(Some(1))), ("ratio", F(None)), ("table", S(Some("t.toml"))), ("files", L(Some(&["y", "--z"])))],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &[],
+            stdout: "",
+            stderr: "usage: many_gate.py [-h] [--check OUTCOMES [OUTCOMES ...]] [--jobs JOBS]\n                    [--ratio RATIO] [--table TABLE]\n                    files [files ...]\nmany_gate.py: error: the following arguments are required: files\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &MANY,
+            prog: "many_gate.py",
+            known: false,
+            argv: &["--jobs", " 1_0 ", "--table", "u", "p", "q"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", L(None)), ("jobs", I(Some(10))), ("ratio", F(None)), ("table", S(Some("u"))), ("files", L(Some(&["p", "q"])))],
+            extra: None,
+        },
+        Seen {
+            cli: &NOHELP,
+            prog: "nohelp_gate.py",
+            known: false,
+            argv: &["-h"],
+            stdout: "",
+            stderr: "usage: nohelp_gate.py (--check | --probe) [--host HOST]\nnohelp_gate.py: error: one of the arguments --check --probe is required\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &NOHELP,
+            prog: "nohelp_gate.py",
+            known: false,
+            argv: &["--check", "-h"],
+            stdout: "",
+            stderr: "usage: nohelp_gate.py (--check | --probe) [--host HOST]\nnohelp_gate.py: error: unrecognized arguments: -h\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &NOHELP,
+            prog: "nohelp_gate.py",
+            known: false,
+            argv: &["--check"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", B(true)), ("probe", B(false)), ("host", S(None))],
+            extra: None,
+        },
+        Seen {
+            cli: &NOHELP,
+            prog: "nohelp_gate.py",
+            known: false,
+            argv: &["--pro", "--host", "h"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", B(false)), ("probe", B(true)), ("host", S(Some("h")))],
+            extra: None,
+        },
+        Seen {
+            cli: &NOHELP,
+            prog: "nohelp_gate.py",
+            known: false,
+            argv: &["--check", "--probe"],
+            stdout: "",
+            stderr: "usage: nohelp_gate.py (--check | --probe) [--host HOST]\nnohelp_gate.py: error: argument --probe: not allowed with argument --check\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        Seen {
+            cli: &PLAIN,
+            prog: "probe_gate.py",
+            known: true,
+            argv: &["--check", "--bogus", "x"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", B(true)), ("selftest", B(false)), ("list", S(None))],
+            extra: Some(&["--bogus", "x"]),
+        },
+        Seen {
+            cli: &PLAIN,
+            prog: "probe_gate.py",
+            known: true,
+            argv: &["--check"],
+            stdout: "",
+            stderr: "",
+            code: 0,
+            namespace: &[("check", B(true)), ("selftest", B(false)), ("list", S(None))],
+            extra: Some(&[]),
+        },
+        Seen {
+            cli: &PLAIN,
+            prog: "probe_gate.py",
+            known: true,
+            argv: &["--c=1"],
+            stdout: "",
+            stderr: "usage: probe_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\nprobe_gate.py: error: argument --check: ignored explicit argument '1'\n",
+            code: 2,
+            namespace: &[],
+            extra: None,
+        },
+        ];
+        for case in &seen {
+            let argv: Vec<String> = case.argv.iter().map(|a| a.to_string()).collect();
+            let got = if case.known {
+                case.cli
+                    .parse_known_at(case.prog, &argv, 78)
+                    .map(|(args, extra)| (args, Some(extra)))
+            } else {
+                case.cli
+                    .parse_at(case.prog, &argv, 78)
+                    .map(|args| (args, None))
+            };
+            match got {
+                Ok((args, extra)) => {
+                    assert_eq!(
+                        (case.stdout, case.stderr, case.code),
+                        ("", "", 0),
+                        "{argv:?}"
+                    );
+                    let want_extra = case
+                        .extra
+                        .map(|e| e.iter().map(|a| a.to_string()).collect());
+                    assert_eq!(extra, want_extra, "{argv:?}");
+                    for (dest, want) in case.namespace {
+                        match want {
+                            B(on) => assert_eq!(args.flag(dest), *on, "{argv:?} {dest}"),
+                            S(text) => assert_eq!(args.value(dest), *text, "{argv:?} {dest}"),
+                            L(list) => {
+                                let got = args.values(dest).map(|v| v.to_vec());
+                                let want = list.map(|l| l.iter().map(|a| a.to_string()).collect());
+                                assert_eq!(got, want, "{argv:?} {dest}");
+                            }
+                            I(n) => assert_eq!(args.int(dest), *n, "{argv:?} {dest}"),
+                            F(x) => assert_eq!(args.float(dest), *x, "{argv:?} {dest}"),
+                        }
+                    }
+                }
+                Err(stop) => {
+                    assert_eq!(stop.stdout, case.stdout, "{argv:?}");
+                    assert_eq!(stop.stderr, case.stderr, "{argv:?}");
+                    assert_eq!(stop.code, case.code, "{argv:?}");
+                    assert!(
+                        case.namespace.is_empty(),
+                        "{argv:?} stopped, where CPython parsed it"
+                    );
+                }
+            }
+        }
     }
 }

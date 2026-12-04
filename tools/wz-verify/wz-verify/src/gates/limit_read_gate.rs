@@ -645,6 +645,8 @@ const CLI: Cli = Cli {
     ],
     groups: &[],
     epilog: None,
+    add_help: true,
+    raw_description: false,
 };
 
 /// The gate, as the registry finds it.
