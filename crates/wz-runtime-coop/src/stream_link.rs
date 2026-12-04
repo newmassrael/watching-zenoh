@@ -4487,6 +4487,7 @@ mod tests {
     mod session_room {
         extern crate std;
 
+        #[cfg(all(feature = "transport-qos", feature = "transport-batching"))]
         use std::vec::Vec;
         use wz_session_core::qos::CongestionControl;
         use wz_session_core::qos::Priority;
