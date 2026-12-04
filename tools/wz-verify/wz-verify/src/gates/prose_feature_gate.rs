@@ -3,12 +3,28 @@
 
 //! `prose-features`: a cargo command written down in this tree names features that exist.
 //!
-//! The port of `scripts/lib/prose_feature_gate.py`, whose docstring states the class, the one
-//! instrument it is, and what is out of the population. `scripts/run-ci.sh` runs it with
-//! `--check`. The package features are read from `cargo metadata --no-deps` in `crates/`,
-//! through the corpus's run of it.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! prose_feature_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` runs it with
+//! `--check`. The package features are read from `cargo metadata --no-deps` in `crates/`, through
+//! the corpus's run of it.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A cargo command written down in this tree (a `cargo` test, build, check, clippy, run, doc or
+//! tree line with `--features`) names features its package has. The package is the command's `-p`,
+//! or else the crate the file lives in, and every feature it names is adjudicated against `cargo
+//! metadata`. A command this cannot resolve is a finding unless `UNRESOLVED_DECLARED` names its
+//! file and token with the reason, and a declaration whose command no longer occurs is a finding
+//! too. The frozen ledger under `docs/.atomic` and the records of `docs/hosted-red-acks.md` quote
+//! commands as they ran and are out of the population. A form is adjudicated rather than a phrase
+//! banned, because prose that describes a rename and prose that failed to follow it read the same
+//! to a phrase list. It covers only this form of prose: a claim about the dependency graph in free
+//! text has no form to adjudicate. No command in the tree naming a workspace feature is a failure,
+//! and the selftest's fixtures are assembled rather than spelled so this file holds no command of
+//! its own.
+//!
+//! # Differences from the script
 //!
 //! 1. The files read are the corpus's (README, case 12); Python reads `git ls-files`, tracked
 //!    only, split on whitespace, so a tracked path holding a space is read here and skipped
@@ -64,7 +80,6 @@ const UNRESOLVED_DECLARED: &[((&str, &str), &str)] = &[
     (("scripts/lib/preflight_shapes.py", "y"), "the same fixture, the second feature of that set"),
     (("scripts/lib/preflight_shapes.py", "q"), "the same fixture, a build of `wz-a` with a test file stating another feature"),
     (("scripts/lib/preflight_shapes.py", "both"), "the same fixture's build that its lane refuses to see succeed, of an invented package `wz-refused`, which the selftest asserts is no shape"),
-    (("scripts/lib/unguarded_test_filter_lint.py", "a"), "a FIXTURE lane script in that lint's `--selftest`, naming an invented package (`p`) and feature; it asserts how a bare filtered run is told from a guarded one, so a real package would couple the fixture to the workspace for nothing"),
     (("scripts/lib/sce_codegen_spawn_lint.py", "cli"), "a FIXTURE shell file in that lint's `--selftest`: the build of SCE's own `sce-codegen` it must not mistake for a spawn, the command `scripts/build-sce.sh` runs inside the vendored SCE workspace (the row of that script above), which this workspace's metadata cannot adjudicate"),
     (("scripts/run-ci.sh", "scouting-static"), concat!("a layer BANNER (`Layer C1k — car", "go test ... --features scouting-static`), which names the lane rather than issuing it")),
     (("scripts/run-ci.sh", "transport-multilink"), "prose quoting the demo-cfg-site clippy step, again without a `-p`"),
@@ -376,6 +391,10 @@ impl Gate for ProseFeature {
         "scripts/lib/prose_feature_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -401,6 +420,12 @@ impl Gate for ProseFeature {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "prose_feature_gate");
+    }
 
     #[test]
     fn prose_feature_selftest_passes() {

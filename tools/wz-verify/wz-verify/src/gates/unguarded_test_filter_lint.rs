@@ -4,11 +4,27 @@
 //! `unguarded_test_filter_lint`: a `cargo test` that names a test filter in run-ci.sh must say
 //! how many tests it expected to run.
 //!
-//! The port of `scripts/lib/unguarded_test_filter_lint.py`, whose docstring states the defect, the
-//! shape read from run-ci.sh as bash, what guards a run and the exemption ratchet. The lexer reads
-//! the file character by character as the script's does, so every offset and line agrees.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! unguarded_test_filter_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. The lexer reads the file
+//! character by character as the script's did, so every offset and line agrees.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! `cargo test <filter>` exits 0 when the filter selects no test, so a filtered run that asserts
+//! nothing about its count reports success by silence. `scripts/run-ci.sh` is lexed as bash into
+//! simple commands (quotes, captures, groups, heredocs, comments and `case` patterns honoured, so a
+//! `cargo test` inside a string is text). A command runs a filtered test when it holds `cargo test`
+//! and, after it, a positional word libtest reads as a name filter, unless it only lists or only
+//! builds. It is guarded when `_runci_guarded_test` is a word of it before `cargo`, or when it sits
+//! in a `VAR=$(...)` capture whose `$VAR` is fed within `COUNT_WINDOW` lines to
+//! `_runci_passed_count` or to a match on a positive `test result: ok. N passed` summary. Any other
+//! member is a finding unless the exemption table names its lane function and filter with a reason;
+//! the table is a ratchet held both ways, so a converted call takes its row with it. An array
+//! expansion is not a literal filter, and whether a guarded number is right is the count guards' to
+//! say.
+//!
+//! # Differences from the script
 //!
 //! 1. A run-ci.sh the tree does not hold is refused with one line on stderr, exit 1; the script
 //!    ends with a `FileNotFoundError` traceback, exit 1.
@@ -865,6 +881,10 @@ impl Gate for UnguardedTestFilterLint {
         "scripts/lib/unguarded_test_filter_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         let corpus = match cx.corpus() {
             Ok(corpus) => corpus,
@@ -918,6 +938,12 @@ impl Gate for UnguardedTestFilterLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "unguarded_test_filter_lint");
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

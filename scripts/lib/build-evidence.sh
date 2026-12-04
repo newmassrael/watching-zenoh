@@ -24,7 +24,7 @@
 # When no line carries a marker, say so, so an empty first section is never
 # read as "there was no error".
 #
-# `build_evidence_lint.py` refuses a `tail` of a file a build wrote, so a new
+# `build_evidence_lint` refuses a `tail` of a file a build wrote, so a new
 # failure path uses this function rather than a window of its own.
 #
 # The shebang is for shellcheck: this file is sourced, never run, and sourcing

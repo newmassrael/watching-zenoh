@@ -4,13 +4,30 @@
 //! `build-evidence`: a build the tree's scripts run must not have its output thrown away, piped
 //! into `grep -q`, or shown only as a `tail`.
 //!
-//! The port of `scripts/lib/build_evidence_lint.py`, whose docstring states the three arms, which
-//! files and spellings are a build and what it deliberately does not check. With no argument (as
-//! `run-ci.sh` and the push hook run it) it runs its selftest and then holds the tree; with
-//! `--selftest` anywhere in its arguments it runs the selftest alone. Every other argument is
-//! ignored, as the script reads `sys.argv`.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! build_evidence_lint`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. With no argument (as `run-ci.sh`
+//! and the push hook run it) it runs its selftest and then holds the tree; with `--selftest`
+//! anywhere in its arguments it runs the selftest alone. Every other argument is ignored, as the
+//! script read `sys.argv`.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A build the tree's shell scripts and hooks run must not throw its evidence away. Three arms: a
+//! build line must not send both streams to `/dev/null`; a build must not be piped into `grep -q`,
+//! which keeps nothing and races its upstream's SIGPIPE under `pipefail`; and a failure path must
+//! not show only a `tail` of what a build wrote (a file a build line redirected into, or a variable
+//! its output was captured into), since the cause can sit above the window: it sources
+//! `scripts/lib/build-evidence.sh` and calls `wz_build_evidence`. The files are every tracked shell
+//! script and every hook. A build is `cargo` build, test, run, check, clippy, doc or nextest (and
+//! `cargo` with an array subcommand), `west`, `cmake --build`, `make`, `ninja`, a remote `bx ...
+//! --`, or a script that itself runs one, derived to a fixed point; a version or help probe and
+//! `command -v` are not builds. Lines are logical, joined at a trailing backslash, `|`, `&&` or
+//! `||`, and a message or plain assignment is not read for a build. Every other discarded stream
+//! (probes, selftests run on bad input) is out of the rule on purpose, which keeps it without an
+//! exemption table.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `*.sh` files and the files under `.githooks/`, not `git
 //!    ls-files`: a file git does not ignore and nobody has added yet is read too. A tree with no
@@ -742,6 +759,10 @@ impl Gate for BuildEvidenceLint {
         "scripts/lib/build_evidence_lint.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -781,6 +802,12 @@ impl Gate for BuildEvidenceLint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "build_evidence_lint");
+    }
 
     /// A helper that keeps the contract: the first error lines numbered, then the tail.
     const GOOD_HELPER: &str = r#"wz_build_evidence() {

@@ -469,7 +469,7 @@ source scripts/lib/sce-codegen-oracle.sh
 # shellcheck source=scripts/lib/test_target.sh
 source scripts/lib/test_target.sh
 # `wz_build_evidence <log> <lines>` is what a failed build prints: its first error lines, then its
-# tail. `build_evidence_lint.py` refuses a bare `tail` of a build's log.
+# tail. `build_evidence_lint` refuses a bare `tail` of a build's log.
 # shellcheck source=scripts/lib/build-evidence.sh
 source scripts/lib/build-evidence.sh
 
@@ -776,7 +776,7 @@ _runci_unreached_report() {
 #
 # `run_layer` reads the ledger after the lane returns: a lane that returned with
 # its ledger open, closed it with failures and still returned 0, or ran a leg
-# outside a ledger, FAILS. `runci_leg_ledger_gate.py` (Layer C0) holds the same
+# outside a ledger, FAILS. `runci_leg_ledger_gate` (Layer C0) holds the same
 # rules on the text and keeps the census of lanes that still stop at a first
 # failure among independent gates. The ledger's own variables are `_rl_`-prefixed
 # because a leg's command runs inside `_runci_leg` and sees its locals: a lane
@@ -986,7 +986,7 @@ _runci_legs_settle() {
 
 # The ledger's own behaviour, driven through fixture legs (`true`, `false`) in
 # subshells, so the ledger of the lane that runs this is untouched. A leg of
-# Layer C0; `runci_leg_ledger_gate.py` holds the same rules on the text.
+# Layer C0; `runci_leg_ledger_gate` holds the same rules on the text.
 _runci_legs_selftest() {
     local _rl_bad=0 _rl_out _rl_n=0
     _rl_expect() {
@@ -3040,8 +3040,8 @@ layer_c0_test_discipline() {
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
     _runci_leg runci_legs_runtime -- _runci_legs_selftest
-    _runci_leg runci_leg_ledger_gate.selftest -- python3 scripts/lib/runci_leg_ledger_gate.py --selftest
-    _runci_leg runci_leg_ledger_gate --after runci_leg_ledger_gate.selftest -- python3 scripts/lib/runci_leg_ledger_gate.py --check
+    _runci_leg runci_leg_ledger_gate.selftest -- bash scripts/wz-verify.sh runci_leg_ledger_gate --selftest
+    _runci_leg runci_leg_ledger_gate --after runci_leg_ledger_gate.selftest -- bash scripts/wz-verify.sh runci_leg_ledger_gate --check
     # Every script under scripts/ is run by a lane, selftested by one, imported by a script that
     # is, or declared with the reason no lane runs it and the owner action that does
     # (scripts/lib/script_exercise_census.py). A tool no lane ran rotted for a day unseen.
@@ -3225,8 +3225,8 @@ layer_c0_test_discipline() {
     # NOT a phrase list, and item 530 measured why rather than arguing it: a
     # gate banning the retired spelling would have redded R2161's own commit,
     # which quoted it three times to describe the rename.
-    _runci_leg prose_feature_gate.selftest -- python3 scripts/lib/prose_feature_gate.py --selftest
-    _runci_leg prose_feature_gate --after prose_feature_gate.selftest -- python3 scripts/lib/prose_feature_gate.py --check
+    _runci_leg prose_feature_gate.selftest -- bash scripts/wz-verify.sh prose_feature_gate --selftest
+    _runci_leg prose_feature_gate --after prose_feature_gate.selftest -- bash scripts/wz-verify.sh prose_feature_gate --check
     # R2278 (open-debt item 612) — WHICH build of zenoh-c upstream publishes is
     # a per-release fact, and no sentence in this tree may state it wrong.
     #
@@ -3359,8 +3359,8 @@ layer_c0_test_discipline() {
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
-    _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
-    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
+    _runci_leg hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate --selftest
+    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate
     # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
     # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
     # true conflict), and the history's own where the clone holds it.
@@ -3400,8 +3400,8 @@ layer_c0_test_discipline() {
     # case it exists to refuse. Its selftest
     # earned this line on its first run by finding a `relative_to` that raises
     # instead of printing, on the very message a real failure would reach.
-    _runci_leg doc_revision_consumer_pin.selftest -- python3 scripts/lib/doc_revision_consumer_pin.py --selftest
-    _runci_leg doc_revision_consumer_pin --after doc_revision_consumer_pin.selftest -- python3 scripts/lib/doc_revision_consumer_pin.py
+    _runci_leg doc_revision_consumer_pin.selftest -- bash scripts/wz-verify.sh doc_revision_consumer_pin --selftest
+    _runci_leg doc_revision_consumer_pin --after doc_revision_consumer_pin.selftest -- bash scripts/wz-verify.sh doc_revision_consumer_pin
     # R2288 (open-debt item 611) — the four SN-resolution words are upstream's,
     # and only two of them reached any oracle: the zenohd interop lane feeds
     # `"16bit"` and `"32bit"` to a real router, and what tied ANY of them to
@@ -3551,8 +3551,8 @@ layer_c0_test_discipline() {
     # Population DERIVED from the code (those seed rules plus the transitive
     # importers), deferrals carry a measured reason and are PRINTED, and an
     # empty population is a FAILURE.
-    _runci_leg round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py --selftest >/dev/null
-    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py
+    _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
+    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
     # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
     # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
     # itself needs a push's diff range and hosted CI already runs every selftest
@@ -3913,7 +3913,7 @@ layer_c0_test_discipline() {
     # running it again — a round spent reproducing what the failing run already
     # knew. Three sites were in that state and R311y756 had repaired a fourth,
     # which is what makes this a rule rather than a habit.
-    _runci_leg build_evidence_lint -- python3 scripts/lib/build_evidence_lint.py
+    _runci_leg build_evidence_lint -- bash scripts/wz-verify.sh build_evidence_lint
     # Item 427 -- a footprint attribution by SIZE as well as delta, which tags
     # growth that vanished callees explain as absorbed. An instrument run by
     # hand on two ELFs; its matcher is held here by the selftest.
@@ -4021,8 +4021,8 @@ layer_c0_test_discipline() {
     # summed decline reading cannot see one zero-selecting leg beside legs that
     # ran. Every filtered run is wrapped, counted by hand, or an exemption row
     # with its reason; the rows only shrink. Read off this file, no build.
-    _runci_leg unguarded_test_filter_lint.selftest -- python3 scripts/lib/unguarded_test_filter_lint.py --selftest
-    _runci_leg unguarded_test_filter_lint --after unguarded_test_filter_lint.selftest -- python3 scripts/lib/unguarded_test_filter_lint.py --check
+    _runci_leg unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --selftest
+    _runci_leg unguarded_test_filter_lint --after unguarded_test_filter_lint.selftest -- bash scripts/wz-verify.sh unguarded_test_filter_lint --check
     # R2167 (no register item) — the SELFTEST of the gate that covers what the
     # line above declares out of scope. `count_guard_lint` skips 189 of 291
     # guards because a `#[cfg]`-gated count is not derivable without a build,
@@ -4068,8 +4068,8 @@ layer_c0_test_discipline() {
     # something compares the two. Its selftest drives both arms plus the
     # empty-population refusal. Same lane and the same reason as gate 2d above:
     # every side is on disk and nothing has to be built.
-    _runci_leg attachment_capacity_witness_gate.selftest -- python3 scripts/lib/attachment_capacity_witness_gate.py --selftest >/dev/null
-    _runci_leg attachment_capacity_witness_gate --after attachment_capacity_witness_gate.selftest -- python3 scripts/lib/attachment_capacity_witness_gate.py
+    _runci_leg attachment_capacity_witness_gate.selftest -- bash scripts/wz-verify.sh attachment_capacity_witness_gate --selftest >/dev/null
+    _runci_leg attachment_capacity_witness_gate --after attachment_capacity_witness_gate.selftest -- bash scripts/wz-verify.sh attachment_capacity_witness_gate
     # R2423 (unregistered open-debt item 688) — every reason a link driver can
     # REFUSE a write must have a decided disposition on the F2 send gate, and a
     # test that witnesses it. Before this round the only consumer of a refusal
@@ -4081,8 +4081,8 @@ layer_c0_test_discipline() {
     # exhaustiveness is a decision rather than a proof that an arm fires — this
     # grades both halves. Same lane as gate 2d for the same reason: three tracked
     # files, nothing built.
-    _runci_leg link_drop_disposition_gate.selftest -- python3 scripts/lib/link_drop_disposition_gate.py --selftest
-    _runci_leg link_drop_disposition_gate --after link_drop_disposition_gate.selftest -- python3 scripts/lib/link_drop_disposition_gate.py
+    _runci_leg link_drop_disposition_gate.selftest -- bash scripts/wz-verify.sh link_drop_disposition_gate --selftest
+    _runci_leg link_drop_disposition_gate --after link_drop_disposition_gate.selftest -- bash scripts/wz-verify.sh link_drop_disposition_gate
     # R2394 (unregistered open-debt item 675) — the GRADING-PIN ratchet. An
     # atom's inventory reason opens with its grade and then says what the grade
     # was measured against, and 61 of them still said 1.5.0 while this tree pins
@@ -4101,7 +4101,7 @@ layer_c0_test_discipline() {
     # directions FAIL: ABOVE means an atom was graded against the stale version
     # (repair the GRADING, never the budget); BELOW means a round re-measured
     # one (lower the budget in that same commit).
-    _runci_leg grading_pin_ratchet -- python3 scripts/lib/grading_pin_ratchet.py
+    _runci_leg grading_pin_ratchet -- bash scripts/wz-verify.sh grading_pin_ratchet
     # R2366 (the `runtime-tokio` atom's last residual) — the SUBSYSTEM-SPAWN
     # gate. R311y825 built the five-runtime partition and nothing production
     # ever named a subsystem, so `WZ_RUNTIME` tuned runtimes no task ran on and
@@ -4116,8 +4116,8 @@ layer_c0_test_discipline() {
     # `--selftest` first — its fixtures carry the two shapes that defeated this
     # gate's own first draft, a path-qualified `crate::runtime_pool::WzRuntime`
     # reach and a subsystem named through `.handle()` rather than `.spawn()`.
-    _runci_leg subsystem_spawn_gate.selftest -- python3 scripts/lib/subsystem_spawn_gate.py --selftest >/dev/null
-    _runci_leg subsystem_spawn_gate --after subsystem_spawn_gate.selftest -- python3 scripts/lib/subsystem_spawn_gate.py
+    _runci_leg subsystem_spawn_gate.selftest -- bash scripts/wz-verify.sh subsystem_spawn_gate --selftest >/dev/null
+    _runci_leg subsystem_spawn_gate --after subsystem_spawn_gate.selftest -- bash scripts/wz-verify.sh subsystem_spawn_gate
     # R2354 (the `storage-replication` atom's last residual) — the
     # REPLICATION-LOG FUNNEL gate. The digest stopped being recomputed from the
     # stored set every publication cycle and is now read off a maintained log,
@@ -4136,8 +4136,8 @@ layer_c0_test_discipline() {
     # receiver, and a member whose name has a digest source as a prefix
     # (`latest_mode` vs `latest`). Both made it report a clean tree it had
     # misread.
-    _runci_leg replication_log_funnel_gate.selftest -- python3 scripts/lib/replication_log_funnel_gate.py --selftest >/dev/null
-    _runci_leg replication_log_funnel_gate --after replication_log_funnel_gate.selftest -- python3 scripts/lib/replication_log_funnel_gate.py
+    _runci_leg replication_log_funnel_gate.selftest -- bash scripts/wz-verify.sh replication_log_funnel_gate --selftest >/dev/null
+    _runci_leg replication_log_funnel_gate --after replication_log_funnel_gate.selftest -- bash scripts/wz-verify.sh replication_log_funnel_gate
     # R2420 (unregistered open-debt item 675) — the CONFIG FINGERPRINT RECIPE,
     # `--selftest` only on this layer. The full arm needs a pinned zenoh SOURCE
     # tree and lives in Layer Z, for the reason the citation-resolution and
@@ -4174,8 +4174,8 @@ layer_c0_test_discipline() {
     # built. `--selftest` first, because a gate that cannot fail is worth
     # nothing -- and this one could not, twice, before its fixtures were made
     # decisive.
-    _runci_leg foreign_query_readiness_gate.selftest -- python3 scripts/lib/foreign_query_readiness_gate.py --selftest
-    _runci_leg foreign_query_readiness_gate --after foreign_query_readiness_gate.selftest -- python3 scripts/lib/foreign_query_readiness_gate.py
+    _runci_leg foreign_query_readiness_gate.selftest -- bash scripts/wz-verify.sh foreign_query_readiness_gate --selftest
+    _runci_leg foreign_query_readiness_gate --after foreign_query_readiness_gate.selftest -- bash scripts/wz-verify.sh foreign_query_readiness_gate
     # R2313 (open-debt item 47) — an inventory REASON may not outlive the code
     # it cites. Item 47 is the register's oldest unpaid entry and names three
     # shapes, of which only the first is mechanizable; this is that lower
@@ -4222,8 +4222,8 @@ layer_c0_test_discipline() {
     # BOTH SIDES ARE ON DISK, so it belongs here with its neighbours.
     # `--selftest` first: the honest and the overstating lane are both fixtures,
     # and a gate that cannot go red is worth nothing.
-    _runci_leg denied_term_lane_gate.selftest -- python3 scripts/lib/denied_term_lane_gate.py --selftest
-    _runci_leg denied_term_lane_gate --after denied_term_lane_gate.selftest -- python3 scripts/lib/denied_term_lane_gate.py
+    _runci_leg denied_term_lane_gate.selftest -- bash scripts/wz-verify.sh denied_term_lane_gate --selftest
+    _runci_leg denied_term_lane_gate --after denied_term_lane_gate.selftest -- bash scripts/wz-verify.sh denied_term_lane_gate
     # R2293 (unregistered open-debt item 625) — the TEST-DOUBLE WITNESS gate.
     # A test whose fixture cannot construct the input its branch needs measures
     # nothing, and R2289 walked into exactly that: nine mutations of the SHM
@@ -4238,8 +4238,8 @@ layer_c0_test_discipline() {
     # second with nothing built. `--selftest` first, for the reason the
     # count-guard gate runs its own: a gate that cannot fail is worth nothing,
     # and the fixtures are what say this one can.
-    _runci_leg test_double_knob_gate.selftest -- python3 scripts/lib/test_double_knob_gate.py --selftest >/dev/null
-    _runci_leg test_double_knob_gate --after test_double_knob_gate.selftest -- python3 scripts/lib/test_double_knob_gate.py
+    _runci_leg test_double_knob_gate.selftest -- bash scripts/wz-verify.sh test_double_knob_gate --selftest >/dev/null
+    _runci_leg test_double_knob_gate --after test_double_knob_gate.selftest -- bash scripts/wz-verify.sh test_double_knob_gate
     # R2316 (unregistered open-debt item 4) — which PLANE may reach which
     # `Interest` builder. The `ext_qos` an Interest carries is a plane
     # decision, and the two planes decide it opposite ways: upstream leaves it
@@ -4257,8 +4257,8 @@ layer_c0_test_discipline() {
     # sides are in different crates, the propagation is behind a NON-DEFAULT
     # feature, and the seam's own witness counted frames. `--selftest` first,
     # because a gate that cannot fail is worth nothing. Also `pre-push` gate 2m.
-    _runci_leg router_interest_qos_gate.selftest -- python3 scripts/lib/router_interest_qos_gate.py --selftest >/dev/null
-    _runci_leg router_interest_qos_gate --after router_interest_qos_gate.selftest -- python3 scripts/lib/router_interest_qos_gate.py
+    _runci_leg router_interest_qos_gate.selftest -- bash scripts/wz-verify.sh router_interest_qos_gate --selftest >/dev/null
+    _runci_leg router_interest_qos_gate --after router_interest_qos_gate.selftest -- bash scripts/wz-verify.sh router_interest_qos_gate
     # R2306 (unregistered open-debt item 156) — how many places READ `_anyke`.
     # It had grown THREE readers and only two were ever compared, so the third
     # drifted: `wz-capi-c` split the selector parameter list on `&` where
@@ -4272,8 +4272,8 @@ layer_c0_test_discipline() {
     # the two files allowed to hold one, and the baseline bites BOTH ways — an
     # unlisted holder fails, and a listed file that stopped holding one fails
     # too. `--selftest` first, on the count-guard gate's reasoning.
-    _runci_leg anyke_reader_gate.selftest -- python3 scripts/lib/anyke_reader_gate.py --selftest >/dev/null
-    _runci_leg anyke_reader_gate --after anyke_reader_gate.selftest -- python3 scripts/lib/anyke_reader_gate.py
+    _runci_leg anyke_reader_gate.selftest -- bash scripts/wz-verify.sh anyke_reader_gate --selftest >/dev/null
+    _runci_leg anyke_reader_gate --after anyke_reader_gate.selftest -- bash scripts/wz-verify.sh anyke_reader_gate
     # R3397 -- the gate that reads the C ABI binaries (Layer C1cs) is graded here first, on
     # synthetic input: its matcher, its budget arithmetic and the control that every plane it
     # forbids somewhere it requires somewhere else.
@@ -4366,8 +4366,8 @@ layer_c0_test_discipline() {
     # vacuous silently — its five mutations are shapes the PRE-R2288 tree either
     # contained or would have accepted, so a parser that stopped understanding
     # the body reds here instead of reporting a clean function.
-    _runci_leg framing_refusal_reachability_gate.selftest -- python3 scripts/lib/framing_refusal_reachability_gate.py --selftest >/dev/null
-    _runci_leg framing_refusal_reachability_gate --after framing_refusal_reachability_gate.selftest -- python3 scripts/lib/framing_refusal_reachability_gate.py
+    _runci_leg framing_refusal_reachability_gate.selftest -- bash scripts/wz-verify.sh framing_refusal_reachability_gate --selftest >/dev/null
+    _runci_leg framing_refusal_reachability_gate --after framing_refusal_reachability_gate.selftest -- bash scripts/wz-verify.sh framing_refusal_reachability_gate
     # R2239 (open-debt item 586) — the ABI-provenance gate's OWN soundness.
     #
     # Its `--check` half needs zenoh-c's source checkout and the four generator
@@ -4389,7 +4389,7 @@ layer_c0_test_discipline() {
     # reds this, rather than quietly widening the denominator while the covered
     # count stands still. It also refuses a population of ZERO, which is the
     # shape where a broken reader reports everything covered.
-    _runci_leg scouting_socket_axis_census -- python3 scripts/lib/scouting_socket_axis_census.py
+    _runci_leg scouting_socket_axis_census -- bash scripts/wz-verify.sh scouting_socket_axis_census
     # R2144 (unregistered open-debt item 218) — THE PRECONDITION SET, from both
     # sides. R2140's `every_flag_the_expansion_emits_carries_the_precondition_...`
     # is the DYNAMIC half and stays where it is: it expands fixture rows in three
@@ -4403,7 +4403,7 @@ layer_c0_test_discipline() {
     # invariant — a flag the binary refuses without a partner is either one the
     # expansion cannot emit or one it emits only behind a guard — is decidable by
     # reading, with nothing built and no shape staged.
-    _runci_leg flag_precondition_gate -- python3 scripts/lib/flag_precondition_gate.py
+    _runci_leg flag_precondition_gate -- bash scripts/wz-verify.sh flag_precondition_gate
     # 2026-08-25 — the RELICENSE gate. The free tier moved from
     # `LGPL-3.0-or-later` to `AGPL-3.0-or-later` across 1032 tracked files in
     # one substitution, and the failure mode of that operation is not a crash:
@@ -4577,8 +4577,8 @@ layer_c0_test_discipline() {
     # non-default: `cargo test -p wz-runtime-tokio` does not compile it, so the
     # crate's own suite cannot stand in for this. The selftest runs FIRST; its
     # twelve arms are the only place the failure branches are exercised.
-    _runci_leg unhonoured_kind_evidence_gate.selftest -- python3 scripts/lib/unhonoured_kind_evidence_gate.py --selftest
-    _runci_leg unhonoured_kind_evidence_gate --after unhonoured_kind_evidence_gate.selftest -- python3 scripts/lib/unhonoured_kind_evidence_gate.py
+    _runci_leg unhonoured_kind_evidence_gate.selftest -- bash scripts/wz-verify.sh unhonoured_kind_evidence_gate --selftest
+    _runci_leg unhonoured_kind_evidence_gate --after unhonoured_kind_evidence_gate.selftest -- bash scripts/wz-verify.sh unhonoured_kind_evidence_gate
     # R2872 — no combined `actions/cache` anywhere, and every restore has its
     # save. The combined action saves in a post step a red job never runs, so a
     # red after the cached work discarded it; register item 350 fixed the apt
@@ -4730,8 +4730,8 @@ layer_c0_test_discipline() {
     # to join `target/mbedtls/include` itself reds it with that route UNCHECKED.
     # The selftest additionally drives the two population-zero refusals, which
     # a live tree cannot produce on demand.
-    _runci_leg oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --selftest
-    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- python3 scripts/lib/oracle_provenance_gate.py --check
+    _runci_leg oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --selftest
+    _runci_leg oracle_provenance_gate --after oracle_provenance_gate.selftest -- bash scripts/wz-verify.sh oracle_provenance_gate --check
     # R2327 (unregistered open-debt item 11) — several guarded calls run the
     # SAME cargo-test filter under DIFFERENT feature unions, and nothing
     # required their asserted counts to be consistent with each other. R311y772
@@ -4787,8 +4787,8 @@ layer_c0_test_discipline() {
     # UNRUN, and removing it returns rc=0 byte-identically. An earlier attempt
     # with `wz-tls-record` did NOT red — that crate already has a lane — which
     # is why the control group names a crate the sweep proved has none.
-    _runci_leg workspace_exclude_lane_gate.selftest -- python3 scripts/lib/workspace_exclude_lane_gate.py --selftest
-    _runci_leg workspace_exclude_lane_gate --after workspace_exclude_lane_gate.selftest -- python3 scripts/lib/workspace_exclude_lane_gate.py --check
+    _runci_leg workspace_exclude_lane_gate.selftest -- bash scripts/wz-verify.sh workspace_exclude_lane_gate --selftest
+    _runci_leg workspace_exclude_lane_gate --after workspace_exclude_lane_gate.selftest -- bash scripts/wz-verify.sh workspace_exclude_lane_gate --check
     # R2329 (unregistered open-debt item 13) — `#[must_use] AdminAnswerOutcome`
     # forces a host to LOOK at the deny outcome; it cannot force the host to
     # say anything. Until this round every host said it BY HAND: the same
@@ -4812,8 +4812,8 @@ layer_c0_test_discipline() {
     # Enforcement MEASURED on the LIVE tree: deleting the emit from the
     # wz-runtime-tokio host reds it with SILENT and names that file:line;
     # restoring it returns rc=0.
-    _runci_leg deny_diagnostic_gate.selftest -- python3 scripts/lib/deny_diagnostic_gate.py --selftest
-    _runci_leg deny_diagnostic_gate --after deny_diagnostic_gate.selftest -- python3 scripts/lib/deny_diagnostic_gate.py --check
+    _runci_leg deny_diagnostic_gate.selftest -- bash scripts/wz-verify.sh deny_diagnostic_gate --selftest
+    _runci_leg deny_diagnostic_gate --after deny_diagnostic_gate.selftest -- bash scripts/wz-verify.sh deny_diagnostic_gate --check
     # R2333 (unregistered open-debt item 15, the `transport-multicast` atom) —
     # a SHIPPED multicast drive loop that runs for the node's life must be one
     # its host can ask to stop. The library has had the graceful stop since
@@ -4845,7 +4845,7 @@ layer_c0_test_discipline() {
     # OTHER arm at the other site; and narrowing the derivation's discriminator
     # so nothing matches reds the empty-population guard. Restoring each
     # returns rc=0.
-    _runci_leg multicast_stop_wiring_gate -- python3 scripts/lib/multicast_stop_wiring_gate.py
+    _runci_leg multicast_stop_wiring_gate -- bash scripts/wz-verify.sh multicast_stop_wiring_gate
     # R2380 (open-debt item 15) — a live atom reason that calls a run-ci lane
     # LOCAL-only must agree with the workflow that runs it. Measured when the
     # gate was written: 32 such claims across ~14 atoms and NOT ONE still true,
@@ -10757,7 +10757,7 @@ layer_c1ap_cargo_test_ext_pubsub_serde() {
 #
 # A lane that OVERSTATES what it proves is worse than one that proves less,
 # because the overstatement is what stops anyone re-checking.
-# `scripts/lib/denied_term_lane_gate.py` (Layer C0) now derives that class: a
+# `tools/wz-verify/wz-verify/src/gates/denied_term_lane_gate.rs` (Layer C0) now derives that class: a
 # term a test denies of itself may not appear in the comment of a lane that
 # runs it. The denied phrase is deliberately NOT quoted above — a quotation of
 # it is still an occurrence of it, and the gate is right to say so.
@@ -13481,7 +13481,7 @@ layer_c1cb_cargo_test_init_ack_admission() {
 # through PRODUCTION seams and ask which subsystem the task landed on, which is
 # the one thing the sixteen above cannot: each of them builds its own pool or
 # names a subsystem itself, so all sixteen passed unchanged during the whole
-# period no production code named one. `subsystem_spawn_gate.py` (Layer C0,
+# period no production code named one. `subsystem_spawn_gate` (Layer C0,
 # pre-push gate 2t) is the static half; these are the executable half.
 #
 # R3486 -- 20 -> 21. `saturated_tx_does_not_starve_control_when_partitioned` holds every
@@ -18095,7 +18095,7 @@ layer_c1cj_replay_c_abi() {
     # variant set of every `pub enum` in `wz-replay`'s plan half and fails when
     # the header does not name a constant for each -- the half of the mapping
     # the Rust compiler structurally cannot see.
-    _runci_leg capi_replay_vocabulary -- python3 scripts/lib/capi_replay_vocabulary.py
+    _runci_leg capi_replay_vocabulary -- bash scripts/wz-verify.sh capi_replay_vocabulary
 
     if ! command -v "$cc" >/dev/null 2>&1; then
         _runci_legs_close || return 1
@@ -21194,8 +21194,8 @@ layer_f_codec_footprint() {
     # minutes of builds and an ambiguous three-cause message now reports itself
     # first, by name. The selftest runs first: a gate that cannot fail is worth
     # nothing.
-    python3 scripts/lib/witness_boundary_gate.py --selftest || return 1
-    python3 scripts/lib/witness_boundary_gate.py || return 1
+    bash scripts/wz-verify.sh witness_boundary_gate --selftest || return 1
+    bash scripts/wz-verify.sh witness_boundary_gate || return 1
     bash scripts/measure-codec-footprint.sh || return 1
 }
 

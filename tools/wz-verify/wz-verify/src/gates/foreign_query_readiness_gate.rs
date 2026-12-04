@@ -3,13 +3,25 @@
 
 //! `foreign-query-readiness`: a foreign one-shot query is spawned under a bounded retry.
 //!
-//! The port of `scripts/lib/foreign_query_readiness_gate.py`, whose docstring states the
-//! ordering it guards, the population (every integration test that resolves both a foreign
-//! declarer and a foreign querier) and the two accepted retry forms. The script runs its selftest
-//! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else
-//! they hold.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! foreign_query_readiness_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. It runs its selftest
+//! when `--selftest` appears anywhere in its arguments and the check otherwise, whatever else they
+//! hold.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A foreign one-shot query is not a verdict. A foreign declarer prints its readiness line before
+//! the call that declares, so a querier that dials the router separately can arrive first, get no
+//! reply and exit, and a test that believes that single result reads a lost race as a routing
+//! failure. The population is every tracked integration test that resolves both a foreign declarer
+//! binary and a foreign querier binary, read from the resolver call sites; every spawn of the
+//! querier must sit under a bounded retry of the whole one-shot, either
+//! `run_query_until_answered(...)` or a `for <v> in 1..=<N>` loop whose span holds the spawn, and
+//! the form found is printed per file. A deny leg passes `attempts = 1` through the helper. An
+//! empty population is a failure.
+//!
+//! # Differences from the script
 //! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
 //!    match (tracked, and untracked but not ignored), where the script lists the tracked ones
 //!    (`git ls-files`); the two readings differ only on an untracked file.
@@ -396,6 +408,10 @@ impl Gate for ForeignQueryReadiness {
         "scripts/lib/foreign_query_readiness_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -440,6 +456,12 @@ impl Gate for ForeignQueryReadiness {
 mod tests {
     use super::{audit, code_only, run, selftest_lines, SELFTEST};
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "foreign_query_readiness_gate");
+    }
 
     #[test]
     fn foreign_query_readiness_judges_every_fixture_as_the_script_does() {

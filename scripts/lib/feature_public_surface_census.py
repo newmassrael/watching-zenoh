@@ -9,7 +9,7 @@ FEATURES GATE A PUBLIC ITEM, DERIVED RATHER THAN ESTIMATED.
 
 The debt this answers, 532, lives in the half of the register that is not the
 store, so there is no `debt-` id to cite and the convention's explicit
-declaration is the only true one. Its siblings `prose_feature_gate.py` and
+declaration is the only true one. Its siblings `prose_feature_gate` and
 `prose_dep_graph_gate.py` stand in the same place for the same reason. The item
 is named in full below, which is what a reader grepping for it will find.
 

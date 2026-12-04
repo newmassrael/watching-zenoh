@@ -4,13 +4,21 @@
 //! `scouting-socket-axis-census`: which axes of the scouting socket config can move, and which
 //! of those are witnessed end-to-end between two wz nodes.
 //!
-//! The port of `scripts/lib/scouting_socket_axis_census.py`, whose docstring states why the axis
-//! population is derived from the socket's own surface (the leading scalar parameters of
-//! `UdpDriver::bind_multicast` and the `pub` fields of `McastSocketConfig`), why a derivation of
-//! zero fails, and the ratchet in both directions. Its output is that script's, byte for byte,
-//! on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! scouting_socket_axis_census`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Which axes of the scouting socket config can move, and which of them are witnessed end to end
+//! between two wz nodes. The axes are derived from the socket's surface: the leading scalar
+//! parameters of `UdpDriver::bind_multicast` and the `pub` fields of `McastSocketConfig`; either
+//! half yielding none is a failure. Every derived axis carries a verdict, covered with its witness
+//! or skipped with its reason and nearest test, and a verdict naming an axis that is not derived is
+//! a finding. Every anchor resolves to a real `fn` in the tree. The breakdown is printed per axis,
+//! since a skip is a claim with a reason.
+//!
+//! # Differences from the script
 //!
 //! 1. The anchor files are the corpus's: the tracked files and the untracked ones git does not
 //!    ignore, where the Python walks the three anchor roots.
@@ -326,6 +334,10 @@ impl Gate for ScoutingSocketAxisCensus {
         "scripts/lib/scouting_socket_axis_census.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -349,6 +361,12 @@ impl Gate for ScoutingSocketAxisCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "scouting_socket_axis_census");
+    }
 
     const SURFACE: &str = "impl UdpDriver {\n    pub async fn bind_multicast(\n        group: Ipv4Addr,\n        port: u16,\n        // the rest\n        cfg: McastSocketConfig<'_>,\n    ) -> io::Result<Self> {\n        todo!()\n    }\n}\n\npub struct McastSocketConfig<'a> {\n    pub iface: Option<&'a str>,\n    pub ttl: u32,\n    pub loopback: bool,\n    pub extra_joins: &'a [Ipv4Addr],\n    pub bind: Option<SocketAddr>,\n    pub dscp: Option<u8>,\n    pub link_requires_iface: bool,\n    hidden: (),\n}\n";
 

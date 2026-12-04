@@ -4,11 +4,25 @@
 //! `oracle-provenance-gate`: every foreign-oracle root the test harness resolves is judged by
 //! a provenance mechanism, and every route to a stamped one reaches that judgement.
 //!
-//! The port of `scripts/lib/oracle_provenance_gate.py`, whose docstring states the two
-//! questions (provisioner coverage and consumer coverage), why only stamped roots are asked the
-//! second, and why a population of zero is a hard failure.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! oracle_provenance_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Differences:
+//! # The rule
+//!
+//! Every foreign oracle root this tree resolves is judged by a provenance mechanism, and every
+//! route to one reaches that judgement. Provisioner coverage: each resolved `target/<root>` is
+//! covered either by the zenohd oracle pin gate, asked for the roots it covers rather than copied,
+//! or by a stamp the owning script writes, found by resolving the root literal to the shell
+//! variable it is assigned to and requiring a `vendored_oracle_stamp_root` call on it under
+//! `$WZ_ARTIFACTS/target/<root>`. Consumer coverage, for stamped roots: every
+//! `artifact("target/<root>...")` site of the resolver crate reaches the provenance assertion,
+//! directly or through a resolver that does, and a site that joins the checkout's `target` itself
+//! is counted and refused, since it reads a directory no provisioner writes once an artifact root
+//! is set. Lane-scoped roots and the routes not required because of them are printed. It judges
+//! routes and records, never freshness, which is the runtime's to answer.
+//!
+//! # Differences from the script
 //! 1. The roots `oracle_pin_gate.py` judges are read in process, from the same derivation
 //!    `--roots` prints (`super::oracle_pin_gate::population` over `scripts/build-zenohd.sh`),
 //!    where the script runs that gate. The script refuses when the pin gate's file is missing or
@@ -524,6 +538,10 @@ impl Gate for OracleProvenance {
         "scripts/lib/oracle_provenance_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
         let args = match CLI.parse(prog, argv) {
@@ -576,6 +594,12 @@ mod tests {
         build, no_pinned_root, pin_gate_roots, run, selftest_run, stamped_roots, Fixture, FIXTURE,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "oracle_provenance_gate");
+    }
 
     #[test]
     fn oracle_provenance_gate_refuses_every_defect_shape_and_passes_the_clean_ones() {

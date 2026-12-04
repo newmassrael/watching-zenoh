@@ -14,9 +14,9 @@
 # ## The defect, measured before this existed
 #
 # R2150 and R2151 each built an instrument in two halves, deliberately sharing no
-# predicate: a PYTHON half that reads the tree (`unhonoured_kind_evidence_gate.py`,
+# predicate: a STATIC half that reads the tree (`unhonoured_kind_evidence_gate`,
 # pre-push gate 2g) and a RUST half that owns the list shape
-# (`#[test]`s in `wz-runtime-tokio`'s `zenoh_config`). Only the python half had a
+# (`#[test]`s in `wz-runtime-tokio`'s `zenoh_config`). Only the static half had a
 # local gate.
 #
 #   * `zenoh_config` is `#[cfg(feature = "zenoh-config")]`, and that feature

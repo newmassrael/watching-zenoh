@@ -4,11 +4,22 @@
 //! `replication_log_funnel_gate`: every `&mut self` method of the storage state that changes a
 //! digest source also names the replication log field.
 //!
-//! The port of `scripts/lib/replication_log_funnel_gate.py`, whose docstring says why a
-//! maintained digest needs every write path to tell it, and how the digest sources, the write
-//! paths and the log field are each derived from the file rather than listed.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! replication_log_funnel_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The storage's replication digest is read off a maintained log, which goes stale when a write
+//! path does not tell it, and the compiler cannot say so. The digest sources are the fields
+//! `replication_event_stream` reads, with the helpers it calls in the same file expanded; the
+//! population is every `&mut self` method of the storage state whose body names one of them; and
+//! each must also name the replication log field. Nothing is listed: a new field or write path
+//! joins by what the code does. A population of zero is a failure. That the log is updated
+//! correctly is the differential tests' and the debug assertion's to judge; this holds that a new
+//! write path was considered at all.
+//!
+//! # Differences from the script
 //!
 //! 1. A selftest assertion that fails is one line on stderr naming it, exit 1; the script ends
 //!    with an `AssertionError` traceback, exit 1.
@@ -379,6 +390,10 @@ impl Gate for ReplicationLogFunnelGate {
         "scripts/lib/replication_log_funnel_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -432,6 +447,12 @@ impl Gate for ReplicationLogFunnelGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "replication_log_funnel_gate");
+    }
 
     fn argv(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()

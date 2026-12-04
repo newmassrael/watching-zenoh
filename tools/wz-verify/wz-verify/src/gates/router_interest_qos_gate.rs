@@ -4,10 +4,26 @@
 //! `router-interest-qos`: every Interest a router-plane file emits goes through a builder that
 //! stamps `ext_qos`, and the router-plane builder is used by the router plane only.
 //!
-//! The port of `scripts/lib/router_interest_qos_gate.py`, whose docstring states what it derives
-//! and what it declares. `scripts/run-ci.sh` and the hook run it with no argument.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! router_interest_qos_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. `scripts/run-ci.sh` and the
+//! hook run it with no argument.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Each plane reaches for its own `Interest` builder. Upstream's routing hats stamp `ext_qos` on
+//! every Interest they propagate while its api plane stamps it on one site of seven, so a
+//! router-plane emit served by an api-plane builder goes out bare. The stamping and bare builders
+//! are read from `interest_build.rs` by whether each `pub fn build_interest_*` calls
+//! `set_interest_qos`; a file is router-plane when its production region speaks in the router's
+//! `FaceId` (a crate that declares its own `FaceId` names something else by it); and the call sites
+//! are every production `build_interest_<name>(` under `crates/`. Every router-plane call must name
+//! a stamping builder. `ROUTER_PLANE_BUILDER` is the one declared name, judged from four sides: it
+//! exists, it stamps, a router-plane site calls it, and no api-plane site does. A router-plane
+//! `InterestOwned { .. }` in production bypasses every builder and is held by a ratchet at zero.
+//! Each population must be non-empty.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is what the corpus lists under `crates/` (README, case 12); Python reads
 //!    `git ls-files 'crates/**/*.rs' 'crates/*.rs'`, tracked only. The selftest's fixture trees
@@ -894,6 +910,10 @@ impl Gate for RouterInterestQos {
         "scripts/lib/router_interest_qos_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -918,6 +938,12 @@ impl Gate for RouterInterestQos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "router_interest_qos_gate");
+    }
 
     #[test]
     fn router_interest_qos_classifies_each_case_as_the_script_does() {

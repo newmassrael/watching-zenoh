@@ -1775,16 +1775,16 @@ impl Budgets {
             line: 280,
             bare: 51,
             rootless_line: 74,
-            rootless_bare: 23,
+            rootless_bare: 22,
             rootless_stale_line: 0,
             residue: RESIDUE_ROWS
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 451,
+            rootless_total: 450,
             pico_line: 302,
-            pico_bare: 122,
-            basename_line: 1125,
+            pico_bare: 121,
+            basename_line: 1124,
         }
     }
 

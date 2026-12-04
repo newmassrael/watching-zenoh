@@ -4,11 +4,25 @@
 //! `test-double-knob-gate`: every test that switches a test double's knob reads what the double
 //! records.
 //!
-//! The port of `scripts/lib/test_double_knob_gate.py`, whose docstring states what a knob and a
-//! record are and the one rule. The script's own comment scanner (not `rust_comments`) is
-//! ported with it, because which text it blanks decides which fields are found.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! test_double_knob_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's. The script's own comment scanner
+//! (not `rust_comments`) is ported with it, because which text it blanks decides which fields are
+//! found.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A test whose oracle is configured to misbehave must ask whether the oracle was asked. In a
+//! `#[cfg(test)]` module, a knob is a `bool` field of a struct declared there that the module's
+//! non-test code (the test double) reads, and a record is a field the double writes: assigns, or
+//! mutates through `+=`, `.push(`, `.fetch_add(`, `.set(`, `.borrow_mut()`, `.lock()` and the like,
+//! read off the double rather than off the field's type. Every `#[test]` that sets a knob reads at
+//! least one record in its own body; resetting a counter is not reading it. Without that a test
+//! cannot tell the code under test refusing from the fixture refusing. A population of zero is a
+//! failure. A knob nobody sets is not a finding: a struct literal sets every field, so that rule
+//! could not fail.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files outside `vendor/`: the tracked ones and the
 //!    untracked ones git does not ignore, where the script asks `git ls-files '*.rs'`. A path
@@ -645,6 +659,10 @@ impl Gate for TestDoubleKnob {
         "scripts/lib/test_double_knob_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -701,6 +719,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "test_double_knob_gate");
+    }
 
     fn holds(which: &str) {
         let (name, src, kinds, knobs) = cases().into_iter().find(|c| c.0 == which).unwrap();

@@ -153,7 +153,7 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   `R<landing>` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
   (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
   boundary was deleted as a second copy of hosted CI.
-  `scripts/lib/hook_default_region_gate.py` holds the list: the checks every
+  `tools/wz-verify/wz-verify/src/gates/hook_default_region_gate.rs` holds the list: the checks every
   push runs, with each one's measured seconds, the checks left to hosted CI with
   the `run-ci.sh` lane each is left to, and a refusal of any switch
   (`WZ_PREPUSH_...`) that would bring a local sweep back.
@@ -204,7 +204,7 @@ pass is recorded `skipped: depends on <dep>`; every other leg runs; the close
 fails the lane once and names every failed and skipped leg, and so do the
 run's final verdict line and its `::error` annotation. Repairing a red in a
 ledger lane therefore shows the lane's other reds on the same run. A gate's
-grade leans on its own `.selftest` leg. `scripts/lib/runci_leg_ledger_gate.py`
+grade leans on its own `.selftest` leg. `tools/wz-verify/wz-verify/src/gates/runci_leg_ledger_gate.rs`
 (Layer C0) holds these rules and refuses a lane whose stop-at-first legs run two
 or more independent gates, except the lanes in its shrinking `BASELINE`.
 

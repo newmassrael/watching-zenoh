@@ -4,11 +4,22 @@
 //! `link-drop-disposition`: every reason a link driver can refuse a write has a decided arm on
 //! the session's send gate, and a test that names it.
 //!
-//! The port of `scripts/lib/link_drop_disposition_gate.py`, whose docstring states the rule and
-//! the three anchors it derives the population, the disposition and the witnesses from. It is
-//! run with no argument (`run-ci.sh` does), and `--selftest` drives the readers over fixtures.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! link_drop_disposition_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! (`run-ci.sh` does), and `--selftest` drives the readers over fixtures.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every reason a link driver can refuse a write has a decided disposition on the session's send
+//! gate, and a test that witnesses it. The population is `LinkDropCause`'s variants, parsed out of
+//! its `enum` in `crates/wz-session-core/src/link.rs`; the disposition is read from the `dispose`
+//! closure of `emit_on_link` in `transport_tx.rs`, anchored to the binding; and the witnesses are
+//! the `#[test]` bodies of `crates/wz-runtime-tokio/src/session/tests.rs` that name a variant.
+//! Exhaustiveness decides each variant at compile time, and this holds that each is also reached by
+//! a test. Every anchor that cannot be found, and an empty population, is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. A comment is blanked by the corpus's lexer ([`wz_corpus::strip`]) where the script removes
 //!    it with `rust_comments.strip_comments`; the readers match names and lines, which a run of
@@ -349,6 +360,10 @@ impl Gate for LinkDropDisposition {
         "scripts/lib/link_drop_disposition_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -399,6 +414,12 @@ impl Gate for LinkDropDisposition {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "link_drop_disposition_gate");
+    }
 
     #[test]
     fn the_selftest_fixtures_hold() {

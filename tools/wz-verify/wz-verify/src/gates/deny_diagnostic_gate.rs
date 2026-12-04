@@ -4,11 +4,21 @@
 //! `deny-diagnostic`: every host that branches on `AdminAnswerOutcome::DeniedRead` emits the
 //! deny diagnostic, through the one function that words it.
 //!
-//! The port of `scripts/lib/deny_diagnostic_gate.py`, whose docstring states the open item it
-//! answers, what `#[must_use]` can and cannot do, the derivation and what it does not claim. Its
-//! output is that script's, byte for byte, on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! deny_diagnostic_gate`. It is the port of the script of the same name, whose output it gave byte
+//! for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every host that branches on `AdminAnswerOutcome::DeniedRead` emits the deny diagnostic the
+//! library words. The population is every line that compares against the variant (`==
+//! ...::DeniedRead`), which separates hosts from the library that produces it and the tests that
+//! assert it, with no file list; the branch the comparison drives, walked by brace balance from the
+//! brace that opens it, must call `denied_read_diagnostic`. A population of zero is a failure, and
+//! so is the wording function going missing. It checks that the code emits, not that the line
+//! reaches stderr.
+//!
+//! # Differences from the script
 //!
 //! 1. The sources are the corpus's `.rs` files under `crates/`: tracked, and untracked but not
 //!    ignored. The script walks the disk (`rglob`), so it also reads ignored files, a build's
@@ -238,6 +248,10 @@ impl Gate for DenyDiagnostic {
         "scripts/lib/deny_diagnostic_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check(corpus),
@@ -270,6 +284,12 @@ impl Gate for DenyDiagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "deny_diagnostic_gate");
+    }
 
     fn holds(index: usize) {
         let (failure, files, want) = shapes().swap_remove(index);

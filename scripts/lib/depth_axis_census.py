@@ -598,7 +598,7 @@ CITATION = re.compile(
 # which is what the census prints here. Both were item-675 re-gradings that
 # moved the RATCHET budget in their own commit and left these pins behind --
 # the same shape the two blocks above record, and for the same structural
-# reason: `grading_pin_ratchet.py` runs in the pre-push hook while this census
+# reason: `grading_pin_ratchet` runs in the pre-push hook while this census
 # runs only in Layer C0, so a round that pays one instrument cannot see the
 # other object. Layer C0 has therefore been RED for the four rounds behind
 # those two commits, dying HERE before the citation gates that sit after it --
@@ -845,7 +845,7 @@ CITATION = re.compile(
 # R2572 it died at 14s on a python-floor lint (`facade_forward_gate.py` imported
 # `tomllib`), so this census never ran and the hosted job reported the OTHER
 # defect. No local gate ran it either — R2576 measured it at 1.08s and put it in
-# `.githooks/pre-push`, beside `grading_pin_ratchet.py`, which is the sibling
+# `.githooks/pre-push`, beside `grading_pin_ratchet`, which is the sibling
 # pin gate that was already there. A pin the closing commit cannot see is a pin
 # that moves a round late by construction.
 #

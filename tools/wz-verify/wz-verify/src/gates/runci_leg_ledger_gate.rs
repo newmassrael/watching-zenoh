@@ -4,15 +4,29 @@
 //! `runci-leg-ledger`: a run-ci lane declares its legs and what each leans on, so that one red no
 //! longer hides the rest of its lane.
 //!
-//! The port of `scripts/lib/runci_leg_ledger_gate.py`, whose docstring states the mechanism, the
-//! rules it holds on `scripts/run-ci.sh` and what the census does not see. `--check` and
-//! `--selftest` (each alone, as the script compares its argv) print what the script prints, on
-//! the same streams, with the same exit codes; any other argv is its usage line and exit 2.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh runci_leg_ledger_gate`
+//! with `--check` or `--selftest` (each alone; any other argv is the usage line and exit 2). It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A lane on the leg ledger opens it once, under the id `run_layer` reads and guarded by
+//! `|| return 1`, declares each leg as `_runci_leg <name> [--after a,b] -- <command>` after the
+//! legs it leans on, and ends on `_runci_legs_close`; `run_layer` settles the ledger on both of
+//! its paths. A leg that runs a gate leans, directly or through other legs, on that gate's
+//! `.selftest` leg when one is declared above it, since a gate that fails its own fixtures grades
+//! nothing. A ledger lane holds no stop-at-first gate (`... || return 1`), which would hide the
+//! legs after it. A lane off the ledger whose stop-at-first lines run two or more independent gates
+//! is a finding unless `BASELINE` carries it with what it takes to move, and a `BASELINE` lane that
+//! no longer matches leaves the list. A gate is run either as `python3 scripts/lib/<module>.py` or
+//! as `bash scripts/wz-verify.sh <module>`, and both spellings of one module are one gate. An empty
+//! dispatch table, or no lane on the ledger, is a failure rather than a clean pass.
+//!
+//! # Differences from the script
 //!
 //! 1. `scripts/run-ci.sh` is read from the corpus, not the disk. A tree the corpus cannot be read
-//!    from is reported as the unreadable file, with the corpus's error where the script gives the
+//!    from is reported as the unreadable file, with the corpus's error where the script gave the
 //!    `OSError`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +55,15 @@ static GATE_CMD: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// A gate run through the one entry point of the ported gates.
+static WIRED_CMD: LazyLock<Re> = LazyLock::new(|| {
+    Re::new(
+        r"^\s*bash\s+scripts/wz-verify\.sh\s+([A-Za-z0-9_]+)\b",
+        pyre::NONE,
+    )
+});
+const WZ_VERIFY: &str = "scripts/wz-verify.sh";
+static MODULE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^[A-Za-z0-9_]+$", pyre::NONE));
 static STOP_GUARD: LazyLock<Re> = LazyLock::new(|| Re::new(r"\|\|\s*return\s+1\b", pyre::NONE));
 static OPEN: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*_runci_legs_open\b", pyre::NONE));
 static LEG: LazyLock<Re> = LazyLock::new(|| Re::new(r"^\s*_runci_leg\s", pyre::NONE));
@@ -188,17 +211,23 @@ fn parse_leg(line: &str) -> ParsedLeg {
     leg(name, deps, cmd, "")
 }
 
+/// The gate module a leg's command runs, by either spelling of a gate.
 fn gate_module(cmd: &[String]) -> Option<String> {
-    if cmd.len() >= 2 && cmd[0] == "python3" {
-        return SCRIPT_GATE.match_(&cmd[1]).map(|m| m.g(1).to_string());
+    match cmd {
+        [python, script, ..] if python == "python3" => {
+            SCRIPT_GATE.match_(script).map(|m| m.g(1).to_string())
+        }
+        [bash, entry, module, ..] if bash == "bash" && entry == WZ_VERIFY => {
+            MODULE.is_match(module).then(|| module.clone())
+        }
+        _ => None,
     }
-    None
 }
 
 fn stop_gate_modules(code: &[(usize, String)]) -> Vec<(usize, String)> {
     code.iter()
         .filter_map(|(n, line)| {
-            let m = GATE_CMD.match_(line)?;
+            let m = GATE_CMD.match_(line).or_else(|| WIRED_CMD.match_(line))?;
             STOP_GUARD.is_match(line).then(|| (*n, m.g(1).to_string()))
         })
         .collect()
@@ -301,7 +330,7 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
                 && !reaches(&leg.deps, &selftest, &deps_of)
             {
                 out.push(format!(
-                    "{at}: runs `{module}.py` and does not lean on `{selftest}`, declared above \
+                    "{at}: runs `{module}` and does not lean on `{selftest}`, declared above \
                      it; a gate that fails its own fixtures grades nothing"
                 ));
             }
@@ -311,7 +340,7 @@ fn check_ledger(lane: &str, code: &[(usize, String)]) -> (Vec<String>, usize) {
     }
     for (n, module) in stop_gate_modules(code) {
         out.push(format!(
-            "Layer {lane} (line {n}): `{module}.py ... || return 1` inside a ledger lane; make it \
+            "Layer {lane} (line {n}): `{module} ... || return 1` inside a ledger lane; make it \
              a leg"
         ));
     }
@@ -536,6 +565,10 @@ fn arms() -> Vec<Arm> {
         needle,
         baseline: &[],
     };
+    let wired = clean.replace(
+        "python3 scripts/lib/one.py",
+        "bash scripts/wz-verify.sh one",
+    );
     let two_gates = clean.replace(
         "python3 scripts/lib/three.py || return 1",
         "python3 scripts/lib/five.py || return 1",
@@ -632,7 +665,45 @@ fn arms() -> Vec<Arm> {
                 "    python3 scripts/lib/four.py || return 1\n    _runci_legs_close\n",
                 1,
             ),
-            Some("`four.py ... || return 1` inside a ledger lane"),
+            Some("`four ... || return 1` inside a ledger lane"),
+        ),
+        arm(
+            "a ledger lane whose gate runs through the entry point of the ported gates",
+            wired.clone(),
+            None,
+        ),
+        arm(
+            "a ported gate's grade that does not lean on its own selftest",
+            wired.replace(
+                "--after one.selftest -- bash scripts/wz-verify.sh one --check",
+                "-- bash scripts/wz-verify.sh one --check",
+            ),
+            Some("does not lean on `one.selftest`"),
+        ),
+        arm(
+            "a stop-at-first ported gate inside a ledger lane",
+            clean.replacen(
+                "    _runci_legs_close\n",
+                "    bash scripts/wz-verify.sh four || return 1\n    _runci_legs_close\n",
+                1,
+            ),
+            Some("`four ... || return 1` inside a ledger lane"),
+        ),
+        arm(
+            "two independent gates, one of them ported, that stop at the first red",
+            clean.replace(
+                "python3 scripts/lib/three.py || return 1",
+                "bash scripts/wz-verify.sh five || return 1",
+            ),
+            Some("run 2 independent gates"),
+        ),
+        arm(
+            "one gate run by both spellings is one gate",
+            clean.replace(
+                "python3 scripts/lib/three.py || return 1",
+                "bash scripts/wz-verify.sh three || return 1",
+            ),
+            None,
         ),
         arm(
             "a leg in a lane with no ledger",
@@ -759,6 +830,10 @@ impl Gate for RunciLegLedgerGate {
         "scripts/lib/runci_leg_ledger_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         match cx.corpus() {
             Ok(corpus) => check_with(corpus, cx.root()),
@@ -796,7 +871,7 @@ mod tests {
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
         let all = arms();
-        assert_eq!(all.len(), 25);
+        assert_eq!(all.len(), 30);
         for arm in &all {
             let (ok, findings) = behaves(arm);
             assert!(ok, "{}: {findings:?}", arm.label);
@@ -805,10 +880,16 @@ mod tests {
         assert_eq!(report.code, 0);
         assert!(report
             .stdout
-            .ends_with("runci-leg-ledger selftest: 25/25 arm(s) behaved as claimed\n"));
+            .ends_with("runci-leg-ledger selftest: 30/30 arm(s) behaved as claimed\n"));
         assert!(report.stdout.starts_with(
             "  ok   a clean ledger lane and a one-gate stopper pass\n  ok   the open names"
         ));
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(GATE.wired());
+        assert_eq!(GATE.name(), "runci_leg_ledger_gate");
     }
 
     #[test]
@@ -829,6 +910,15 @@ mod tests {
         assert_eq!((leg.name.as_str(), leg.problem), ("a", ""));
         assert_eq!(leg.deps, vec!["b", "c"]);
         assert_eq!(gate_module(&leg.cmd).as_deref(), Some("m"));
+        let ported = parse_leg("_runci_leg a -- bash scripts/wz-verify.sh m --check");
+        assert_eq!(gate_module(&ported.cmd).as_deref(), Some("m"));
+        for cmd in [
+            "_runci_leg a -- bash scripts/wz-verify.sh",
+            "_runci_leg a -- bash scripts/other.sh m",
+            "_runci_leg a -- bash scripts/wz-verify.sh m.py",
+        ] {
+            assert_eq!(gate_module(&parse_leg(cmd).cmd), None, "{cmd}");
+        }
         assert_eq!(parse_leg("_runci_leg").problem, "names no leg");
         assert_eq!(
             parse_leg("_runci_leg a --after").problem,

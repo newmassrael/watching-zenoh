@@ -4,11 +4,23 @@
 //! `multicast-stop-wiring`: a shipped multicast drive loop that runs for the node's life is one
 //! its host can stop, and one that runs again after a lost group.
 //!
-//! The port of `scripts/lib/multicast_stop_wiring_gate.py`, whose docstring states how the
-//! entry points, the call sites and the unbounded subset are derived and what each must hold.
-//! The script has no selftest; the tests here drive each finding over built trees.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! multicast_stop_wiring_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It has no selftest, as the
+//! script had none; the tests here drive each finding over built trees.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A shipped multicast drive loop that runs for the node's life is one a host can ask to stop. The
+//! entry points are every `pub [async] fn` named `drive_multicast_session*` or
+//! `run_multicast_session`, and whether one can be stopped is read from its signature (a
+//! `watch::Receiver<bool>`). The call sites are every call in shipped source (tracked `*.rs`
+//! outside `tests/`, `benches/`, `examples/`, `vendor/` and `out/`, each file's `#[cfg(test)] mod
+//! tests` cut out), and those passing `max_iters: None` must call a stoppable entry point and,
+//! where it takes the signal as an `Option`, pass something other than `None`. A bounded call ends
+//! on its own and is out of scope. An empty population is a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The population is the corpus's `.rs` files (tracked, and untracked ones git does not
 //!    ignore), where the script lists `git ls-files '*.rs'`.
@@ -341,6 +353,10 @@ impl Gate for MulticastStopWiring {
         "scripts/lib/multicast_stop_wiring_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -380,6 +396,12 @@ mod tests {
     use crate::gate::{Context, Gate};
     use std::path::PathBuf;
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "multicast_stop_wiring_gate");
+    }
 
     const ENTRY: &str =
         "pub async fn drive_multicast_session(cfg: Cfg, stop: Option<watch::Receiver<bool>>) {}\n\

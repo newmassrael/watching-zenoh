@@ -5,11 +5,22 @@
 //! expansion of `args.rs` has no emission site for, or one it emits only behind a guard that
 //! names the partner.
 //!
-//! The port of `scripts/lib/flag_precondition_gate.py`, whose docstring states where the rules
-//! and the sites are derived from and what the gate does not claim. Its output is that script's,
-//! byte for byte, on a tree where the two readers agree.
+//! The gate the pre-push hook and Layer C0 of `scripts/run-ci.sh` run, as `scripts/wz-verify.sh
+//! flag_precondition_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A flag the demo binary refuses without a partner is either one the config expansion has no site
+//! for, or one it emits only behind a guard. The rules come from the files the Rust
+//! argv-precondition test reads, named by its `REFUSAL_SOURCES`; the sites come from `args.rs`:
+//! every `Expansion::pair` and `Expansion::presence` call and every raw `added.push`, table-driven
+//! ones resolved through the literal they loop over. For every guarded site it prints whether the
+//! partner is named in the guard directly, through one binding, or not textually. Whether a guard
+//! is the right one is the dynamic test's half, and a precondition the binary does not enforce by
+//! refusing is not in the rule set.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by the language's lexer (`wz_corpus::strip`), not by
 //!    `rust_comments.py`.
@@ -981,7 +992,7 @@ a failure rather than a clean run. A gate that cannot find its subject must not
 report on it.
 
 Usage:
-    python3 scripts/lib/flag_precondition_gate.py [--verbose]
+    bash scripts/wz-verify.sh flag_precondition_gate [--verbose]
 "#;
 
 /// The gate.
@@ -1003,6 +1014,10 @@ fn tree_of(cx: &Context) -> Result<Tree<'_>, Report> {
 impl Gate for FlagPrecondition {
     fn python(&self) -> &'static str {
         "scripts/lib/flag_precondition_gate.py"
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1041,6 +1056,12 @@ impl Gate for FlagPrecondition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "flag_precondition_gate");
+    }
 
     const MAIN_RS: &str = concat!(
         "fn main() {\n",
