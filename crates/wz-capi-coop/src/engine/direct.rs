@@ -9481,8 +9481,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// as a face's leg is (`Self::try_leg`); any other put waits for whatever holds the place now.
     /// One body for both, which ends in the one hold of the place. `None`, with nothing sent, while
     /// the place holds no send part of a group.
+    // Out of line where a walk of the rows calls it for each group; where the group is the
+    // session's transport, its one caller takes it in.
     #[cfg(all(wz_face_places, feature = "group"))]
-    #[inline(never)]
+    #[cfg_attr(feature = "multicast-beside-unicast", inline(never))]
     fn group_leg(
         &self,
         row: &DirectFace<L, C>,
@@ -9496,9 +9498,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let lent = row.site.try_lend(|parts| {
                     // SAFETY: as below: a shared borrow of the lend, which ends before it.
                     let group = unsafe { parts.parts_mut() }.tx().group()?;
-                    let sent = self.group_leg_held(group, at, put);
-                    self.group_sent(row, group);
-                    Some(sent)
+                    Some(self.group_leg_held(row, group, at, put))
                 });
                 match lent {
                     Lend::Lent(sent) => return sent,
@@ -9516,30 +9516,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // before it, and puts nothing into the parts.
         let mut send = unsafe { row.site.hold_send() }?;
         let group = send.tx()?.group()?;
-        let sent = self.group_leg_held(group, at, put);
-        self.group_sent(row, group);
-        Some(sent)
+        Some(self.group_leg_held(row, group, at, put))
     }
 
     /// `put` sent through `group`, the send part of the group row at place `at`, whose place
     /// the caller holds, with the session's lock not taken: the place is the one reach of the
     /// group's transmit state, and the send part answers whether the group's link is open, so a
     /// group whose session ended is sent nothing (`GroupTx::publish`). Marked at the row's place
-    /// while it is sent. A session that closed sends nothing.
+    /// while it is sent. A session that closed sends nothing. The row `row` is then left due
+    /// where the send left a frame held (`Self::group_sent`), so each hold of the place makes one
+    /// call.
     #[cfg(all(wz_face_places, feature = "group"))]
     fn group_leg_held(
         &self,
+        row: &DirectFace<L, C>,
         group: &GroupTxOf<L, C>,
         at: usize,
         put: GroupPut<'_>,
     ) -> Result<usize, FanoutError> {
         #[cfg(test)]
         self.takes.group_places_held.fetch_add(1, Ordering::Relaxed);
-        if self.closed.load(Ordering::Acquire) {
-            return Ok(0);
-        }
-        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
-        group.publish(put)
+        let sent = if self.closed.load(Ordering::Acquire) {
+            Ok(0)
+        } else {
+            let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+            group.publish(put)
+        };
+        self.group_sent(row, group);
+        sent
     }
 
     /// `put` on each group's row where the faces share one send place, the session's lock,
