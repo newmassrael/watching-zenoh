@@ -92,14 +92,14 @@ are built from the same sources and the same profile, and a program is written t
   the session engine and every `zext_*` door.
 * Two libraries (`form` `split`, `-split` in the package's name): `wz_capi_pico.dll` is the core
   under the name of its link, with no major (zenoh-pico's API, the engine, the doors of the core and the extension interface
-  `zext_interface_*`), and `wz_capi_pico_ext.dll` holds the doors of the additional features
+  `zext_interface_*`), and `zext_pico.dll` holds the doors of the additional features
   (`zext_e2e_*`, `zext_stream_supervisor_*`, the instance keys, the replay cache, the message
   catalog and payloads, and `zext_additional_interface`). The additional library needs the core
   and reaches it only through its C API: `release\lib\` and `debug\lib\` hold both import libraries,
   and a program links both, the core's first:
 
   ```
-  cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib release\lib\wz_capi_pico_ext.lib
+  cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib release\lib\zext_pico.lib
   ```
 
   and runs with both DLLs beside it or on its `PATH`. Across the two: a handle is opaque to the

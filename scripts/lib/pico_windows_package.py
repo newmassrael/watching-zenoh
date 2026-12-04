@@ -7,7 +7,7 @@ width of Windows: x64 and x86.
 
     pico_windows_package.py --build OUT --profile ID [--arch x64|x86] [--form single|split]
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
-                            [--ext-header NAME]
+                            [--ext-header NAME] [--ext-library NAME]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
@@ -58,8 +58,9 @@ renamed after its link), the usage notes, the release notes and notices, the exa
 program's `#include`, and the manifest (`libraries`, `headers`), from which `--test`, `--size-plan`
 and `--size-judge` read them, and the package's own name, which begins with the library's
 (`package_stem`: `wz-capi-pico` for wz's own), so its directory, its zip and its symbols' zip
-follow it too. The split form is made under the default name alone, since the
-additional library imports the core by that name, and a preset's package is wz's own.
+follow it too. `--ext-library NAME` names the split form's additional library (`zext_pico` when
+none is named): its build is told the core's name (`WZ_CAPI_PICO_CORE_NAME`), which its imports
+name, and it is linked again under its own, as the one library is. A preset's package is wz's own.
 The package is the product of the crate that builds it, so the version in its name and its
 manifest's `version` are that crate's (`wz-capi-pico-lib`'s for wz's own). The manifest states
 beside it the core it was built over (`core`: the ABI crate's revision, `WZ_CAPI_PICO_ABI_REVISION`,
@@ -70,7 +71,7 @@ shipped file may hold from, so a pinning repository's package is judged by its o
 `--form` names the form of the library, both when it names none: `single`, the one DLL
 `wz_capi_pico.dll` the default build makes, the core and the doors of the additional features in it;
 or `split`, the same build as two DLLs, the core (the ABI crate compiled with
-`--cfg wz_additional_apart`) and the additional library `wz_capi_pico_ext.dll` (`wz-capi-pico-ext`,
+`--cfg wz_additional_apart`) and the additional library `zext_pico.dll` (`wz-capi-pico-ext`,
 the doors' sources over the core's C ABI, importing from the core's DLL), each with its import
 library and symbols, from the profile's one feature list (docs/capi-pico-additional-library.md). A
 program links every library of its package; the split package's name says `split` and its manifest
@@ -268,7 +269,13 @@ LIBRARY = "wz_capi_pico"
 # crate) and the doors of the additional features as a library of their own (`EXT_CRATE`), which
 # imports the core's DLL through C (docs/capi-pico-additional-library.md).
 EXT_CRATE = "wz-capi-pico-ext"
-EXT_LIBRARY = "wz_capi_pico_ext"
+# The additional library's cdylib target, the name it ships under when the package names none
+# (`Naming.ext_library`): a neutral word, so a consumer's package that names nothing still ships no
+# name of the core.
+EXT_LIBRARY = "zext_pico"
+# The build input that names the core library the additional library imports from (its build
+# script's, `wz_cdylib_build::PICO_CORE_NAME_ENV`): the package's core library.
+CORE_NAME_ENV = "WZ_CAPI_PICO_CORE_NAME"
 APART_CFG = "wz_additional_apart"
 # `cargo rustc` gives the arguments after `--` to the library's own crate alone, so the cfg reaches
 # the ABI crate through the target's flags; with `--target` they are not given to build scripts.
@@ -694,25 +701,28 @@ LIBRARY_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*\.h$")
 DEFAULT_EXT_HEADER = EXT_HEADER.name
 # The options of `--build` that name the package's library and header, each at most once.
-NAMING_OPTIONS = ("--library", "--crate", "--manifest-path", "--ext-header")
+NAMING_OPTIONS = ("--library", "--crate", "--manifest-path", "--ext-header", "--ext-library")
 
 
 @dataclass(frozen=True)
 class Naming:
     """What a package is named after: its library (the cdylib target's name, the name the DLL and
     its import library record), the crate that builds it in the cargo workspace of `manifest`, and
-    the file name of wz's own header in `include/`. The default is wz's own library."""
+    the file name of wz's own header in `include/`, and the additional library of the split form,
+    which imports the core by the core's name. The default is wz's own library."""
     library: str = LIBRARY
     crate: str = LIB_CRATE
     manifest: pathlib.Path = CRATES / "Cargo.toml"
     ext_header: str = DEFAULT_EXT_HEADER
+    ext_library: str = EXT_LIBRARY
 
 
 def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
     """`--build`'s options without the ones that name the package (`NAMING_OPTIONS`), and the
     `Naming` they give, the default's for each not given. An option twice or without its value, a
-    library name that is no C identifier, a header name that is no file name ending `.h` or that is
-    zenoh-pico's own, and a manifest path that is no `Cargo.toml` are refused."""
+    library name that is no C identifier, an additional library named as the core, a header name
+    that is no file name ending `.h` or that is zenoh-pico's own, and a manifest path that is no
+    `Cargo.toml` are refused."""
     rest: list[str] = []
     given: dict[str, str] = {}
     words = list(options)
@@ -725,22 +735,27 @@ def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
             raise Refusal(f"`{word}` is given once, with its value ({', '.join(NAMING_OPTIONS)})")
         given[word] = words.pop(0)
     library = given.get("--library", LIBRARY)
-    if not LIBRARY_NAME_RE.match(library):
-        raise Refusal(f"`{library}` is not a library name: a C identifier, as the loader reads it")
+    ext_library = given.get("--ext-library", EXT_LIBRARY)
+    for named in (library, ext_library):
+        if not LIBRARY_NAME_RE.match(named):
+            raise Refusal(f"`{named}` is not a library name: a C identifier, as the loader reads it")
+    if ext_library == library:
+        raise Refusal(f"`{library}` names both the core and the additional library, which ship side by side")
     header = given.get("--ext-header", DEFAULT_EXT_HEADER)
     if not HEADER_NAME_RE.match(header) or header in ("zenoh-pico.h", "config.h"):
         raise Refusal(f"`{header}` is not a header name of wz's own beside zenoh-pico's")
     manifest = pathlib.Path(given.get("--manifest-path", str(CRATES / "Cargo.toml")))
     if manifest.name != "Cargo.toml":
         raise Refusal(f"`{manifest}` is not a cargo manifest (Cargo.toml)")
-    return rest, Naming(library, given.get("--crate", LIB_CRATE), manifest.resolve(), header)
+    return rest, Naming(library, given.get("--crate", LIB_CRATE), manifest.resolve(), header, ext_library)
 
 
 def named_text(text: str, naming: Naming) -> str:
-    """`text` written in wz's default names (the library `LIBRARY`, the header
-    `DEFAULT_EXT_HEADER`) with the package's: each name as a whole word, so the default library's
-    name inside a longer one (the additional library's) is not touched."""
+    """`text` written in wz's default names (the library `LIBRARY`, the additional library
+    `EXT_LIBRARY`, the header `DEFAULT_EXT_HEADER`) with the package's: each name as a whole word, so
+    a name inside a longer one is not touched."""
     text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(LIBRARY)}(?![A-Za-z0-9_])", lambda _: naming.library, text)
+    text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(EXT_LIBRARY)}(?![A-Za-z0-9_])", lambda _: naming.ext_library, text)
     return re.sub(rf"(?<![A-Za-z0-9_.-]){re.escape(DEFAULT_EXT_HEADER)}(?![A-Za-z0-9_])",
                   lambda _: naming.ext_header, text)
 
@@ -2061,7 +2076,7 @@ def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming) -> Non
     """Copy a text of wz's own the package ships as a program reads it (a header), written in wz's
     default names, with the package's names in it (`named_text`), so it names no file the package
     does not carry; byte for byte under the default names."""
-    if (naming.library, naming.ext_header) == (LIBRARY, DEFAULT_EXT_HEADER):
+    if (naming.library, naming.ext_header, naming.ext_library) == (LIBRARY, DEFAULT_EXT_HEADER, EXT_LIBRARY):
         copy(src, dst)
         return
     if not src.is_file():
@@ -2078,7 +2093,7 @@ def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming:
     ships it under another. The library's names and the header's name the package gives are its
     own."""
     absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
-    own = tuple(rule.own) + (naming.library, naming.ext_header)
+    own = tuple(rule.own) + (naming.library, naming.ext_library, naming.ext_header)
     out: list[str] = []
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
@@ -2150,14 +2165,17 @@ def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib
     copy(linked.implib, stage / where / "lib" / f"{library}.lib")
 
 
-def named_link(first: str, link_again, library: str, major: int, scratch: pathlib.Path) -> LinkedLibrary:
-    """The one library linked under the file name it ships as (`dll_file`), and the files that
-    link wrote. Cargo names a cdylib by its target, which holds no `-`, so the first link
-    (`first`, cargo's report) writes `<library>.dll`. The same build is linked again
-    (`link_again`, called with the compiler's arguments that reach the linker after rustc's own)
-    with `/OUT:<scratch>/<library>-<major>.dll`. Both linkers take the last `/OUT` given and record
-    the output file's name in the export directory: lld-link takes it from `/OUT` alone, and
-    MSVC's link.exe ignores a `LIBRARY` name that differs from it (warning LNK4070). A `LIBRARY`
+def named_link(first: str, link_again, built: str, library: str, major: int | None,
+               scratch: pathlib.Path) -> LinkedLibrary:
+    """A library linked under the file name it ships as (`dll_file` of `library` and `major`), and
+    the files that link wrote. Cargo names a cdylib by its target `built`, which holds no `-`, so
+    the first link (`first`, cargo's report) writes `<built>.dll`: the one library's carries no
+    major, and the additional library's target is its default name (`EXT_LIBRARY`), not the one
+    the package gives it. The same build is linked again (`link_again`, called with the compiler's
+    arguments that reach the linker after rustc's own) with `/OUT:<scratch>/<file>`. Both linkers
+    take the last `/OUT` given and record the output file's name in the export directory: lld-link
+    takes it from `/OUT` alone, and MSVC's link.exe ignores a `LIBRARY` name that differs from it
+    (warning LNK4070). A `LIBRARY`
     name names only the import library's entries, under lld-link, so it is given equal to the
     output file's. `/IMPLIB:<scratch>/<library>.lib` and `/PDB:<scratch>/<library>.pdb` keep the
     import library and the symbols under the library's name, the symbols' name being the one the
@@ -2167,7 +2185,7 @@ def named_link(first: str, link_again, library: str, major: int, scratch: pathli
     first link's; those a previous link left there are removed first, so a link that writes
     nothing is refused. A second link that exports otherwise than the first, or whose export
     directory records another name, is refused."""
-    first_dll = reported_link(first, library, "first link").dll
+    first_dll = reported_link(first, built, "first link").dll
     _, exports = pe_export_table(first_dll.read_bytes())
     if not exports:
         raise Refusal(f"{first_dll.name} exports nothing")
@@ -2192,24 +2210,37 @@ def named_link(first: str, link_again, library: str, major: int, scratch: pathli
     return linked
 
 
-def ship_rule(metadata: dict, target: str, crates: tuple[str, ...], directory: pathlib.Path,
+def ship_rule(crates: tuple[tuple[str, dict], ...], target: str, directory: pathlib.Path,
               libraries: tuple[str, ...]) -> tuple[pathlib.Path, shipped_names.Rule]:
     """The ship rule's configuration for the libraries of `crates` built for `target`, written
     into `directory` (`build_normalization.write_ship_config`), and the check every file shipped of
     them is held to: no mapped path of the build left, no internal name of their graphs, their own
-    names `libraries` apart. `metadata` is `cargo metadata` of the build, read for its target. The
-    toolchain's virtual root is mapped and not refused: its library sources are the toolchain's
-    public names (`shipped_names.py`)."""
+    names `libraries` apart. Each crate comes with `cargo metadata` of the workspace it is built
+    in, read for the target; one configuration maps the files and the directories of every one of
+    them, since each build reads it. The toolchain's virtual root is mapped and not refused: its
+    library sources are the toolchain's public names (`shipped_names.py`)."""
     sysroot, commit = build_normalization.rustc_facts(CRATES)
-    sources = [source for crate_name in crates
-               for source in build_normalization.ship_sources(metadata, crate_name)]
-    maps = build_normalization.ship_mappings(
-        sources, build_normalization.ship_prefixes(metadata, os.environ, sysroot, commit))
+    sources = list(dict.fromkeys(source for crate_name, metadata in crates
+                                 for source in build_normalization.ship_sources(metadata, crate_name)))
+    prefixes = list(dict.fromkeys(prefix for _, metadata in crates
+                                  for prefix in build_normalization.ship_prefixes(metadata, os.environ, sysroot,
+                                                                                  commit)))
+    maps = build_normalization.ship_mappings(sources, prefixes)
     config = build_normalization.write_ship_config(maps, directory, target)
-    internal = sorted({found for crate_name in crates
+    internal = sorted({found for crate_name, metadata in crates
                        for found in shipped_names.internal_names(metadata, crate_name)})
     return config, shipped_names.Rule(forbidden=tuple(src for src, _ in maps if not src.startswith("/rustc/")),
                                       internal=tuple(internal), own=tuple(libraries))
+
+
+def merged_metadata(*metadatas: dict) -> dict:
+    """`cargo metadata` of the packages of every workspace of `metadatas`, each package once (by its
+    id, which names its source, so one package of two workspaces is one) and each workspace's
+    members members of it: the libraries of a package are built in more than one workspace when a
+    pinning repository builds the core, and the notices cover what any of them links."""
+    packages = {pkg["id"]: pkg for metadata in metadatas for pkg in metadata["packages"]}
+    members = list(dict.fromkeys(m for metadata in metadatas for m in metadata["workspace_members"]))
+    return {**metadatas[0], "packages": list(packages.values()), "workspace_members": members}
 
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
@@ -2223,9 +2254,6 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         raise Refusal(f"`{arch}` is not a width a package is made for ({', '.join(ARCHES)})")
     if form not in FORMS:
         raise Refusal(f"`{form}` is not a form a package is made in ({', '.join(FORMS)})")
-    if form == "split" and naming.library != LIBRARY:
-        raise Refusal(f"the split form's additional library imports the core by the name {LIBRARY} "
-                      f"(`raw-dylib`), so the split form is made under that name alone, not {naming.library}")
     target = ARCHES[arch][0]
     stated = stated_in_environment(dict(os.environ))
     if stated:
@@ -2256,11 +2284,19 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     if len(found) != 1:
         raise Refusal(f"{CRATE} is {len(found)} package(s) of the build's graph, not one")
     dependency = lib_crate.key
-    libraries = (naming.library,) if form == "single" else FORMS[form]
-    ext = next((p for p in metadata["packages"]
-                if p["name"] == EXT_CRATE and p["id"] in metadata["workspace_members"]), None)
+    libraries = (naming.library,) if form == "single" else (naming.library, naming.ext_library)
+    # The additional library is wz's crate, built in wz's own workspace whichever builds the core.
+    own_workspace = workspace.resolve() == CRATES.resolve()
+    ext_metadata = metadata if form == "single" or own_workspace else json.loads(run(
+        ["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform", target,
+         "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    ext = next((p for p in ext_metadata["packages"]
+                if p["name"] == EXT_CRATE and p["id"] in ext_metadata["workspace_members"]), None)
     if form == "split" and ext is None:
         raise Refusal(f"{EXT_CRATE} is no package of the crates workspace, and the split form is built with it")
+    # Every library of the form, by the crate that builds it, the metadata of its workspace and that
+    # workspace's directory.
+    built = [(naming.crate, metadata, workspace)] + ([(EXT_CRATE, ext_metadata, CRATES)] if form == "split" else [])
     # The package is the product of the crate that builds it: its version is the package's, and the
     # wz it is built over is stated beside it.
     try:
@@ -2286,7 +2322,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # Every crate of every library of the form is compiled with the ship rule, and every file the
     # package ships is held to its check.
     ship_config, ship_check = ship_rule(
-        metadata, target, (naming.crate,) + ((EXT_CRATE,) if form == "split" else ()),
+        tuple((crate_name, crate_metadata) for crate_name, crate_metadata, _ in built), target,
         pathlib.Path(metadata["target_directory"]) / "pico-nostd", libraries)
 
     # The headers are the same text for either width (a width is the compiler's, and the config.h
@@ -2319,8 +2355,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     ext_list = ext_features(features, set(ext["features"]) - {"default"}) if ext is not None else []
     ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
     # The split form's core is the same crate built with another cfg, so it is built in a target
-    # directory of its own and the one library's build is not overwritten by it.
+    # directory of its own and the one library's build is not overwritten by it; the additional
+    # library shares it when both are built in one workspace, so the crates both link compile once.
     split_dir = pathlib.Path(metadata["target_directory"]) / "pico-split"
+    ext_dir = pathlib.Path(ext_metadata["target_directory"]) / "pico-split"
     # The library is built with other profiles over every crate it links (abort, and in the debug
     # build a dev profile told so), so it has a target directory of its own, and the workspace's
     # own builds keep theirs.
@@ -2334,7 +2372,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         copy_library(linked, library, where, stage, symbols, major)
         dll = linked.dll
         file = dll_file(library, major)
-        if library != EXT_LIBRARY:
+        if library != naming.ext_library:
             findings = library_findings(dll.read_bytes())
             if findings:
                 raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
@@ -2364,23 +2402,33 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
                     rustc_args=tuple(LINK_ARGS) + extra), workspace, build_env)
             # Linked once as cargo names it, and again under the name it ships as (`named_link`).
-            linked = named_link(single(()), single, naming.library, abi, nostd_dir / "named-link" / where)
+            linked = named_link(single(()), single, naming.library, naming.library, abi,
+                                nostd_dir / "named-link" / where)
             packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
+        # The split form's core keeps its link's name (`dll_file`), which its crate's target is.
         report = run(capi_library_build.cargo_command(
-            CRATES / "Cargo.toml", LIB_CRATE, target, configs, lib_args, profile=profile, tool="rustc",
+            naming.manifest, naming.crate, target, configs, lib_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
-            CRATES, build_env)
-        packaged(reported_link(report, LIBRARY, f"{where} build"), LIBRARY, where)
-        # The additional library's imports name the core's DLL themselves (`raw-dylib`), so its link
-        # needs no import library of the core. It takes the core's flags, so the crates both link are
-        # compiled once.
-        report = run(capi_library_build.cargo_command(
-            CRATES / "Cargo.toml", EXT_CRATE, target, configs, ext_args, profile=profile, tool="rustc",
-            target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
-            CRATES, build_env)
-        packaged(reported_link(report, EXT_LIBRARY, f"{where} build"), EXT_LIBRARY, where)
+            workspace, build_env)
+        packaged(reported_link(report, naming.library, f"{where} build"), naming.library, where)
+        # The additional library's imports name the core's DLL themselves (`raw-dylib`), by the name
+        # its build is given (`CORE_NAME_ENV`), so its link needs no import library of the core. It
+        # takes the core's flags, so the crates both link are compiled once.
+        ext_env = {**build_env, CORE_NAME_ENV: naming.library}
+
+        def ext_link(extra: tuple[str, ...], configs=tuple(configs), profile=profile, ext_env=ext_env) -> str:
+            return run(capi_library_build.cargo_command(
+                CRATES / "Cargo.toml", EXT_CRATE, target, list(configs), ext_args, profile=profile,
+                tool="rustc", target_dir=ext_dir, message_format="json-render-diagnostics",
+                rustc_args=tuple(LINK_ARGS) + extra), CRATES, ext_env)
+        # Linked as cargo names it, and again under the name the package gives it when that is another.
+        report = ext_link(())
+        linked = (reported_link(report, EXT_LIBRARY, f"{where} build") if naming.ext_library == EXT_LIBRARY
+                  else named_link(report, ext_link, EXT_LIBRARY, naming.ext_library, None,
+                                  ext_dir / "named-link" / where))
+        packaged(linked, naming.ext_library, where)
 
     (stage / "README.md").write_text(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
                                      encoding="utf-8", newline="\n")
@@ -2389,19 +2437,20 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
 
     # Every library of the form links its own graph; the notices cover what any of them links.
-    graphs = [(naming.crate, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
+    graphs = [(naming.crate, lib_args, workspace)] + ([(EXT_CRATE, ext_args, CRATES)] if form == "split" else [])
     linked_ids: set[tuple[str, str]] = set()
     all_ids: set[tuple[str, str]] = set()
-    for crate_name, args in graphs:
+    for crate_name, args, directory in graphs:
         tree_args = ["cargo", "tree", "-p", crate_name, *args, "--target", target, "--prefix", "none",
                      "--format", "{p}"]
-        linked_ids |= parse_tree(run(tree_args + ["-e", "normal,no-proc-macro"], workspace, env))
-        all_ids |= parse_tree(run(tree_args + ["-e", "normal"], workspace, env))
+        linked_ids |= parse_tree(run(tree_args + ["-e", "normal,no-proc-macro"], directory, env))
+        all_ids |= parse_tree(run(tree_args + ["-e", "normal"], directory, env))
+    graph_metadata = merged_metadata(*(crate_metadata for _, crate_metadata, _ in built))
     # A path package is named by its path in the tree it is part of: this checkout, or the pinning
     # repository's workspace when that lies outside it (`source_of`).
     notice_roots = (ROOT,) if workspace.is_relative_to(ROOT) else (ROOT, workspace)
-    linked, problems = notice_rows(linked_ids, metadata, notice_roots)
-    compile_time, more = notice_rows(all_ids - linked_ids, metadata, notice_roots)
+    linked, problems = notice_rows(linked_ids, graph_metadata, notice_roots)
+    compile_time, more = notice_rows(all_ids - linked_ids, graph_metadata, notice_roots)
     problems += more
     if problems:
         raise Refusal("the notices cannot be made: " + "; ".join(problems))
@@ -2412,7 +2461,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     pico = pico_notice(stage)
     (stage / "THIRD-PARTY-NOTICES.md").write_text(
         render_notices(plan["said"], target, linked, compile_time, rust, pico, libraries,
-                       tuple(crate_name for crate_name, _ in graphs), major, naming.ext_header),
+                       tuple(crate_name for crate_name, _, _ in graphs), major, naming.ext_header),
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
@@ -3498,7 +3547,13 @@ def selftest() -> int:
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
         "statement": statement, "form": "split"})
     expect("the split form's notes name both libraries",
-           "`wz_capi_pico.dll`, `wz_capi_pico_ext.dll` (a program links both)" in split_notes)
+           "`wz_capi_pico.dll`, `zext_pico.dll` (a program links both)" in split_notes)
+    named_split = release_notes("# Notes\n", {
+        "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
+        "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
+        "statement": statement, "form": "split", "libraries": ("pinned_pico", "pinned_more")})
+    expect("a split package of other names' notes name its two libraries",
+           "`pinned_pico.dll`, `pinned_more.dll` (a program links both)" in named_split)
     named_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
         "target": "x86_64-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std"],
@@ -3507,25 +3562,32 @@ def selftest() -> int:
            "- Form: one library, `pinned_pico-2.dll`" in named_notes
            and "`pinned_pico-2.dll` links none" in named_notes and "wz_capi_pico" not in named_notes)
     rest, named = naming_selection(["--arch", "x64", "--library", "pinned_pico", "--ext-header", "pinned_ext.h",
-                                    "--crate", "pinned-lib", "--manifest-path", "/w/p/Cargo.toml"])
+                                    "--crate", "pinned-lib", "--manifest-path", "/w/p/Cargo.toml",
+                                    "--ext-library", "pinned_more"])
     expect("the naming options are taken out of --build's and give the package's names",
            rest == ["--arch", "x64"] and named.library == "pinned_pico" and named.crate == "pinned-lib"
-           and named.ext_header == "pinned_ext.h" and named.manifest == pathlib.Path("/w/p/Cargo.toml").resolve())
+           and named.ext_header == "pinned_ext.h" and named.manifest == pathlib.Path("/w/p/Cargo.toml").resolve()
+           and named.ext_library == "pinned_more")
+    expect("the additional library's default name holds no name of the core",
+           Naming().ext_library == "zext_pico" and not shipped_names.text_run_findings(Naming().ext_library))
     expect("a build that names nothing is named as wz's own library",
            naming_selection(["--form", "single"]) == (["--form", "single"], Naming()))
     for words, why in ((["--library", "9x"], "C identifier"), (["--library"], "once"),
                        (["--library", "a", "--library", "b"], "once"), (["--ext-header", "zext"], "header name"),
                        (["--ext-header", "zenoh-pico.h"], "header name"),
+                       (["--ext-library", "x-y"], "C identifier"),
+                       (["--library", "same", "--ext-library", "same"], "names both"),
                        (["--manifest-path", "/w/x.toml"], "cargo manifest")):
         try:
             naming_selection(words)
             expect(f"{words} is refused", False)
         except Refusal as err:
             expect(f"{words} is refused, saying why ({err})", why in str(err))
-    renamed = Naming(library="pinned_pico", ext_header="pinned_ext.h")
-    expect("the usage notes take the package's names, the additional library's name kept whole",
-           named_text('`wz_capi_pico.dll` and `wz_capi_pico_ext.dll`, include/zext.h, #include "zext.h"', renamed)
-           == '`pinned_pico.dll` and `wz_capi_pico_ext.dll`, include/pinned_ext.h, #include "pinned_ext.h"'
+    renamed = Naming(library="pinned_pico", ext_header="pinned_ext.h", ext_library="pinned_more")
+    expect("the usage notes take the package's names, each name a whole word",
+           named_text('`wz_capi_pico.dll` and `zext_pico.dll`, include/zext.h, #include "zext.h"', renamed)
+           == '`pinned_pico.dll` and `pinned_more.dll`, include/pinned_ext.h, #include "pinned_ext.h"'
+           and named_text("wz_capi_pico_x, zext_pico_y", renamed) == "wz_capi_pico_x, zext_pico_y"
            and named_text("`wz_capi_pico.dll`, zext.h", Naming()) == "`wz_capi_pico.dll`, zext.h")
     with tempfile.TemporaryDirectory() as tmp:
         src = pathlib.Path(tmp) / "src" / "h.h"
@@ -4117,7 +4179,7 @@ def selftest() -> int:
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
         scratch = pathlib.Path(tmp) / "named"
-        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, 1, scratch)
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, LIBRARY, 1, scratch)
         definition = scratch / f"{LIBRARY}.def"
         expect("the one library is linked again under the file it ships as, its import library and "
                "its symbols under the library's name, with a module definition of the first link's "
@@ -4135,13 +4197,22 @@ def selftest() -> int:
                             (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
                             (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, second, LIBRARY, 1, scratch)
+                named_link(linked_report, second, LIBRARY, LIBRARY, 1, scratch)
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
         expect("a link that writes nothing leaves none of a previous link's files to be read as its own",
                not any(path.exists() for path in (scratch / shipped_as, scratch / f"{LIBRARY}.lib",
                                                   scratch / f"{LIBRARY}.pdb")))
+        renamed_scratch = pathlib.Path(tmp) / "renamed"
+        given.clear()
+        relinked = named_link(linked_report, lld_link(export_rows), LIBRARY, "pinned_more", None, renamed_scratch)
+        expect("a library of no major is linked again under the name the package gives it, the first link "
+               "of its target read for its exports",
+               relinked == LinkedLibrary(renamed_scratch / "pinned_more.dll", renamed_scratch / "pinned_more.lib",
+                                         renamed_scratch / "pinned_more.pdb")
+               and pe_export_table(relinked.dll.read_bytes()) == ("pinned_more.dll", export_rows)
+               and f"link-arg=/OUT:{renamed_scratch / 'pinned_more.dll'}" in given[0])
 
     # The size ceiling of the release DLL: its cases, the headers it reads, the derivation of the
     # reference, and what keeps a reading from being a figure.
@@ -4605,7 +4676,7 @@ def selftest() -> int:
            in one)
     expect("the split package's notices name both libraries and both graphs",
            "The libraries of this package (`release/bin/wz_capi_pico.dll`" in two
-           and "`release/bin/wz_capi_pico_ext.dll`" in two
+           and "`release/bin/zext_pico.dll`" in two
            and f"`{CRATE}` and `{EXT_CRATE}` built with" in two)
     with tempfile.TemporaryDirectory() as tmp:
         commit = "0123456789abcdef0123456789abcdef01234567"
