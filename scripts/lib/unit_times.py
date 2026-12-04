@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""Two-tier verification (no register item) -- how long a unit of `bx --checks` is expected to
-take, read from bx's own timings by bx's own rule, and the tier the rules give each lane.
+"""R3353 (no register item) -- two-tier verification: how long a unit of `bx --checks` is
+expected to take, read from bx's own timings by bx's own rule, and the tier the rules give each
+lane. The citation is the round of the receipt store whose plans these times are for, as
+`gate_ledger.py` cites it.
 
 The design is `docs/design/two-tier-verification.md` (sections 4 and 6).
 
