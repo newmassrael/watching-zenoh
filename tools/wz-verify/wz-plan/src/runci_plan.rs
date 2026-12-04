@@ -14,9 +14,10 @@ use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 
-use crate::py::{self, J};
-use crate::pyre::{self, Re};
-use crate::yaml::Y;
+use wz_corpus::py::{self, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::{parse_shell, ShellDefs, ShellParseError};
+use wz_corpus::yaml::Y;
 
 pub const HOSTED_WORKFLOWS: [&str; 2] =
     [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
@@ -204,6 +205,14 @@ pub fn dispatch_re() -> &'static Re {
             pyre::M,
         )
     })
+}
+
+/// The dispatch script split by the shell reader (`lane_digest._parse_shell`): its dispatch lines
+/// are left out of the code outside its functions, since each lane's key holds its own line.
+pub fn parse_runci(text: &str) -> Result<ShellDefs, ShellParseError> {
+    let mut defs = parse_shell(text)?;
+    defs.top = dispatch_re().sub_str(&defs.top, "");
+    Ok(defs)
 }
 
 /// `lanes(text)`.
@@ -712,4 +721,17 @@ pub fn plan(
         }
     }
     Ok(units)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_runci;
+
+    #[test]
+    fn runci_plan_split_leaves_the_dispatch_lines_out_of_the_top() {
+        let text = "A=1 # set\nf() {\n  :\n}\nrun_layer F layer_f || overall=1\necho done\n";
+        let defs = parse_runci(text).unwrap();
+        assert_eq!(defs.funcs.keys().collect::<Vec<_>>(), ["f"]);
+        assert_eq!(defs.top, "A=1\n\necho done\n");
+    }
 }

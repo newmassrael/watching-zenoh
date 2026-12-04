@@ -510,22 +510,26 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 name = "wz-corpus"
 version = "0.1.0"
 dependencies = [
+ "fancy-regex",
+ "indexmap",
  "proc-macro2",
  "ra-ap-rustc_lexer",
+ "serde_json",
  "sha1_smol",
  "syn 2.0.119",
+ "toml",
+ "unicode_names2",
+ "yaml-rust2",
 ]
 
 [[package]]
 name = "wz-plan"
 version = "0.1.0"
 dependencies = [
- "fancy-regex",
  "indexmap",
  "serde_json",
  "sha2",
- "unicode_names2",
- "yaml-rust2",
+ "wz-corpus",
 ]
 
 [[package]]

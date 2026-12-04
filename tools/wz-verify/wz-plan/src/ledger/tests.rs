@@ -4,9 +4,9 @@
 //! naming what, if broken, turns it red.
 
 use super::*;
-use crate::git_tree::TempDir;
-use crate::pyre::Re;
 use std::cell::Cell;
+use wz_corpus::pyre::Re;
+use wz_corpus::scratch::TempDir;
 
 /// `FakeDigest`: each lane reads one path, and its digest is the hash of its id and that path's
 /// blob in the commit.
@@ -467,9 +467,12 @@ fn ledger_store_names_and_clock() {
     assert!(recorded_ns() > a, "recorded_ns is strictly increasing");
     let stamp = now();
     assert!(
-        Re::new(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", crate::pyre::NONE)
-            .fullmatch(&stamp)
-            .is_some(),
+        Re::new(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
+            wz_corpus::pyre::NONE
+        )
+        .fullmatch(&stamp)
+        .is_some(),
         "{stamp}"
     );
     assert_eq!(int_or_zero(Some(&J::s(" 12 "))), Ok(12));

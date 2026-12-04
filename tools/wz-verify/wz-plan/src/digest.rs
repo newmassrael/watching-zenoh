@@ -8,18 +8,13 @@
 
 use crate::calls::{cargo_calls, plain_word_re, spawns_cargo_re, Call};
 use crate::error::Error;
-use crate::git_tree::{git, git_line, GitTree, TempDir};
 use crate::lane_decl::{self, LaneDecl};
 use crate::lane_graph::{self, Workspace};
-use crate::py::{self, dumps, Dump, J};
-use crate::pyre::{self, Re};
 use crate::pyrefs::{
     self, call_modes, path_re, root_vars_re, sibling_re, Names, PyOptions, PyRefs, CARGO_ASKS,
     CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
-use crate::shell::{computed_calls, executed, function_closure, parse_shell, spelled};
-use crate::yaml::{self, Y};
 use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -29,6 +24,13 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use wz_corpus::git::{git, git_line};
+use wz_corpus::py::{self, dumps, Dump, J};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::scratch::TempDir;
+use wz_corpus::shell::{computed_calls, executed, function_closure, spelled};
+use wz_corpus::yaml::{self, Y};
+use wz_corpus::{Corpus, Entry};
 
 pub const SCHEMA: &str = "wz-lane-digest/2";
 pub const RUNCI: &str = "scripts/run-ci.sh";
@@ -51,6 +53,27 @@ fn digest_error(message: String) -> Error {
 /// The first twelve characters, as `s[:12]`.
 pub fn short(s: &str) -> &str {
     s.char_indices().nth(12).map_or(s, |(i, _)| &s[..i])
+}
+
+/// The commit a tree of the digest was read at: every tree it reads is a commit's.
+fn commit_of(tree: &Corpus) -> &str {
+    tree.commit_id()
+        .expect("the digest reads the trees of commits")
+}
+
+/// The object id of a path the tree lists (`tree.entries[path].oid`).
+fn listed_oid(tree: &Corpus, path: &str) -> Result<String, Error> {
+    tree.oid(path)?
+        .ok_or_else(|| Error::Uncaught(format!("KeyError: {}", py::py_repr_str(path))))
+}
+
+/// A path of the tree as the key lists it: `[path, mode, oid]`.
+fn listed(tree: &Corpus, path: &str, entry: &Entry) -> Result<[String; 3], Error> {
+    Ok([
+        path.to_string(),
+        entry.mode().to_string(),
+        listed_oid(tree, path)?,
+    ])
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -99,7 +122,7 @@ pub fn split_id(lane_id: &str) -> (String, Option<String>) {
 
 /// What one tree holds for the digest, read once per commit (`_read_context`).
 pub struct Base {
-    pub tree: GitTree,
+    pub tree: Corpus,
     pub text: String,
     /// each top-level function of the dispatch script, without comments
     pub funcs: IndexMap<String, String>,
@@ -197,7 +220,7 @@ fn take(b: &Base, named: &mut Named, base: &str, candidate: &str, runs: bool) {
     for path in places(base, candidate) {
         if b.gitlinks.contains_key(&path) {
             named.links.insert(path);
-        } else if b.tree.entries.contains_key(&path) {
+        } else if b.tree.entries().contains_key(&path) {
             if runs && SCRIPT_SUFFIX.iter().any(|s| path.ends_with(s)) {
                 named.scripts.insert(path);
             } else {
@@ -268,7 +291,7 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
         let Some(found) = tried
             .iter()
             .map(|m| py::normpath(m))
-            .find(|m| b.tree.entries.contains_key(m))
+            .find(|m| b.tree.entries().contains_key(m))
         else {
             return fail(format!(
                 "cargo {} --manifest-path {given} names no tracked manifest",
@@ -381,7 +404,7 @@ pub fn resolve_call(b: &Base, call: &Call) -> Result<Resolved, Error> {
     Ok((pairs, vec![], String::new()))
 }
 
-fn hosted(tree: &GitTree) -> Result<IndexMap<String, Hosted>, Error> {
+fn hosted(tree: &Corpus) -> Result<IndexMap<String, Hosted>, Error> {
     let mut docs = Vec::new();
     for path in runci_plan::HOSTED_WORKFLOWS {
         let Some(text) = tree.text(path)? else {
@@ -392,7 +415,7 @@ fn hosted(tree: &GitTree) -> Result<IndexMap<String, Hosted>, Error> {
             Err(err) => {
                 return Err(digest_error(format!(
                     "{path} at {} does not parse: {err}",
-                    short(&tree.commit)
+                    short(commit_of(tree))
                 )))
             }
         }
@@ -401,7 +424,7 @@ fn hosted(tree: &GitTree) -> Result<IndexMap<String, Hosted>, Error> {
         return Err(digest_error(format!(
             "no hosted workflow ({}) at {}",
             runci_plan::HOSTED_WORKFLOWS.join(", "),
-            short(&tree.commit)
+            short(commit_of(tree))
         )));
     }
     Ok(runci_plan::hosted_runs(&docs))
@@ -604,11 +627,11 @@ impl Digester {
     }
 
     fn read_context(&self, rev: &str, commit: &str) -> Result<Base, Error> {
-        let tree = GitTree::new(&self.root, commit)?;
-        let Some(text) = tree.text(RUNCI)? else {
+        let tree = Corpus::commit(&self.root, commit)?;
+        let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
             return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
         };
-        let (funcs, preamble, runci_error) = match parse_shell(&text) {
+        let (funcs, preamble, runci_error) = match runci_plan::parse_runci(&text) {
             Ok(defs) => (defs.funcs, defs.top, String::new()),
             Err(err) => (IndexMap::new(), String::new(), err.0),
         };
@@ -620,7 +643,7 @@ impl Digester {
         let (entries, _findings) =
             lane_decl::parse(&tree.text(lane_decl::DECL_PATH)?.unwrap_or_default());
         let mut dirs = HashSet::new();
-        for path in tree.entries.keys() {
+        for path in tree.entries().keys() {
             let parts: Vec<&str> = path.split('/').collect();
             for i in 1..parts.len() {
                 dirs.insert(parts[..i].join("/"));
@@ -703,7 +726,7 @@ impl Digester {
             }
             let names = refs.uses.get(module).cloned().unwrap_or(None);
             for path in places(base, &candidate) {
-                if b.tree.entries.contains_key(&path) && !b.gitlinks.contains_key(&path) {
+                if b.tree.entries().contains_key(&path) && !b.gitlinks.contains_key(&path) {
                     let before = named
                         .imported
                         .get(&path)
@@ -740,7 +763,11 @@ impl Digester {
             .get(lane)
             .map(|e| canon(&lane_decl::canonical(e)))
             .unwrap_or_default();
-        let key = (ctx.base.tree.commit.clone(), lane.to_string(), entry);
+        let key = (
+            commit_of(&ctx.base.tree).to_string(),
+            lane.to_string(),
+            entry,
+        );
         if let Some(found) = self.analyses.get(&key) {
             return Ok(found.clone());
         }
@@ -755,14 +782,14 @@ impl Digester {
         let Some(func) = b.dispatch.get(lane) else {
             return Err(digest_error(format!(
                 "lane {lane} is not in the dispatch table of {RUNCI} at {}",
-                short(&tree.commit)
+                short(commit_of(tree))
             )));
         };
         let Some(entry) = ctx.decls.get(lane) else {
             return Err(digest_error(format!(
                 "lane {lane} has no readable entry in {} at {}",
                 lane_decl::DECL_PATH,
-                short(&tree.commit)
+                short(commit_of(tree))
             )));
         };
         // Why the dispatch script is an input whole; empty when the lane's key holds only the
@@ -842,20 +869,20 @@ impl Digester {
         let mut names_read: IndexMap<String, BTreeSet<String>> = IndexMap::new();
         let mut reads_graph = false;
         let mut first: Vec<String> = Vec::new();
-        if tree.entries.contains_key(PLANNER) {
+        if tree.entries().contains_key(PLANNER) {
             first.push(PLANNER.into());
         }
         if !entry.legs.is_empty() {
             first.push(entry.legs.clone());
         }
         for path in first {
-            let Some(e) = tree.entries.get(&path) else {
+            let Some(oid) = tree.oid(&path)? else {
                 opaque.push(format!(
                     "{path} is named by the lane's entry and is not in the tree"
                 ));
                 continue;
             };
-            scripts.insert(path.clone(), e.oid.clone());
+            scripts.insert(path.clone(), oid);
             modes_read.insert(path.clone(), None);
             let kind = if path == PLANNER {
                 "code"
@@ -864,7 +891,7 @@ impl Digester {
             } else {
                 "shell"
             };
-            let text = tree.text(&path)?.unwrap_or_default();
+            let text = tree.text(&path)?.unwrap_or_default().to_string();
             queue.push((text, py::dirname(&path), kind, path, None, None));
         }
         let record_builds =
@@ -1004,7 +1031,7 @@ impl Digester {
                     mode = mode.map(|m| m.union(before).cloned().collect());
                 }
                 modes_read.insert(path.clone(), mode.clone());
-                scripts.insert(path.clone(), tree.entries[&path].oid.clone());
+                scripts.insert(path.clone(), listed_oid(tree, &path)?);
                 queue.push((script, py::dirname(&path), sub, path, mode, None));
             }
             let mut imported: Vec<(&String, &Names)> = named.imported.iter().collect();
@@ -1023,7 +1050,7 @@ impl Digester {
                     Some(b) => b.union(names).cloned().collect(),
                 };
                 names_read.insert(path.clone(), names.clone());
-                scripts.insert(path.clone(), tree.entries[path].oid.clone());
+                scripts.insert(path.clone(), listed_oid(tree, path)?);
                 let text = py::decode_replace(&tree.read(path)?.unwrap_or_default());
                 queue.push((
                     text,
@@ -1063,7 +1090,7 @@ impl Digester {
             }
             record_builds(got, &mut builds);
         }
-        if !entry.legs.is_empty() && tree.entries.contains_key(&entry.legs) {
+        if !entry.legs.is_empty() && tree.entries().contains_key(&entry.legs) {
             match lane_decl::leg_packages(&tree.text(&entry.legs)?.unwrap_or_default()) {
                 Ok(names) => {
                     for name in names {
@@ -1176,15 +1203,11 @@ impl Digester {
         if entry.cls != "E" {
             machine.shift_remove("machine");
         }
-        let oid = |path: &str| {
-            tree.entries
-                .get(path)
-                .map_or(J::Null, |e| J::s(e.oid.clone()))
-        };
+        let oid = |path: &str| -> Result<J, Error> { Ok(tree.oid(path)?.map_or(J::Null, J::s)) };
         Ok(J::Dict(vec![
-            ("toolchain".into(), oid(TOOLCHAIN)),
+            ("toolchain".into(), oid(TOOLCHAIN)?),
             ("tools".into(), J::s(sha(tools.as_bytes()))),
-            ("oracle_pin".into(), oid(ORACLE_PIN)),
+            ("oracle_pin".into(), oid(ORACLE_PIN)?),
             ("upstream_version".into(), upstream.map_or(J::Null, J::s)),
             ("machine".into(), env_json(&machine)),
         ]))
@@ -1192,16 +1215,16 @@ impl Digester {
 
     /// `_unit`: the planner's unit for the lane (or one part of it).
     fn unit(&mut self, b: &Base, lane: &str, part: Option<&str>) -> Result<J, Error> {
-        if !self.asks.contains_key(&b.tree.commit) {
+        if !self.asks.contains_key(commit_of(&b.tree)) {
             let asks = runci_plan::lane_asks(
                 &b.text,
                 &runci_plan::lane_commands(),
                 &runci_plan::table(runci_plan::LANE_PACKAGES),
             )
             .map_err(Error::Uncaught)?;
-            self.asks.insert(b.tree.commit.clone(), asks);
+            self.asks.insert(commit_of(&b.tree).to_string(), asks);
         }
-        let asks = self.asks[&b.tree.commit]
+        let asks = self.asks[commit_of(&b.tree)]
             .get(lane)
             .cloned()
             .unwrap_or_default();
@@ -1259,11 +1282,11 @@ impl Digester {
         let (mut files, mut links, lock): (Vec<[String; 3]>, Vec<[String; 2]>, Vec<String>) =
             if !a.opaque.is_empty() {
                 (
-                    tree.entries
+                    tree.entries()
                         .iter()
-                        .filter(|(_, e)| e.kind == "blob")
-                        .map(|(p, e)| [p.clone(), e.mode.clone(), e.oid.clone()])
-                        .collect(),
+                        .filter(|(_, e)| e.is_blob())
+                        .map(|(p, e)| listed(tree, p, e))
+                        .collect::<Result<_, _>>()?,
                     b.gitlinks
                         .iter()
                         .map(|(p, c)| [p.clone(), c.clone()])
@@ -1274,12 +1297,8 @@ impl Digester {
                 (
                     a.files
                         .iter()
-                        .filter_map(|p| {
-                            tree.entries
-                                .get(p)
-                                .map(|e| [p.clone(), e.mode.clone(), e.oid.clone()])
-                        })
-                        .collect(),
+                        .filter_map(|p| tree.entries().get(p).map(|e| listed(tree, p, e)))
+                        .collect::<Result<_, _>>()?,
                     a.links
                         .iter()
                         .map(|(p, c)| [p.clone(), c.clone()])
@@ -1345,10 +1364,10 @@ impl Digester {
                 &self.root,
                 &["status", "--porcelain", "--untracked-files=no"],
             )?;
-            if head == b.tree.tree && bytes_strip(&dirty).is_empty() {
+            if Some(head.as_str()) == b.tree.tree_id() && bytes_strip(&dirty).is_empty() {
                 self.root.clone()
             } else {
-                let tmp = unpack(&self.root, &b.tree.commit)?;
+                let tmp = unpack(&self.root, commit_of(&b.tree))?;
                 let path = tmp.path.clone();
                 unpacked = Some(tmp);
                 path

@@ -4,14 +4,14 @@
 //! `call_modes` and the reachability they narrow to). Every walk is the tree's `ast.walk` order or
 //! the explicit stack order of the Python, so lists come out in the same order.
 
-use crate::ast::{CmpOp, Ctx, Id, Tree, C, K};
-use crate::py;
-use crate::pyparse;
-use crate::pyre::{self, Re};
-use crate::shell::executed;
 use indexmap::IndexMap;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
+use wz_corpus::ast::{CmpOp, Ctx, Id, Tree, C, K};
+use wz_corpus::py;
+use wz_corpus::pyparse;
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::executed;
 
 /// A set of names, or None for "every one" / "cannot be read".
 pub type Names = Option<BTreeSet<String>>;
@@ -144,7 +144,7 @@ fn div_segments(t: &Tree, node: Id, consumed: &mut HashSet<Id>) -> Vec<String> {
     let mut node = node;
     while let K::BinOp {
         left,
-        op: crate::ast::BinOpKind::Div,
+        op: wz_corpus::ast::BinOpKind::Div,
         right,
     } = t.kind(node)
     {
@@ -834,7 +834,7 @@ pub fn python_refs(
                 }
             }
             K::BinOp {
-                op: crate::ast::BinOpKind::Div,
+                op: wz_corpus::ast::BinOpKind::Div,
                 ..
             } if !consumed.contains(&node) => {
                 let segs = div_segments(&t, node, &mut consumed);

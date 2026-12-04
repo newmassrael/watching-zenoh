@@ -38,3 +38,10 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// What the reader of a tree refuses is what `git_tree` raises: a git command that failed.
+impl From<wz_corpus::Error> for Error {
+    fn from(e: wz_corpus::Error) -> Self {
+        Error::Git(e.to_string())
+    }
+}

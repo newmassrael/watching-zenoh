@@ -7,7 +7,6 @@
 
 use crate::digest::{hex, sha, Digester};
 use crate::error::Error;
-use crate::py::{self, dumps, Dump, J};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -15,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+use wz_corpus::py::{self, dumps, Dump, J};
 
 pub const STORE_DIR: &str = "wz-receipts";
 pub const CLONE_ID: &str = "clone-id";

@@ -5,10 +5,10 @@
 
 use super::*;
 use crate::calls::Call;
-use crate::git_tree::Fixture;
 use crate::lane_graph::fixture::{FILES, LINKS};
 use crate::pyrefs::tests::READER;
 use std::cell::RefCell;
+use wz_corpus::scratch::Fixture;
 
 const RUNCI_FIXTURE: &str = r##"#!/usr/bin/env bash
 # a dispatch table of four lanes over lane_graph's fixture workspace

@@ -9,10 +9,10 @@
 //! The root defaults to the top level of the checkout the command runs in.
 
 use std::path::{Path, PathBuf};
+use wz_corpus::py::{dumps, Dump};
 use wz_plan::digest::{self, Digester, Tables};
 use wz_plan::error::Error;
 use wz_plan::ledger::{self, LaneDigest, Provider};
-use wz_plan::py::{dumps, Dump};
 
 /// One option of a command, as argparse declares it.
 struct Opt {

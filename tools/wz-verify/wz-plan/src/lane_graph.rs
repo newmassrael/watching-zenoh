@@ -10,9 +10,9 @@ use std::sync::OnceLock;
 use indexmap::IndexMap;
 
 use crate::error::Error;
-use crate::git_tree::{glob_regex, GitTree};
-use crate::py;
-use crate::pyre::{self, Re};
+use wz_corpus::py;
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::{glob_regex, Corpus};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -382,11 +382,11 @@ pub struct Spaces {
 }
 
 /// `workspaces(tree)` with `broken(tree)`.
-pub fn read(tree: &GitTree) -> Result<Spaces, Error> {
+pub fn read(tree: &Corpus) -> Result<Spaces, Error> {
     let mut manifests: IndexMap<String, String> = IndexMap::new();
-    for p in tree.entries.keys() {
+    for p in tree.entries().keys() {
         if py::basename(p) == "Cargo.toml" {
-            manifests.insert(dir_of(p), tree.text(p)?.unwrap_or_default());
+            manifests.insert(dir_of(p), tree.text(p)?.unwrap_or_default().to_string());
         }
     }
     let names: IndexMap<String, Option<String>> = manifests
@@ -395,7 +395,7 @@ pub fn read(tree: &GitTree) -> Result<Spaces, Error> {
         .collect();
     let gitlinks = tree.gitlinks();
     let mut roots: Vec<String> = tree
-        .entries
+        .entries()
         .keys()
         .filter(|p| py::basename(p) == "Cargo.lock" && manifests.contains_key(&dir_of(p)))
         .map(|p| dir_of(p))
@@ -418,7 +418,7 @@ pub fn read(tree: &GitTree) -> Result<Spaces, Error> {
 }
 
 fn workspace(
-    tree: &GitTree,
+    tree: &Corpus,
     root: &str,
     manifests: &IndexMap<String, String>,
     names: &IndexMap<String, Option<String>>,
@@ -435,7 +435,7 @@ fn workspace(
         .filter(|d| {
             d.as_str() != root
                 && under(d, root)
-                && tree.entries.contains_key(&format!("{d}/Cargo.lock"))
+                && tree.entries().contains_key(&format!("{d}/Cargo.lock"))
         })
         .collect();
     let inside = |d: &str| under(d, root) && !nested.iter().any(|n| under(d, n));
@@ -628,11 +628,11 @@ pub fn reverse_closure(ws: &Workspace, keys: &BTreeSet<String>) -> BTreeSet<Stri
 }
 
 /// What every cargo call of the workspace reads besides packages.
-pub fn workspace_files(tree: &GitTree, ws: &Workspace) -> BTreeSet<String> {
+pub fn workspace_files(tree: &Corpus, ws: &Workspace) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = ws
         .manifests
         .iter()
-        .filter(|p| tree.entries.contains_key(*p))
+        .filter(|p| tree.entries().contains_key(*p))
         .cloned()
         .collect();
     let bases: BTreeSet<&str> = ["", ws.root.as_str()].into_iter().collect();
@@ -643,7 +643,7 @@ pub fn workspace_files(tree: &GitTree, ws: &Workspace) -> BTreeSet<String> {
             } else {
                 format!("{base}/{name}")
             };
-            if tree.entries.contains_key(&path) {
+            if tree.entries().contains_key(&path) {
                 out.insert(path);
             }
         }
@@ -675,11 +675,11 @@ const DISCOVERED: [&str; 7] = [
 ];
 
 /// What a call that reads the package graph and builds nothing reads.
-pub fn manifest_inputs(tree: &GitTree) -> (BTreeSet<String>, IndexMap<String, String>) {
+pub fn manifest_inputs(tree: &Corpus) -> (BTreeSet<String>, IndexMap<String, String>) {
     let links = tree.gitlinks();
     let mut paths = BTreeSet::new();
     let mut discovered: BTreeSet<String> = BTreeSet::new();
-    for p in tree.entries.keys() {
+    for p in tree.entries().keys() {
         let base = py::basename(p);
         if links.contains_key(p) {
             continue;
@@ -702,7 +702,7 @@ pub fn manifest_inputs(tree: &GitTree) -> (BTreeSet<String>, IndexMap<String, St
             }));
         }
     }
-    for p in tree.entries.keys() {
+    for p in tree.entries().keys() {
         if links.contains_key(p) {
             continue;
         }
@@ -716,7 +716,7 @@ pub fn manifest_inputs(tree: &GitTree) -> (BTreeSet<String>, IndexMap<String, St
 
 /// What the closure of `keys` reads: (tracked paths, {gitlink: commit}, lock entries).
 pub fn inputs(
-    tree: &GitTree,
+    tree: &Corpus,
     ws: &Workspace,
     keys: &BTreeSet<String>,
 ) -> (BTreeSet<String>, IndexMap<String, String>, Vec<String>) {
@@ -819,7 +819,7 @@ pub fn owners(spaces: &IndexMap<String, Workspace>, path: &str) -> Vec<(String, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git_tree::Fixture;
+    use wz_corpus::scratch::Fixture;
 
     fn commit_fixture(fx: &Fixture) -> String {
         let files: Vec<(&str, Option<&str>)> =
@@ -837,7 +837,7 @@ mod tests {
     fn lane_graph_selftest_cases() {
         let fx = Fixture::new();
         let rev = commit_fixture(&fx);
-        let tree = GitTree::new(fx.root(), &rev).unwrap();
+        let tree = Corpus::commit(fx.root(), &rev).unwrap();
         let spaces = read(&tree).unwrap();
         assert_eq!(
             spaces.good.keys().cloned().collect::<Vec<_>>(),
@@ -942,7 +942,7 @@ mod tests {
             fixture::FILES.iter().find(|(p, _)| *p == "tool/Cargo.lock").unwrap().1
         );
         let bad_rev = fx.commit(&[("tool/Cargo.lock", Some(&ghost))], &[]);
-        let bad = read(&GitTree::new(fx.root(), &bad_rev).unwrap()).unwrap();
+        let bad = read(&Corpus::commit(fx.root(), &bad_rev).unwrap()).unwrap();
         assert!(bad.good.keys().eq(["crates"].iter()) && bad.broken.contains_key("tool"));
         assert!(
             resolve(&spaces.good, "nope").is_empty()

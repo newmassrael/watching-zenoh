@@ -68,19 +68,20 @@ the code. It is a cost model, not a measurement:
 
 ## Structure
 
-The modules mirror the Python files, so a reviewer can read them side by side:
+The modules mirror the Python files, so a reviewer can read them side by side. Those marked
+(wz-corpus) are shared with the gates and live in the `wz-corpus` crate of this workspace:
 
 | Module | Python | What |
 |---|---|---|
-| `git_tree` | `git_tree.py` | a commit's path table and blobs |
+| `Corpus::commit` (wz-corpus) | `git_tree.py` | a commit's path table and blobs |
 | `lane_decl` | `lane_decl.py` | `scripts/lib/lanes.toml` |
 | `lane_graph` | `lane_graph.py` | Cargo workspaces, closures, lock projection |
 | `runci_plan` | `runci_plan.py` | the dispatch table, the units, the hosted runs |
-| `yaml` | PyYAML `safe_load` | the hosted workflows |
-| `shell`, `calls` | `lane_digest.py` | the shell reader and the cargo calls |
-| `pytok`, `pyparse`, `ast` | CPython `ast` | a Python 3.12 parser, enough for `ast.walk` |
+| `yaml` (wz-corpus) | PyYAML `safe_load` | the hosted workflows |
+| `shell` (wz-corpus), `calls` | `lane_digest.py` | the shell reader and the cargo calls |
+| `pytok`, `pyparse`, `ast` (wz-corpus) | CPython `ast` | a Python 3.12 parser, enough for `ast.walk` |
 | `pyrefs` | `lane_digest.py` | what a Python script imports, spawns and names |
-| `pyre`, `py` | `re`, `json`, `str`, `os.path` | Python's semantics where an output depends on them |
+| `pyre`, `py` (wz-corpus) | `re`, `json`, `str`, `os.path` | Python's semantics where an output depends on them |
 | `digest` | `lane_digest.py` | G(t), D(L, t), `explain`, `select`, `check` |
 | `ledger` | `gate_ledger.py` | the receipt store and the plans |
 
@@ -92,7 +93,9 @@ Python's module-level caches (contexts, analyses, machine readings) are fields o
 - The selftests of `lane_digest.py` and `gate_ledger.py` are ported as tests over the same
   fixtures, with the same assertions. Their names start with `digest_` and `ledger_`. The
   helper modules' tests carry the prefixes `py_`, `pyre_`, `git_tree_`, `lane_decl_`,
-  `lane_graph_`, `yaml_`, `shell_`, `calls_`, `pyrefs_`, `pytok_` and `pyparse_`.
+  `lane_graph_`, `yaml_`, `shell_`, `calls_`, `pyrefs_`, `pytok_`, `pyparse_` and `runci_plan_`;
+  those of `py_`, `pyre_`, `git_tree_`, `yaml_`, `shell_`, `pytok_` and `pyparse_` are tests of
+  `-p wz-corpus`.
 - `pyparse_matches_cpython_on_the_tracked_python` parses every tracked `.py` file and a set of
   edge snippets. It compares the parse with CPython 3.12's `ast`: node kinds, the order of
   `ast.walk`, line numbers and constants.

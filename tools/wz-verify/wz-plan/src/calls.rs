@@ -3,12 +3,12 @@
 //! The cargo calls of an executed shell text (`lane_digest`'s `cargo_calls`, with the variable
 //! reading it rests on: `_constant_words` and `_expand`).
 
-use crate::py;
-use crate::pyre::{self, Re};
-use crate::shell::executed;
 use indexmap::IndexMap;
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+use wz_corpus::py;
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::shell::executed;
 
 /// `Call`: one cargo call as read.
 #[derive(Clone, Debug, PartialEq, Eq)]

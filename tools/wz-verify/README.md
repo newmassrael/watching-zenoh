@@ -17,9 +17,15 @@ lexer decides by definition.
 
 ```
 tools/wz-verify/
-  Cargo.toml            the workspace: wz-corpus, wz-verify
-  wz-corpus/            the one reader of the corpus (a library)
-    tree.rs             Corpus, SourceFile: enumeration through git, lazy per-file views
+  Cargo.toml            the workspace: wz-corpus, wz-verify, wz-plan
+  wz-corpus/            the one reader of a tree and of its corpus (a library)
+    tree.rs             Corpus, SourceFile: enumeration through git (a work tree or a commit),
+                        lazy per-file views (text, TOML, JSON), cargo metadata once per question
+    git.rs              git as git_tree.py runs it; one cat-file --batch per commit
+    scratch.rs          temporary directories and fixture repositories
+    py.rs, pyre.rs      Python's str, os.path, json.dumps and re, where an output depends on them
+    pytok.rs, pyparse.rs, ast.rs   a Python 3.12 parser
+    yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
     cfg.rs              cfg predicates, derived Default, #[path]
@@ -31,12 +37,16 @@ tools/wz-verify/
     limit_read.rs       port of scripts/lib/limit_read_gate.py
     decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
     text.rs             lookbehind, fnmatch and repr as the Python gates use them
+  wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 
 **wz-corpus.** A `Corpus` is the files git says a tree has: for a work tree, the tracked files
 and the untracked ones git does not ignore (`git ls-files --stage`, `--others
 --exclude-standard`, minus `--deleted`); for a commit, the blobs of its tree (`git ls-tree -r`,
-contents through one `git cat-file --batch`). The git blob id is each file's content digest
+contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
+gitlink too) in git's order, the path table the planner reads; its `files` are the blobs in path
+order. `toml` and `json` read a file once, keys in the file's order as `tomllib` and `json` keep
+them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list. The git blob id is each file's content digest
 (`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
 process (`OnceLock`): its text, the text stripped with literals kept or blanked, its line index,
 its syntax; `Corpus::test_only_files` once per directory. `Corpus::par_map` spreads a gate's

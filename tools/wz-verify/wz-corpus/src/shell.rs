@@ -463,8 +463,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Split a shell text into its top-level functions and the code outside them, comments and the
-/// dispatch lines left out. A redefinition keeps both texts under the name.
+/// Split a shell text into its top-level functions and the code outside them, comments left out.
+/// A redefinition keeps both texts under the name. What a caller leaves out of the code outside
+/// them besides (`run-ci.sh`'s dispatch lines) is the caller's.
 pub fn parse_shell(text: &str) -> R<ShellDefs> {
     let mut reader = Reader {
         t: text,
@@ -527,10 +528,7 @@ pub fn parse_shell(text: &str) -> R<ShellDefs> {
         };
     }
     top.push_str(&code(at, text.len()));
-    Ok(ShellDefs {
-        funcs,
-        top: crate::runci_plan::dispatch_re().sub_str(&top, ""),
-    })
+    Ok(ShellDefs { funcs, top })
 }
 
 /// The lines of a shell or python text that are not whole-line comments, a continuation joined
@@ -642,7 +640,10 @@ mod tests {
             "f() {\n  echo \"}\" '{' $(g)\n  if x; then y; fi\n}"
         );
         assert_eq!(defs.funcs["g"], "function g {\n  cat <<EOF\n}\nEOF\n}");
-        assert_eq!(defs.top, "A=1\n\necho done\n");
+        assert_eq!(
+            defs.top,
+            "A=1\nrun_layer F layer_f || overall=1\necho done\n"
+        );
     }
 
     #[test]

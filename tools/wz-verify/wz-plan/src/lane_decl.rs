@@ -3,10 +3,10 @@
 //! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
 //! it is read with (`wz_config.read_decl_toml`).
 
-use crate::git_tree::glob_regex;
-use crate::py::{self, J};
-use crate::pyre::{self, Re};
 use std::sync::OnceLock;
+use wz_corpus::glob_regex;
+use wz_corpus::py::{self, J};
+use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
 pub const SCHEMA: &str = "wz-lanes/1";
