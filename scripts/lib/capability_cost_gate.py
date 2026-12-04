@@ -1146,7 +1146,7 @@ CASES: tuple[Case, ...] = (
          "os-host,link-udp,single-thread,tables-on-use", 245_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, REASSEMBLY_ROUTER, *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, ON_USE_ROWS),
          exports=443, **NOSTD_RELEASE_FORM,
          note="pico-client-coop-nostd with its tables on use: each allocation of the form answers "
