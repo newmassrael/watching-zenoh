@@ -37,12 +37,23 @@ landing that moved three lanes costs three runs.
 
 A failure is never reused (`gate_ledger.py`: a lane whose latest receipt at its digest failed
 runs again), and a pass after it is not allowed to hide it either. A lane that fails at a tip is
-run once more at the same digest in the same run (RFC 0001, 8.2: re-execution classifies, it
-never turns a fail into a pass), and the receipts at that digest decide:
+confirmed once at the same digest in the same run (RFC 0001, 8.2: re-execution classifies, it
+never turns a fail into a pass), the way bx's landing queue confirms a failure: `bx --checks ci
+--unit <lane> --confirm <first run's observation>` (bx RFC 0083, 4.6), which judges that unit's
+key alone and, when it passes now, blocks the key in bx's own verdict cache. The receipts at that
+digest decide:
 
-    fail, fail    red: the lane fails at these inputs, and its culprit is searched for
-    fail, pass    flaky: recorded with both runs' logs under `postsubmit/flakes/<lane>/<digest>/`,
-                  printed, and the tip exits 3, never 0
+    fail, fail    red: the lane fails at these inputs, and its culprit is searched for; said as
+                  red (same host) when both fails ran on one machine, which then had a part in
+                  neither run that the other could separate
+    fail, pass    flaky: recorded with both runs' logs and machines under
+                  `postsubmit/flakes/<lane>/<digest>/`, printed, and the tip exits 3, never 0
+
+bx chooses the confirmation's machine; it takes no request to avoid the first one yet
+(`docs/design/postsubmit.bx-request.md`), so each receipt names its `host` and the verdict says
+when the two runs shared one. A receipt's `retried` is bx's count of machines that returned no
+verdict of the unit before one did (bx RFC 0004, a lost machine): the unit ran to one verdict, so
+it is not a second run and classifies nothing; it is kept as a fact of the run.
 
 A digest that holds both verdicts is flaky from then on, at every tip that shares it: it is not
 run again there and never read as a pass, here or by the culprit search. What leaves that state is
@@ -78,9 +89,9 @@ It moves no branch and reverts nothing: a red on main is a debt paid in a round 
 
 Usage:
     python3 scripts/lib/postsubmit.py plan --head <tip> [--ids-out <file>]
-    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|bisect \\
+    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|confirm|bisect \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
-    python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --out <file>
+    python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --results <file> --out <file>
     python3 scripts/lib/postsubmit.py close --head <tip> [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
@@ -103,8 +114,9 @@ REPO_ROOT = ledger.REPO_ROOT
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
 TIPS_DIR = "postsubmit"
 LOGS_DIR = "logs"
-#: The mode a receipt carries: a tip's run, or one lane run on a landing between two tips.
-RECORD_MODES = ("postsubmit", "bisect")
+#: The mode a receipt carries: a tip's run, a failed lane's confirmation at the tip, or one lane
+#: run on a landing between two tips.
+RECORD_MODES = ("postsubmit", "confirm", "bisect")
 TIP_SCHEMA = 1
 #: Exit codes of `close` and `show`: every lane passed; a lane is red or unmeasured; usage or a
 #: store that cannot be read; no lane is red and a lane is flaky; the tip has no record (`show`).
@@ -154,6 +166,21 @@ def outcome(verdicts: list[str]) -> str:
     return "pass" if verdicts[-1] == "pass" else "red"
 
 
+def same_host(receipts: list[dict]) -> bool:
+    """Whether every fail at a digest ran on one machine, which bx named, and there are two: the
+    second run then says nothing the first did not of the machine's part in it."""
+    hosts = [r.get("host") for r in receipts if r.get("verdict") == "fail"]
+    return len(hosts) >= 2 and None not in hosts and len(set(hosts)) == 1
+
+
+def observation(row: dict) -> dict | None:
+    """What `bx --checks --confirm` is given of a unit's first run: the run bx observed and the key
+    it ran on (bx RFC 0083, 4.6); None when bx observed no run of it."""
+    if not row.get("observed"):
+        return None
+    return {"observed": row["observed"], "key": row.get("key")}
+
+
 def retry_wanted(verdicts: list[str]) -> bool:
     """Whether a lane is run once more at the same digest: its one verdict there is a fail."""
     return verdicts == ["fail"]
@@ -168,6 +195,7 @@ def flake_record(lane_id: str, digest: str, receipts: list[dict], ids: list[str]
             runs[str(rec["verdict"])].append({
                 "receipt": rid, "commit": rec.get("commit"), "ended": rec.get("ended"),
                 "mode": rec.get("mode"), "log_ref": rec.get("log_ref"),
+                "host": rec.get("host"), "retried": rec.get("retried"),
             })
     return {"schema": TIP_SCHEMA, "lane_id": lane_id, "digest": digest, **runs}
 
@@ -222,7 +250,8 @@ def tip_lines(record: dict) -> list[str]:
         lane = lanes[lane_id]
         if lane.get("outcome") in ("pass", "deferred"):
             continue
-        out.append(f"  {str(lane.get('outcome')):10} {lane_id}  digest {str(lane.get('digest'))[:12]}")
+        said_outcome = str(lane.get("outcome")) + (" (same host)" if lane.get("same_host") else "")
+        out.append(f"  {said_outcome:10} {lane_id}  digest {str(lane.get('digest'))[:12]}")
     return out
 
 
@@ -498,13 +527,30 @@ def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
     return path
 
 
-def retry(root: Path, provider, head: str, ids: list[str], out: Path) -> int:
-    """Write the lanes of `ids` whose one verdict at their digest is a fail: those run again."""
+def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: Path) -> int:
+    """Write to `out` one line per lane of `ids` whose one verdict at its digest is a fail, those
+    to confirm: the lane id, a tab, and the file of its first run's observation (empty when bx
+    observed none), written beside `out`."""
     head_sha = ledger.resolve(root, head)
     wanted = set(ids)
+    rows: dict[str, dict] = {}
+    if results.is_file():
+        for line in results.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[str(row.get("name"))] = row
     again = [lane["id"] for lane, _, recs in lane_facts(root, provider, head_sha)
              if lane["id"] in wanted and retry_wanted(verdicts_of(recs))]
-    out.write_text(",".join(again), encoding="utf-8")
+    lines = []
+    for lane_id in again:
+        seen = observation(rows.get(lane_id, {}))
+        path = ""
+        if seen is not None:
+            obs = out.with_name(f"{out.name}.{ledger.safe(lane_id)}.observed")
+            obs.write_text(json.dumps(seen, sort_keys=True), encoding="utf-8")
+            path = str(obs)
+        lines.append(f"{lane_id}\t{path}")
+    out.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     if again:
         print(f"postsubmit: {', '.join(again)} failed once at {head_sha[:12]}; run once more to "
               f"tell a red from a flake")
@@ -523,7 +569,10 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
             "digest": digest,
             "outcome": outcome(verdicts_of(recs)),
             "receipts": [receipt_id(r) for r in recs],
+            "hosts": [r.get("host") for r in recs if r.get("verdict") in ("pass", "fail")],
         }
+        if lanes[lane["id"]]["outcome"] == "red" and same_host(recs):
+            lanes[lane["id"]]["same_host"] = True
         if lanes[lane["id"]]["outcome"] == "flaky":
             kept = keep_flake(root, lane["id"], digest, recs)
             print(f"postsubmit: {lane['id']} is flaky at digest {digest[:12]}; both runs: {kept}")
@@ -594,6 +643,23 @@ def selftest() -> int:
         expect(f"the search reads {verdicts} as {want}", got == want, got)
     got = bisect_step(["a", "b", "c"], {"b": "flaky", "c": "fail"})
     expect("a flaky landing is not read as a pass by the search", got == ("judge", "a"), got)
+
+    # Red when two fails on unnamed or different machines are said to share one, or one fail is.
+    def on(verdict: str, host: str | None) -> dict:
+        return dict(receipt(verdict), host=host)
+    for recs, want in (([on("fail", "h1"), on("fail", "h1")], True), ([on("fail", "h1"), on("fail", "h2")], False),
+                       ([on("fail", "h1")], False), ([on("fail", None), on("fail", None)], False),
+                       ([on("fail", "h1"), on("pass", "h2"), on("fail", "h1")], True)):
+        expect(f"fails on {[r['host'] for r in recs if r['verdict'] == 'fail']} share a host: {want}",
+               same_host(recs) is want)
+    red_rec = tip_record("a" * 40, {"R": {"outcome": "red", "same_host": True, "digest": "d" * 64}}, "t", 1)
+    expect("a red on one machine twice is said as such", "red (same host) R" in " ".join(tip_lines(red_rec)),
+           tip_lines(red_rec))
+
+    # Red when a confirmation is given an observation bx did not make, or loses its key.
+    expect("no observation when bx observed no run", observation({"name": "A", "observed": None}) is None)
+    got = observation({"name": "A", "observed": {"run": "r"}, "key": "k"})
+    expect("the observation and the key go to --confirm", got == {"observed": {"run": "r"}, "key": "k"}, got)
 
     # Red when a flake record loses a run, its log or which verdict it was.
     flaky_recs = [dict(receipt("fail", "e" * 40, "t1"), log_ref="logs/1.log", mode="postsubmit"),
@@ -713,6 +779,7 @@ def main() -> int:
     p = sub.add_parser("retry")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
+    p.add_argument("--results", type=Path, required=True, help="the first run's bx --results file")
     p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("culprit")
     p.add_argument("--lane", required=True)
@@ -738,7 +805,8 @@ def main() -> int:
             return record(REPO_ROOT, provider, args.mode, args.head, args.results, ids, args.log,
                           args.started or ledger.now())
         if args.cmd == "retry":
-            return retry(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i], args.out)
+            return retry(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i],
+                         args.results, args.out)
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
         return close(REPO_ROOT, provider, args.head, args.red_out)
