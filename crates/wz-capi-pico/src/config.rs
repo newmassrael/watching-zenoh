@@ -735,7 +735,7 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
 }
 
 /// Insert a string value under an int key (pico `zp_config_insert`), in place of the value the
-/// key held, or beside the ones it holds for `Z_CONFIG_CONNECT_KEY` ([`ConfigState::insert`]).
+/// key held, or beside the ones it holds for `Z_CONFIG_CONNECT_KEY` (`ConfigState::insert`).
 /// A new row past the config's `CONFIG_ENTRIES`, or a value its `CONFIG_TEXT_BYTES`
 /// of text have no room for, is refused with `_Z_ERR_CONFIG_FAILED_INSERT`, pico's code for an
 /// insert it could not make (`vendor/zenoh-pico/src/protocol/config.c` @

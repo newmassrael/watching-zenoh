@@ -3068,7 +3068,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// Whether a port of the session listens ([`Self::port_listens`]): never in a build without
+    /// Whether a port of the session listens (`Self::port_listens`): never in a build without
     /// `listen`.
     pub fn ports_listening(&self) -> bool {
         #[cfg(feature = "listen")]
@@ -3153,7 +3153,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
     }
 
-    /// The locator each port that listens is bound to ([`Self::port_listens`]), with the port
+    /// The locator each port that listens is bound to (`Self::port_listens`), with the port
     /// the stack chose where 0 was asked for.
     #[cfg(feature = "listen")]
     pub fn listening(&self) -> impl Iterator<Item = Locator> + '_ {

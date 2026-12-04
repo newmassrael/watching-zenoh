@@ -1714,7 +1714,7 @@ crate::abi::impl_handle_ownership7!(
 crate::abi::retire_doors! {
     /// Retract an advanced subscriber (pico `ze_undeclare_advanced_subscriber`): its family's
     /// drop, answering what its subscriptions' undeclarations found for a live one
-    /// ([`release_advanced_subscriber`]) and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's
+    /// (`release_advanced_subscriber`) and `Z_ERR_ENTITY_UNKNOWN` for a gravestone as pico's
     /// does (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
     /// `if (sub == NULL || !_ze_advanced_subscriber_check(sub)) {`).
     ze_undeclare_advanced_subscriber(
