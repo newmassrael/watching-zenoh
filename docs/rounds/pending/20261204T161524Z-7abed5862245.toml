@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay Layer C1bz, the documentation layer, red on hosted run 47243038774. Two of its causes were build failures the layer hid.
+
+- Each finding was a public doc that linked to a private item, to an item another configuration of the crate lacks, or to an item that is gone. Following the layer's own convention, each such name is now a code span. ScoutWindowPlace::build_over went in 6f6faedabc, and the sentence now names HelloTable::read_chains_by, which does that work today.
+- wz-capi-pico's zephyr documentation set did not build, for two reasons:
+  - e3d3b60ab4 refuses link-tls when no secure channel is in the build. tls-mbedtls implies os-host, which the zephyr set excludes, so link-tls stood alone in that set. link-tls is now excluded from the zephyr set.
+  - a683ddf732 made a threaded session's socket require Send + Sync, and Zephyr's TCP socket kept its readable mark in a Cell<bool>. The mark is now an AtomicBool, read and written with relaxed loads and stores: one thread still drives it, and a target with no compare-and-swap has both operations.
+'''
+changes = '''
+- crates/wz-runtime-zephyr/src/stream.rs: `readable` is an AtomicBool, with Relaxed load and store in wait_readable and try_read.
+- crates/wz-capi-pico/Cargo.toml: link-tls is in the zephyr documentation set's except list.
+- 26 files in wz-capi-c, wz-session-core, wz-capi-core, wz-ext-pubsub, wz-capi-pico, wz-capi-coop, wz-runtime-coop, wz-runtime-posix, wz-runtime-zephyr and wz-mcu-session-acceptor: intra-doc links to private, absent or other-configuration items are now code spans.
+'''
+verification = '''
+- C1bz's own command was run on the merged head, once for every documentation set of the 11 crates that held findings on 90e89497d3. The command is `cargo doc -p <crate> --no-deps` with the arguments `doc_feature_sets.py` gives.
+  - Every set reports no rustdoc error except wz-tls-mbedtls [slot].
+  - wz-tls-mbedtls [slot] stops on wz-session-core's transport_read_hook build error, which the fix-maybe-1204 lane holds (cf182dcc60).
+- cargo clippy -D warnings:
+  - wz-runtime-zephyr heap and slot sets: clean.
+  - wz-capi-pico zephyr set with WZ_TICKS_PER_SEC=1000, as no_allocator_link_gate gives it: clean.
+- cargo fmt --check: wz-runtime-zephyr passes.
+'''
+carry = '''
+- Layer C1bz's full crate population was not run here. Crates outside the 11 measured could hold findings added after 90e89497d3, so the hosted run judges them.
+- Layer C1bzr (reduced configurations, 10 shards) is red on 47243038774 and is not repaid here.
+- wz-tls-mbedtls [slot] documents once wz-session-core's OAM arm builds without the handshake codecs (fix-maybe-1204, cf182dcc60).
+'''
