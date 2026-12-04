@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+The no-heap bench publishes every sample a round waits to hear with congestion control BLOCK. zenoh-pico's default, DROP, promises no delivery: a session drops such a put when another send holds its transmit lock or its link has no room within wait_before_drop, and a loaded host makes either likelier, so a round that asserted the crossing of a DROP sample read the host's load as a lost sample and failed at random. Every put, delete and publisher a round waits on is now BLOCK, and the pair helpers put through put_delivered.
+'''
+changes = '''
+- wz-capi-pico no_heap_after_open: delivered put, delete and publisher options set BLOCK for every round that waits to hear
+- pipe_pair: put_delivered and CONGESTION_BLOCK; the frames test and pair helpers put through it
+'''
+verification = '''
+- clippy -D warnings --all-targets rc 0: wz-capi-pico
+- Layer C1nh: the no-heap legs pass; its ratchet leg is NOT-MEASURED for 45 capabilities with no family or reason row, as on main, outside this change
+- Gates rc 0, the full static set
+'''
+carry = '''
+- Layer C1nh ratchet: 45 capabilities of the profile have neither a measuring family nor a reason row; the Windows release proof lane writes them
+'''
