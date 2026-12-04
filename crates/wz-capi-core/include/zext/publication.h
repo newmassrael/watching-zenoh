@@ -135,7 +135,9 @@ ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_put(
 /* As zext_segment_sender_put, but each piece, header and chunk, is handed to
  * emit with context instead of put: for a program that sends the pieces some
  * other way, as the replies of a query for instance. Returns what emit returned
- * when it stopped the split; ZEXT_ERR_NULL for a NULL emit. */
+ * when it stopped the split; ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, after result->sent
+ * pieces, when a library has no room to join the next piece (the number is
+ * used); ZEXT_ERR_NULL for a NULL emit. */
 ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_split(
     const zext_loaned_segment_sender_t *this_, const uint8_t *message,
     size_t len, size_t chunk_bytes, zext_segment_piece_fn *emit, void *context,
