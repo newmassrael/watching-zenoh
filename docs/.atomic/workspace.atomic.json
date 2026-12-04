@@ -13409,6 +13409,30 @@
         "package repository: move its core pin to this landing and read package manifest format 8 (core.abi_major)",
         "stab-block removes tx-stream-owed and tx-probe capabilities: revision 17 after this one"
       ]
+    },
+    "Round 4940": {
+      "decision_summary": "behaviour-policy lane: an ABI's sessions open at its original's own policy values; local-subscriber, local-queryable, interest-future, interest-answer and scout-wildcard-ask are policies carried by capabilities. A defconfig states a policy where its original's value differs from what the Kconfig gives it with nothing assigned. A refusal of a call to one node names the policy that refused it.",
+      "changes_bullets": [
+        "policy lane commits 3e7a9ef467..2ec884b8eb (scout, delivery, interest, release doors)",
+        "carrier of scout-wildcard-ask held to its leg test and gate tables",
+        "wz_config: defconfig policy lines against the Kconfig default; vectors on a moving ABI",
+        "host-client-tcp-query preset keeps zenoh-c's carried capabilities off",
+        "peer_target: PolicyOff names targeted-query or targeted-publication",
+        "tests: capi-core plan control at zenoh-c's snapshot; multicast tests carry local-subscriber"
+      ],
+      "verification_bullets": [
+        "Static: pwp, ccg, legs, fgd, census, abi, logic, compl, layer, cite, prose, wz_config --check/--check-presets/--selftest (674/674) all rc 0.",
+        "Tests (bx, once): leg 1, wz-session-core 2193, wz-conformance-build 17, wz-runtime-tokio 1199, wz-capi-core 330, wz-capi-c 383 (+switch-doors 25), wz-ap-demo 150, multicast-tests rerun pending after fix, wz-mesh-client 6, wz-replay 43, tokio-test-support 23, wz-capi-port 103, wz-capi-coop 426, wz-integration-tests 203, zenoh 205, peer_target 7, wz-capi-pico get-to-peer,publication-options 764. wz crate has no tests (0 run).",
+        "Clippy -D warnings: wz-session-core, wz-capi-c, wz-capi-pico, wz-capi-core clean."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "policy 로 바뀐 behaviour(local-subscriber, local-queryable, interest-*, scout-wildcard-ask)를 릴리스 프로필에 싣는 결정은 Windows 크기 측정과 W07 문장 개정을 함께 하는 라운드의 몫",
+        "wz-runtime-tokio-multicast-tests 는 local-subscriber 수정 뒤 재실행이 남음"
+      ]
     }
   },
   "inventory_entries": {
