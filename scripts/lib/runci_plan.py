@@ -162,6 +162,13 @@ Layer C1cs is the third. Its parts are shards of its cases dealt by their measur
 part builds its cases side by side on its machine, as many at once as the unit's grant allows, so
 the parts divide the lane between machines and each machine's cores divide its part.
 
+Layer C0 is parted by its own leg ledger (`LEG_PARTED`). Its legs are some two hundred static
+gates, each reading the tree; a part is one set of legs joined by `--after` (a gate and its
+selftest, mostly), named by its first leg (`--leg-parts C0`). The lane hands its key to its
+ledger (`_runci_legs_open C0 "${WZ_C0_PART:-}"`), which reads the part's legs from this module
+(`--members`) and neither runs nor counts any other. A part's digest reads its own legs alone
+(`leg_slice`, `lane_digest.py`), so a change reruns only the gates whose inputs it touched.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -334,7 +341,12 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Qzk": ("WZ_QZK_PART", ["bash", "scripts/kit-lane.sh", "parts"]),
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
+    "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
 }
+#: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
+#: part runs its legs alone and its digest reads them alone (`leg_slice`).
+LEG_PARTED = ("C0",)
+_LEG_START = re.compile(r"^\s*_runci_leg\s")
 
 # A part's name as a unit's name and an argument carry it: no space and no separator of either.
 PART_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
@@ -546,6 +558,74 @@ def read_parts(lane: str, argv: list[str]) -> list[str]:
     if bad:
         raise ValueError(f"lane {lane}: `{shown}` names part(s) a unit cannot carry: {', '.join(bad)}")
     return names
+
+
+def leg_statements(body: str) -> list[tuple[int, int, str, list[str]]]:
+    """Each `_runci_leg` statement of a lane body, in order: its first and last line (indexes of
+    `body.split("\n")`), its name and the legs its `--after` names. A statement runs on over the
+    lines that end in a backslash, as bash joins them."""
+    lines = body.split("\n")
+    out: list[tuple[int, int, str, list[str]]] = []
+    i = 0
+    while i < len(lines):
+        if not _LEG_START.match(lines[i]):
+            i += 1
+            continue
+        j = i
+        while lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+            j += 1
+        words = " ".join(line.rstrip().rstrip("\\") for line in lines[i:j + 1]).split()
+        name = words[1] if len(words) > 1 else ""
+        deps = [d for d in words[3].split(",") if d] if len(words) > 3 and words[2] == "--after" else []
+        out.append((i, j, name, deps))
+        i = j + 1
+    return out
+
+
+def leg_parts(body: str) -> dict[str, list[str]]:
+    """The parts of a ledger lane: the legs joined by `--after` (a leg and every leg it leans on,
+    transitively, either way), each part named by its first leg, in the order written. A part
+    holds everything any of its legs needs, so it runs alone as the whole lane would run it."""
+    legs = leg_statements(body)
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for _, _, name, deps in legs:
+        parent.setdefault(name, name)
+        for d in deps:
+            if d in parent:
+                a, b = find(name), find(d)
+                if a != b:
+                    parent[a] = b
+    parts: dict[str, list[str]] = {}
+    named: dict[str, str] = {}
+    for _, _, name, _ in legs:
+        root = find(name)
+        first = named.setdefault(root, name)
+        members = parts.setdefault(first, [])
+        if name not in members:
+            members.append(name)
+    return parts
+
+
+def leg_slice(body: str, part: str) -> str:
+    """The lane body with every leg statement of another part taken out: what a run of `part`
+    executes, since the ledger neither runs nor counts those legs, and so what its key reads.
+    ValueError when the body has no such part."""
+    parts = leg_parts(body)
+    if part not in parts:
+        raise ValueError(f"no part {part} among the legs of the lane")
+    keep = set(parts[part])
+    drop: set[int] = set()
+    for i, j, name, _ in leg_statements(body):
+        if name not in keep:
+            drop.update(range(i, j + 1))
+    return "\n".join(line for n, line in enumerate(body.split("\n")) if n not in drop)
 
 
 def unit(lane: str, asks: Asks, part: str | None = None) -> dict:
@@ -837,6 +917,35 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("--only with an unknown lane was planned instead of refused")
+    ledger = (
+        "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n"
+        "    _runci_leg a.selftest -- python3 scripts/lib/a.py --selftest\n"
+        "    _runci_leg a --after a.selftest -- python3 scripts/lib/a.py --check\n"
+        "    _runci_leg b -- \\\n        python3 scripts/lib/b.py\n"
+        "    _runci_leg c.selftest -- python3 scripts/lib/c.py --selftest\n"
+        "    _runci_leg d -- python3 scripts/lib/d.py\n"
+        "    _runci_leg c --after c.selftest,d -- python3 scripts/lib/c.py\n"
+        "    _runci_legs_close\n"
+    )
+    # Red if a leg is left out of its part, or two legs one leans on are cut apart: `c` leans on
+    # `c.selftest` and `d`, which lean on nothing, so the three are one part named by the first.
+    assert leg_parts(ledger) == {"a.selftest": ["a.selftest", "a"], "b": ["b"],
+                                 "c.selftest": ["c.selftest", "d", "c"]}, leg_parts(ledger)
+    cases += 1
+    # Red if a slice keeps another part's leg, drops a continuation line of its own, or drops a
+    # line that is not a leg (the open and the close run in every part).
+    sliced = leg_slice(ledger, "b")
+    assert sliced.split("\n") == [
+        "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1",
+        "    _runci_leg b -- \\", "        python3 scripts/lib/b.py",
+        "    _runci_legs_close", ""], sliced
+    cases += 1
+    try:
+        leg_slice(ledger, "nope")
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("a slice of a part the lane does not have was made")
     tiered = [lane_decl.LaneDecl(i, "layer_x", "D", "", (), (), (), "", t)
               for i, t in (("A", "presubmit"), ("Q", "postsubmit"), ("N", ""))]
     found, counts = tier_findings([{"name": "A"}, {"name": "Q:p1"}, {"name": "Q:p2"}, {"name": "N"},
@@ -875,11 +984,32 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="plan, and print only how many units (for a hook)")
     ap.add_argument("--layer", help="run this lane as its hosted job does (what a unit runs)")
     ap.add_argument("--part", help="with --layer: run this part of the lane (a lane of PARTED_LANES)")
+    ap.add_argument("--leg-parts", metavar="LANE",
+                    help="print the parts of a ledger lane, one per line (its lister in PARTED_LANES)")
+    ap.add_argument("--members", metavar="PART", help="with --leg-parts: print the legs of this part")
     args = ap.parse_args()
     if args.part is not None and args.layer is None:
         ap.error("--part runs a part of the lane --layer names, and no --layer was given")
+    if args.members is not None and args.leg_parts is None:
+        ap.error("--members prints a part of the lane --leg-parts names, and no --leg-parts was given")
     if args.selftest:
         return selftest()
+    if args.leg_parts is not None:
+        body = lane_bodies(RUNCI.read_text(encoding="utf-8")).get(args.leg_parts, "")
+        parts = leg_parts(body)
+        if not parts:
+            print(f"runci_plan: lane {args.leg_parts} declares no leg in {RUNCI}", file=sys.stderr)
+            return 2
+        if args.members is None:
+            for name in parts:
+                print(name)
+            return 0
+        if args.members not in parts:
+            print(f"runci_plan: lane {args.leg_parts} has no part {args.members}", file=sys.stderr)
+            return 2
+        for name in parts[args.members]:
+            print(name)
+        return 0
     for path in (RUNCI, *HOSTED_WORKFLOWS):
         if not path.is_file():
             print(f"runci_plan: {path} not found (run from the repository root)", file=sys.stderr)
