@@ -515,6 +515,29 @@ def is_exit(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
+    """A unit's verdict from its line of bx's results file: (verdict, exit, why it is unmeasured).
+
+    A lane's verdict is the exit status the lane itself returned, and nothing else. bx says on
+    the line when the status is not that: `stopped` names a run bx ended (its agent's progress
+    limit, `idle` or `quiet`, whose status 124 is the limit's; its set's end; a refused tree),
+    and `state` is `not-measured` or `skipped` with no `exit` for a unit it never measured (no
+    machine free, a lost sentinel). A run that bx re-ran for memory pressure (`pressure`) is not
+    the verdict; the line's `exit` is the run that is. Each of the others is UNMEASURED, so a hung
+    machine or tool neither fails a digest nor makes it flaky (`standing` reads pass and fail
+    only); unmeasured is still no pass. The postsubmit runner reads a line with this function."""
+    exit_status = row.get("exit")
+    stopped = row.get("stopped")
+    state = row.get("state")
+    if not is_exit(exit_status):
+        return "unmeasured", None, f"bx measured no exit status ({state or 'no state'})"
+    if stopped:
+        return "unmeasured", None, f"bx ended the run ({stopped}), not the lane"
+    if state is not None and state not in ("pass", "fail"):
+        return "unmeasured", None, f"bx says {state}"
+    return ("pass" if exit_status == 0 else "fail"), exit_status, None
+
+
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
@@ -542,8 +565,7 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             print(f"  NO RESULT  {lane_id}: {'not in the lane set' if lane is None else 'bx reported no unit of it'}")
             failed += 1
             continue
-        exit_status = row.get("exit")
-        verdict = ("pass" if exit_status == 0 else "fail") if is_exit(exit_status) else "unmeasured"
+        verdict, exit_status, why = run_verdict(row)
         name, part = split_id(lane_id)
         receipt = {
             "schema": SCHEMA,
@@ -555,7 +577,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "manifest": lane.get("manifest"),
             "argv": list(lane["unit"].get("argv", [])),
             "verdict": verdict,
-            "exit": exit_status if is_exit(exit_status) else None,
+            "exit": exit_status,
+            "unmeasured_why": why,
             "ran": None,
             "log_sha256": None,
             "log_ref": None,
@@ -569,7 +592,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "reason": reason or None,
         }
         write_receipt(root, receipt)
-        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else ""))
+        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
+              + (f" ({why})" if why else ""))
         if verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky":
             # A pass where these inputs also failed is a flake, not a repair (`standing`).
             print(f"  flaky      {lane_id}  passed and failed at digest {receipt['digest'][:12]}; "
@@ -740,6 +764,19 @@ def selftest() -> int:
         expect("a changed plan does not inherit a flaky digest", got.get("A") == "flaky", str(got))
         line = describe(next(r for r in make_plan(root, lanes, "changed", base, c2).rows if r.id == "A"))
         expect("a flaky row says so", line.startswith("  flaky      A  passed and failed"), line)
+        # Red when a status bx did not take from the lane (a run it ended, a unit it never measured)
+        # is read as the lane's fail: a hung machine would make a digest red or flaky.
+        cases_rv = [({"exit": 0, "state": "pass"}, "pass"), ({"exit": 3, "state": "fail"}, "fail"),
+                    ({"exit": 1}, "fail"), ({"exit": None, "state": "not-measured"}, "unmeasured"),
+                    ({"exit": None, "state": "skipped"}, "unmeasured"),
+                    ({"exit": 124, "state": "fail", "stopped": "idle"}, "unmeasured"),
+                    ({"exit": 0, "state": "pass", "pressure": ["oom_kill on m1"]}, "pass"),
+                    ({"exit": True}, "unmeasured")]
+        got_rv = [run_verdict(row)[0] for row, _ in cases_rv]
+        expect("a unit's verdict is the lane's own exit status, and only that",
+               got_rv == [want for _, want in cases_rv], str(got_rv))
+        expect("a run bx ended keeps why, and no exit", run_verdict({"exit": 124, "stopped": "quiet"})[1:]
+               == (None, "bx ended the run (quiet), not the lane"))
         # Red when `standing` lets the last verdict decide a key that holds both.
         expect("a key's standing is flaky when it holds both verdicts, in either order",
                [standing(v) for v in ([], ["pass"], ["fail", "fail"], ["fail", "pass"], ["pass", "fail"])]

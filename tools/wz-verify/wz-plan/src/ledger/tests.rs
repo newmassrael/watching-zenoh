@@ -581,3 +581,54 @@ fn ledger_store_names_and_clock() {
     assert_eq!(int_or_zero(None), Ok(0));
     assert!(int_or_zero(Some(&J::s("x"))).is_err());
 }
+
+#[test]
+fn ledger_run_verdict_is_the_lanes_own_status() {
+    let row = |pairs: &[(&str, J)]| {
+        J::Dict(
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        )
+    };
+    let cases = [
+        (row(&[("exit", J::Int(0)), ("state", J::s("pass"))]), "pass"),
+        (row(&[("exit", J::Int(3)), ("state", J::s("fail"))]), "fail"),
+        (row(&[("exit", J::Int(1))]), "fail"),
+        (
+            row(&[("exit", J::Null), ("state", J::s("not-measured"))]),
+            "unmeasured",
+        ),
+        (
+            row(&[("exit", J::Null), ("state", J::s("skipped"))]),
+            "unmeasured",
+        ),
+        (
+            row(&[
+                ("exit", J::Int(124)),
+                ("state", J::s("fail")),
+                ("stopped", J::s("idle")),
+            ]),
+            "unmeasured",
+        ),
+        (
+            row(&[
+                ("exit", J::Int(0)),
+                ("state", J::s("pass")),
+                ("pressure", J::strs(["oom_kill on m1"])),
+            ]),
+            "pass",
+        ),
+        (row(&[("exit", J::Bool(true))]), "unmeasured"),
+    ];
+    for (r, want) in &cases {
+        assert_eq!(run_verdict(r).0, *want, "{r:?}");
+    }
+    let (_, exit, why) = run_verdict(&row(&[("exit", J::Int(124)), ("stopped", J::s("quiet"))]));
+    assert_eq!(exit, None);
+    assert_eq!(
+        why.as_deref(),
+        Some("bx ended the run (quiet), not the lane")
+    );
+}

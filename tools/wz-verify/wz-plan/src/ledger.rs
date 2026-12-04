@@ -880,13 +880,9 @@ pub fn record(
             failed += 1;
             continue;
         };
-        let exit_status = row.get("exit");
-        let measured = is_exit(exit_status);
-        let verdict = match exit_status {
-            Some(J::Int(0)) => "pass",
-            _ if measured => "fail",
-            _ => "unmeasured",
-        };
+        let (verdict, exit_status, why) = run_verdict(row);
+        let measured = exit_status.is_some();
+        let exit_status = exit_status.as_ref();
         let (name, part) = split_id(lane_id);
         let unit = lane
             .get("unit")
@@ -910,14 +906,8 @@ pub fn record(
             ),
             ("argv".into(), argv_list(unit)?),
             ("verdict".into(), J::s(verdict)),
-            (
-                "exit".into(),
-                if measured {
-                    exit_status.cloned().unwrap_or(J::Null)
-                } else {
-                    J::Null
-                },
-            ),
+            ("exit".into(), exit_status.cloned().unwrap_or(J::Null)),
+            ("unmeasured_why".into(), why.clone().map_or(J::Null, J::s)),
             ("ran".into(), J::Null),
             ("log_sha256".into(), J::Null),
             ("log_ref".into(), J::Null),
@@ -942,7 +932,8 @@ pub fn record(
         } else {
             String::new()
         };
-        out(&format!("  {verdict:<10} {lane_id}{shown}"));
+        let said = why.map(|w| format!(" ({w})")).unwrap_or_default();
+        out(&format!("  {verdict:<10} {lane_id}{shown}{said}"));
         let digest = py::py_str(receipt.get("digest"));
         if verdict == "pass"
             && standing(&verdicts_of(&receipts(root, lane_id, &digest)?)) == Some("flaky")
@@ -957,6 +948,51 @@ pub fn record(
         }
     }
     Ok(if failed > 0 { 1 } else { 0 })
+}
+
+/// `run_verdict`: a unit's verdict from its line of bx's results file, (verdict, exit, why it is
+/// unmeasured). The verdict is the lane's own exit status: a run bx ended (`stopped`) or a unit it
+/// never measured is unmeasured, so a hung machine neither fails a digest nor makes it flaky.
+pub fn run_verdict(row: &J) -> (&'static str, Option<J>, Option<String>) {
+    let exit_status = row.get("exit");
+    let state = row.get("state").filter(|s| !matches!(s, J::Null));
+    if !is_exit(exit_status) {
+        let said = if truthy(state) {
+            py::py_str(state)
+        } else {
+            "no state".to_string()
+        };
+        return (
+            "unmeasured",
+            None,
+            Some(format!("bx measured no exit status ({said})")),
+        );
+    }
+    if truthy(row.get("stopped")) {
+        return (
+            "unmeasured",
+            None,
+            Some(format!(
+                "bx ended the run ({}), not the lane",
+                py::py_str(row.get("stopped"))
+            )),
+        );
+    }
+    if let Some(s) = state {
+        if !matches!(s.as_str(), Some("pass" | "fail")) {
+            return (
+                "unmeasured",
+                None,
+                Some(format!("bx says {}", py::py_str(Some(s)))),
+            );
+        }
+    }
+    let verdict = if exit_status == Some(&J::Int(0)) {
+        "pass"
+    } else {
+        "fail"
+    };
+    (verdict, exit_status.cloned(), None)
 }
 
 /// `summary_lines`: one line per lane the change moved: lane, digest, verdict, executor class.
