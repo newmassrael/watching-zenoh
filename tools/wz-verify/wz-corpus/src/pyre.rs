@@ -28,21 +28,28 @@
 //! with that message, so a gate that cannot read a file refuses instead of passing.
 
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::fmt;
 use std::sync::OnceLock;
 
 use fancy_regex::Regex;
+use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind};
 
 use crate::tree::{Error, Result};
 
-/// The characters Python's `\s` matches in a str pattern, as the body of a class.
-const SPACE: &str = r"\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
-/// The characters Python's `\w` matches in a str pattern, as the body of a class.
-const WORD: &str = r"\p{L}\p{N}_";
+/// The characters Python's `\s` matches in a str pattern, as a class.
+const SPACE: &str = r"[\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
+/// The characters Python's `\w` matches in a str pattern, `str.isalnum()` or `_`, as a class.
+/// CPython 3.12 reads Unicode 15.0 and the regex crate a later version, so the letters and
+/// numbers are those Unicode 15.0 had assigned; `pyre/cpython-3.12-word.txt` is CPython's own
+/// answer for every code point.
+const WORD: &str = r"[\p{L}\p{N}_&&\p{Age=15.0}]";
+/// `\d`, `str.isdecimal()`, of Unicode 15.0 as well (`pyre/cpython-3.12-decimal.txt`).
+const DIGIT: &str = r"[\p{Nd}&&\p{Age=15.0}]";
 /// The same three under `re.ASCII`.
-const ASCII_SPACE: &str = r"\t\n\x0B\x0C\r ";
-const ASCII_WORD: &str = r"A-Za-z0-9_";
-const ASCII_DIGIT: &str = r"0-9";
+const ASCII_SPACE: &str = r"[\t\n\x0B\x0C\r ]";
+const ASCII_WORD: &str = r"[A-Za-z0-9_]";
+const ASCII_DIGIT: &str = r"[0-9]";
 
 /// Python's flags a pattern is compiled with (`re.I | re.M` is `I | M`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -76,7 +83,7 @@ impl Flags {
         }
     }
 
-    /// The class bodies of `\w`, `\s` and `\d` under these flags.
+    /// The classes of `\w`, `\s` and `\d` under these flags.
     fn word(self) -> &'static str {
         if self.ascii {
             ASCII_WORD
@@ -97,7 +104,7 @@ impl Flags {
         if self.ascii {
             ASCII_DIGIT
         } else {
-            r"\p{Nd}"
+            DIGIT
         }
     }
 }
@@ -292,18 +299,50 @@ impl<'t> Caps<'t> {
     }
 }
 
-/// Whether Python's `str.isalnum` calls a non-ASCII character alphanumeric.
+/// Whether CPython 3.12's `str.isalnum` calls a character alphanumeric.
 pub fn unicode_alnum(c: char) -> bool {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re =
-        RE.get_or_init(|| regex::Regex::new(r"\A[\p{L}\p{N}]\z").expect("a fixed class compiles"));
-    let mut buf = [0u8; 4];
-    re.is_match(c.encode_utf8(&mut buf))
+    c != '_' && in_class(word_class(false), c)
+}
+
+/// The class of Python's `\w` (`ascii`: under `re.ASCII`) as the regex crate's syntax reads it.
+fn word_class(ascii: bool) -> &'static ClassUnicode {
+    static UNICODE: OnceLock<ClassUnicode> = OnceLock::new();
+    static ASCII: OnceLock<ClassUnicode> = OnceLock::new();
+    let (cell, source) = if ascii {
+        (&ASCII, ASCII_WORD)
+    } else {
+        (&UNICODE, WORD)
+    };
+    cell.get_or_init(|| class_of(source))
+}
+
+/// One of this module's fixed classes, read by the regex crate's syntax.
+fn class_of(source: &str) -> ClassUnicode {
+    match regex_syntax::parse(source).map(Hir::into_kind) {
+        Ok(HirKind::Class(Class::Unicode(class))) => class,
+        other => panic!("the class {source:?} reads as {other:?}"),
+    }
+}
+
+/// Whether `class` holds `c`.
+fn in_class(class: &ClassUnicode, c: char) -> bool {
+    class
+        .ranges()
+        .binary_search_by(|range| {
+            if range.end() < c {
+                Ordering::Less
+            } else if range.start() > c {
+                Ordering::Greater
+            } else {
+                Ordering::Equal
+            }
+        })
+        .is_ok()
 }
 
 /// Whether `c` is a word character to Python's `\w` (ASCII only under `re.ASCII`).
 fn is_word(c: char, ascii: bool) -> bool {
-    c == '_' || c.is_ascii_alphanumeric() || (!ascii && !c.is_ascii() && unicode_alnum(c))
+    in_class(word_class(ascii), c)
 }
 
 /// Whether Python's `\b` holds at byte `at` of `text`.
@@ -326,11 +365,11 @@ fn words_agree(text: &str, ascii: bool) -> bool {
     }
     let differ = if ascii {
         ASCII.get_or_init(|| {
-            regex::Regex::new(r"[\w--[A-Za-z0-9_]]").expect("a fixed class compiles")
+            regex::Regex::new(&format!(r"[\w--{ASCII_WORD}]")).expect("a fixed class compiles")
         })
     } else {
         UNICODE.get_or_init(|| {
-            regex::Regex::new(r"[\w--[\p{L}\p{N}_]]|[[\p{L}\p{N}_]--\w]")
+            regex::Regex::new(&format!(r"[\w--{WORD}]|[{WORD}--\w]"))
                 .expect("a fixed class compiles")
         })
     };
@@ -812,20 +851,20 @@ fn translate(pattern: &str, flags: Flags, native: bool) -> (String, bool) {
                     continue;
                 };
                 match n {
-                    'w' => out.push_str(&format!("[{word}]")),
+                    'w' => out.push_str(word),
                     'W' => out.push_str(&format!("[^{word}]")),
-                    's' => out.push_str(&format!("[{space}]")),
+                    's' => out.push_str(space),
                     'S' => out.push_str(&format!("[^{space}]")),
-                    'd' => out.push_str(&format!("[{digit}]")),
+                    'd' => out.push_str(digit),
                     'D' => out.push_str(&format!("[^{digit}]")),
                     'b' if native => out.push_str(r"\b"),
                     'B' if native => out.push_str(r"\B"),
-                    'b' => out.push_str(&format!(
-                        "(?:(?<=[{word}])(?![{word}])|(?<![{word}])(?=[{word}]))"
-                    )),
-                    'B' => out.push_str(&format!(
-                        "(?:(?<=[{word}])(?=[{word}])|(?<![{word}])(?![{word}]))"
-                    )),
+                    'b' => {
+                        out.push_str(&format!("(?:(?<={word})(?!{word})|(?<!{word})(?={word}))"))
+                    }
+                    'B' => {
+                        out.push_str(&format!("(?:(?<={word})(?={word})|(?<!{word})(?!{word}))"))
+                    }
                     'Z' => out.push_str(r"\z"),
                     n if n.is_ascii() && !n.is_ascii_alphanumeric() => literal(n, &mut out),
                     n if n.is_ascii() => {
@@ -1196,6 +1235,66 @@ mod tests {
         assert!(Re::new(&escape("a.b-c/d"), NONE)
             .fullmatch("a.b-c/d")
             .is_some());
+    }
+
+    /// The ranges of a CPython reference table (`pyre/*.txt`): `XXXX..YYYY` a line, `#` notes.
+    fn reference(table: &str) -> Vec<(u32, u32)> {
+        let hex = |h: &str| u32::from_str_radix(h, 16).expect("a hex code point");
+        table
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let (lo, hi) = line.split_once("..").expect("a range");
+                (hex(lo), hex(hi))
+            })
+            .collect()
+    }
+
+    fn ranges(class: &ClassUnicode) -> Vec<(u32, u32)> {
+        class
+            .ranges()
+            .iter()
+            .map(|range| (u32::from(range.start()), u32::from(range.end())))
+            .collect()
+    }
+
+    // The tables are CPython 3.12's own answers for every code point.
+    #[test]
+    fn pyre_word_and_digit_are_cpython_312s_for_every_code_point() {
+        let word = reference(include_str!("pyre/cpython-3.12-word.txt"));
+        assert_eq!(ranges(word_class(false)), word);
+        let decimal = reference(include_str!("pyre/cpython-3.12-decimal.txt"));
+        assert_eq!(ranges(&class_of(DIGIT)), decimal);
+        let listed = |c: u32| {
+            word.binary_search_by(|&(lo, hi)| {
+                if hi < c {
+                    Ordering::Less
+                } else if lo > c {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            })
+            .is_ok()
+        };
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            let code = u32::from(c);
+            assert_eq!(is_word(c, false), listed(code), "U+{code:04X}");
+            assert_eq!(unicode_alnum(c), c != '_' && listed(code), "U+{code:04X}");
+        }
+        assert_eq!(
+            ranges(word_class(true)),
+            [(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)]
+        );
+        // Letters and digits Unicode 15.1 and 16.0 added, which CPython 3.12 does not know.
+        for later in ["\u{2EBF0}", "\u{1C89}", "\u{11BC0}"] {
+            assert!(Re::new(r"\w", NONE).search(later).is_none(), "{later:?}");
+            assert!(Re::new(r"[\w]", NONE).search(later).is_none(), "{later:?}");
+            assert!(Re::new(r"\W", NONE).search(later).is_some(), "{later:?}");
+        }
+        assert!(Re::new(r"\d", NONE).search("\u{11BF0}").is_none());
+        assert!(Re::new(r"[^\d]", NONE).search("\u{11BF0}").is_some());
+        assert!(Re::new(r"\d", NONE).search("\u{663}").is_some());
     }
 
     #[test]

@@ -34,6 +34,9 @@ proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
 # The engine every pattern the regex crate can write runs on (wz-corpus's pyre), so no \b of
 # those runs on a backtracking VM.
 regex = "=1.13.2"
+# The regex crate's own syntax tree (wz-corpus's pyre): Python's \w and \d as classes of the
+# Unicode version CPython reads. Pinned exactly, at the version regex 1.13.2 builds on.
+regex-syntax = "=0.8.12"
 sha1_smol = "1.0.1"
 toml = "0.9.12"
 # Python's semantics where an output depends on them (wz-corpus's pyre, py, yaml, pytok): `re`

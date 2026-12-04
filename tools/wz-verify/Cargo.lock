@@ -515,6 +515,7 @@ dependencies = [
  "proc-macro2",
  "ra-ap-rustc_lexer",
  "regex",
+ "regex-syntax",
  "serde_json",
  "sha1_smol",
  "sha2",
