@@ -25,9 +25,9 @@
 //! session, which an ABI reaches through `Arc<dyn SessionEngine>` and nothing else; and
 //! [`SessionDrive`], the session as a C handle holds it (its close, and how it is driven).
 //!
-//! A queryable's callbacks are minted with what the face's queries are held through
-//! ([`QueryHolder`]), so a query a C program keeps past its handler ([`HeldQueryId`]) answers on
-//! its own route whatever engine carried it.
+//! A queryable's callback is handed the row of the query it answers ([`QueryRow`]), so a query a
+//! C program keeps past its callback answers by that row on its own route whatever engine carried
+//! it.
 //!
 //! What stays with an engine is everything that names its sessions: the liveliness sample of the
 //! tokio runtime, and the registry itself.
@@ -103,6 +103,9 @@ pub mod face_record;
 pub mod face_rows;
 pub mod group;
 pub mod held_key;
+// The calls of a host engine's queryable callbacks, found through a thread-local head.
+#[cfg(feature = "std")]
+pub mod answering;
 mod held_slab;
 mod held_tick;
 pub mod listeners;
@@ -158,15 +161,15 @@ pub use engine::{
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
-pub use held_slab::HeldSlab;
+pub use held_slab::{HeldSlab, CALL_ROWS};
 pub use held_tick::HeldTick;
 pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, GetOutcome, HeldQueryId, QblId, QueryHolder, QueryableSink,
-    RawQueryCallback, RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, GetOutcome, QblId, QueryRow, QueryableSink, RawQueryCallback,
+    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
@@ -1791,6 +1794,15 @@ pub struct Declared<Id> {
     /// The entity's key, where the engine's record of it keeps it.
     pub key: KeyView,
 }
+
+// What a declaration answers crosses the port as plain data: reading it runs no drop at the door, and
+// a refusal is one byte (`docs/c-abi-architecture.md`, P10), its statement packed into the same
+// byte as the other causes.
+const _: () = {
+    assert!(!core::mem::needs_drop::<Declared<EntityRow>>());
+    assert!(!core::mem::needs_drop::<Refusal>());
+    assert!(core::mem::size_of::<Refusal>() == 1);
+};
 
 impl Declared<wz_session_core::wire_id::EntityId> {
     /// The declaration of an engine that names its entities by their ids, as the port answers it:

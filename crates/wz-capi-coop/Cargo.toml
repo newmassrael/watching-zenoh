@@ -138,6 +138,8 @@ wz-tls-mbedtls = { path = "../wz-tls-mbedtls", optional = true }
 # takes without `std` (`tls-mbedtls`): its one start (`OnceLock`) and the wall clock a chain's
 # dates are held to.
 wz-host-sync = { path = "../wz-host-sync" }
+# The session's node clock (`node-clock` below), the HLC and its policies.
+wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 
 [features]
 # The host: `std`'s mutex, threads and sleep behind the port's `os`, and the runtime's critical
@@ -173,6 +175,7 @@ std = [
     "wz-capi-port/std",
     "wz-runtime-coop/std",
     "wz-runtime-coop/single-context",
+    "wz-node-time?/std",
 ]
 # A read task beside the program's calls (pico's multi-threaded arm): the session is stepped by a
 # thread of its own, so a callback's call may end on one thread while another undeclares its row,
@@ -202,6 +205,7 @@ concurrent-reads = ["threads"]
 host-sys = [
     "wz-capi-port/os-sys",
     "wz-runtime-coop/single-context",
+    "wz-node-time?/host-sync",
 ]
 # The rows the process's table of engines grows by on the heap policy (`engine-rows`), carved from
 # the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
@@ -798,6 +802,11 @@ tables-on-use = []
 # its links. Off, which is pico's build, no program moves the clock, the config's field holds no
 # value and the text has none of the wait it would end (the capability-cost gate measures it).
 time-base = []
+# The session's node clock (`CoopConfig::node_clock`): built by the open from the session's zid
+# and policy and kept in the engine's place, so whatever stamps for the session (the pico ABI's
+# advanced publisher and `z_timestamp_new`) borrows it through the engine's hold and counts no
+# holder of it. Off, the config's field holds no value and the engine holds no clock.
+node-clock = ["dep:wz-node-time"]
 
 [dev-dependencies]
 # A test build with neither `std` nor `host-sys` links the runtime without a host lock, so the
@@ -815,6 +824,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks.
 wz-runtime-posix = { path = "../wz-runtime-posix" }
+# The session's node clock is an HLC in a test build, so a test of the clock the open builds
+# reads its stamps.
+wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }
 # A test's stand-in peer is a session held over a link its test owns and read by key, which the
 # engine itself never holds, so only a test build carries the runtime's table of gates.
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["held-sessions"] }

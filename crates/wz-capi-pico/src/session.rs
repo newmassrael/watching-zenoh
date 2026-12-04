@@ -4644,6 +4644,15 @@ mod preset_region_tests {
     }
 }
 
+/// The runtime limits a session's node clock runs under: the build's, a pico session holding a
+/// session's limits alone.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "advanced", feature = "clock-source")
+))]
+static BUILD_RUNTIME_LIMITS: wz_session_core::limits::RuntimeLimits =
+    wz_session_core::limits::RuntimeLimits::BUILD;
+
 /// Open `request` on the cooperative engine and install the session in `zs`: a session dialled
 /// over the sockets of the system the build runs on (`crate::coop_host`), and with `peer` one that listens on the `tcp/` endpoint of its
 /// `listen` key as well, opened on this thread before `z_open` returns, as the tokio engine's is.
@@ -4665,6 +4674,24 @@ mod preset_region_tests {
 ///
 /// # Safety
 /// `zs` is a valid, null-initialised `z_owned_session_t`.
+/// The node clock the cooperative engine's open builds in its place for a session under
+/// `policy`: where the session holds one (`crate::session_ext::holds_node_clock`), a clock that
+/// stamps whatever the role, as a pico session's timestamps come from its own zid, under the build's
+/// runtime limits, since a pico session holds its limits alone; where it holds none, no clock, and
+/// a sample takes the system clock's time ordered by the session's last time given.
+#[cfg(all(
+    not(feature = "engine-tokio"),
+    any(feature = "advanced", feature = "clock-source")
+))]
+fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClockAsk> {
+    crate::session_ext::holds_node_clock(policy).then_some(wz_capi_coop::NodeClockAsk {
+        enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+        limits: &BUILD_RUNTIME_LIMITS,
+        // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
+        max_delta_ms: None,
+    })
+}
+
 #[cfg(not(feature = "engine-tokio"))]
 unsafe fn open_on_coop(
     zs: *mut z_owned_session_t,
@@ -4820,6 +4847,10 @@ unsafe fn open_on_coop(
     };
     #[cfg(not(feature = "time-base"))]
     let clock_moves: Option<wz_capi_coop::ClockMovesWord> = None;
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    let node_clock = coop_node_clock_ask(&policy);
+    #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+    let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
     // A config that carries the program's transport opens the engine over its links, and over no
     // socket of the host's; `z_open` has refused a locator the transport does not carry. Either
     // way the session holds the key ids the config states (`crate::key_ids`). The read task waits
@@ -4998,6 +5029,8 @@ unsafe fn open_on_coop(
                 // A session on a time base waits for the program's word that its time moved on
                 // as well as for its links.
                 clock_moves,
+                // The clock pico's session stamps with, whatever its role, in the engine's place.
+                node_clock,
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
                 // A peer this session meets as a peer is told the Final of the initial interest
@@ -5076,14 +5109,6 @@ unsafe fn open_on_coop(
     };
     #[cfg(feature = "entity-link-table")]
     let ext = ext.with_entity_links(request.entity_links);
-    // A refused session clock fails the open as the tokio engine's does, the engine's session
-    // closed first.
-    #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    if ext.clock_refused().is_some() {
-        drop(ext);
-        drive.close();
-        return crate::result::Z_ERR_CONFIG_INVALID_VALUE;
-    }
     // The engine would not tell the connectivity plane its faces.
     #[cfg(feature = "connectivity")]
     if let Some(refused) = ext.face_watch_refused() {
@@ -5186,6 +5211,10 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
         OpenError::Arena(ArenaRefused::Limit { .. }) | OpenError::SnResolution(_) => {
             crate::result::Z_ERR_CONFIG_INVALID_VALUE
         }
+        // The session's clock could not be built over the bound stated for it: the tokio
+        // engine's open fails the same way.
+        #[cfg(any(feature = "advanced", feature = "clock-source"))]
+        OpenError::ClockRefused(_) => crate::result::Z_ERR_CONFIG_INVALID_VALUE,
         // `z_open` judged the statements before this (`crate::link_settings::admit_at_open`), and
         // the engine judges their origins again with the same rule.
         #[cfg(feature = "link-settings")]
@@ -5206,6 +5235,50 @@ fn coop_open_refusal(refused: &wz_capi_coop::OpenError) -> ZResult {
             crate::result::ZEXT_ERR_NO_OWNED_ADDRESS
         }
         _ => crate::result::Z_ERR_TRANSPORT_OPEN_FAILED,
+    }
+}
+
+/// The node clock the cooperative engine's open asks for, read from the session's policy.
+#[cfg(all(
+    test,
+    not(feature = "engine-tokio"),
+    any(feature = "advanced", feature = "clock-source")
+))]
+mod coop_node_clock_ask_tests {
+    use super::coop_node_clock_ask;
+    use crate::session_ext::holds_node_clock;
+    use wz_node_time::node_clock::TimestampingEnabled;
+    use wz_session_core::policy::{AdvancedNodeClock, SessionPolicy};
+
+    /// The open asks for a clock exactly where the session holds one, a clock every role stamps
+    /// with under the build's bound; off, a build without a registrable clock asks for none, and a
+    /// sample takes the system clock's time. Turned red by an ask made whatever the policy says
+    /// (`coop_node_clock_ask` without `holds_node_clock`).
+    #[test]
+    fn the_open_asks_for_a_node_clock_only_where_the_session_holds_one() {
+        for value in [AdvancedNodeClock::Off, AdvancedNodeClock::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_advanced_node_clock(value).is_err() {
+                continue;
+            }
+            let ask = coop_node_clock_ask(&policy);
+            assert_eq!(ask.is_some(), holds_node_clock(&policy), "{}", value.id());
+            if value == AdvancedNodeClock::Off {
+                assert_eq!(
+                    ask.is_some(),
+                    cfg!(feature = "clock-source"),
+                    "off: a registrable clock alone brings one"
+                );
+            }
+            if let Some(ask) = ask {
+                assert_eq!(
+                    ask.enabled,
+                    TimestampingEnabled::all(true),
+                    "every role stamps"
+                );
+                assert_eq!(ask.max_delta_ms, None, "the build's bound");
+            }
+        }
     }
 }
 
@@ -5256,6 +5329,20 @@ mod coop_open_refusal_tests {
                 }
             ))),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+    }
+
+    /// An open whose node clock was refused answers pico's code for a setting it cannot honour, as
+    /// the tokio engine's open does. Turned red by the refusal answered as a failed transport.
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    #[test]
+    fn an_open_whose_clock_was_refused_answers_an_invalid_setting() {
+        let refused = wz_node_time::node_clock::MaxDeltaRefused::NotMilliseconds {
+            stated: alloc::string::String::from("soon"),
+        };
+        assert_eq!(
+            coop_open_refusal(&OpenError::ClockRefused(refused)),
+            Z_ERR_CONFIG_INVALID_VALUE
         );
     }
 

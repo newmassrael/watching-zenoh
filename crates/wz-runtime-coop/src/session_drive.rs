@@ -387,14 +387,51 @@ pub enum WaitOn {
 }
 
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
-/// the waker that makes it ready from any thread. Whoever holds the waker ends the session's next
-/// wait over its links by waking it, as the program's word that its clock moved on does.
+/// what makes it ready from any thread. Whoever holds its waker ends the session's next wait over
+/// its links by waking it, as the program's word that its clock moved on does. The value owns what
+/// the wake is made of: a stack whose waker counts nothing (a descriptor's number in the waker's
+/// word) closes the wake's handles when this is dropped, so the session holds it after every
+/// holder of a clone of its waker.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait SessionWake: Send + Sync {
+    /// What a wait names the wake by.
+    fn on(&self) -> WaitOn;
+
+    /// Make the wake ready, from any thread.
+    fn wake(&self);
+
+    /// A waker that makes the wake ready, for a holder that keeps a `Waker` (a time base's watch,
+    /// the bookkeeping that lowers a due time).
+    ///
+    /// # Safety
+    /// No clone of the waker returned is woken, or dropped, after `self` is dropped: a waker that
+    /// counts nothing writes to a handle that drop closes, whose number may by then name another.
+    unsafe fn waker(&self) -> core::task::Waker;
+}
+
+/// A wake whose waker owns what it wakes (a count of its own, as `Arc`'s waker keeps): what a
+/// stack whose wake is not a handle of the system's makes. Any clone of its waker may outlive it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct StackWake {
     /// What a wait names the wake by.
     pub on: WaitOn,
     /// What makes the wake ready.
     pub waker: core::task::Waker,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl SessionWake for StackWake {
+    fn on(&self) -> WaitOn {
+        self.on
+    }
+
+    fn wake(&self) {
+        self.waker.wake_by_ref();
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        self.waker.clone()
+    }
 }
 
 /// One entry of a wait over several links ([`LinkWaits::wait`]): the link, and whether the wait
@@ -430,6 +467,10 @@ impl LinkWait {
 /// nothing of any link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait LinkWaits: Send + Sync {
+    /// The wake this stack makes for a session ([`Self::wake`]), a value that owns what it is
+    /// made of.
+    type Wake: SessionWake + 'static;
+
     /// Block until one of `on` has input, or room for an entry that asks for it, or `timeout_ms`
     /// has passed; at once when one already has, and when `on` is empty. A failed wait is a
     /// quiet link: the step that follows reads and reports the failure. An entry the stack cannot
@@ -474,7 +515,7 @@ pub trait LinkWaits: Send + Sync {
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
     /// look instead. The provided form has none.
-    fn wake(&self) -> Option<StackWake> {
+    fn wake(&self) -> Option<Self::Wake> {
         None
     }
 
@@ -505,6 +546,8 @@ pub struct NoWaits;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl LinkWaits for NoWaits {
+    type Wake = StackWake;
+
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
         let _ = (on, timeout_ms);
     }

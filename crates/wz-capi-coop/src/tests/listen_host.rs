@@ -22,15 +22,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{
-    BatchStep, FilterPlane, QueryHolder, QueryableSink, SessionDrive, SessionEngine,
-    SubscriberSink, WireKey,
-};
+use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
@@ -968,12 +964,13 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             history: false,
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.send(AnswerParts::keyed(query.keyexpr, b"a"))
-                        .expect("a reply on the query's key");
-                },
-            ),
+            sink: crate::tests::answering(&peer.0, move |query, out| {
+                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                    query.keyexpr,
+                    b"a",
+                ))
+                .expect("a reply on the query's key");
+            }),
         },
     )
     .expect("the engine has queryables in this build");
@@ -1020,12 +1017,10 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                        out.send(AnswerParts::keyed(query.keyexpr, b"a"))
-                            .expect("a reply on the query's key");
-                    },
-                ),
+                sink: crate::tests::answering(&listener.0, |query, out| {
+                    out.send(AnswerParts::keyed(query.keyexpr, b"a"))
+                        .expect("a reply on the query's key");
+                }),
             },
         )
         .expect("the engine has queryables in this build");
@@ -1941,10 +1936,9 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
+                    sink: crate::tests::answering(
+                        &peer.as_ref().expect("the peer stands").0,
+                        move |query, out| {
                             asked.fetch_add(1, Ordering::SeqCst);
                             out.send(AnswerParts::keyed(query.keyexpr, b"b"))
                                 .expect("a reply on the query's key");
@@ -2015,15 +2009,14 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
-                        asked.fetch_add(1, Ordering::SeqCst);
-                        out.send(AnswerParts::keyed(query.keyexpr, b"k"))
-                            .expect("a reply on the query's key");
-                    },
-                ),
+                sink: crate::tests::answering(&peer.0, move |query, out| {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"k",
+                    ))
+                    .expect("a reply on the query's key");
+                }),
             },
         )
         .expect("the engine has queryables in this build");

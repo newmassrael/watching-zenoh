@@ -411,6 +411,9 @@ advanced = [
     # The advanced publishers and subscribers lie in places of the session's arena on the
     # cooperative engine, and their caches keep their samples in the session's ring.
     "wz-capi-coop?/advanced",
+    # The session's node clock, which the publisher stamps with, lies in the engine's place on
+    # the cooperative engine.
+    "wz-capi-coop?/node-clock",
     # The subscribers' miss listeners are rows of the session's extension listener rows, which
     # either engine's `advanced` holds.
     "wz-capi-port/ext-listeners",
@@ -426,6 +429,9 @@ clock-source = [
     "wz-node-time/clock-source",
     "wz-capi-port/clock-source",
     "wz-capi-core?/clock-source",
+    # The session's node clock, which a registered clock is read through, lies in the engine's
+    # place on the cooperative engine.
+    "wz-capi-coop?/node-clock",
 ]
 # `event-ring`: the node's event log and the doors that write and read it (`zext_event_emit`,
 # `zext_event_read`, `zext_event_get_dropped`). wz's own, which zenoh-pico has not, so off as the

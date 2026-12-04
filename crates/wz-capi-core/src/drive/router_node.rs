@@ -210,12 +210,6 @@ impl RouterState {
     /// What the queries of a queryable the node hosts are kept through: a handler asks it to keep
     /// the query it is handed and answers it after it has returned. It holds the node weakly, as
     /// the node holds the handler.
-    pub fn query_holder(&self) -> Arc<dyn wz_capi_port::QueryHolder> {
-        Arc::new(self.node_query_holder())
-    }
-
-    /// [`Self::query_holder`] as the concrete holder, for a caller that answers through it
-    /// without naming the port's traits.
     pub fn node_query_holder(&self) -> RouterQueryHolder {
         RouterQueryHolder {
             forwarder: Arc::downgrade(&self.forwarder),
@@ -436,13 +430,15 @@ impl RouterQueryHolder {
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }
-}
 
-impl wz_capi_port::QueryHolder for RouterQueryHolder {
-    fn keep_query(
+    /// Keep the query `view` describes, which the handler this thread is inside of was handed,
+    /// in the node's slab: the row the keep answers. `Ok(None)` outside a handler, where there is
+    /// no query to keep; refused with [`wz_capi_port::Refusal::Closed`] once the node is closed
+    /// or gone.
+    pub fn keep_query(
         &self,
         view: &wz_session_core::query_sink::QueryRef<'_>,
-    ) -> Result<Option<wz_capi_port::HeldQueryId>, wz_capi_port::Refusal> {
+    ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
         if self.is_closed() {
             return Err(wz_capi_port::Refusal::Closed);
         }
@@ -454,10 +450,6 @@ impl wz_capi_port::QueryHolder for RouterQueryHolder {
             return Ok(None);
         };
         kept.keep(view.rid, RouterKept { held }).map(Some)
-    }
-
-    fn session_closed(&self) -> bool {
-        self.is_closed()
     }
 }
 
