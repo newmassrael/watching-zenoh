@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's link over one platform socket, whatever its protocol: [`LinkBody`], the one type
-//! a session names for a link, on the slot profile (`crate::ip_stack::IpDriver`) and in a closed
-//! set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and a
+//! a session names for a link, in a session slot on the slot profile (`crate::ip_stack::IpStack`)
+//! and in a closed set's cell (`crate::ip_link::IpLink`). A datagram socket's link ([`DatagramFlow`]) and a
 //! stream's ([`StreamFlow`], under its framing: zenoh's length or a WebSocket's frame) are its
 //! two flows, beside the one kind of link a closed set adds that its stack does not open
 //! ([`LinkBody::Added`], a group's driver), and every call of the session's traits is answered by

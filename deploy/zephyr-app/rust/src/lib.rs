@@ -20,8 +20,8 @@
 //! acceptor handshake to `Established` against a reactive peer, with the
 //! anti-amplification cookie round-tripped, then a dispatched application
 //! Frame — the same `run_acceptor_e2e_on` scenario the bare-metal and FreeRTOS
-//! images run over lwIP, here through [`ZephyrTopology`]: the acceptor is a
-//! `ZephyrUdpDriver` built with NO peer (it learns it from the InitSyn), the
+//! images run over lwIP, here through [`ZephyrTopology`]: the acceptor is the
+//! one link body's datagram flow built with NO peer (it learns it from the InitSyn), the
 //! peer a second socket on the loopback interface. R2916 proved the link's two
 //! seams with a single round trip; this drives the whole session through them.
 //!
@@ -39,10 +39,12 @@ use alloc::vec::Vec;
 // `platform-zephyr` gate (this deploy is the consumer that proves it), not a
 // direct wz-runtime-zephyr dep — mirroring mcu-freertos-demo's wz::runtime_freertos.
 use wz::runtime_coop::ip_link::{owned_link, OwnedLink};
+use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::link_cells::{CellRc, OneTask};
 use wz::runtime_coop::session_drive::OpenedLink;
+use wz::runtime_coop::udp_link::DatagramFlow;
 use wz::runtime_zephyr::glue::{log, log_line};
-use wz::runtime_zephyr::net::{ZephyrUdpDriver, ZephyrUdpSocket};
+use wz::runtime_zephyr::net::ZephyrUdpSocket;
 use wz::runtime_zephyr::{ZephyrClock, ZephyrEntropy, ZephyrEpoch};
 use wz_mcu_session_acceptor::{
     run_acceptor_e2e_on_with_progress, AcceptorE2eOutcome, AcceptorTopology, DataMode, PEER_PORT,
@@ -80,7 +82,7 @@ extern "C" {
 /// ends, the session owning the link until then.
 struct ZephyrTopology {
     /// The acceptor's link in its cell, until its session takes it.
-    driver: Option<CellRc<ZephyrUdpDriver>>,
+    driver: Option<CellRc<LinkBody>>,
     peer: ZephyrUdpSocket,
     rx: Vec<u8>,
     /// The link's receive failed: read as its session ended.
@@ -93,15 +95,15 @@ struct ZephyrTopology {
 // By reference, so the image reads what `session_ended` kept once the e2e is done.
 impl AcceptorTopology for &mut ZephyrTopology {
     // One object is both faces: the session's sink and the loop's link.
-    type Link = ZephyrUdpDriver;
+    type Link = LinkBody;
 
-    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<ZephyrUdpDriver, OneTask>>> {
+    fn acceptor_link(&mut self) -> Option<OpenedLink<OwnedLink<LinkBody, OneTask>>> {
         // The cell was made with one handle, so the session is its owner.
         owned_link(self.driver.take()?).ok()
     }
 
-    fn session_ended(&mut self, link: &ZephyrUdpDriver) {
-        self.rx_failed = link.rx_error().is_some();
+    fn session_ended(&mut self, link: &LinkBody) {
+        self.rx_failed = matches!(link, LinkBody::Datagram(flow) if flow.rx_error().is_some());
         // The link learnt its two locators from the InitSyn it answered.
         self.learnt = link
             .link_endpoints()
@@ -145,7 +147,7 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     };
     // Built with NO peer, as an acceptor is: it learns it from the InitSyn.
-    let Some(driver) = CellRc::try_boxed(ZephyrUdpDriver::acceptor(link)) else {
+    let Some(driver) = CellRc::try_boxed(LinkBody::Datagram(DatagramFlow::acceptor(link))) else {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };

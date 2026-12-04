@@ -4,9 +4,9 @@
 //! A platform's datagram and stream sockets as ONE network stack: a dial to `udp/...` opens the
 //! datagram link (`udp_link`), a dial to `tcp/...` the stream link (`stream_link`), a dial to
 //! `tls/...` the stream link over the secure channel the stack was given (`with_tls`; without one
-//! it is unsupported). On the slot profile each is an [`IpDriver`], so a session slot holds one type
-//! for all; on the heap profile each is a variant of one `IpLink` in its cell, read as that type,
-//! the links a stack wrapping this one makes among them.
+//! it is unsupported). Each is the one [`LinkBody`]: a value in a session slot on the slot profile,
+//! a value in a cell of its own on the heap profile, read there as `IpLink` with the links a stack
+//! wrapping this one makes among them.
 //!
 //! On the slot profile the stack is `IpStack`, whose links claim their buffers from the image's
 //! tables and live in the session slots. On the heap profile it is `IpLinks`, the session shell's
@@ -14,9 +14,10 @@
 //! claim them from the tables a session lays out in the memory it reserved when it opened
 //! (`SessionLinks::lend_buffers`).
 //!
-//! A platform with both sockets (the host's) uses this stack; one with datagram sockets only uses
-//! the datagram stack alone, which refuses a `tcp/` dial as unsupported. Which links an image can
-//! dial is then the stack it names, not a flag beside it.
+//! A platform with both sockets (the host's) names both; one with datagram sockets only names no
+//! stream dial (`NoDial`), and one with streams only no datagram socket (`NoDatagram`), and a dial
+//! to what it does not carry is refused as unsupported before any buffer is claimed. Which links an
+//! image can dial is then the stack it names, not a flag beside it.
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use alloc::boxed::Box;
@@ -77,13 +78,13 @@ use crate::stream_link::StreamSocket;
 use crate::stream_link::STREAM_RX_CAPACITY;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::stream_link::{StreamEnds, StreamFlow, StreamFraming};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::udp_link::DatagramFlow;
 use crate::udp_link::DatagramSocket;
 #[cfg(feature = "session-slot")]
-use crate::udp_link::UdpStack;
+use crate::udp_link::SERVICE_WAIT_MS;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, UDP_RX_CAPACITY};
+use crate::udp_link::UDP_RX_CAPACITY;
+#[cfg(any(feature = "session-slot", feature = "alloc"))]
+use crate::udp_link::{bind_refused, datagram_ends_fit, dial_bind, DatagramFlow};
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
 use crate::udp_link::{LinkSocket, PortPeer, UdpPort};
 
@@ -125,14 +126,6 @@ where
     F: HoldsSocket<LinkSocket<U, N::Shared, N::Ports>>,
 {
 }
-
-/// The link of one session over a platform's datagram sockets and its streams, the slot profile's
-/// link, a value in a session slot: a datagram, a stream or a secure stream link, as its dial
-/// named, one body whatever the socket ([`LinkBody`]), its receive buffer and the memory it
-/// encodes its frames into lent by the image's byte tables. A stream link is written where the
-/// session's slot keeps it ([`LinkBody::stream_in`]) rather than built in the frame of the dial and
-/// moved there. The heap profile holds the same body in a cell of its own (`IpLink`).
-pub type IpDriver = LinkBody;
 
 /// A link of a stack read behind its tables, as the session shell's pump reads it: each read going
 /// through the link's own table, a reference that counts nothing on the link its session's sink
@@ -1212,16 +1205,26 @@ where
 }
 
 /// A platform's datagram sockets `U` and the streams its dial `D` opens as one stack of the slot
-/// profile's session host. Each link it opens claims its receive buffer and the buffer its frames
-/// are encoded into from the two tables the image declares, whichever protocol it speaks: a
-/// stream link's receive buffer holds a batch with its length, so the tables are sized for that.
+/// profile's session host, each link the one [`LinkBody`] in the session's slot. Each link it
+/// opens claims its receive buffer and the buffer its frames are encoded into from the two tables
+/// the image declares, whichever protocol it speaks: a datagram link's receive buffer holds the
+/// batch the session advertises, a stream link's a batch with its length, so the tables are sized
+/// for the longer of the two the image carries. A platform whose net stack runs on threads of its
+/// own (the kernel's, the host's) has no input path for the drive loop to advance, so the loop
+/// pumps each link through the link itself ([`DriverPump`]). The sockets are the platform's
+/// descriptors, so no pool of them is declared here; a descriptor the platform cannot give is the
+/// dial's [`LinkOpenError::Exhausted`], and the session host's tables bound how many are open.
 #[cfg(feature = "session-slot")]
 pub struct IpStack<U, D, L = NoDial> {
-    udp: UdpStack<U>,
+    local: IpAddr,
     pub(crate) rx: &'static dyn ByteSource,
     pub(crate) tx: &'static dyn ByteSource,
     pub(crate) dial: D,
     tls: L,
+    /// What each datagram link this stack opens is allowed to wait for a datagram when its session
+    /// has nothing due sooner ([`DatagramFlow::with_idle_wait_ms`]).
+    idle_wait_ms: u32,
+    datagrams: core::marker::PhantomData<fn() -> U>,
 }
 
 // Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
@@ -1244,7 +1247,9 @@ where
 {
     /// The stack of a node whose own address is `local`, whose links take their receive buffers
     /// from `rx` and their frame buffers from `tx`, whose `tcp/` links run over the streams `dial`
-    /// opens, and which carries no `tls/` link until [`IpStack::with_tls`] gives it one.
+    /// opens, and which carries no `tls/` link until [`IpStack::with_tls`] gives it one. A
+    /// `udp/` dial to a peer of the other family binds the unspecified address of the peer's
+    /// ([`dial_bind`]).
     pub const fn new(
         local: IpAddr,
         rx: &'static dyn ByteSource,
@@ -1252,11 +1257,13 @@ where
         dial: D,
     ) -> Self {
         Self {
-            udp: UdpStack::new(local, rx, tx),
+            local,
             rx,
             tx,
             dial,
             tls: NoDial,
+            idle_wait_ms: SERVICE_WAIT_MS as u32,
+            datagrams: core::marker::PhantomData,
         }
     }
 }
@@ -1273,27 +1280,32 @@ where
     /// The same stack, whose `tls/` links run over the secure channels `tls` opens.
     pub fn with_tls<S: StreamDial>(self, tls: S) -> IpStack<U, D, S> {
         IpStack {
-            udp: self.udp,
+            local: self.local,
             rx: self.rx,
             tx: self.tx,
             dial: self.dial,
             tls,
+            idle_wait_ms: self.idle_wait_ms,
+            datagrams: self.datagrams,
         }
     }
 
-    /// Let the datagram links of this stack wait up to `ms` milliseconds when their session has
-    /// nothing due sooner (`UdpStack::with_idle_wait_ms`). A stream link waits the loop's tick.
+    /// Let the datagram links of this stack wait up to `ms` milliseconds for a datagram when their
+    /// session has nothing due sooner. The image says so when it has ONE session and nothing else
+    /// its loop waits on: with several, a link that blocks for long would leave the others'
+    /// sockets unread for as long. The default is the tick. A stream link waits the loop's tick.
     #[must_use]
     pub const fn with_idle_wait_ms(mut self, ms: u32) -> Self {
-        self.udp = self.udp.with_idle_wait_ms(ms);
+        self.idle_wait_ms = ms;
         self
     }
 
-    /// The link of a dial to `to`. A table with no buffer free is [`LinkOpenError::Exhausted`]; a
-    /// connection the other end does not take is [`LinkOpenError::Refused`]; a `tls/` dial on a
-    /// stack given no secure channel is [`LinkOpenError::Unsupported`], before any buffer is
-    /// claimed; whatever was claimed before a refusal goes back with it.
-    pub fn bind_initiator(&self, to: Locator) -> Result<IpDriver, LinkOpenError> {
+    /// The link of a dial to `to`. A table with no buffer free, like a platform with no socket to
+    /// give, is [`LinkOpenError::Exhausted`]; a connection the other end does not take is
+    /// [`LinkOpenError::Refused`]; a protocol the stack does not carry (a `tls/` dial on a stack
+    /// given no secure channel) is [`LinkOpenError::Unsupported`], before any buffer is claimed;
+    /// whatever was claimed before a refusal goes back with it.
+    pub fn bind_initiator(&self, to: Locator) -> Result<LinkBody, LinkOpenError> {
         let mut out = core::mem::MaybeUninit::uninit();
         self.bind_initiator_in(to, &mut out)?;
         // SAFETY: `bind_initiator_in` answered `Ok`, so it wrote `out`.
@@ -1307,7 +1319,7 @@ where
     pub fn bind_initiator_in(
         &self,
         to: Locator,
-        out: &mut core::mem::MaybeUninit<IpDriver>,
+        out: &mut core::mem::MaybeUninit<LinkBody>,
     ) -> Result<(), LinkOpenError> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
@@ -1315,8 +1327,18 @@ where
         match ip.proto {
             LinkProto::Udp if !U::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Udp => {
-                out.write(LinkBody::Datagram(self.udp.bind_initiator(ip.at)?));
+                let (rx, tx) = self.claim()?;
+                // Port 0 has the stack choose a free one, one per initiator session.
+                let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                if !datagram_ends_fit(&socket, Some(ip.at)) {
+                    return Err(LinkOpenError::Unsupported);
+                }
+                out.write(LinkBody::Datagram(
+                    DatagramFlow::initiator_in(socket, ip.at, rx, tx)
+                        .with_idle_wait_ms(self.idle_wait_ms),
+                ));
             }
+            LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
                 let socket = named(self.dial.dial(ip.at)?)?;
@@ -1352,7 +1374,7 @@ pub(crate) fn named<S: StreamSocket>(stream: S) -> Result<S, LinkOpenError> {
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D, L> Bind<IpDriver> for IpStack<U, D, L>
+impl<U, D, L> Bind<LinkBody> for IpStack<U, D, L>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1362,14 +1384,14 @@ where
 {
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
-    fn bind(&mut self, to: Locator) -> Result<IpDriver, LinkOpenError> {
+    fn bind(&mut self, to: Locator) -> Result<LinkBody, LinkOpenError> {
         self.bind_initiator(to)
     }
 
     fn bind_in(
         &mut self,
         to: Locator,
-        out: &mut core::mem::MaybeUninit<IpDriver>,
+        out: &mut core::mem::MaybeUninit<LinkBody>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
     }
@@ -1377,7 +1399,7 @@ where
 
 /// The listening half of an [`IpStack`]: the port a node accepts `tcp/` connections on, and the
 /// tables each accepted link takes its buffers from. It is made by [`IpStack::acceptor`] and
-/// yields the same [`IpDriver`] a dial does, over the stream the listener accepted.
+/// yields the same [`LinkBody`] a dial does, over the stream the listener accepted.
 #[cfg(feature = "session-slot")]
 pub struct IpAcceptor<A, U, L = NoStream> {
     listener: A,
@@ -1405,14 +1427,14 @@ impl<A, U, L> IpAcceptor<A, U, L> {
 }
 
 #[cfg(feature = "session-slot")]
-impl<A, U, L> Accept<IpDriver> for IpAcceptor<A, U, L>
+impl<A, U, L> Accept<LinkBody> for IpAcceptor<A, U, L>
 where
     A: StreamListen,
     A::Stream: 'static,
     U: DatagramSocket + 'static,
     L: StreamSocket + 'static,
 {
-    fn accept(&mut self) -> Result<Option<IpDriver>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<LinkBody>, LinkOpenError> {
         // The connection comes off the port before the buffers are claimed, so a node with a full
         // table closes it rather than leave it queued: its peer sees the close, not a handshake
         // that never starts, and a poll that finds no connection claims nothing.
@@ -1461,14 +1483,14 @@ impl<A, U, T> IpTlsAcceptor<A, U, T> {
 }
 
 #[cfg(feature = "session-slot")]
-impl<A, U, T> Accept<IpDriver> for IpTlsAcceptor<A, U, T>
+impl<A, U, T> Accept<LinkBody> for IpTlsAcceptor<A, U, T>
 where
     A: StreamListen,
     A::Stream: 'static,
     U: DatagramSocket + 'static,
     T: StreamSocket + 'static,
 {
-    fn accept(&mut self) -> Result<Option<IpDriver>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<LinkBody>, LinkOpenError> {
         // As [`IpAcceptor`]: the connection comes off the port before the buffers are claimed, so
         // a full node closes it, and a poll that finds none claims nothing.
         let Some(stream) = self.listener.accept()? else {
@@ -1536,11 +1558,11 @@ where
     L: StreamDial + 'static,
     L::Stream: 'static,
 {
-    type Driver = IpDriver;
-    type Pump = DriverPump<IpDriver>;
+    type Driver = LinkBody;
+    type Pump = DriverPump<LinkBody>;
     type Lane = ();
 
-    fn pump(&self, driver: SlotDriver<IpDriver>, _lane: Option<()>) -> Self::Pump {
+    fn pump(&self, driver: SlotDriver<LinkBody>, _lane: Option<()>) -> Self::Pump {
         DriverPump(driver)
     }
 }
@@ -1741,19 +1763,12 @@ mod tests {
         #[cfg(feature = "session-slot")]
         {
             assert!(!bind_opens_ipv6::<
-                IpDriver,
+                LinkBody,
                 IpStack<Datagrams<false>, NoDial>,
             >());
-            assert!(bind_opens_ipv6::<IpDriver, IpStack<Datagrams<false>, Dial>>());
+            assert!(bind_opens_ipv6::<LinkBody, IpStack<Datagrams<false>, Dial>>());
             // A stack of datagram sockets alone answers as its socket does.
-            assert!(bind_opens_ipv6::<
-                crate::udp_link::FixedUdpDriver,
-                UdpStack<Datagrams<true>>,
-            >());
-            assert!(!bind_opens_ipv6::<
-                crate::udp_link::FixedUdpDriver,
-                UdpStack<Datagrams<false>>,
-            >());
+            assert!(bind_opens_ipv6::<LinkBody, IpStack<Datagrams<true>, NoDial>>());
         }
     }
 
@@ -2005,7 +2020,7 @@ mod tests {
         let stack = IpStack::<Datagrams, Dial>::new(NODE, &ACCEPT_RX, &ACCEPT_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(1));
         assert_eq!(acceptor.local(), LISTENING);
-        let link: IpDriver = acceptor
+        let link: LinkBody = acceptor
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
@@ -2033,7 +2048,7 @@ mod tests {
                 .with_tls(Dial);
         let mut acceptor = stack.tls_acceptor(Listener::with_waiting(2));
         assert_eq!(acceptor.local(), LISTENING);
-        let link: IpDriver = acceptor
+        let link: LinkBody = acceptor
             .accept()
             .expect("the port is sound")
             .expect("a connection waited");
@@ -2041,7 +2056,7 @@ mod tests {
         assert!(link.batch_length_prefixed(), "a stream frames its batches");
         assert_eq!(link.link_rx_capacity(), 66);
         assert_eq!(acceptor.refused(), 0);
-        let full: Result<Option<IpDriver>, _> = acceptor.accept();
+        let full: Result<Option<LinkBody>, _> = acceptor.accept();
         assert!(
             matches!(full, Err(LinkOpenError::Exhausted)),
             "one buffer pair, and the first link holds it"
@@ -2052,7 +2067,7 @@ mod tests {
             "a full node counts the one it closed"
         );
         drop(link);
-        let quiet: Result<Option<IpDriver>, _> = acceptor.accept();
+        let quiet: Result<Option<LinkBody>, _> = acceptor.accept();
         assert!(
             matches!(quiet, Ok(None)),
             "the refused connection was taken off the port, not left queued"
@@ -2070,7 +2085,7 @@ mod tests {
         let mut stack = IpStack::<Datagrams, Dial>::new(NODE, &IDLE_RX, &IDLE_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(0));
         for _ in 0..3 {
-            let none: Result<Option<IpDriver>, _> = acceptor.accept();
+            let none: Result<Option<LinkBody>, _> = acceptor.accept();
             assert!(matches!(none, Ok(None)));
         }
         let open = stack
@@ -2089,18 +2104,18 @@ mod tests {
     fn a_connection_with_no_buffer_for_it_is_taken_off_the_port_and_counted() {
         let stack = IpStack::<Datagrams, Dial>::new(NODE, &FULL_RX, &FULL_TX, Dial);
         let mut acceptor = stack.acceptor(Listener::with_waiting(3));
-        let held: IpDriver = acceptor
+        let held: LinkBody = acceptor
             .accept()
             .expect("a free table")
             .expect("a connection waited");
-        let second: Result<Option<IpDriver>, _> = acceptor.accept();
+        let second: Result<Option<LinkBody>, _> = acceptor.accept();
         assert!(
             matches!(second, Err(LinkOpenError::Exhausted)),
             "the table is full"
         );
         assert_eq!(acceptor.refused(), 1);
         drop(held);
-        let third: IpDriver = acceptor
+        let third: LinkBody = acceptor
             .accept()
             .expect("the buffers came back")
             .expect("the third connection still waited, the second was not left queued");
@@ -2125,7 +2140,7 @@ mod tests {
             broken: true,
             ..Listener::with_waiting(1)
         });
-        let broken: Result<Option<IpDriver>, _> = acceptor.accept();
+        let broken: Result<Option<LinkBody>, _> = acceptor.accept();
         assert!(matches!(broken, Err(LinkOpenError::Unsupported)));
         assert_eq!(acceptor.refused(), 0);
     }
