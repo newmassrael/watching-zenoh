@@ -2046,12 +2046,27 @@ impl<'b> Parser<'b> {
                         at += 1;
                     }
                 }
-                _ => column += 1,
+                _ => column += self.columns(at),
             }
             at += 1;
         }
         self.cursor.set((at, line, column));
         (line + 1, column)
+    }
+
+    /// The columns document unit `at` counts for: expat counts in the encoding it holds when
+    /// asked, so once a declaration switched to a one-byte encoding, a byte order mark read
+    /// before the switch counts each of its three bytes.
+    fn columns(&self, at: usize) -> usize {
+        if self.encoding == Encoding::Utf8 {
+            return 1;
+        }
+        let end = self
+            .offsets
+            .get(at + 1)
+            .copied()
+            .unwrap_or(self.bytes.len());
+        end - self.offsets[at]
     }
 
     fn error(&self, code: u32, what: &str) -> XmlError {
