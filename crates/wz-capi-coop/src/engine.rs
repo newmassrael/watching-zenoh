@@ -3577,7 +3577,8 @@ impl RoomTable {
     /// yet, as `Some(None)`.
     #[cfg(any(
         feature = "tx-held-wait",
-        all(wz_round, any(feature = "listen", feature = "group"))
+        all(wz_round, any(feature = "listen", feature = "group")),
+        wz_behind_waiters
     ))]
     fn place(&mut self, at: usize) -> Option<Option<RoomPlace>> {
         #[cfg(not(wz_on_use))]
@@ -3636,11 +3637,14 @@ pub(crate) struct RoomPlace {
     #[cfg(feature = "tx-held-wait")]
     on: WaitOn,
     /// The table's mark when the face took the place.
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+    #[cfg(any(
+        all(wz_round, any(feature = "listen", feature = "group")),
+        wz_behind_waiters
+    ))]
     since: u64,
     /// How many blocking publishes wait for the face's room with nothing of the session held
     /// (`LinkRooms::waiting`).
-    #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+    #[cfg(wz_behind_waiters)]
     waiting: u16,
 }
 
@@ -3673,6 +3677,30 @@ impl<W: LinkWaits> Drop for WaitingOn<'_, W> {
     }
 }
 
+/// A blocking send's wait for the room of the faces of a set with nothing held
+/// (`LinkRooms::waiting_on`), each face of it unmarked as it ends.
+#[cfg(all(wz_plans, wz_behind_waiters))]
+pub(crate) struct WaitingOnSet<'r, W: LinkWaits> {
+    rooms: &'r LinkRooms<W>,
+    set: DroppedOn,
+    /// The table's mark when the faces were marked: a place whose face came later is no mark's.
+    mark: u64,
+}
+
+#[cfg(all(wz_plans, wz_behind_waiters))]
+impl<W: LinkWaits> Drop for WaitingOnSet<'_, W> {
+    fn drop(&mut self) {
+        let mut rooms = lock(&self.rooms.rooms);
+        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| self.set.contains(at)) {
+            if let Some(Some(place)) = rooms.held(at) {
+                if place.since <= self.mark {
+                    place.waiting = place.waiting.saturating_sub(1);
+                }
+            }
+        }
+    }
+}
+
 /// What a droppable send meets of the faces a blocking publish waits on for their room with
 /// nothing of the session held (`LinkRooms::waiting`): each such face is answered as behind a
 /// send that holds it (`LinkRooms::for_held`). Pico's profile drops the send on it at once and
@@ -3680,7 +3708,7 @@ impl<W: LinkWaits> Drop for WaitingOn<'_, W> {
 /// zenoh's asks that face for room within the send's `wait_before_drop`, spent once whatever the
 /// number of faces, and drops it there when none comes, as zenoh's queue drops a droppable message
 /// it held behind a blocking one. The other faces are sent it as ever.
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(wz_behind_waiters)]
 struct BehindWaiters {
     droppable: bool,
     left_us: u64,
@@ -3688,7 +3716,7 @@ struct BehindWaiters {
     told: bool,
 }
 
-#[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+#[cfg(wz_behind_waiters)]
 impl BehindWaiters {
     /// What a send that may be dropped when `droppable`, out of `wait_us` in all, meets.
     const fn new(droppable: bool, wait_us: u64) -> Self {
@@ -3833,9 +3861,12 @@ impl<W: LinkWaits> LinkRooms<W> {
         *place = Some(RoomPlace {
             #[cfg(feature = "tx-held-wait")]
             on,
-            #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
+            #[cfg(any(
+                all(wz_round, any(feature = "listen", feature = "group")),
+                wz_behind_waiters
+            ))]
             since: mark,
-            #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+            #[cfg(wz_behind_waiters)]
             waiting: 0,
         });
         rooms.mark = mark;
@@ -3873,9 +3904,31 @@ impl<W: LinkWaits> LinkRooms<W> {
         }
     }
 
+    /// Mark each face of `set` as waited on for its room by a blocking send with nothing of the
+    /// session or of any face held, until the marks are dropped, as [`Self::waiting`] marks one:
+    /// where the faces' sends are made from other threads with no session's lock between them, a
+    /// droppable send on such a face would take each slot its link frees before the waiting send
+    /// looks again. The marks are let go of on the faces that held their places when they were
+    /// made: a face that took a place since was not marked.
+    #[cfg(all(wz_plans, wz_behind_waiters))]
+    pub(crate) fn waiting_on(&self, set: &DroppedOn) -> WaitingOnSet<'_, W> {
+        let mut rooms = lock(&self.rooms);
+        let mark = rooms.mark;
+        for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| set.contains(at)) {
+            if let Some(Some(place)) = rooms.held(at) {
+                place.waiting = place.waiting.saturating_add(1);
+            }
+        }
+        WaitingOnSet {
+            rooms: self,
+            set: *set,
+            mark,
+        }
+    }
+
     /// Whether a blocking publish waits for the room of the face at place `at` with nothing of
     /// the session held (`Self::waiting`).
-    #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
+    #[cfg(wz_behind_waiters)]
     pub(crate) fn waited(&self, at: usize) -> bool {
         lock(&self.rooms)
             .place(at)
@@ -4060,6 +4113,11 @@ const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
         lease_us
     }
 }
+
+/// The longest a blocking send waits with nothing held between two looks of its own at its links
+/// (`CoopEngine::wait_room_rung`): a millisecond, a tick of the clocks the waits count in.
+#[cfg(all(wz_plans, wz_behind_waiters))]
+pub(crate) const ROOM_LOOK_MS: u64 = 1;
 
 /// `probes` in a build without the probe stage: no fan-out probes.
 #[cfg(all(feature = "listen", not(feature = "tx-probe")))]
@@ -16435,8 +16493,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// is the message's expiry, which the session's `tx-expiry-keeps-session` policy settles: the
     /// caller is told, or the session is closed by its drive loop, outside every hold. What the last
     /// leg that failed came to, else `Ok(0)`. The session's reader, a callback's put on it among
-    /// them, waits for nothing: its wait is spent at once, as the room its links lack is made by
-    /// the reads of peers that may be waiting for this reader's own.
+    /// them, waits for nothing: a face that had no room refuses it the put
+    /// (`FanoutError::NoRoom`), as the room its links lack is made by the reads of peers that may
+    /// be waiting for this reader's own, and the session is kept whatever its expiry policy.
+    /// Where other threads send droppable puts, the faces waited on are marked
+    /// (`LinkRooms::waiting_on`) and the wait is woken by a slot given back
+    /// (`Self::wait_room_rung`).
     #[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
     fn legs_unheld(
         &self,
@@ -16444,11 +16506,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         take: u64,
         wait_us: u64,
     ) -> Result<usize, FanoutError> {
-        let wait_us = if self.seat.sits_here() { 0 } else { wait_us };
         let mut how = FaceSend::Probe;
         let mut again: Option<DroppedOn> = None;
         let mut deadline_us: Option<u64> = None;
         let mut outcome = Ok(0);
+        // The faces whose room the publish waits for, marked from its first wait to its end
+        // (`LinkRooms::waiting_on`).
+        #[cfg(all(wz_plans, wz_behind_waiters))]
+        let mut _marked = None;
+        #[cfg(test)]
+        let mut _counted = None;
         loop {
             let mut no_room = DroppedOn::none(take);
             let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
@@ -16468,11 +16535,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if no_room.is_empty() || how == FaceSend::Spent {
                 return outcome;
             }
+            // The session's reader waits for no room, as the room its links lack is made by the
+            // reads of peers that may be waiting for this reader's own: the put is refused on the
+            // faces that had none, the session kept, and no expiry is judged for a wait that was
+            // never made.
+            if self.seat.sits_here() {
+                self.count_unsent_drop();
+                return Err(FanoutError::NoRoom);
+            }
+            #[cfg(test)]
+            if _counted.is_none() {
+                _counted = Some(SlotWaiting::begin(&self.takes));
+            }
+            #[cfg(all(wz_plans, wz_behind_waiters))]
+            {
+                _marked = Some(self.rooms.waiting_on(&no_room));
+            }
             let Some(core) = self.live() else {
                 return outcome;
             };
             let now_us = core.0.now_us();
             let deadline = *deadline_us.get_or_insert(now_us.saturating_add(wait_us));
+            #[cfg(not(all(wz_plans, wz_behind_waiters)))]
             let waits = SlotWaits::owing(
                 core.0
                     .engine
@@ -16482,9 +16566,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             );
             drop(core);
             let left_us = deadline.saturating_sub(now_us);
+            #[cfg(all(wz_plans, wz_behind_waiters))]
+            if left_us > 0 {
+                self.wait_room_rung(&no_room, left_us);
+            }
             // A slot no link owes a stack for is held by a frame another sender is building or a
             // batch it left open, which goes out within that sender's call: looked at again after
             // a tick, as nothing names its release.
+            #[cfg(not(all(wz_plans, wz_behind_waiters)))]
             if left_us > 0 && !self.wait_unheld(&waits, left_us) {
                 sleep_ms(1);
             }
@@ -16500,8 +16589,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 how = FaceSend::Spent;
             }
             drop(core);
+            // What the links wrote of what they owed may have given slots back.
+            #[cfg(all(wz_plans, wz_behind_waiters))]
+            self.plans.ring();
             again = Some(no_room);
         }
+    }
+
+    /// Wait with nothing of the session or of any face held for a slot given back or a write of
+    /// what a link owed, which the sends and the read ring (`plan::PlanRoom::ring`), within
+    /// `left_us` and `ROOM_LOOK_MS` at most. A link's readiness to be written is reported only
+    /// once its stack takes a share of what it holds, below which the link would wait on its
+    /// stack long after it could take bytes: past the look the waiter has every link write what it
+    /// owes itself, as far as each stack takes it now, so a slot a stack took the bytes of is back.
+    /// `waited` is the set of faces the wait is for, which a test counts.
+    #[cfg(all(wz_plans, wz_behind_waiters))]
+    fn wait_room_rung(&self, waited: &DroppedOn, left_us: u64) {
+        let ms = left_us.div_ceil(1_000).min(ROOM_LOOK_MS);
+        #[cfg(test)]
+        self.takes.slot_wait(
+            (0..crate::arena::MAX_FACE_SETS)
+                .filter(|&at| waited.contains(at))
+                .count(),
+            u32::try_from(ms).unwrap_or(u32::MAX),
+        );
+        #[cfg(not(test))]
+        let _ = waited;
+        let rung = self.plans.watch().wait_ms(ms);
+        #[cfg(test)]
+        if rung {
+            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(not(test))]
+        let _ = rung;
     }
 
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
@@ -17128,6 +17248,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return false;
         }
         let sent = leg.send_to(&alone.actions, how);
+        // The send gave its slot back once its link took the frame whole, or found none: a
+        // blocking send waiting for the room looks again.
+        #[cfg(all(wz_plans, wz_behind_waiters))]
+        self.plans.ring();
         #[cfg(test)]
         if sent.planned {
             self.takes.planned.fetch_add(1, Ordering::Relaxed);

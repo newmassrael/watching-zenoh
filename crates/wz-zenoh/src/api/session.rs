@@ -4457,6 +4457,12 @@ mod tokio_engine {
                 publication.key
             )
             .into(),
+            FanoutError::NoRoom => zerror!(
+                "the publication on {} was not sent: its link had no room for it, and its \
+                 sender, the session's reader, may not wait for room",
+                publication.key
+            )
+            .into(),
         }
     }
 

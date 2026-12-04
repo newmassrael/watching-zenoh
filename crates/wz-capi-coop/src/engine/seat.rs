@@ -134,6 +134,12 @@ impl<T> ReaderSeat<T> {
     /// callbacks' among them, may not wait for a link's room, as the read that makes the room on
     /// the other side of a link pair may be waiting for this reader's own. Read with no lock: only
     /// the sitter writes its own word here, so a thread that does not sit never finds its word.
+    /// Read only by the forms whose sends may find no room and wait for it outside the session's
+    /// lock.
+    #[cfg(any(
+        all(wz_face_places, feature = "listen", feature = "tx-probe"),
+        all(wz_plans, feature = "tx-probe")
+    ))]
     pub(crate) fn sits_here(&self) -> bool {
         self.sitter.load(Ordering::Relaxed) == this_thread()
     }
@@ -375,6 +381,10 @@ mod tests {
     /// sit never does. Turned red by a seat that tells every thread it sits, or a stand-up that
     /// leaves the sitter's word.
     #[test]
+    #[cfg(any(
+        all(wz_face_places, feature = "listen", feature = "tx-probe"),
+        all(wz_plans, feature = "tx-probe")
+    ))]
     fn only_the_sitter_sits_here() {
         let (seat, monitor) = (seat(1), Monitor::new());
         assert!(!seat.sits_here(), "CONTROL: nobody sits");

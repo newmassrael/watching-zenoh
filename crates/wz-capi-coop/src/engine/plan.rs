@@ -560,6 +560,15 @@ impl PlanRoom {
         self.moved.notify_all();
     }
 
+    /// Watch the room for its next ring, counted from now: a ring after this call ends the
+    /// watch's wait ([`RoomWatch::wait_ms`]), whether or not the wait has begun by then.
+    #[cfg(wz_behind_waiters)]
+    pub(super) fn watch(&self) -> RoomWatch<'_> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let seen = *self.moves.lock();
+        RoomWatch { room: self, seen }
+    }
+
     /// `ready`'s answer once it has one, asked again each time the room is rung, with nothing of
     /// the session held: what a writer waits on for its faces' turns and an operation for a free
     /// slot. `left_ms` bounds the wait, `None` for none; at its bound the answer is `None`.
@@ -597,6 +606,34 @@ impl PlanRoom {
         };
         self.waiting.fetch_sub(1, Ordering::SeqCst);
         found
+    }
+}
+
+/// A watch of the room's rings from the time it was made ([`PlanRoom::watch`]): a waiter counted
+/// among those a ring wakes while it lives.
+#[cfg(wz_behind_waiters)]
+pub(super) struct RoomWatch<'r> {
+    room: &'r PlanRoom,
+    seen: u64,
+}
+
+#[cfg(wz_behind_waiters)]
+impl RoomWatch<'_> {
+    /// Wait, with nothing of the session held, until the room was rung since the watch was made or
+    /// `ms` passed: whether it was rung.
+    pub(super) fn wait_ms(&self, ms: u64) -> bool {
+        let mut moves = self.room.moves.lock();
+        if *moves == self.seen && ms > 0 {
+            moves = self.room.moved.wait_timeout_ms(moves, ms).0;
+        }
+        *moves != self.seen
+    }
+}
+
+#[cfg(wz_behind_waiters)]
+impl Drop for RoomWatch<'_> {
+    fn drop(&mut self) {
+        self.room.waiting.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

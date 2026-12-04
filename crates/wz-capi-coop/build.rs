@@ -34,6 +34,9 @@
 //! it, as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build answers queries
 //! and asks its links for room without waiting (`queryable`, `tx-probe`), a Final a link has no
 //! room for stays in its query's row and is sent again, as the cfg `wz_finals_kept` reads it.
+//! Where a read task beside the program's calls takes faces (`threads`, `listen`) and asks its
+//! links for room without waiting (`tx-probe`), in either work form, a droppable send is dropped
+//! on a face a blocking send waits on for its room, as the cfg `wz_behind_waiters` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -77,6 +80,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_finals_kept)");
+    println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
@@ -123,6 +127,13 @@ fn main() {
         if set("CARGO_FEATURE_QUERYABLE") && set("CARGO_FEATURE_TX_PROBE") {
             println!("cargo:rustc-cfg=wz_finals_kept");
         }
+    }
+    // A blocking send that waits for a face's room with nothing held marks the face, and a
+    // droppable send that reaches a marked face is dropped there, where another thread's sends
+    // can take the room the wait is for: in either work form of a read task beside the
+    // program's calls.
+    if threads && set("CARGO_FEATURE_LISTEN") && set("CARGO_FEATURE_TX_PROBE") {
+        println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     println!(
         "cargo:engine_rows={}",

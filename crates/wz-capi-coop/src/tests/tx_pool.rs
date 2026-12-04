@@ -325,15 +325,25 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
             "one publish began to wait"
         );
         // It waits on the slow link's room for what is left of its `wait_before_close`: only the
-        // room, or input, ends it before then, and not a clock it looks at.
+        // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
+        // of other threads would take the slot it waits for, it waits for a slot given back, and
+        // looks at the links itself each tick, since a stack takes bytes long before it reports
+        // the room.
         assert!(
             takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
             "the blocking publish waits on the slow link"
         );
         let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
+        #[cfg(not(all(wz_plans, wz_behind_waiters)))]
         assert!(
             bound > 1_000,
             "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
+        );
+        #[cfg(all(wz_plans, wz_behind_waiters))]
+        assert_eq!(
+            u64::try_from(bound).ok(),
+            Some(crate::engine::ROOM_LOOK_MS),
+            "the blocking publish looks at its links each tick"
         );
 
         // The session answers while the publish waits.

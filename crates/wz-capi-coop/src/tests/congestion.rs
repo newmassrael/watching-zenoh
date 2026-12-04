@@ -555,6 +555,46 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     );
 }
 
+/// A blocking send's wait marks the faces of its set as waited on until it ends, and lets go only
+/// of the faces that held their places when it marked them: a face that took a freed place since
+/// keeps the mark a later wait made. The CONTROL is a face out of the set, never marked. Turned
+/// red by a mark let go of on a face that came after it, or a mark that outlives its wait.
+#[cfg(all(wz_plans, wz_behind_waiters))]
+#[test]
+fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    rooms.hold(2, answers.face(30, false));
+    let mut set = crate::arena::DroppedOn::none(0);
+    set.insert(0);
+    set.insert(1);
+    let first = rooms.waiting_on(&set);
+    assert!(
+        rooms.waited(0) && rooms.waited(1),
+        "the faces of the set are waited on"
+    );
+    assert!(!rooms.waited(2), "CONTROL: a face out of the set is not");
+    rooms.forget(1);
+    rooms.hold(1, answers.face(40, false));
+    assert!(
+        !rooms.waited(1),
+        "the face that took a freed place was not marked"
+    );
+    let mut later = crate::arena::DroppedOn::none(0);
+    later.insert(1);
+    let second = rooms.waiting_on(&later);
+    drop(first);
+    assert!(!rooms.waited(0), "the first wait's face is let go of");
+    assert!(
+        rooms.waited(1),
+        "the later face keeps the later wait's mark"
+    );
+    drop(second);
+    assert!(!rooms.waited(1), "and lets go of it as that wait ends");
+}
+
 /// The session's counters are its links': puts it sent on the link it holds are counted there and
 /// reported through the engine, and a session that dropped nothing reports no drop. Run in the
 /// simulated world under each seed of its list.

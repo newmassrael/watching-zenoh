@@ -1843,6 +1843,46 @@ struct LegRefused {
     owes_final: bool,
     whole: bool,
     whole_refused: bool,
+    /// Refused for want of room by a writer that may not wait for it, and not by the link
+    /// (`refused_for_room`): the face is not excluded for it.
+    for_room: bool,
+}
+
+/// What the session's reader gives up of a leg whose entries `left` of `entries` its link had
+/// no room for (`CoopEngine::write_leg_on`), the write having refused nothing before: the first
+/// declaration or Final among them, as a link's refusal of it is told (`write_entries`), so
+/// the face's replay goes back to it and tells it and every later one again. `None` where only
+/// retractions and replies are left, which are told as they are made or not at all.
+#[cfg(all(wz_plans, feature = "tx-probe"))]
+fn refused_for_room(plan: &Plan, entries: u16, left: u16) -> Option<LegRefused> {
+    let whole = plan.whole();
+    let mut found: Option<LegRefused> = None;
+    for index in (0..plan::PLAN_ENTRIES).filter(|index| left & (1 << index) != 0) {
+        let Some(entry) = plan.entry(index) else {
+            continue;
+        };
+        if !(entry.told.is_declaration() || entry.told.is_final()) {
+            continue;
+        }
+        let fails_whole = whole.is_some() && entry.row == whole;
+        match found.as_mut() {
+            Some(refused) => {
+                refused.owes_final |= entry.told.is_final();
+                refused.whole |= fails_whole;
+            }
+            None => {
+                found = Some(LegRefused {
+                    row: entry.row,
+                    told: (entries & !left) != 0,
+                    owes_final: entry.told.is_final(),
+                    whole: fails_whole,
+                    whole_refused: fails_whole,
+                    for_room: true,
+                });
+            }
+        }
+    }
+    found
 }
 
 /// An operation's own message as a plan's write tells it a face: whether that face's link took it,
@@ -1918,6 +1958,7 @@ fn write_entries<C: ClockSource + 'static, D: ?Sized + DynSink>(
                 owes_final: false,
                 whole: fails_whole,
                 whole_refused: fails_whole,
+                for_room: false,
             });
         }
     }
@@ -6773,6 +6814,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             face.read.due.set_life_us(now_us);
         }
         face.read.due.set_pump_us(due_us);
+        // What the step wrote of what its links owed may have given a slot back, which a blocking
+        // send waiting with nothing held looks at now.
+        #[cfg(all(wz_plans, wz_behind_waiters))]
+        self.plans.ring();
         // What the step wrote of what its links owed may have freed the room a Final left in its
         // row lacked, and the step's records may have left some: sent now, nothing of the session
         // held.
@@ -7811,23 +7856,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         .plans
                         .wait_moved(|| self.any_at_turn(slot).then_some(()), || None);
                 }
+                // The session's reader is never left a leg for want of room
+                // (`Self::write_leg_on`), so only a sender that may wait comes here.
                 #[cfg(feature = "tx-probe")]
                 LegsLeft::NoRoom => {
-                    spent = self.seat.sits_here() || self.wait_for_leg_room(&mut deadline_us);
+                    spent = self.wait_for_leg_room(slot, &mut deadline_us);
                 }
             }
         }
     }
 
     /// Wait for a face's room with nothing of the session and no face's place held: for the links
-    /// that owe their stacks to take bytes, within the plan's wait, then have every link write what
-    /// it owes, so a slot its stack took the bytes of is free again. The wait is the one a publish
+    /// that owe their stacks to take bytes, or, where droppable sends of other threads would take
+    /// the slots it waits for, for a slot given back (`CoopEngine::wait_room_rung`), within the
+    /// plan's wait, then have every link write what it owes, so a slot its stack took the bytes of
+    /// is free again. The wait is the one a publish
     /// that may not be dropped makes (`blocking_wait_us`), counted from the first time the plan
     /// found no room and held in `deadline_us`. Whether it is spent; a closed session's is.
     #[cfg(all(wz_plans, feature = "tx-probe"))]
     #[cold]
     #[inline(never)]
-    fn wait_for_leg_room(&self, deadline_us: &mut Option<u64>) -> bool {
+    fn wait_for_leg_room(&self, slot: &PlanSlot<'_>, deadline_us: &mut Option<u64>) -> bool {
+        // The faces whose legs stepped aside are marked as waited on for the wait, so a
+        // droppable send of another thread does not take the room it is for (`BehindWaiters`).
+        #[cfg(wz_behind_waiters)]
+        let aside = {
+            let mut aside = DroppedOn::none(0);
+            for (at, face) in self.direct.slots().enumerate() {
+                if face.is_some_and(|face| face.legs.is_aside(slot.at())) {
+                    aside.insert(at);
+                }
+            }
+            aside
+        };
+        #[cfg(wz_behind_waiters)]
+        let _marked = self.rooms.waiting_on(&aside);
+        #[cfg(not(wz_behind_waiters))]
+        let _ = slot;
         let Some(core) = self.live() else {
             return true;
         };
@@ -7838,7 +7903,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 core.0.engine.config.lease_ms,
             ))
         });
-        #[cfg(feature = "listen")]
+        #[cfg(all(feature = "listen", not(wz_behind_waiters)))]
         let waits = SlotWaits::owing(
             core.0
                 .engine
@@ -7848,14 +7913,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         );
         drop(core);
         let left_us = deadline.saturating_sub(now_us);
-        #[cfg(feature = "listen")]
-        let waited = left_us > 0 && self.wait_unheld(&waits, left_us);
-        #[cfg(not(feature = "listen"))]
-        let waited = false;
-        // A link that names nothing to wait on owes no stack: what holds its room is a frame
-        // another sender is building, which goes out within that sender's call.
-        if left_us > 0 && !waited {
-            sleep_ms(1);
+        // Woken by a slot given back, and looked at again past a tick (`Self::wait_room_rung`).
+        #[cfg(wz_behind_waiters)]
+        if left_us > 0 {
+            self.wait_room_rung(&aside, left_us);
+        }
+        #[cfg(not(wz_behind_waiters))]
+        {
+            #[cfg(feature = "listen")]
+            let waited = left_us > 0 && self.wait_unheld(&waits, left_us);
+            #[cfg(not(feature = "listen"))]
+            let waited = false;
+            // A link that names nothing to wait on owes no stack: what holds its room is a frame
+            // another sender is building, which goes out within that sender's call.
+            if left_us > 0 && !waited {
+                sleep_ms(1);
+            }
         }
         let Some(core) = self.live() else {
             return true;
@@ -7866,7 +7939,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .transport
             .links
             .write_owed_now(&core.0.session.faces);
-        core.0.now_us() >= deadline
+        let spent = core.0.now_us() >= deadline;
+        drop(core);
+        // What the links wrote of what they owed may have given slots back.
+        #[cfg(wz_behind_waiters)]
+        self.plans.ring();
+        spent
     }
 
     /// Write each leg of the plan in `slot` whose face is at its turn and whose send place is free
@@ -8020,8 +8098,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             took: core::cell::Cell::new(false),
         });
         let noted = own.as_ref().map(|own| own as &dyn SendTo<C, SinkOf<L>>);
-        // The entries of the leg this write leaves for want of room.
+        // The entries of the leg this write leaves for want of room, and those the session's reader
+        // gave up for it.
         let mut left = 0u16;
+        #[cfg(feature = "tx-probe")]
+        let mut given_up = 0u16;
+        #[cfg(not(feature = "tx-probe"))]
+        let given_up = 0u16;
         if let (Some(leg), Some(wire)) = (leg, wire) {
             #[cfg(test)]
             {
@@ -8055,7 +8138,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             #[cfg(feature = "tx-probe")]
             wire.actions.set_room_ask(before);
             left = stopped;
-            if let Some(refused) = refused {
+            // The session's reader waits for no room, as the room its links lack is made by the
+            // reads of peers that may be waiting for this reader's own: what the link had no room
+            // for is refused as a link refuses it, the face's replay telling its declarations
+            // again, and no leg is left to wait for. The session is kept.
+            #[cfg(feature = "tx-probe")]
+            let for_room = if left != 0 && self.seat.sits_here() {
+                let gave_up = if refused.is_none() {
+                    refused_for_room(slot.plan(), leg.entries, left)
+                } else {
+                    None
+                };
+                given_up = core::mem::take(&mut left);
+                gave_up
+            } else {
+                None
+            };
+            #[cfg(not(feature = "tx-probe"))]
+            let for_room = None;
+            for refused in refused.into_iter().chain(for_room) {
                 if refused.whole {
                     slot.note_refused_whole();
                 }
@@ -8066,11 +8167,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.takes.legs_off_link.fetch_add(1, Ordering::Relaxed);
         }
         // Told once its entry is written: an entry left for room is told by the write that sends
-        // it, and the entries a write of part of the leg sent are no more the leg's.
-        let tells_own =
+        // it, and the entries a write of part of the leg sent are no more the leg's. An entry the
+        // reader's write gave up for room was not taken, whatever its send answered.
+        let own_told =
             own.is_some() && planned.is_some_and(|leg| tells_own(slot.plan(), leg.entries & !left));
-        if let Some(own) = own.filter(|_| tells_own) {
-            own.own.told(at, own.took.get());
+        if let Some(own) = own.filter(|_| own_told) {
+            let took = own.took.get() && !tells_own(slot.plan(), given_up);
+            own.own.told(at, took);
         }
         #[cfg(feature = "tx-probe")]
         if left != 0 {
@@ -8107,7 +8210,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return;
         };
         let core = &mut live.0;
-        let excluded = !refused.whole_refused && core.excluded_at_write(at);
+        let excluded = !refused.whole_refused && !refused.for_room && core.excluded_at_write(at);
         let place = refused
             .row
             .and_then(|row| core.held_place(row))
@@ -8217,8 +8320,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
+        // A face a blocking send waits on for its room is passed over by a droppable leg before
+        // its place is taken, as the round's fan-out passes it (`BehindWaiters`): the room the
+        // wait is for is not given to the droppable send that happens to look first.
+        #[cfg(wz_behind_waiters)]
+        let mut behind = BehindWaiters::new(droppable, self.wait_before_drop_us);
         for (at, face) in self.direct.walked_at() {
             if !face.up_since(take) || again.is_some_and(|again| !again.contains(at)) {
+                continue;
+            }
+            #[cfg(wz_behind_waiters)]
+            if behind.drops(&self.rooms, self.held_drop, at) {
                 continue;
             }
             #[cfg(test)]
@@ -8231,6 +8343,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             if let Some(Err(error)) = sent {
                 outcome = Err(error);
+            }
+        }
+        #[cfg(wz_behind_waiters)]
+        if let Some(told) = behind.dropped() {
+            self.count_unsent_drop();
+            if told && outcome.is_ok() {
+                outcome = Err(FanoutError::HeldConduit);
             }
         }
         outcome
@@ -9509,5 +9628,108 @@ mod hold_tests {
         type Sink = crate::engine::SinkOf<crate::tests::PosixLinks>;
         let hold = super::FaceTx::<wz_runtime_posix::PosixClock, Sink> { wire: None };
         assert!(hold.lends_no_link(), "a place with no wire lends no link");
+    }
+}
+
+#[cfg(all(test, feature = "std", wz_plans, feature = "tx-probe"))]
+mod given_up_for_room {
+    extern crate std;
+
+    use core::num::NonZeroU32;
+    use core::ptr::NonNull;
+    use std::boxed::Box;
+
+    use wz_session_core::session_tables::{DeclaredRow, DeclaredTable};
+
+    use super::super::plan::{Draft, FaceLegs, LegsOf, OnFull, PlanRoom};
+    use super::super::replay::{Gone, Told};
+    use super::refused_for_room;
+
+    struct NoFaces;
+
+    impl LegsOf for NoFaces {
+        fn legs_at(&self, _: usize) -> Option<&FaceLegs> {
+            None
+        }
+    }
+
+    fn room() -> Box<PlanRoom> {
+        let mut place = Box::<PlanRoom>::new_uninit();
+        // SAFETY: the box's place is aligned for a room, holds none and does not move.
+        unsafe { PlanRoom::init_at(NonNull::from(&mut *place).cast(), 1) };
+        // SAFETY: written whole above.
+        unsafe { place.assume_init() }
+    }
+
+    fn row(at: u32) -> DeclaredRow {
+        DeclaredRow {
+            table: DeclaredTable::Keyexprs,
+            row: NonZeroU32::new(at).expect("a row is numbered from one"),
+        }
+    }
+
+    /// What the session's reader gives up of a leg its link had no room for is told as a link's
+    /// refusal of its first declaration, the face's replay going back to it, and marked as one for
+    /// room, so the face is not excluded for it; a leg left with nothing but retractions gives up
+    /// no declaration, as a retraction is told as it is made or not at all. The plan holds the
+    /// operation's own message, a declaration, a retraction and a second declaration the operation
+    /// fails whole. The CONTROL is the leg given up whole, which told the face nothing. Turned red
+    /// by a refusal that names a retraction or the later declaration, one not marked as for room,
+    /// one that names the declaration the operation fails whole as the one refused when an
+    /// earlier one is, or one made of a leg that left only a retraction.
+    #[test]
+    fn a_leg_given_up_for_room_goes_back_to_its_first_declaration() {
+        let room = room();
+        let mut slot = room
+            .take(OnFull::Block(Some(0)), || 0)
+            .expect("CONTROL: a free slot");
+        {
+            let mut draft = Draft::new(&mut slot, &NoFaces);
+            assert_eq!(draft.entry(None, |_| Some(Told::Own)), Some(0));
+            assert_eq!(
+                draft.entry(Some(row(1)), |plan| Some(Told::Keyexpr {
+                    id: 1,
+                    key: plan.copy("a/b")?,
+                })),
+                Some(1)
+            );
+            assert_eq!(
+                draft.entry(None, |_| Some(Told::Gone(Gone::Keyexpr(7)))),
+                Some(2)
+            );
+            assert_eq!(
+                draft.entry(Some(row(2)), |plan| Some(Told::Keyexpr {
+                    id: 2,
+                    key: plan.copy("c/d")?,
+                })),
+                Some(3)
+            );
+            draft.fails_whole(row(2));
+        }
+        let plan = slot.plan();
+
+        let whole = refused_for_room(plan, 0b1111, 0b1111).expect("CONTROL: a declaration left");
+        assert_eq!(whole.row, Some(row(1)));
+        assert!(!whole.told, "CONTROL: the face was told nothing");
+
+        let refused = refused_for_room(plan, 0b1111, 0b1110).expect("a declaration left");
+        assert_eq!(refused.row, Some(row(1)), "the first declaration left");
+        assert!(refused.told, "the own message was told before it");
+        assert!(refused.for_room, "refused for room, not by the link");
+        assert!(!refused.owes_final);
+        assert!(
+            refused.whole,
+            "the declaration failed whole is left after it"
+        );
+        assert!(!refused.whole_refused, "and is not the one refused");
+
+        let last = refused_for_room(plan, 0b1111, 0b1000).expect("the last declaration left");
+        assert_eq!(last.row, Some(row(2)));
+        assert!(last.whole && last.whole_refused, "the one failed whole");
+
+        assert!(
+            refused_for_room(plan, 0b1111, 0b0100).is_none(),
+            "a retraction alone gives up no declaration"
+        );
     }
 }
