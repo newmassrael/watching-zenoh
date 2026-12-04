@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A running wz router serves its capacity report (`docs/router-data-plane-scaling.md`
-//! section 7.4) at `wz/@/<zid>/capacity`, outside upstream's admin space, behind the same
+//! section 7.4) at `zext/@/<zid>/capacity`, outside upstream's admin space, behind the same
 //! admin read permit.
 //!
 //! ## The properties
@@ -12,7 +12,7 @@
 //!   derives from it and what set it, the sessions the router holds.
 //! - **It does not move upstream's answers.** A GET for the router's admin root is answered
 //!   from keys under `@/` and none of them is the report's, and a wildcard GET that stands for
-//!   the whole admin space does not reach the report: the `wz` root is outside it.
+//!   the whole admin space does not reach the report: the extension root is outside it.
 //! - **It is gated like every admin leg.** With the read permit denied the same GET gets the
 //!   terminating Final alone.
 //!
@@ -28,6 +28,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
     wait_for_substring, wz_ap_demo_binary, wz_e2e_admin_probe_binary, ChildGuard,
 };
+use wz_session_core::wz_root::{DOCUMENT_SPACE, WZ_EXTENSION_ROOT};
 
 /// How long the probe's whole script may take; it bounds each step itself.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,10 +57,11 @@ fn spawn_router(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16, 
         .map(str::to_string)
         .unwrap_or_else(|| panic!("{label} log had no scrapeable capacity key"));
     let zid = key
-        .strip_prefix("wz/@/")
+        .strip_prefix(DOCUMENT_SPACE)
+        .and_then(|r| r.strip_prefix('/'))
         .and_then(|r| r.strip_suffix("/capacity"))
         .map(str::to_string)
-        .unwrap_or_else(|| panic!("`{key}` is not wz/@/<zid>/capacity"));
+        .unwrap_or_else(|| panic!("`{key}` is not {DOCUMENT_SPACE}/<zid>/capacity"));
     (router, log, port, key, zid)
 }
 
@@ -132,15 +134,17 @@ fn wz_router_hat_serves_its_capacity_report_beside_upstreams_admin_space() {
         ],
     );
     let admin_root = format!("@/{zid}/router/**");
+    let document_space = format!("{DOCUMENT_SPACE}/**");
+    let whole_root = format!("{WZ_EXTENSION_ROOT}/**");
     let out = probe(
         &mut router,
         &mut log,
         port,
-        &[&key, "wz/@/**", &admin_root, "@/**", "wz/**"],
+        &[&key, &document_space, &admin_root, "@/**", &whole_root],
     );
     stop(router);
 
-    // 1 and 2: the report is served, to its own key and to a wildcard over the `@` space of `wz`.
+    // 1 and 2: the report is served, to its own key and to a wildcard over the root's `@` space.
     // The wildcard also reaches the node's other report under the same root (the resource
     // snapshot, which the lane's demo build carries), so step 2 holds the report among the node's
     // own keys rather than alone, as the snapshot's own test holds it.
@@ -149,7 +153,7 @@ fn wz_router_hat_serves_its_capacity_report_beside_upstreams_admin_space() {
         vec![key.clone()],
         "step 1: one reply, under the report's key\n--- probe ---\n{out}"
     );
-    let own_root = format!("wz/@/{zid}/");
+    let own_root = format!("{DOCUMENT_SPACE}/{zid}/");
     let wildcard = reply_keys(&out, 2);
     assert!(
         wildcard.contains(&key) && wildcard.iter().all(|k| k.starts_with(&own_root)),
@@ -216,7 +220,7 @@ fn wz_router_hat_serves_its_capacity_report_beside_upstreams_admin_space() {
     }
 
     // 3 and 4: upstream's admin space is answered from keys under `@/` and never from the report's;
-    // the whole-space wildcard does not reach the `wz` root.
+    // the whole-space wildcard does not reach the extension root.
     for n in [3, 4] {
         let keys = reply_keys(&out, n);
         assert!(
@@ -233,7 +237,8 @@ fn wz_router_hat_serves_its_capacity_report_beside_upstreams_admin_space() {
         );
     }
 
-    // 5: `wz/**` does not stand for the verbatim `@` chunk, as `**` does not stand for upstream's.
+    // 5: the root's `**` does not stand for the verbatim `@` chunk, as `**` does not stand for
+    // upstream's.
     assert!(
         reply_keys(&out, 5).is_empty(),
         "a wildcard does not reach into the verbatim `@` space\n--- probe ---\n{out}"

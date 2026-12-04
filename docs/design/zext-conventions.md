@@ -1,9 +1,10 @@
 # zext conventions and the door map
 
-Status: normative for every declaration of the zext C ABI from the first
-public release on. Ruling R0 (below) makes the re-baseline to this form a
-one-time step before that release. Section 3 maps each door of today to its
-final name and signature, and says which lane carries it.
+Status: normative for every declaration of the zext C ABI. There is no
+freeze (R0, below): within one ABI major the surface only grows, and a
+change a program built against it cannot survive moves the major. Section 3
+maps each door of today to its final name and signature, and says which lane
+carries it.
 
 The decisions come from an audit of the zext surface at the int-dll-1202 tip.
 They aim at the final, long-term-correct form, whatever the cost. A rule is
@@ -53,29 +54,45 @@ The lane named after a rule is the one that defines it and adds its gate check
 (section 4). Every domain lane applies every rule to its own rows. So no two
 lanes in a wave edit the same header.
 
-### R0. The first freeze is provisional; ABI 1 begins at the first release
+### R0. No freeze: a break moves the ABI major
 
-**Rule.** No binary of the pico C ABI has left the machine: there is no
-release, and the package repository has never been published. ABI
-stability therefore begins at the first public release, and the 12-02 freeze
-is a provisional one. The zext surface is re-baselined ONCE, to the form this
-document states, before that release. Each baseline's changes record it, with
-R0 as the reason. The gate admits that one path only while
-`docs/abi/releases.toml` is empty; the release workflow appends to that
-file. After the first release a frozen baseline is never unfrozen.
+**Rule.** No baseline of the C ABI is ever frozen (owner's ruling,
+2026-12-04). Whenever a better structure is found it is taken, whatever it
+costs. Within one ABI major the surface only grows: each addition moves the
+revision (V1). A break, anything `capi_abi_baseline_gate.py --write` calls
+one, is allowed at any time and moves the ABI major in the same commit, with
+the revision and a reason recorded in each baseline's changes. The major is
+one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
+`crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
+(V5), the gate reads it with the package script's reader, `zext_version_info`
+answers it (V4), and `zext/version.h` states it as `ZEXT_ABI_MAJOR`. Each
+baseline records the major it belongs to, and the major never moves back.
+The gate's form of the rule is `docs/design/capi-abi-baseline.md` section 10.
 
-**Rationale.** Compatibility is owed to binaries someone holds. Before the
-first release nobody holds one, and the cheapest moment to reach the final
-form is the last moment before anyone does.
+**Rationale.** Compatibility is owed to the binaries someone holds, and a
+new major keeps that debt paid without holding the structure back: a library
+of a new major is a new file (V5), so a program built against the old one
+never loads it, and both install side by side. A freeze would trade the
+long-term-correct form for a promise the major already keeps.
 
-**Precedent.** Semantic versioning 2.0.0, item 4: a 0.y.z version is initial
-development and anything may change; the public API is what 1.0.0 defines.
+**Precedent.** Semantic versioning 2.0.0, item 8: the major is incremented
+for any backwards-incompatible change. OpenSSL 1.1 to 3 and libcurl's
+`.so.3` to `.so.4` moved the file name with the break.
+
+**History.** The earlier form of R0 (2026-12-03) held the 12-02 freeze as
+provisional and re-baselined the surface once, to this document's form, while
+`docs/abi/releases.toml` recorded no release (revision 12). The ruling of
+2026-12-04 removed the freeze itself, and with it that one-time path and its
+ledger.
 
 ### V1. One revision number
 
 **Rule.** `ZEXT_ABI_REVISION` is one monotone integer. It moves with every
 addition or change to the surface and never moves back. A member or door
-note says "since revision N".
+note says "since revision N". It does not restart when the ABI major moves
+(R0): "since revision N" then names one surface under every major, and a
+program's `#if ZEXT_ABI_REVISION >= N` keeps its meaning when the program is
+rebuilt against a later major.
 
 **Rationale.** A single total order answers "does this library have what my
 header declares" with one comparison. A pair such as (minor, patch) needs a
@@ -689,8 +706,9 @@ the release-proof ledger has no row of its doors.
 
 ### H5. Stability classes and a Requires line
 
-**Rule.** Each door is Stable (frozen with the baseline) or Experimental
-(exported but not frozen; marked `@since` and `Experimental`), and states
+**Rule.** Each door is Stable (held by the baseline: within its ABI major it
+only grows, R0) or Experimental (exported but not held so; marked `@since`
+and `Experimental`), and states
 `Requires: <capabilities>`. The prose "part of the unstable surface" goes.
 
 **Precedent.** Vulkan's beta extensions (`VK_ENABLE_BETA_EXTENSIONS`).
@@ -1177,7 +1195,7 @@ after it:
 
 | Lane | Wave | Rules it defines | Headers it edits |
 |---|---|---|---|
-| L-gate | parallel | G1, G2, D2, R0's one-time path | the gate and its selftest only |
+| L-gate | parallel | G1, G2, D2, R0 (its earlier form's one-time path) | the gate and its selftest only |
 | L-version | 1 | V1, V2, V4, V5, D1 | zext/version.h, the revision text, the package name, the DLL resource |
 | L-errors | 1 | E1, E2, E3 | zext/errors.h; the error text of every sub-header |
 | L-handles | 1 | L3, C1 (the closure types), C2 (the time base types) | zext/handles.h |
@@ -1203,7 +1221,7 @@ The integration after Wave 2 is serial:
 4. an MSVC x64 and x86 compile and run of the examples;
 5. a check that the export set equals the declaration set;
 6. `abi_stamp_gate`;
-7. the owner's `--freeze` of the release arm.
+7. no freeze: from here on a break moves the ABI major (R0).
 
 ## 5. Structs that break a rule today
 

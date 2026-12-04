@@ -320,16 +320,18 @@ CEILING_CASES = {f"{CEILING_STEMS[multi]}-{arch}": arch for multi in (True, Fals
 # asks nothing of zenoh-pico there and is held apart as a plane of wz's own, its row the bytes it
 # and what it links statically add over the twin, against zenoh-pico's DLL without it.
 LIKE_PROFILE = "host-peer-admin"
-# The profiles that are another arm of the header than a frozen profile: each is the frozen profile
-# it names with one layout switch more (a capability that changes the size of a struct a program
+# The profiles that are another arm of the header than a base profile: each is the base profile it
+# names with one layout switch more (a capability that changes the size of a struct a program
 # allocates, `crates/wz-capi-pico/src/revision.rs`) and, at most, other numbers of zenoh-pico's
 # value switches (the limits `wz_config.limit_rows` anchors them to). A combination of layout
-# switches a frozen arm has not is another arm, never a change of the frozen one (owner's delegated
-# ruling, 2026-12-03): the C ABI froze `host-peer` and `host-peer-ext` on 2026-12-02 without the
-# admin space, whose `auto_start_admin_space` grows the open options, so the release and its twin
-# are those two and the admin space, at the numbers zenoh-pico's build for a host states (owner's
-# delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf), where the frozen two
-# keep zenoh-pico's CMake defaults. The selftest holds each pair to those differences.
+# switches an arm has not is another arm, never a change of that one (owner's delegated ruling,
+# 2026-12-03), since within one ABI major an arm's layout only grows (rule R0 of
+# docs/design/zext-conventions.md): the baselines have held `host-peer` and `host-peer-ext` since
+# 2026-12-02 without the admin space, whose `auto_start_admin_space` grows the open options, so
+# the release and its twin are those two and the admin space, at the numbers zenoh-pico's build for
+# a host states (owner's delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf),
+# where the base two keep zenoh-pico's CMake defaults. The selftest holds each pair to those
+# differences.
 LAYOUT_ARMS = {
     "host-peer-admin": ("host-peer", "admin-space"),
     "host-peer-ext-admin": ("host-peer-ext", "admin-space"),
@@ -4474,28 +4476,28 @@ def selftest() -> int:
         twin_decl = wz_config.load_decl()
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
-        # Each layout arm is its frozen profile and its one layout switch: the features differ by
+        # Each layout arm is its base profile and its one layout switch: the features differ by
         # that switch and what it implies alone, the policies not at all, and the limits only where
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_symbols = {symbols[lid] for _, lid in wz_config.limit_rows(twin_decl)}
         arm_values = {}
-        for arm, (frozen, switch) in LAYOUT_ARMS.items():
-            arm_plan, frozen_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, frozen)
-            added = set(arm_plan["features"]) - set(frozen_plan["features"])
-            differ = {key for key in set(arm_plan["env"]) | set(frozen_plan["env"])
-                      if arm_plan["env"].get(key) != frozen_plan["env"].get(key)}
+        for arm, (base_profile, switch) in LAYOUT_ARMS.items():
+            arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)
+            added = set(arm_plan["features"]) - set(base_plan["features"])
+            differ = {key for key in set(arm_plan["env"]) | set(base_plan["env"])
+                      if arm_plan["env"].get(key) != base_plan["env"].get(key)}
             arm_values[arm] = {key: arm_plan["env"].get(key) for key in value_symbols}
-            expect(f"{arm} is {frozen} and {switch}, and nothing else but the numbers of zenoh-pico's "
+            expect(f"{arm} is {base_profile} and {switch}, and nothing else but the numbers of zenoh-pico's "
                    f"value switches ({sorted(differ - value_symbols)} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
-                   and set(frozen_plan["features"]) <= set(arm_plan["features"])
+                   and set(base_plan["features"]) <= set(arm_plan["features"])
                    and differ <= value_symbols)
         expect("the release and its twin state zenoh-pico's value switches at the same numbers, so the "
                "zenoh-pico each is compared with is one build",
                arm_values[LIKE_PROFILE] == arm_values[wz_config.PACKAGE_PICO_PROFILE.stem])
-        expect("the release and its twin are layout arms of the frozen pair",
+        expect("the release and its twin are layout arms of the base pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
         # what implies it left out: its features that profile's without them, its limits and policies

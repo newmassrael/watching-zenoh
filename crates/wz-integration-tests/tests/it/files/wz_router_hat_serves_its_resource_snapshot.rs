@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A running wz router serves its resource snapshot (the sampled snapshot of the observation
-//! plane) at `wz/@/<zid>/snapshot`, beside its capacity report, outside upstream's admin space and
+//! plane) at `zext/@/<zid>/snapshot`, beside its capacity report, outside upstream's admin space and
 //! behind the same admin read permit.
 //!
 //! ## The properties
@@ -15,8 +15,8 @@
 //!   period later, and the router's count has not fallen: what the first session's receive path
 //!   counted is in the total beside what the second's has.
 //! - **It does not move upstream's answers.** A GET for upstream's admin space is answered from
-//!   keys under `@/` and none of them is the snapshot's, and a wildcard over the `wz` root does not
-//!   reach into its verbatim `@` space.
+//!   keys under `@/` and none of them is the snapshot's, and a wildcard over the extension root
+//!   does not reach into its verbatim `@` space.
 //! - **It is gated like every admin leg.** With the read permit denied the same GET gets the
 //!   terminating Final alone.
 //!
@@ -31,6 +31,7 @@ use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
     wait_for_substring, wz_ap_demo_binary, wz_e2e_admin_probe_binary, ChildGuard,
 };
+use wz_session_core::wz_root::{DOCUMENT_SPACE, WZ_EXTENSION_ROOT};
 
 /// How long the probe's whole script may take; it bounds each step itself.
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -63,10 +64,11 @@ fn spawn_router(label: &str, args: &[&str]) -> (ChildGuard, std::fs::File, u16, 
         .map(str::to_string)
         .unwrap_or_else(|| panic!("{label} log had no scrapeable snapshot key"));
     let zid = key
-        .strip_prefix("wz/@/")
+        .strip_prefix(DOCUMENT_SPACE)
+        .and_then(|r| r.strip_prefix('/'))
         .and_then(|r| r.strip_suffix("/snapshot"))
         .map(str::to_string)
-        .unwrap_or_else(|| panic!("`{key}` is not wz/@/<zid>/snapshot"));
+        .unwrap_or_else(|| panic!("`{key}` is not {DOCUMENT_SPACE}/<zid>/snapshot"));
     (router, log, port, key, zid)
 }
 
@@ -154,13 +156,15 @@ fn wz_router_hat_serves_its_resource_snapshot_beside_upstreams_admin_space() {
     );
     let admin_root = format!("@/{zid}/router/**");
 
-    // The first session: the snapshot is served to its own key and to a wildcard over the `@`
-    // space of `wz`, and upstream's admin space and `wz/**` do not meet it.
+    // The first session: the snapshot is served to its own key and to a wildcard over the root's
+    // `@` space, and upstream's admin space and the root's `**` do not meet it.
+    let document_space = format!("{DOCUMENT_SPACE}/**");
+    let whole_root = format!("{WZ_EXTENSION_ROOT}/**");
     let first = probe(
         &mut router,
         &mut log,
         port,
-        &[&key, "wz/@/**", &admin_root, "@/**", "wz/**"],
+        &[&key, &document_space, &admin_root, "@/**", &whole_root],
     );
     for n in [1, 2] {
         let keys = reply_keys(&first, n);
@@ -201,7 +205,8 @@ fn wz_router_hat_serves_its_resource_snapshot_beside_upstreams_admin_space() {
     }
     assert!(
         reply_keys(&first, 5).is_empty(),
-        "a wildcard over `wz` does not reach into the verbatim `@` space\n--- probe ---\n{first}"
+        "a wildcard over the extension root does not reach into the verbatim `@` space\n\
+         --- probe ---\n{first}"
     );
 
     // A period later, with the first session gone, the snapshot is a newer one, and the router has

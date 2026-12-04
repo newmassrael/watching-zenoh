@@ -12732,6 +12732,59 @@
       "carry_forward_bullets": [
         "The Windows release proof at the landed SHA."
       ]
+    },
+    "Round 4901": {
+      "decision_summary": "- No ABI baseline is ever frozen (owner, 2026-12-04): a break moves the ABI major, which names the shipped library, and an addition moves the revision.\n- The revision counts on across a major, so a feature test against it never turns off after a major move.",
+      "changes_bullets": [
+        "capi_abi_baseline_gate: frozen, --freeze and the pre-release rebase removed; break needs a moved major, addition a moved revision.",
+        "Baselines record their major; the gate reads major and revision from the packager's one reader.",
+        "Conventions, baseline design note, profiles' comments and release proof rows restated by the major rule."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --selftest, --write, --check: PASS (major 1, revision 13, 30 baselines).",
+        "pico_windows_package --selftest and every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The package gate reads the baseline's major (package repository)."
+      ]
+    },
+    "Round 4902": {
+      "decision_summary": "- wz's own documents are keyed under the public root zext/@/<zid>/<document>: a key peers read is an interface, and a shipped library names no internal name.",
+      "changes_bullets": [
+        "wz_root: the root is zext, DOCUMENT_SPACE derived once; every test and doc derives or names the zext root."
+      ],
+      "verification_bullets": [
+        "wz-session-core check, clippy, wz_root test; wz-admin and wz-capi-pico check and clippy.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine's link barrier key and the admin bridge's surface key still under the internal name."
+      ]
+    },
+    "Round 4903": {
+      "decision_summary": "- Layer F's codec-scout and codec-hello lanes judged no code: the baseline wz-ap-demo links no scouting symbol (its scout role is behind scouting-active), so their -256 B floors judged the ripple of the features' cfg, read as -336/-344 B. They are pinned as codecs the measurement binary does not reach, judged by name (no matching baseline symbol, an empty table failing) and by a ripple bound of 512 B, and a baseline that reaches them fails and asks for a witness.\n- Three run-ci count guards moved to the printed numbers; the reassembly multicast arm names storage-profile, codec-frame and codec-close, because cb6d869311 gated fragment_pipeline on them and its eight cases had stopped running anywhere.",
+      "changes_bullets": [
+        "scripts/measure-codec-footprint.sh: CODEC_UNREACHED and CODEC_UNREACHED_NOISE replace the scout and hello floors.",
+        "scripts/run-ci.sh: C1bb qos 44 -> 46, C1p multicast 64 -> 71, the reassembly arm 112 -> 127 with three more features."
+      ],
+      "verification_bullets": [
+        "Layer F shards 0 and 3 on a build machine pass: codec-hello -320 B and codec-scout -296 B, both unreached OK; the full run before the change failed both floors at -344/-336 B.",
+        "The three guard commands, run on a build machine at 780ff127a, print 46, 71 and 127 passed; the reassembly arm without the three features prints 102 and lists none of fragment_pipeline's eight cases. Of the 26 cases it lost since 108afaa0d, eighteen were deleted by 4938f518e8 and 26d97d298b, and eight are fragment_pipeline's."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1ce leg 5, upstream z_pub.c's matching listener against a real pico z_sub, has not been reproduced yet: the build machine had no pico CLI."
+      ]
     }
   },
   "inventory_entries": {
