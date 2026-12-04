@@ -45,7 +45,9 @@
 //! does (the registry is generic over the application's reply sink); it is
 //! bounded already ([`crate::caps::MAX_PENDING_QUERIES`]).
 
-use crate::bounded::{Arena, LendRefused, Lent, Profile, RegionLines, Static, Storage, ZeroEmpty};
+use crate::bounded::{
+    Arena, LendRefused, Lent, Profile, Region, RegionLines, Static, Storage, ZeroEmpty,
+};
 use crate::declare::liveliness_subscriber::PeerTokens;
 use crate::declare::queryable::RemoteQueryablePeer;
 use crate::declare::subscriber::RemoteSubscriberPeer;
@@ -57,7 +59,7 @@ use crate::reply_stage::ReplyStage;
 #[cfg(feature = "peer-row-pools")]
 use crate::row_pool::{Keyed, RowPool, RowSpace, SlotSpace};
 use core::mem::MaybeUninit;
-use core::ptr::{self, addr_of_mut};
+use core::ptr::{self, addr_of_mut, NonNull};
 
 #[cfg(feature = "liveliness-token")]
 use crate::caps;
@@ -296,7 +298,8 @@ pub const PEER_TABLE_LINES: usize = 5;
 pub const LENT_PEER_TABLE_LINES: usize = PEER_TABLE_LINES + 3;
 
 /// The rows of a [`PeerTables`] of the region policy every region lays out beside the tables: the
-/// stagings of the answers to the peer's interests, at the build's bound. What the peer writes by
+/// stagings of the answers to the peer's interests, at the build's bound, which the set lends them
+/// ([`PeerTables::lend_rows`]). What the peer writes by
 /// its own choice is inline in the tables, at its bounds. The reply and the final stage's rows are
 /// laid out by a region that stages there ([`PeerTables::replies_places`],
 /// [`PeerTables::finals_place`]); a stage placed none refuses and counts what it is handed.
@@ -324,10 +327,11 @@ impl PeerRows {
 }
 
 impl<P: crate::bounded::LaidOut> PeerTables<P> {
-    /// The description of tables at `at` and, in a region, their rows, a [`PeerTableRows`], at
-    /// `rows`: a line for each staging of an interest's answers the build keeps, each lent the
-    /// answers staged for a face's peer by a plan (`RowCount::PendingDeclares`), and the tables'
-    /// handles to the key arena. What [`place_region`](crate::key_arena::place_region) reads to
+    /// The description of tables at `at` and their rows, a [`PeerTableRows`], at `rows`: a line
+    /// for each staging of an interest's answers the build keeps, each lent the answers staged for
+    /// a face's peer by a plan (`RowCount::PendingDeclares`), the lent policy's, and the tables'
+    /// handles to the key arena. On the region policy the handles alone: the stagings keep the
+    /// place of their rows, which the set lends them ([`PeerTables::lend_rows`]). What [`place_region`](crate::key_arena::place_region) reads to
     /// make zeroed tables a peer's; the bounds are stated after ([`Self::limit_to`]), zero bounds
     /// refusing everything until then.
     pub const fn places(at: usize, rows: usize) -> RegionLines<PEER_TABLE_LINES> {
@@ -349,14 +353,19 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
             .keys_at(PeerTokens::<P>::key_line(
                 at.wrapping_add(core::mem::offset_of!(Self, tokens)),
             ));
+        // A staging that keeps the place of its rows (the region policy's) has no line.
         #[cfg(feature = "liveliness-token")]
-        let lines = lines.seq(
-            TokenAnswers::<P>::place(
-                at.wrapping_add(core::mem::offset_of!(Self, token_answers)),
-                rows.wrapping_add(core::mem::offset_of!(PeerTableRows, token_answers)),
+        let lines = if P::ROWS_LENT_BY_SET {
+            lines
+        } else {
+            lines.seq(
+                TokenAnswers::<P>::place(
+                    at.wrapping_add(core::mem::offset_of!(Self, token_answers)),
+                    rows.wrapping_add(core::mem::offset_of!(PeerTableRows, token_answers)),
+                )
+                .counted(crate::bounded::RowCount::PendingDeclares),
             )
-            .counted(crate::bounded::RowCount::PendingDeclares),
-        );
+        };
         lines
     }
 
@@ -372,6 +381,29 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
     /// whose peer's queries are answered here, and for every plan.
     pub const fn finals_place(at: usize, rows: usize) -> crate::bounded::SeqPlace {
         FinalHolds::<P>::place(at.wrapping_add(core::mem::offset_of!(Self, finals)), rows)
+    }
+}
+
+impl PeerTables<Region> {
+    /// Lend the tables' stagings their rows at `rows`, the tables' [`PeerTableRows`], for good:
+    /// what the set does once the tables are where they stay.
+    ///
+    /// # Safety
+    /// `rows` is derived from the pointer to the block the rows lie in, not from a reference to
+    /// the tables or to anything that holds them; the rows are aligned, hold no value the stagings
+    /// count, are reached by nothing but these tables, and neither move nor are given back while
+    /// the tables live.
+    pub unsafe fn lend_rows(&mut self, rows: NonNull<PeerTableRows>) {
+        let at = rows.as_ptr();
+        // SAFETY: the caller's contract; each staging's rows are a field of the tables' rows, so
+        // a pointer to one is not null and keeps the block's provenance.
+        unsafe {
+            self.subscribers
+                .lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).subscribers)));
+            #[cfg(feature = "liveliness-token")]
+            self.token_answers
+                .lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).token_answers)));
+        }
     }
 }
 
@@ -1189,7 +1221,8 @@ mod lent_tests {
     // SAFETY: every field is `ZeroEmpty`.
     unsafe impl ZeroEmpty for OnePeer {}
 
-    /// The description of a `OnePeer`: the tables' own lines, and their reply and final stages'.
+    /// The description of a `OnePeer`: the tables' own lines (their handles to the key arena, the
+    /// stagings keeping the place of their rows), and their reply and final stages'.
     const ONE_PEER: RegionLines<{ PEER_TABLE_LINES + 3 }> = RegionLines::EMPTY
         .with(
             &PeerTables::<Region>::places(
@@ -1207,25 +1240,25 @@ mod lent_tests {
             core::mem::offset_of!(OnePeer, finals),
         ));
 
-    /// A peer's tables of the region policy of all zero bytes, placed by their description, hold
-    /// nothing and refuse what a bound the session states would admit until the session states
-    /// it; bound to the build's limits, each staging holds its build's bound of rows and refuses
-    /// the next. Turned red by a staging or a key handle left out of `PeerTables::places` or a
-    /// stage's line out of its own, by a
-    /// zero bound read as other than one of nothing, or by a zero field that is not an empty one.
+    /// A peer's tables of the region policy of all zero bytes, placed by their description and
+    /// lent their stagings' rows by their set, hold nothing and refuse what a bound the session
+    /// states would admit until the session states it; bound to the build's limits, each staging
+    /// holds its build's bound of rows, in the rows beside the tables, and refuses the next.
+    /// Turned red by a key handle left out of `PeerTables::places`, a staging's line left in it, a
+    /// stage's line out of its own, a staging not lent its rows by `PeerTables::lend_rows`, a zero
+    /// bound read as other than one of nothing, or a zero field that is not an empty one.
     #[test]
     fn region_peer_tables_of_zero_bytes_refuse_until_bound_then_hold_their_build_bounds() {
-        let interests = cfg!(all(
-            feature = "declare-subscriber",
-            feature = "interest-answer"
-        ));
         // The interests' key handle is kept only where their rows are (`interest-future`).
         let kept = cfg!(all(
             feature = "declare-subscriber",
             feature = "interest-future"
         ));
-        let seqs = 3 + usize::from(interests) + usize::from(cfg!(feature = "liveliness-token"));
-        assert_eq!(ONE_PEER.seq_lines().len(), seqs);
+        assert_eq!(
+            ONE_PEER.seq_lines().len(),
+            3,
+            "the reply and final stages' lines alone: the stagings keep the place of their rows"
+        );
         let keys = if cfg!(feature = "storage-profile") {
             4 + usize::from(kept)
         } else {
@@ -1252,6 +1285,14 @@ mod lent_tests {
         // SAFETY: the tables field alone, projected from the block; the rows and the key arena
         // are reached only through the tables from here on.
         let tables = unsafe { &mut *core::ptr::addr_of_mut!((*peer).tables) };
+        // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block
+        // stays until the tables are dropped below, and the pointer is the block's, made of no
+        // reference.
+        unsafe {
+            tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                (*peer).rows
+            )));
+        }
         assert!(tables.replies.is_empty());
         assert_eq!(tables.finals.len(), 0);
         assert_eq!(tables.queries.requester(), None);
@@ -1283,8 +1324,82 @@ mod lent_tests {
             tables.replies.drain_parts(|_| drained += 1);
             assert_eq!(drained, 1);
         }
+        #[cfg(feature = "liveliness-token")]
+        {
+            // Each chain of an Interest no token matches is its `Final` alone.
+            let none = crate::declare::local_token::LocalTokenRegistry::new();
+            let mut chains = 0;
+            while tables.token_answers.stage(&none, None, chains + 1).is_ok() {
+                chains += 1;
+            }
+            assert_eq!(chains as usize, caps::MAX_PENDING_DECLARES);
+            assert_eq!(tables.token_answers.refusals(), 1);
+            assert_eq!(
+                tables.token_answers.as_ptr() as usize,
+                // SAFETY: a field of the block, read as a place only.
+                unsafe { core::ptr::addr_of!((*peer).rows.token_answers) } as usize,
+                "the staging's rows are the ones beside the tables"
+            );
+        }
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
         // still in the block; then the block goes back with its layout.
+        unsafe {
+            core::ptr::drop_in_place(core::ptr::addr_of_mut!((*peer).tables));
+            std::alloc::dealloc(block, layout);
+        }
+    }
+
+    /// A staged answer of a peer's tables of the region policy, read where it lies through the
+    /// block's pointer, still reads the chain staged first after the tables, referenced as
+    /// `&mut`, staged the next chain behind it and drained the first: the staging's rows lie apart
+    /// from the tables, their set's place reaches them from the block, and a row does not move
+    /// while the tables change. Turned red, under Miri, by a staging that reaches its rows through
+    /// a reference to itself or to the tables, whose writes end the block's pointer to the row.
+    #[cfg(feature = "liveliness-token")]
+    #[test]
+    fn a_region_peers_staged_answer_read_in_place_stands_while_its_tables_change() {
+        use crate::declare::local_token::{DeclResponseItem, LocalTokenRegistry};
+        let layout = std::alloc::Layout::new::<OnePeer>();
+        // SAFETY: the layout is of a type of some bytes.
+        let block = unsafe { std::alloc::alloc_zeroed(layout) };
+        let region = NonNull::new(block).expect("the test allocator answers");
+        let peer = block.cast::<OnePeer>();
+        // SAFETY: as in the test above: the key arena is reached by this one reference.
+        let space = unsafe {
+            (*core::ptr::addr_of_mut!((*peer).keys))
+                .space(SessionLimits::BUILD.max_keyexpr_bytes_held())
+        };
+        // SAFETY: as in the test above.
+        unsafe { crate::key_arena::place_region(region, space, &ONE_PEER) };
+        // SAFETY: the tables field alone, projected from the block; the rows beside them are
+        // lent through the block's pointer, made of no reference.
+        let tables = unsafe { &mut *core::ptr::addr_of_mut!((*peer).tables) };
+        // SAFETY: as in the test above.
+        unsafe {
+            tables.lend_rows(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+                (*peer).rows
+            )));
+        }
+        tables.limit_to(&SessionLimits::BUILD);
+        let none = LocalTokenRegistry::new();
+        assert!(tables.token_answers.stage(&none, None, 1).is_ok());
+        // The first row's place, of the block's provenance: no reference to the tables or to
+        // their rows is made of it.
+        // SAFETY: a field of the block, read as a place only.
+        let row =
+            unsafe { core::ptr::addr_of!((*peer).rows.token_answers) }.cast::<DeclResponseItem>();
+        if caps::MAX_PENDING_DECLARES > 1 {
+            assert!(tables.token_answers.stage(&none, None, 2).is_ok());
+        }
+        // SAFETY: the row holds the first chain's `Final`, which nothing changes during the read.
+        let first = unsafe { matches!(*row, DeclResponseItem::Final { interest_id: 1 }) };
+        assert!(first, "the first chain's Final where it was staged");
+        assert!(matches!(
+            tables.token_answers.next_answer(),
+            Some(DeclResponseItem::Final { interest_id: 1 })
+        ));
+        // SAFETY: the tables are dropped once, in place, while the key arena is still in the
+        // block; then the block goes back with its layout.
         unsafe {
             core::ptr::drop_in_place(core::ptr::addr_of_mut!((*peer).tables));
             std::alloc::dealloc(block, layout);

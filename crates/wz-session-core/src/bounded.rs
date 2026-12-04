@@ -2150,6 +2150,13 @@ pub trait VecColumn<T> {
     /// The column as its sequence for one operation, the set lending `lend`.
     fn lent(&mut self, lend: Self::Lend) -> Self::Lent<'_>;
 
+    /// The values the column holds, to read, the set lending `lend`.
+    fn as_slice(&self, lend: Self::Lend) -> &[T];
+
+    /// How many more values the column takes, the set lending `lend`: none where it is lent no
+    /// rows.
+    fn free_slots(&self, lend: Self::Lend) -> usize;
+
     /// Drop every value the column holds, where it lies, the set lending `lend`, for a column
     /// whose rows its own drop does not reach (the region policy's); nothing for the others.
     ///
@@ -2178,6 +2185,14 @@ impl<T, const N: usize, P: Storage> VecColumn<T> for BoundedVec<T, N, P> {
 
     fn lent(&mut self, (): ()) -> &mut P::Seq<T, N> {
         &mut self.inner
+    }
+
+    fn as_slice(&self, (): ()) -> &[T] {
+        self.inner.as_slice()
+    }
+
+    fn free_slots(&self, (): ()) -> usize {
+        self.inner.free_slots()
     }
 }
 
@@ -2238,6 +2253,24 @@ impl<T, const N: usize> VecColumn<T> for RegionVec<T, N> {
         }
     }
 
+    fn as_slice(&self, lend: Self::Lend) -> &[T] {
+        match lend.get() {
+            // SAFETY: as `lent`'s: the first `len` of the set's rows hold the list's values, and
+            // the list borrowed shared lends no row to be changed meanwhile.
+            Some(rows) => unsafe {
+                core::slice::from_raw_parts(rows.as_ptr().cast::<T>(), self.len as usize)
+            },
+            None => &[],
+        }
+    }
+
+    fn free_slots(&self, lend: Self::Lend) -> usize {
+        match lend.get() {
+            Some(_) => Self::ROOM.saturating_sub(self.len) as usize,
+            None => 0,
+        }
+    }
+
     unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
         self.lent(lend).clear();
     }
@@ -2268,6 +2301,138 @@ impl<T> DerefMut for RegionLent<'_, T> {
 impl<T> Drop for RegionLent<'_, T> {
     fn drop(&mut self) {
         *self.len = self.seq.len;
+    }
+}
+
+/// A list that keeps, beside its column, the place it is lent its rows by ([`Storage::Lend`]): a
+/// table that is a set of its own, as a staging of one peer's answers is. Every read and change
+/// reaches the rows through that place and never through the list, so on the region policy, whose
+/// place is the block's, no reference to the list reaches a row; on the others the place is
+/// nothing and the column keeps its rows itself. A list of the region policy lent no rows holds
+/// none and refuses every value.
+pub struct SetVec<T, const N: usize, P: Storage = Profile> {
+    column: P::VecColumn<T, N>,
+    rows: P::Lend<VecRows<T, N>>,
+}
+
+/// A [`SetVec`] lent its rows for one operation ([`SetVec::rows`]).
+pub type SetVecLent<'a, T, const N: usize, P> =
+    <<P as Storage>::VecColumn<T, N> as VecColumn<T>>::Lent<'a>;
+
+impl<T, const N: usize, P: Storage> SetVec<T, N, P> {
+    /// The list as its sequence for one operation, lent its rows by the place it keeps.
+    pub fn rows(&mut self) -> SetVecLent<'_, T, N, P> {
+        self.column.lent(self.rows)
+    }
+
+    /// The values the list holds, to read.
+    pub fn as_slice(&self) -> &[T] {
+        self.column.as_slice(self.rows)
+    }
+
+    /// How many values the list holds.
+    pub fn len(&self) -> usize {
+        self.column.len()
+    }
+
+    /// Whether the list holds no value.
+    pub fn is_empty(&self) -> bool {
+        self.column.len() == 0
+    }
+
+    /// How many more values the list takes.
+    pub fn free_slots(&self) -> usize {
+        self.column.free_slots(self.rows)
+    }
+}
+
+impl<T, const N: usize, P: Storage> Default for SetVec<T, N, P> {
+    fn default() -> Self {
+        Self {
+            column: VecColumn::empty(),
+            rows: Default::default(),
+        }
+    }
+}
+
+impl<T, const N: usize, P: Storage> Drop for SetVec<T, N, P> {
+    fn drop(&mut self) {
+        // SAFETY: the place is the list's own, and no row is reached after the list's drop.
+        unsafe { self.column.drop_lent_rows(self.rows) }
+    }
+}
+
+impl<T, const N: usize, P: Storage> Deref for SetVec<T, N, P> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: fmt::Debug, const N: usize, P: Storage> fmt::Debug for SetVec<T, N, P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+// SAFETY: a column of a policy whose columns are empty at all zero bytes (`ZeroSeqs`), and a place
+// of none (`Storage::Lend` is `ZeroEmpty`).
+unsafe impl<T, const N: usize, P: ZeroSeqs> ZeroEmpty for SetVec<T, N, P> {}
+
+impl<T, const N: usize> SetVec<T, N, Region> {
+    /// Lend the list its rows at `rows`, for good: what its set does once the list is where it
+    /// stays.
+    ///
+    /// # Safety
+    /// As [`SetRows::at`]'s, the list holding no value.
+    pub unsafe fn lend_rows(&mut self, rows: NonNull<VecRows<T, N>>) {
+        debug_assert_eq!(
+            self.column.len(),
+            0,
+            "a list lent its rows holds no value yet"
+        );
+        // SAFETY: the caller's contract.
+        self.rows = unsafe { SetRows::at(rows) };
+    }
+}
+
+impl<T, const N: usize> SetVec<T, N, Static> {
+    /// An empty list of the static policy. `const`, as [`BoundedVec::new_static`] is.
+    pub const fn new_static() -> Self {
+        Self {
+            column: BoundedVec::new_static(),
+            rows: (),
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+impl<T, const N: usize> SetVec<T, N, OnUse> {
+    /// A list of at most `rows` values, as [`BoundedVec::counted`] makes one.
+    pub const fn counted(rows: usize) -> Self {
+        Self {
+            column: BoundedVec::counted(rows),
+            rows: (),
+        }
+    }
+
+    /// Whether the list took its rows.
+    pub fn holds_rows(&self) -> bool {
+        self.column.holds_rows()
+    }
+}
+
+impl<T, const N: usize, P: LaidOut> SetVec<T, N, P> {
+    /// The line of a description that places the list at `at` over its `N` rows at `rows`, the
+    /// lent policy's. A list of the region policy keeps its own place and has none, and stops the
+    /// build that asks for it.
+    pub const fn place(at: usize, rows: usize) -> SeqPlace {
+        assert!(
+            !P::ROWS_LENT_BY_SET,
+            "a list that keeps the place of its rows has no line"
+        );
+        SeqPlace::of_room::<T, N>(at.wrapping_add(core::mem::offset_of!(Self, column)), rows)
     }
 }
 
