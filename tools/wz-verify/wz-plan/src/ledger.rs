@@ -1129,6 +1129,22 @@ pub fn record_on(
             ("ran".into(), J::Null),
             ("log_sha256".into(), J::Null),
             ("log_ref".into(), J::Null),
+            // The machine bx ran it on, and how many machines returned no verdict of it first
+            // (`retried`, bx RFC 0004): a second run on the same machine classifies nothing.
+            (
+                "host".into(),
+                match row.get("host") {
+                    Some(host @ J::Str(_)) => host.clone(),
+                    _ => J::Null,
+                },
+            ),
+            (
+                "retried".into(),
+                match row.get("retried") {
+                    Some(n) if is_exit(Some(n)) => n.clone(),
+                    _ => J::Null,
+                },
+            ),
             ("executor".into(), executor.clone()),
             (
                 "tools".into(),
