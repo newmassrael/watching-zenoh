@@ -2532,7 +2532,7 @@ struct Waited<'r> {
     run: PhantomData<&'r ()>,
     /// The time a group's step is to wait in its receive, where the one input the read would
     /// wait on is a group's (`CoopEngine::link_wait`).
-    #[cfg(feature = "group")]
+    #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
     awaited_us: Option<u64>,
 }
 
@@ -4125,20 +4125,6 @@ impl<'w> RowWalk<'w> {
     }
 }
 
-/// What a row's step came to, for the turn's second look (`CoopEngine::row_turn`).
-enum RowStep {
-    /// Nothing a second look reads: a face whose step left its life not due and its session as it
-    /// was, or the step not made (a face whose look ended the session, a group whose row holds no
-    /// running session).
-    Still,
-    /// A face's step that made its life due: its pump ended or its link's session moved
-    /// (`CoopEngine::pump_turn`).
-    Moved,
-    /// A group's step, whether its session ended at it: every group step is looked at again.
-    #[cfg(feature = "group")]
-    Group(bool),
-}
-
 /// What a look at the link's life came to, under the session's lock.
 struct LinkTurn {
     /// Whether a link lost at the look left tokens its peer declared to retract
@@ -4636,7 +4622,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .ok_or(SessionClosed)?;
         #[cfg(test)]
         self.takes.wait(&wait);
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         self.rest_groups_on_their_input();
         wait.wait(self.rooms.waits(), sleep_ms);
         Ok(wait)
@@ -4749,6 +4735,117 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
     }
 
+    /// The read of a session whose transport is its one group (`joins_groups`, without
+    /// `multicast-beside-unicast`), sitting in the reader's seat, `own` what the seat holds: the
+    /// reactor with one handle, as zenoh-pico's multicast read is one receive and the walk of what
+    /// it took (`vendor/zenoh-pico/src/transport/multicast/read.c` @
+    /// `static z_result_t _zp_multicast_process_messages(`). The group's row lies at the place the
+    /// open fixed (`super::GROUP_PLACE`), so no wait over the rows is gathered, no row is walked and
+    /// no row's kind is read: the read waits in the group's receive where the group's half waits
+    /// there (`Core::group_receive_ms`), and otherwise on the group's input as a read over links
+    /// waits on a link's (`Core::idle_wait`); then the group's row is turned once
+    /// (`Self::group_row_turn`) and the session's own entry served once, however many datagrams
+    /// the turn took (`Self::session_turn`).
+    // Out of line: the read task and a program's read reach it, as they reach the pump.
+    #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+    #[inline(never)]
+    fn group_read(&self, own: &mut ReaderOwn, most_ms: u32) -> Result<(), SessionClosed> {
+        #[cfg(all(test, feature = "threads"))]
+        let _inside = ReaderInside::enter(&self.takes);
+        let read = match self.direct.get(super::GROUP_PLACE) {
+            Some(row) => self.group_pass(&mut own.room, row, most_ms),
+            None => self.read_nothing(),
+        };
+        self.read_ends(None, read)
+    }
+
+    /// The pass of [`Self::group_read`] over the group's row `row`, for at most `most_ms`
+    /// milliseconds, a wait over the group's input gathered in the reader's room `room` and put
+    /// back there once told. Its read slot is taken once the wait is over, as a pass takes each
+    /// row's after its wait, and held across a wait in the group's receive, which the group's step
+    /// makes. `Err` once the session closed.
+    #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+    #[inline(always)]
+    fn group_pass(
+        &self,
+        room: &mut WaitRoom,
+        row: &DirectFace<L, C>,
+        most_ms: u32,
+    ) -> Result<(), SessionClosed> {
+        let (mut wait, awaited_us) = {
+            let mut held = self.live().ok_or(SessionClosed)?;
+            // Marked as a holder that holds no send, as a wait over the links is
+            // (`Self::link_wait`): a droppable publish that finds the session held tries again.
+            let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
+            let core = &mut held.0;
+            // A count a step with no look moved is settled by this read's end, so its wait is none.
+            #[cfg(feature = "threads")]
+            let most_ms = if core
+                .engine
+                .ledger
+                .counts_moved(core.engine.seen(&core.session))
+            {
+                0
+            } else {
+                most_ms
+            };
+            let due_us = self.timers_due_us();
+            // A cell word, the confined form's, is read here, under the session's lock alone.
+            let due_us = if <LinkWord as RowWordRead>::UNLOCKED {
+                due_us
+            } else {
+                due_us.min(self.links_due_us())
+            };
+            match core.group_receive_ms(due_us, most_ms) {
+                Some(ms) => (None, (ms > 0).then(|| u64::from(ms) * 1000)),
+                None => (
+                    Some(core.idle_wait(room, due_us, NoRowsLent, most_ms)),
+                    None,
+                ),
+            }
+        };
+        if let Some(wait) = wait.as_mut() {
+            #[cfg(test)]
+            self.takes.wait(wait);
+            self.rest_groups_on_their_input();
+            wait.wait(self.rooms.waits(), sleep_ms);
+        }
+        // The read's reading, made with nothing of the session held where other threads reach it,
+        // as a pass's is (`Self::pass_reading`): the group is stepped at it, and the session's own
+        // entry read against it.
+        #[cfg(feature = "threads")]
+        let reading = Some(self.core.due.clock.now_us());
+        #[cfg(not(feature = "threads"))]
+        let reading = None;
+        let mut walk = RowWalk::new(wait.as_ref(), awaited_us);
+        walk.read_us = reading;
+        let mut held = self.seat_slot(row);
+        let turned = self.group_row_turn(row, &mut held.0, &mut walk);
+        drop(held);
+        if turned.is_none() {
+            self.end_wait(room, wait, false);
+            return Err(SessionClosed);
+        }
+        self.settle_timers(None);
+        #[cfg(wz_one_lock)]
+        self.send_handed_owed();
+        // What the wait found is told under the take that serves the session's own entry, which
+        // is taken where the entry came or the wait is to be told.
+        let back = wait.filter(|wait| matches!(wait, IdleWait::Input { .. }));
+        #[cfg(feature = "threads")]
+        if back.is_none() && reading.is_some_and(|now_us| !self.session_came(now_us)) {
+            return Ok(());
+        }
+        self.session_turn(
+            room,
+            back,
+            false,
+            #[cfg(feature = "threads")]
+            None,
+            reading,
+        )
+    }
+
     /// A read that leads a pass of the rows (`leader_seat`): it sits in the reader's seat for at
     /// most `most_ms` milliseconds, a follower while another read leads, and one that does not sit
     /// reads nothing. Seated, it leads the pass (`Self::lead`): one wait over the faces no other
@@ -4762,6 +4859,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     #[inline(never)]
     fn lead_read(&self, most_ms: u32, task: bool) -> Result<(), SessionClosed> {
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if self.joins_groups {
+            let Some(mut seat) = self.sit_to_read(most_ms) else {
+                return self.read_nothing();
+            };
+            return self.group_read(&mut seat, most_ms);
+        }
         // The kept set is resumed by the read's first pass, as a pump resumes it once
         // (`Self::resume_kept`): a pass after it waits from the last pass's reading.
         let mut resumes = true;
@@ -4839,7 +4943,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Waited {
             wait,
             pass,
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             awaited_us,
         } = waited;
         let Some(pass) = pass else {
@@ -4855,25 +4959,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             None
         } else {
             own.kept.begin_pass(self.direct.moves());
-            // A group's row is turned where it lies by the one turn of a row, at the pass's
-            // reading, the read in the seat its one reader; its wait is told by the pass's end.
-            #[cfg(feature = "group")]
+            // A group's row is turned where it lies by the group's turn, at the pass's reading,
+            // the read in the seat its one reader; its wait is told by the pass's end.
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             let mut walk = RowWalk::new(None, awaited_us);
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             {
                 walk.read_us = Some(pass.now_us);
             }
             for face in self.direct.walked() {
                 let marks = &face.read.marks;
-                #[cfg(feature = "group")]
+                #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
                 if marks.kind() == RowKind::Group {
                     own.kept.whole();
                     let mut held = self.seat_slot(face);
-                    let mut turn = LinkTurn::UNSET;
-                    if self
-                        .row_turn(face, &mut held.0, &mut walk, Some(&pass), &mut turn)
-                        .is_none()
-                    {
+                    if self.group_row_turn(face, &mut held.0, &mut walk).is_none() {
                         break;
                     }
                     continue;
@@ -5344,6 +5444,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] task: bool,
         most_ms: u32,
     ) -> Result<(), SessionClosed> {
+        #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+        if self.joins_groups {
+            return self.group_read(own, most_ms);
+        }
         #[cfg(all(test, feature = "threads"))]
         let _inside = ReaderInside::enter(&self.takes);
         #[cfg(not(any(feature = "listen", feature = "group")))]
@@ -5427,7 +5531,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     return ControlFlow::Continue(Waited {
                         wait,
                         pass: Some(pass.with(ready)),
-                        #[cfg(feature = "group")]
+                        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
                         awaited_us: None,
                     });
                 }
@@ -5439,11 +5543,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         // Where the one input the read would wait on is a group's, the group's step waits in
         // its receive instead, for as long (`Self::link_wait`).
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut awaited_us = None;
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let awaits = Some(&mut awaited_us);
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let awaits = None;
         // A buffer the pass holds goes back to the reader's room before the wait is gathered anew
         // in it (`Self::link_wait`).
@@ -5466,9 +5570,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         #[cfg(test)]
         self.takes.wait(&gathered);
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let waits = awaited_us.is_none();
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let waits = true;
         // The read task's wait is a quiet pass's where every face it turns that does not
         // rest is quiet (`Self::faces_all_quiet`), which a test counts.
@@ -5483,7 +5587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(wz_leaders)]
         let lends = waits && !lent.none();
         if waits {
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             self.rest_groups_on_their_input();
             #[cfg(wz_leaders)]
             if lends {
@@ -5523,7 +5627,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             pass,
             #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
             run: PhantomData,
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             awaited_us,
         })
     }
@@ -5558,7 +5662,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             pass,
             #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
                 run: _,
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             awaited_us,
         } = waited;
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -5578,12 +5682,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // groups' rows.
         let mut walk = RowWalk::new(
             wait.as_ref(),
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             awaited_us,
+            #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+            None,
         );
         // The pass's own reading, made with nothing of the session held, where it made one: a
         // group's row no looked-at face lies before is stepped at it.
-        #[cfg(all(feature = "group", feature = "threads"))]
+        #[cfg(all(
+            feature = "group",
+            feature = "multicast-beside-unicast",
+            feature = "threads"
+        ))]
         {
             walk.read_us = pass.as_ref().map(|pass| pass.now_us);
         }
@@ -5620,7 +5730,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             // A group's row writes nothing in `turn`: the reading the session's timers are
             // settled at is a face's.
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
             if face.read.marks.kind() == RowKind::Group {
                 continue;
             }
@@ -5715,7 +5825,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Waited {
             mut wait,
             pass,
-            #[cfg(feature = "group")]
+            #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
                 awaited_us: _,
         } = waited;
         let Some(pass) = pass else {
@@ -6014,7 +6124,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(any(feature = "listen", feature = "group"))]
         let passed = match kind {
             RowKind::Free => true,
-            RowKind::Group => cfg!(not(feature = "group")),
+            RowKind::Group => cfg!(not(all(
+                feature = "group",
+                feature = "multicast-beside-unicast"
+            ))),
             RowKind::Face => face.read.marks.rests(),
         };
         #[cfg(any(feature = "listen", feature = "group"))]
@@ -6923,7 +7036,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ))
         };
         // No face is looked at: each group reads the clock itself and waits in no receive.
-        let mut turn = LinkTurn::UNSET;
         let mut walk = RowWalk::new(None, None);
         for (_, row) in self.direct.group_rows() {
             let mut held = row.hold_slot();
@@ -6931,15 +7043,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let named = self.live().and_then(|live| {
                 group_at(&live.0.session.faces, &live.0.engine.groups, row.at()).map(GroupFace::row)
             });
-            let turned = self.row_turn(
-                row,
-                &mut held.0,
-                &mut walk,
-                #[cfg(feature = "threads")]
-                None,
-                &mut turn,
-            );
-            if turned.is_none() {
+            if self.group_row_turn(row, &mut held.0, &mut walk).is_none() {
                 return Err(named.map_or(OpenError::NoEndpoint, did_not_open));
             }
         }
@@ -7022,11 +7126,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// once) or the life's time coming is looked at in this turn and not left to the next read.
     /// What the turn came to is written in `turn`. `None` once the session closed.
     ///
-    /// A group's row is turned by the same three phases, each choosing its arm by the row's kind:
-    /// its look is the group's upkeep and seat (`Self::group_look`), its step the group session's
-    /// (`Self::group_step`), and every step is looked at again, which reads an end the step came
-    /// to. A group's row is never quiet. `walk` carries the reading of the last face turned to the
-    /// groups' rows past it (`RowWalk::read_us`).
+    /// Where groups lie beside the faces, a group's row is turned where the walk reaches it by the
+    /// group's turn (`Self::group_row_turn`), never quiet. `walk` carries the reading of the last
+    /// face turned to the groups' rows past it (`RowWalk::read_us`).
     #[inline(never)]
     fn row_turn(
         &self,
@@ -7038,6 +7140,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         >,
         turn: &mut LinkTurn,
     ) -> Option<FaceStep> {
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
+        if face.read.marks.kind() == RowKind::Group {
+            return self
+                .group_row_turn(face, slot, walk)
+                .map(|()| FaceStep::Looked);
+        }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if let Some(pass) = pass.filter(|_| face.read.marks.kind() == RowKind::Face) {
             let mut looked = pass.now_us >= face.read.due.life_us() || face.end.over();
@@ -7086,39 +7194,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             return Some(FaceStep::Quiet(slot.rx().input_on));
         }
         self.row_look(face, slot, walk, turn)?;
-        match self.row_step(
-            face,
-            slot,
-            turn,
-            #[cfg(feature = "group")]
-            walk,
-        ) {
-            RowStep::Still => {}
-            RowStep::Moved => {
-                #[cfg(test)]
-                self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
-                // A link the first look brought up was brought up by this turn, which the open
-                // returns at, whatever the second look found.
-                let brought_up = turn.brought_up;
-                self.face_look(
-                    face,
-                    slot,
-                    None,
-                    turn,
-                    #[cfg(feature = "group")]
-                    walk,
-                )?;
-                turn.brought_up |= brought_up;
-            }
-            #[cfg(feature = "group")]
-            RowStep::Group(ended) => self.group_look(face, slot, walk, Some(ended))?,
+        if self.row_step(face, slot, turn) {
+            #[cfg(test)]
+            self.takes.walk_looks.fetch_add(1, Ordering::Relaxed);
+            // A link the first look brought up was brought up by this turn, which the open
+            // returns at, whatever the second look found.
+            let brought_up = turn.brought_up;
+            self.face_look(
+                face,
+                slot,
+                None,
+                turn,
+                #[cfg(feature = "group")]
+                walk,
+            )?;
+            turn.brought_up |= brought_up;
         }
         Some(FaceStep::Looked)
     }
 
-    /// The first look of a row's turn (`Self::row_turn`), by the row's kind: a group's
-    /// (`Self::group_look`), or a face's, which tells what the read's wait found where no take told
-    /// it (`RowWalk::untold`). Counted by kind for a test.
+    /// One turn of the group's row `face`, its read slot held as `slot`: a look at the group, its
+    /// upkeep and seat (`Self::group_look`), the step of its session where one runs
+    /// (`Self::group_step`), and a look again after the step, which reads an end the step came to.
+    /// `walk` carries the reading the step is made at and the time a wait in its receive may take.
+    /// `None` once the session closed. Counted for a test.
+    #[cfg(feature = "group")]
+    fn group_row_turn(
+        &self,
+        face: &DirectFace<L, C>,
+        slot: &mut RowRead<L, C>,
+        walk: &mut RowWalk<'_>,
+    ) -> Option<()> {
+        #[cfg(test)]
+        self.takes.group_row_turns.fetch_add(1, Ordering::Relaxed);
+        self.group_look(face, slot, walk, None)?;
+        if let Some(ended) = self.group_step(face, slot, walk) {
+            self.group_look(face, slot, walk, Some(ended))?;
+        }
+        Some(())
+    }
+
+    /// The first look of a face's turn (`Self::row_turn`), which tells what the read's wait found
+    /// where no take told it (`RowWalk::untold`). Counted for a test.
     #[inline(always)]
     fn row_look(
         &self,
@@ -7127,12 +7244,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         walk: &mut RowWalk<'_>,
         turn: &mut LinkTurn,
     ) -> Option<()> {
-        #[cfg(feature = "group")]
-        if face.read.marks.kind() == RowKind::Group {
-            #[cfg(test)]
-            self.takes.group_row_turns.fetch_add(1, Ordering::Relaxed);
-            return self.group_look(face, slot, walk, None);
-        }
         #[cfg(test)]
         self.takes.face_turns.fetch_add(1, Ordering::Relaxed);
         self.face_look(
@@ -7145,34 +7256,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         )
     }
 
-    /// The step of a row's turn (`Self::row_turn`), by the row's kind: a group's session's
-    /// (`Self::group_step`), or a face's pump (`Self::pump_turn`) unless its look ended the
-    /// session.
+    /// The step of a face's turn (`Self::row_turn`), its pump's (`Self::pump_turn`) unless its
+    /// look ended the session: whether the step made the face's life due, its pump ended or its
+    /// link's session moved, which the turn's second look reads.
     #[inline(always)]
-    fn row_step(
-        &self,
-        face: &DirectFace<L, C>,
-        slot: &mut RowRead<L, C>,
-        turn: &LinkTurn,
-        #[cfg(feature = "group")] walk: &mut RowWalk<'_>,
-    ) -> RowStep {
-        #[cfg(feature = "group")]
-        if face.read.marks.kind() == RowKind::Group {
-            return self
-                .group_step(face, slot, walk)
-                .map_or(RowStep::Still, RowStep::Group);
-        }
+    fn row_step(&self, face: &DirectFace<L, C>, slot: &mut RowRead<L, C>, turn: &LinkTurn) -> bool {
         if turn.end.is_some() {
-            return RowStep::Still;
+            return false;
         }
         self.pump_turn(face, slot, turn.now_us, turn.now_ms);
         // A step that ended the pump or moved the link's session made the life due at once
         // (`Self::pump_turn`).
-        if turn.now_us >= face.read.due.life_us() {
-            RowStep::Moved
-        } else {
-            RowStep::Still
-        }
+        turn.now_us >= face.read.due.life_us()
     }
 
     /// A look at a face's life (`Self::look`), whose reading of the clock the walk carries to a
@@ -7551,9 +7646,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wait = held.0.idle_wait(room, due_us, lent, most_ms);
         // A wait on one group's input, with the session's wake beside it or not, is made in the
         // group's receive, one system call a datagram and no turn of the session between them.
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut wait = wait;
-        #[cfg(feature = "group")]
+        #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         if let (Some(awaits), IdleWait::Input { on, ms, .. }) = (awaits, &mut wait) {
             let core = &held.0;
             if let Some(most) =
@@ -7564,7 +7659,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 *awaits = Some(u64::from(most) * 1000);
             }
         }
-        #[cfg(not(feature = "group"))]
+        #[cfg(not(all(feature = "group", feature = "multicast-beside-unicast")))]
         let _ = awaits;
         Some(wait)
     }

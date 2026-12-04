@@ -1938,8 +1938,16 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Whether a read may wait in the group's receive itself for what it would wait on as `wait`
     /// (`GroupPump::await_input`): the session runs, and `wait` is its receive half's own input,
     /// on a half whose receive waits.
+    #[cfg(feature = "multicast-beside-unicast")]
     pub(super) fn awaits(&self, wait: &LinkWait) -> bool {
         !self.has_ended() && self.awaited.is_some_and(|on| LinkWait::input(on) == *wait)
+    }
+
+    /// Whether a read of a session whose transport is this group may wait in the group's receive
+    /// itself (`GroupPump::await_input`): the session runs, on a half whose receive waits.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    pub(super) fn awaits_receive(&self) -> bool {
+        !self.has_ended() && self.awaited.is_some()
     }
 
     /// What this join owes the group's read slot, taken once by the holder of that slot, which
@@ -3733,8 +3741,8 @@ pub(super) fn read_awaited(
     }
 }
 
-/// The longest a read waits in a group's receive with the session's wake left out of its wait
-/// ([`awaited_alone`]), in milliseconds: what the wake would have ended at once (a get another
+/// The longest a read waits in a group's receive with the session's wake left out of its wait, in
+/// milliseconds: what the wake would have ended at once (a get another
 /// thread asks, a stop of the read task, the session's close) is served no later, as zenoh-pico's
 /// read task serves it once its socket's default timeout ends a receive
 /// (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(Z_CONFIG_SOCKET_TIMEOUT 100`).
@@ -3748,6 +3756,7 @@ pub(super) const WAKE_LEFT_MOST_MS: u32 = 100;
 /// after each, where zenoh-pico's read task makes one receive a datagram. `wake` is `None` where
 /// the wake must stay (a clock the program moves, whose word only the wake carries) or the
 /// session has none.
+#[cfg(feature = "multicast-beside-unicast")]
 pub(super) fn awaited_alone(
     on: &mut alloc::vec::Vec<LinkWait>,
     ms: u32,
@@ -4298,7 +4307,7 @@ mod side_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "multicast-beside-unicast"))]
 mod awaited_alone_tests {
     use super::*;
     use alloc::vec;

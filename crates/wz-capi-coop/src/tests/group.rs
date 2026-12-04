@@ -4064,13 +4064,14 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
-    /// Every row a read walks is turned by the one turn of a row (`CoopEngine::row_turn`), its
-    /// phases choosing their arm by the row's kind: each read of a member that dials nothing turns
-    /// the group's row once and no face's, the dial role's resting and the session's bookkeeping
-    /// being its own entry's, the two counted apart by kind. CONTROL: every frame's sample is
-    /// delivered (`over_member_samples`). Turned red by a walk that turns the group's row by a body
-    /// of its own, which the one turn's count by kind does not see (`Takes::group_row_turns` at
-    /// none), or by a turn that counts a group's row as a face's (`Takes::face_turns` moved).
+    /// A group's row is turned by the one turn of a group's row (`CoopEngine::group_row_turn`),
+    /// whether the read walks the rows or, where the session's transport is its group, turns that
+    /// row alone: each read of a member that dials nothing turns the group's row once and no
+    /// face's, the dial role's resting and the session's bookkeeping being its own entry's, the
+    /// two counted apart. CONTROL: every frame's sample is delivered (`over_member_samples`).
+    /// Turned red by a turn of the group's row by a body of its own, which the one turn's count
+    /// does not see (`Takes::group_row_turns` at none), or by a turn that counts a group's row as
+    /// a face's (`Takes::face_turns` moved).
     #[test]
     fn every_row_a_read_walks_is_turned_by_the_one_row_turn() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -4099,6 +4100,79 @@ mod in_place {
             4,
             "each read's one datagram a unit of the face's walk"
         );
+    }
+
+    /// A read of a session whose transport is its group takes a burst of a member's datagrams by
+    /// the group's turn alone: each datagram is a unit of the group's walk, the session's own
+    /// bookkeeping is served once for the read and not once a datagram, and no wait over the rows
+    /// is gathered nor any face's row walked, the group's row lying at the place the open fixed.
+    /// CONTROL: every frame's sample is delivered, by the one read. Turned red by a group session's
+    /// read made by the pump (`CoopEngine::pump` without its carrier arm), whose pass gathers a
+    /// wait over the rows and walks the dial role's row (`Takes::pass_gathers`,
+    /// `Takes::face_passes`), or by a read that serves the session once a datagram.
+    #[cfg(not(feature = "multicast-beside-unicast"))]
+    #[test]
+    fn a_group_sessions_read_takes_a_burst_with_no_pass_over_the_rows() {
+        use std::sync::atomic::Ordering::SeqCst;
+        const FRAMES: u64 = 4;
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        let heard = subscribe(&session, "demo/carried/**");
+        let mut first = beacon(7);
+        first.extend_from_slice(&frame_of_puts(0, &["demo/carried/0"]));
+        hand_in(&network, 1, 7, &first);
+        for _ in 0..200 {
+            if !heard.lock().unwrap().is_empty() {
+                break;
+            }
+            SessionDrive::read(&*session, false).expect("the session reads");
+        }
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1,
+            "CONTROL: the member's first put"
+        );
+        for sn in 1..=FRAMES {
+            hand_in(
+                &network,
+                1,
+                7,
+                &frame_of_puts(sn, &[&format!("demo/carried/{sn}")]),
+            );
+        }
+        let takes = &session.takes;
+        let (units, gathers, passes, services) = (
+            takes.group_walk_units.load(SeqCst),
+            takes.pass_gathers.load(SeqCst),
+            takes.face_passes.load(SeqCst),
+            session.services(),
+        );
+        SessionDrive::read(&*session, false).expect("the session reads");
+        assert_eq!(
+            heard.lock().unwrap().len(),
+            1 + FRAMES as usize,
+            "CONTROL: every frame's sample, by the one read"
+        );
+        assert_eq!(
+            takes.group_walk_units.load(SeqCst) - units,
+            FRAMES as usize,
+            "each datagram a unit of the group's walk"
+        );
+        assert!(
+            session.services() - services <= 1,
+            "the session's bookkeeping served once for the read at most"
+        );
+        assert_eq!(
+            takes.pass_gathers.load(SeqCst) - gathers,
+            0,
+            "no wait over the rows gathered"
+        );
+        assert_eq!(
+            takes.face_passes.load(SeqCst) - passes,
+            0,
+            "no face's row walked"
+        );
+        SessionDrive::close(&*session);
     }
 
     /// A member's datagrams of one sample each, `FRAMES` of them after the member's first, read by

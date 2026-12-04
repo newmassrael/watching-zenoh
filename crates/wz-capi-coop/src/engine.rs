@@ -8932,7 +8932,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
 
     /// The session's wake as a read's wait names it beside the links (`wake_beside`), for a wait
     /// whose one link input is a group's to leave out and wait in that group's receive instead
-    /// (`group::awaited_alone`): none where the session has no wake, and none where the clock is
+    /// (`group::awaited_alone`, `Self::group_receive_ms`): none where the session has no wake, and none where the clock is
     /// one the program moves, whose word that it moved only the wake carries.
     #[cfg(feature = "group")]
     fn wake_left_to_groups(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
@@ -8951,6 +8951,60 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         {
             None
         }
+    }
+
+    /// How long a read of a session whose transport is its group waits in the group's receive
+    /// (`CoopEngine::group_read`), in milliseconds: at most `most_ms` and the config's bound of a
+    /// wait for input, and no later than what falls due other than input, `faces_due_us` as
+    /// [`Self::idle_wait`] takes it; no time where the group took a datagram its next step reads.
+    /// `None` where the read cannot wait there and gathers its wait as a read over links does
+    /// ([`Self::idle_wait`]): the group's half gives no receive that waits, or the session's wake
+    /// must stay beside the input (`Self::wake_left_to_groups`). A wake left out bounds the
+    /// receive at `group::WAKE_LEFT_MOST_MS`, as zenoh-pico's socket timeout bounds its read
+    /// task's receive; a clock the program moves, with no wake to carry its word, at a
+    /// millisecond, as it bounds a wait over links (`wake_beside`).
+    #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+    fn group_receive_ms(&mut self, faces_due_us: u64, most_ms: u32) -> Option<u32> {
+        if !self
+            .engine
+            .groups
+            .joins()
+            .any(|group| group.awaits_receive())
+        {
+            return None;
+        }
+        #[cfg(any(feature = "time-base", feature = "threads"))]
+        let woken = self.engine.wake.is_some();
+        #[cfg(not(any(feature = "time-base", feature = "threads")))]
+        let woken = false;
+        #[cfg(feature = "time-base")]
+        let moves = self.engine.config.clock_moves.is_some();
+        #[cfg(not(feature = "time-base"))]
+        let moves = false;
+        let wake_most_ms = if woken {
+            if self.wake_left_to_groups().is_none() {
+                return None;
+            }
+            group::WAKE_LEFT_MOST_MS
+        } else if moves {
+            1
+        } else {
+            u32::MAX
+        };
+        let Dues { due_ms, group_took } = self.dues(faces_due_us);
+        if group_took {
+            return Some(0);
+        }
+        let bound = self
+            .engine
+            .config
+            .idle_wait_ms
+            .min(most_ms)
+            .min(wake_most_ms);
+        Some(match due_ms {
+            Some(due_ms) => Self::wait_until(bound, due_ms, self.now_us()),
+            None => bound,
+        })
     }
 
     /// The rest of [`Self::idle_wait`], its bound `most` read off the session's dues, the clock
