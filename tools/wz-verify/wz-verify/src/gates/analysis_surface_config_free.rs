@@ -326,7 +326,9 @@ pub fn arm_closure(members: &Members, surfaces: &[(String, String)], owner: &str
 }
 
 /// The string literals of each source of each surface: `(label, [(path, literals)])`.
-pub type SurfaceLiterals = Vec<(String, Vec<(String, Vec<String>)>)>;
+pub type SurfaceLiterals = Vec<(String, SourceLiterals)>;
+/// `[(path, string literals)]` of one surface's sources.
+pub type SourceLiterals = Vec<(String, Vec<String>)>;
 
 /// No honoured key spelled inside a surface, and the scanner alive: `(findings, keys set aside,
 /// control hits)`.
@@ -342,7 +344,7 @@ pub fn arm_copy(
         findings.push("COPY: no honoured key is path-shaped, so this arm has nothing it can recognise. A population of zero reports green.".to_string());
         return (findings, aside, 0);
     }
-    let mut surfaces: Vec<&(String, Vec<(String, Vec<String>)>)> =
+    let mut surfaces: Vec<&(String, SourceLiterals)> =
         surface_literals.iter().collect();
     surfaces.sort_by(|a, b| a.0.cmp(&b.0));
     for (label, sources) in surfaces {

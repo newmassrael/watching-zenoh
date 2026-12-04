@@ -57,7 +57,7 @@ pub fn is_atom(eid: &str) -> bool {
 }
 
 /// `{id: entry}` of the entries whose id `keep` accepts, in the order a Python dict keeps them.
-fn kind<'a>(entries: &'a [Value], keep: fn(&str) -> bool) -> Vec<(String, &'a Value)> {
+fn kind(entries: &[Value], keep: fn(&str) -> bool) -> Vec<(String, &Value)> {
     let mut out: Vec<(String, &Value)> = Vec::new();
     for entry in entries {
         let Some(eid) = entry_id(entry).filter(|eid| !eid.is_empty() && keep(eid)) else {

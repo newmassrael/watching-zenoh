@@ -255,7 +255,9 @@ fn fixture_failure() -> Option<String> {
             ));
         }
     }
-    let table_cases: [(&[(&str, i64)], i64, usize); 3] = [
+    /// A pinned table, the ABI version it is judged at and the findings it must earn.
+    type TableCase<'a> = (&'a [(&'a str, i64)], i64, usize);
+    let table_cases: [TableCase<'_>; 3] = [
         (&[("wz_a", 1), ("wz_b", 3)], 3, 0),
         (&[("wz_a", 1), ("wz_b", 4)], 3, 1),
         (&[("wz_a", 0)], 3, 1),

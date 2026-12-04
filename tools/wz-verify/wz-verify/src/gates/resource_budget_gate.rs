@@ -888,7 +888,7 @@ fn measure_cases(x: &mut Expect) {
     let r = obj(&row);
     x.lines(
         "a run inside the row",
-        measure_problems(r, Some(9216), log, &[inside.clone()]),
+        measure_problems(r, Some(9216), log, std::slice::from_ref(&inside)),
         &[],
     );
     let fails = |declared: i64, log: &str, results: &[Value]| {
@@ -896,9 +896,9 @@ fn measure_cases(x: &mut Expect) {
     };
     x.holds(
         "a peak outside its tolerance",
-        fails(9216, "stack: peak 6000 of 9216 bytes", &[inside.clone()]),
+        fails(9216, "stack: peak 6000 of 9216 bytes", std::slice::from_ref(&inside)),
     );
-    x.holds("a wrong stack size", fails(8192, log, &[inside.clone()]));
+    x.holds("a wrong stack size", fails(8192, log, std::slice::from_ref(&inside)));
     let slow = with(
         &inside,
         json!({"get_status_ms": [0.9], "get_config_ms": [0.9]}),
@@ -916,7 +916,7 @@ fn measure_cases(x: &mut Expect) {
         "a wrong answer",
         fails(9216, log, &[with(&inside, json!({"get_status_bad": 1}))]),
     );
-    x.holds("no stack line", fails(9216, "boot", &[inside.clone()]));
+    x.holds("no stack line", fails(9216, "boot", std::slice::from_ref(&inside)));
     let getter_row = with(
         &row,
         json!({"get_median_us": 300, "get_median_tolerance_pct": 50, "peak_stack_bytes": 5944,

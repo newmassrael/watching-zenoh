@@ -906,7 +906,9 @@ pub fn selftest() -> Report {
         .chain(shape_answers[1..].iter().copied())
         .collect();
     let owed = "open-debt item 2 owns the rest";
-    let shape_cases: [(&str, &[Answer], Vec<(&str, &str)>, bool); 6] = [
+    /// A case's name, the answers, the owed reasons by feature and whether it must pass.
+    type ShapeCase<'a> = (&'a str, &'a [Answer<'a>], Vec<(&'a str, &'a str)>, bool);
+    let shape_cases: [ShapeCase<'_>; 6] = [
         (
             "a PARTIAL row that names its feature and its owner passes",
             &shape_answers,
@@ -983,7 +985,9 @@ pub fn selftest() -> Report {
     let old = ("manifest", "old/zenoh/Cargo.toml".to_string());
     let new = ("manifest", "new/zenoh/Cargo.toml".to_string());
     let meta = ("metadata", "zenoh-cargo-metadata.json".to_string());
-    let anchor_cases: [(&str, Vec<(&str, String)>, Option<(&str, String)>); 4] = [
+    /// A case's name, the candidate trees in order and the one that must be chosen.
+    type AnchorCase<'a> = (&'a str, Vec<(&'a str, String)>, Option<(&'a str, String)>);
+    let anchor_cases: [AnchorCase<'_>; 4] = [
         (
             "the pin is chosen over an older tree listed before it",
             vec![old.clone(), new.clone()],

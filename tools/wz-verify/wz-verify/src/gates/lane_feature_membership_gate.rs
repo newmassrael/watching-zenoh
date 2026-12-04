@@ -35,7 +35,6 @@ use crate::text::py_str;
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const RUN_CI: &str = "scripts/run-ci.sh";
 const CRATES: &str = "crates";
-const SELFTEST_ARMS: usize = 14;
 
 static IGNORE_ATTR: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"#\[ignore\s*=\s*"((?:[^"\\]|\\.)*)"\]"#, pyre::S));
@@ -998,6 +997,9 @@ mod tests {
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
     }
+
+    /// The arms the script's selftest appends, one per shape that bit.
+    const SELFTEST_ARMS: usize = 14;
 
     #[test]
     fn lane_feature_membership_gate_selftest_arms_all_hold() {

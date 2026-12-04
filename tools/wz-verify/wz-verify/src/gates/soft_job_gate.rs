@@ -168,9 +168,7 @@ fn from_iso(text: &str) -> Option<i64> {
 
 /// `_date`: an ISO date written as one, or none.
 fn date_str(text: &str) -> Option<i64> {
-    if DATE.match_(text).is_none() {
-        return None;
-    }
+    DATE.match_(text)?;
     from_iso(text)
 }
 

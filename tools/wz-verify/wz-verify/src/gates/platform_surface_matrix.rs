@@ -412,14 +412,9 @@ pub fn mask(text: &str, literals: bool) -> String {
         }
     };
     let starts = |i: usize, s: &str| -> bool {
-        let mut k = i;
-        for c in s.chars() {
-            if k >= n || chars[k] != c {
-                return false;
-            }
-            k += 1;
-        }
-        true
+        s.chars()
+            .enumerate()
+            .all(|(offset, c)| chars.get(i + offset) == Some(&c))
     };
     let find = |from: usize, s: &str| -> Option<usize> { (from..n).find(|&k| starts(k, s)) };
     let mut i = 0;

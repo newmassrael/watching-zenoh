@@ -1086,7 +1086,7 @@ impl Gate for CoverageFloor {
         };
         if args.flag("selftest") {
             return match corpus() {
-                Ok(corpus) => selftest_report(&corpus),
+                Ok(corpus) => selftest_report(corpus),
                 Err(report) => report,
             };
         }
@@ -1126,7 +1126,7 @@ impl Gate for CoverageFloor {
             };
             let plan = verify_plan::crates_of("coverage", verify_plan::UNITS)
                 .expect("the coverage lane is one of the plan's lanes");
-            let findings = declared(&corpus, &table_text, &plan);
+            let findings = declared(corpus, &table_text, &plan);
             let mut report = Report::default();
             for finding in &findings {
                 report.err(format!("  coverage-floor FAIL: {finding}"));
