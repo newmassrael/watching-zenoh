@@ -1120,13 +1120,16 @@ class Running:
 
 class Ran(NamedTuple):
     """What a scenario's programs did on one arm: the port it gave them, each role's lines of output,
-    how each role ended and what each role that panicked said of it (`panic_reasons` of its errors),
-    which is what a row the control does not show is read by."""
+    how each role ended, what each role that panicked said of it (`panic_reasons` of its errors) and
+    the last line each role wrote to its errors, which is what a row the control does not show is
+    read by: a role that returned an error or gave up says so there or in its last line of output,
+    not in a panic."""
 
     port: int
     lines: dict[str, list[str]]
     endings: dict[str, str]
     panics: dict[str, list[str]] = {}
+    last_errors: dict[str, str] = {}
 
 
 class Unbuilt(NamedTuple):
@@ -1163,16 +1166,43 @@ def run_scenario(row: gate.Scenario, built: dict[str, pathlib.Path | list[str]],
         role.name: (logs / f"{role.name}.out").read_text(encoding="utf-8", errors="replace").splitlines()
         for role, _running in started
     }
-    panics = {
-        role.name: panic_reasons((logs / f"{role.name}.err").read_text(encoding="utf-8", errors="replace"))
+    errors = {
+        role.name: (logs / f"{role.name}.err").read_text(encoding="utf-8", errors="replace")
         for role, _running in started
     }
+    panics = {name: panic_reasons(text) for name, text in errors.items()}
+    last_errors = {name: last_line(text.splitlines()) for name, text in errors.items()}
     return Ran(
         port,
         lines,
         {role.name: running.ending() for role, running in started},
         {name: said for name, said in panics.items() if said},
+        {name: said for name, said in last_errors.items() if said},
     )
+
+
+def last_line(lines: list[str]) -> str:
+    """The last line of `lines` that is not blank, its white space made one space and bounded."""
+    for line in reversed(lines):
+        if line.strip():
+            return re.sub(r"\s+", " ", line).strip()[:160]
+    return ""
+
+
+def unshown_roles(stock: Ran, misses: list[gate.Observation]) -> str:
+    """What each role of an observation the control does not show did instead, for a role that did not
+    panic (`judge` gives a panicked role's own words): how it ended, its last line of output and its
+    last line of errors."""
+    said = ""
+    for role in sorted({obs.role for obs in misses} - set(stock.panics)):
+        parts = [f"ended {stock.endings.get(role, 'not run')}"]
+        printed = last_line(stock.lines.get(role, []))
+        if printed:
+            parts.append(f"last printed {printed!r}")
+        if stock.last_errors.get(role):
+            parts.append(f"last wrote to its errors {stock.last_errors[role]!r}")
+        said += f"; its {role} " + ", ".join(parts)
+    return said
 
 
 def shape(line: str) -> str:
@@ -1219,7 +1249,7 @@ def judge(row: gate.Scenario, stock: Ran | Unbuilt, wz: Ran | Unbuilt) -> tuple[
         said = "".join(f"; its {role} panicked: {' | '.join(why)}" for role, why in sorted(stock.panics.items()))
         return "control", "the stock arm does not show " + "; ".join(
             f"{describe(obs)} (it shows {seen(obs, stock)})" for obs in misses
-        ) + said
+        ) + unshown_roles(stock, misses) + said
     if isinstance(wz, Unbuilt):
         return "no-compile", unbuilt_text(wz)
     differences: list[str] = []
@@ -1963,6 +1993,18 @@ def selftest_examples_bridge() -> None:
     status, detail = judge(row, stock_ran._replace(lines={"sub": [], "put": []}), wz_ran)
     assert status == "control" and detail.startswith("the stock arm does not show sub =1"), (status, detail)
     assert "panicked" not in detail, detail
+    assert detail.endswith("; its sub ended stopped"), detail
+    # A role that did not panic says how it ended and the last it printed and wrote to its errors.
+    quiet = stock_ran._replace(
+        lines={"sub": ["Opening session...", "Failed to establish view size of 2", ""], "put": []},
+        last_errors={"sub": "ERROR zenoh: Address already in use"},
+    )
+    status, detail = judge(row, quiet, wz_ran)
+    assert status == "control" and detail.endswith(
+        "; its sub ended stopped, last printed 'Failed to establish view size of 2', "
+        "last wrote to its errors 'ERROR zenoh: Address already in use'"), (status, detail)
+    assert last_line(["a", "  b   c ", " ", ""]) == "b c", last_line(["a", "  b   c ", " ", ""])
+    assert last_line([]) == "", last_line([])
     # A control that does not show its row says what its roles that panicked said.
     status, detail = judge(row, stock_ran._replace(endings={"sub": "stopped", "put": "exit 101"},
                                                    panics={"put": ["1x called `Result::unwrap()` on an `Err` value"]}),
