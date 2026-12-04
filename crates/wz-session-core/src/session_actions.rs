@@ -1094,6 +1094,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// read as `room_once` is.
     #[cfg(feature = "tx-probe")]
     room_spent: R::Flag,
+    /// Whether a send under [`RoomAsk::Tries`] was refused for want of room since the owner last
+    /// asked ([`SessionLinkActions::take_room_refused`]), written and read as `room_once` is: a
+    /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
+    #[cfg(feature = "tx-probe")]
+    room_refused: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4239,6 +4244,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "tx-probe")]
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "tx-probe")]
+                room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6471,6 +6478,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             Ordering::Relaxed,
         );
         before
+    }
+
+    /// Whether a send of the caller's own was refused for want of room under [`RoomAsk::Tries`]
+    /// since the last call, which forgets it: the one word an owner reads to learn that a message
+    /// it made was left unsent and is its to send again, whatever its sender answered. Read under
+    /// the lock the owner names the way under ([`Self::set_room_ask`]).
+    #[cfg(feature = "tx-probe")]
+    pub fn take_room_refused(&self) -> bool {
+        let refused = crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed);
+        if refused {
+            crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
+        }
+        refused
     }
 
     /// How a send of the caller's own on this session asks its link for room
@@ -10607,7 +10627,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             encode_body,
         ) {
-            Ok(Dispatched::NoRoom) => Err(SendWireError::NoRoom),
+            Ok(Dispatched::NoRoom) => {
+                crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+                Err(SendWireError::NoRoom)
+            }
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
                 DispatchStage::Fresh,

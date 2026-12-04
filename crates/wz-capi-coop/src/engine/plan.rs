@@ -288,6 +288,21 @@ impl FaceLegs {
         }
     }
 
+    /// The leg of slot `slot` was written but for `entries`, which its link had no room for: the
+    /// leg keeps those and its ticket, so the face is told the rest at the same turn, ahead of
+    /// every later decision. Under the face's send place, by the leg's writer: a decision writes
+    /// only a slot it holds, and a refusal's `Self::leave_untold` holds the place too.
+    #[cfg(feature = "tx-probe")]
+    pub(super) fn keep_only(&self, slot: usize, entries: u16) {
+        let Some(owed) = self.owed.get(slot) else {
+            return;
+        };
+        if let Some(mut leg) = Leg::of(owed.load(Ordering::Acquire)) {
+            leg.entries &= entries;
+            owed.store(leg.word(), Ordering::Release);
+        }
+    }
+
     /// The leg of slot `slot` is written: the face's next ticket is at its turn. Under the face's
     /// send place.
     pub(super) fn written(&self, slot: usize) {
@@ -711,6 +726,28 @@ mod tests {
             (0, 0),
             "no entry of the plan is told"
         );
+    }
+
+    /// A leg written but for the entries its link had no room for keeps those and its turn, ahead
+    /// of the next decision's leg, and passes the turn on once they are written. Turned red by
+    /// `keep_only` keeping the written entries, or by one that passes the turn or drops the
+    /// ticket.
+    #[cfg(feature = "tx-probe")]
+    #[test]
+    fn a_leg_left_for_room_keeps_what_is_left_and_its_turn() {
+        let face = legs();
+        face.mark(0, 0);
+        face.mark(0, 1);
+        face.mark(0, 2);
+        face.mark(1, 0);
+        face.keep_only(0, 0b110);
+        let left = face.leg(0).expect("the leg stands");
+        assert_eq!((left.ticket, left.entries), (0, 0b110));
+        assert!(face.at_turn(left), "at its turn still");
+        let next = face.leg(1).expect("slot 1 has a leg");
+        assert!(!face.at_turn(next), "the next decision waits for the rest");
+        face.written(0);
+        assert!(face.at_turn(next), "and is at its turn once it is written");
     }
 
     /// The declaration a plan fails whole is the one its own decision marked: a slot taken again

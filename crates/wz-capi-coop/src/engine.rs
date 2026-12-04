@@ -4048,7 +4048,10 @@ const fn probes(droppable: bool) -> bool {
 /// The longest a message that may not be dropped waits for a link's room with nothing held:
 /// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
 /// peer reads nothing is ended anyway.
-#[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
+#[cfg(all(
+    feature = "tx-probe",
+    any(wz_plans, all(wz_face_places, feature = "listen"))
+))]
 const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
     let lease_us = lease_ms.saturating_mul(1_000);
     if wait_before_close_us < lease_us {
@@ -18966,7 +18969,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let hold = !*raised;
         let held = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {
-            held.set(hold && actions.hold_replies());
+            // A reply the link had no room for is written again by the plan's write once it has:
+            // the hold an earlier try raised stands, and is not raised twice.
+            if hold && !held.get() {
+                held.set(actions.hold_replies());
+            }
             wz_session_core::response_sink::ResponseSink::send_reply_parts(actions, parts);
             true
         };
@@ -19065,11 +19072,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // let go of after it, so the replies and the Final leave in one send: the operation's own
         // message, written to the query's face. Whether the Final is owed is read at the decision.
         let due_now = core::cell::Cell::new(None);
+        // A Final the link had no room for is written again by the plan's write once it has: the
+        // hold is let go of by the first try, so the replies it held leave, and only once.
+        let released = core::cell::Cell::new(false);
         let end = |actions: &LinkActions<C, SinkOf<L>>| {
             if let Some(qos) = due_now.get() {
                 actions.send_response_final(rid, qos);
             }
-            actions.release_replies(replies);
+            if !released.replace(true) {
+                actions.release_replies(replies);
+            }
             true
         };
         let answered = self.planned_with(Some(&end), |core, legs| {

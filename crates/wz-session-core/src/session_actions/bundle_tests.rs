@@ -7217,15 +7217,22 @@ mod room_ask {
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
     /// ask with no wait: nothing left, no sequence number was taken (the put sent once the link
-    /// has room carries the first), and no close was ordered. Turned red by a `Fresh` send that
-    /// does not read the session's way (an ask with the put's own wait, and a drop answered
-    /// `Ok`), or by the probe's `Dispatched::NoRoom` answered as a send that left.
+    /// has room carries the first), and no close was ordered; the refusal is the owner's to read,
+    /// once. Turned red by a `Fresh` send that does not read the session's way (an ask with the
+    /// put's own wait, and a drop answered `Ok`), by the probe's `Dispatched::NoRoom` answered
+    /// as a send that left, or by a refusal `take_room_refused` does not report or forget.
     #[test]
     fn a_put_on_a_session_that_tries_is_refused_for_want_of_room_and_takes_nothing() {
         let link = RoomLink::new(false);
         let actions = session(&link);
         actions.set_room_ask(RoomAsk::Tries);
+        assert!(!actions.take_room_refused(), "CONTROL: nothing refused yet");
         assert_eq!(put(&actions, 8), Some(Err(SendWireError::NoRoom)));
+        assert!(
+            actions.take_room_refused(),
+            "the refusal is the owner's to read"
+        );
+        assert!(!actions.take_room_refused(), "once");
         assert_eq!(link.asked(), [0], "one ask, with no wait");
         assert!(link.sent().is_empty(), "nothing left");
         assert!(!actions.congestion_close_ordered(), "and nothing closed");
@@ -7258,6 +7265,10 @@ mod room_ask {
         assert_eq!(put(&actions, 8), Some(Ok(())), "a drop");
         assert_eq!(link.asked(), [0], "after one ask with no wait");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(
+            !actions.take_room_refused(),
+            "a drop is no refusal to send again"
+        );
     }
 
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
