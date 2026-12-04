@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+[package]
+name = "wz-plan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
+description = "The lane planner of RFC 0001: G(t), D(L, t) and the verify-once plan"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wz-plan"
+path = "src/main.rs"
+
+[dependencies]
+fancy-regex = "0.19"
+indexmap = "2"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+unicode_names2 = "4"
+yaml-rust2 = { version = "0.11", default-features = false }

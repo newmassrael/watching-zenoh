@@ -1,0 +1,707 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The shell reader of `lane_digest`: where each top-level function of a bash text starts and ends
+//! (`parse_shell`), its executed lines (`executed`) and the functions a set of names reaches
+//! (`function_closure`). Indices are byte offsets; every place the reader cuts is an ASCII
+//! character or the end, so its pieces are the Python's.
+
+use crate::py;
+use crate::pyre::{self, Re};
+use indexmap::IndexMap;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// `ShellParseError`: a text the reader cannot split; the message says where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellParseError(pub String);
+
+/// `ShellDefs`: each top-level function's text, and the code outside them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellDefs {
+    pub funcs: IndexMap<String, String>,
+    pub top: String,
+}
+
+type R<T> = Result<T, ShellParseError>;
+
+pub fn word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]*", pyre::NONE))
+}
+
+fn header_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(r"function[ \t]+([A-Za-z_][\w:.-]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\)", pyre::NONE)
+    })
+}
+
+fn assignment_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=", pyre::NONE))
+}
+
+fn closes(word: &str) -> Option<&'static str> {
+    match word {
+        "fi" => Some("if"),
+        "done" => Some("do"),
+        "esac" => Some("case"),
+        _ => None,
+    }
+}
+
+const LEADS: [&str; 7] = ["then", "else", "elif", "while", "until", "!", "time"];
+
+/// `text[a:b]` as Python slices it: clamped, empty when `a >= b`.
+pub fn slice(text: &str, a: usize, b: usize) -> &str {
+    let b = b.min(text.len());
+    if a >= b {
+        ""
+    } else {
+        &text[a..b]
+    }
+}
+
+/// `bisect.bisect_left`, step for step, so a list out of order is searched as Python searches it.
+fn bisect_left(items: &[usize], x: usize) -> usize {
+    let (mut lo, mut hi) = (0, items.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if items[mid] < x {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+struct Frame {
+    kind: &'static str,
+    name: Option<String>,
+    start: usize,
+}
+
+struct Reader<'a> {
+    t: &'a str,
+    b: &'a [u8],
+    n: usize,
+    comments: Vec<(usize, usize)>,
+    defs: Vec<(String, usize, usize)>,
+}
+
+impl<'a> Reader<'a> {
+    fn at(&self, i: usize, s: &str) -> bool {
+        self.b.get(i..i + s.len()) == Some(s.as_bytes())
+    }
+
+    fn find(&self, c: u8, from: usize) -> Option<usize> {
+        self.b
+            .get(from..)?
+            .iter()
+            .position(|&x| x == c)
+            .map(|k| k + from)
+    }
+
+    fn fail(&self, at: usize, what: &str) -> ShellParseError {
+        let lines = self.b[..at.min(self.n)]
+            .iter()
+            .filter(|&&c| c == b'\n')
+            .count();
+        ShellParseError(format!("line {}: {what}", lines + 1))
+    }
+
+    fn comment(&mut self, i: usize) -> usize {
+        let end = self.find(b'\n', i).unwrap_or(self.n);
+        self.comments.push((i, end));
+        end
+    }
+
+    fn squote(&self, i: usize) -> R<usize> {
+        self.find(b'\'', i + 1)
+            .map(|j| j + 1)
+            .ok_or_else(|| self.fail(i, "a ' is not closed"))
+    }
+
+    fn escaped(&self, i: usize, close: u8, what: &str) -> R<usize> {
+        let start = i;
+        let mut i = i + 1;
+        while i < self.n {
+            let c = self.b[i];
+            if c == b'\\' {
+                i += 2;
+            } else if c == close {
+                return Ok(i + 1);
+            } else {
+                i += 1;
+            }
+        }
+        Err(self.fail(start, &format!("{what} is not closed")))
+    }
+
+    fn dquote(&mut self, i: usize) -> R<usize> {
+        let start = i;
+        let mut i = i + 1;
+        while i < self.n {
+            match self.b[i] {
+                b'\\' => i += 2,
+                b'"' => return Ok(i + 1),
+                b'$' => i = self.dollar(i)?,
+                b'\x60' => i = self.escaped(i, b'\x60', "a backtick")?,
+                _ => i += 1,
+            }
+        }
+        Err(self.fail(start, "a \" is not closed"))
+    }
+
+    fn dollar(&mut self, i: usize) -> R<usize> {
+        if self.at(i, "$((") {
+            return self.matched(i + 3, 2, "a $((", b'(', b')', false);
+        }
+        if self.at(i, "$(") {
+            return self.run(i + 2, true);
+        }
+        if self.at(i, "${") {
+            return self.matched(i + 2, 1, "a ${", b'{', b'}', false);
+        }
+        if self.at(i, "$'") {
+            return self.escaped(i + 1, b'\'', "a $' string");
+        }
+        if self.at(i, "$\"") {
+            return self.dquote(i + 1);
+        }
+        Ok(i + 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn matched(
+        &mut self,
+        i: usize,
+        depth: usize,
+        what: &str,
+        opening: u8,
+        closing: u8,
+        comments: bool,
+    ) -> R<usize> {
+        let start = i;
+        let (mut i, mut depth) = (i, depth);
+        while i < self.n {
+            let c = self.b[i];
+            if c == b'\\' {
+                i += 2;
+            } else if c == b'\'' {
+                i = self.squote(i)?;
+            } else if c == b'"' {
+                i = self.dquote(i)?;
+            } else if c == b'\x60' {
+                i = self.escaped(i, b'\x60', "a backtick")?;
+            } else if c == b'$' {
+                i = self.dollar(i)?;
+            } else if comments
+                && c == b'#'
+                && b" \t\n(".contains(&self.b[if i == 0 { self.n - 1 } else { i - 1 }])
+            {
+                i = self.comment(i);
+            } else if c == opening {
+                depth += 1;
+                i += 1;
+            } else if c == closing {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return Ok(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        Err(self.fail(start, &format!("{what} is not closed")))
+    }
+
+    fn word_end(&mut self, i: usize) -> R<usize> {
+        let start = i;
+        let mut i = i;
+        while i < self.n {
+            let c = self.b[i];
+            if b" \t\r\n;&|<>)".contains(&c) {
+                break;
+            }
+            if c == b'(' {
+                if i > start && b"@!+*?".contains(&self.b[i - 1]) {
+                    i = self.matched(i + 1, 1, "a pattern group", b'(', b')', false)?;
+                    continue;
+                }
+                break;
+            }
+            match c {
+                b'\\' => i += 2,
+                b'\'' => i = self.squote(i)?,
+                b'"' => i = self.dquote(i)?,
+                b'\x60' => i = self.escaped(i, b'\x60', "a backtick")?,
+                b'$' => i = self.dollar(i)?,
+                _ => i += 1,
+            }
+        }
+        Ok(i)
+    }
+
+    fn bodies(&self, i: usize, pending: &[(String, bool)]) -> R<usize> {
+        let mut i = i;
+        for (delim, strip) in pending {
+            loop {
+                if i >= self.n {
+                    return Err(
+                        self.fail(self.n, &format!("the heredoc ending in {delim} has no end"))
+                    );
+                }
+                let j = self.find(b'\n', i);
+                let line = slice(self.t, i, j.unwrap_or(self.n));
+                i = j.map_or(self.n, |j| j + 1);
+                let line = if *strip {
+                    line.trim_start_matches('\t')
+                } else {
+                    line
+                };
+                if line == delim {
+                    break;
+                }
+            }
+        }
+        Ok(i)
+    }
+
+    fn word(
+        &mut self,
+        i: usize,
+        command: bool,
+        stack: &mut Vec<Frame>,
+        nested: bool,
+    ) -> R<(usize, bool)> {
+        let t = self.t;
+        if command {
+            if let Some(m) = t.get(i..).and_then(|rest| header_re().match_(rest)) {
+                let name = m.get(1).or(m.get(2)).unwrap_or("").to_string();
+                let mut j = i + m.end();
+                while j < self.n && b" \t\r\n".contains(&self.b[j]) {
+                    j += 1;
+                }
+                if self.at(j, "{") && (j + 1 >= self.n || b" \t\r\n".contains(&self.b[j + 1])) {
+                    stack.push(Frame {
+                        kind: "{",
+                        name: Some(name),
+                        start: i,
+                    });
+                    return Ok((j + 1, true));
+                }
+                return Err(self.fail(
+                    i,
+                    &format!("the body of function {name} is not a {{ }} group"),
+                ));
+            }
+        }
+        let start = i;
+        let mut i = self.word_end(i)?;
+        if i == start {
+            let ahead: String = t.get(i..).unwrap_or("").chars().take(10).collect();
+            return Err(self.fail(i, &format!("no word at {}", py::py_repr_str(&ahead))));
+        }
+        let w = slice(t, start, i);
+        if command {
+            if w == "{" {
+                stack.push(Frame {
+                    kind: "{",
+                    name: None,
+                    start,
+                });
+                return Ok((i, true));
+            }
+            if w == "}" {
+                if stack.last().map(|f| f.kind) != Some("{") {
+                    return Err(self.fail(start, "a } closes no {"));
+                }
+                if let Some(Frame {
+                    name: Some(name),
+                    start: first,
+                    ..
+                }) = stack.pop()
+                {
+                    if stack.is_empty() && !nested {
+                        self.defs.push((name, first, i));
+                    }
+                }
+                return Ok((i, false));
+            }
+            if let Some(kind) = ["if", "do", "case"].into_iter().find(|k| *k == w) {
+                stack.push(Frame {
+                    kind,
+                    name: None,
+                    start,
+                });
+                return Ok((i, kind != "case"));
+            }
+            if let Some(open) = closes(w) {
+                if stack.last().map(|f| f.kind) != Some(open) {
+                    return Err(self.fail(start, &format!("{w} closes no {open}")));
+                }
+                stack.pop();
+                return Ok((i, false));
+            }
+            if LEADS.contains(&w) {
+                return Ok((i, true));
+            }
+            if assignment_re().match_(w).is_some() {
+                if w.ends_with('=') && self.at(i, "(") {
+                    i = self.matched(i + 1, 1, "an array", b'(', b')', true)?;
+                }
+                return Ok((i, true));
+            }
+        } else if assignment_re().fullmatch(w).is_some() && self.at(i, "(") {
+            return Ok((self.matched(i + 1, 1, "an array", b'(', b')', true)?, false));
+        }
+        Ok((i, false))
+    }
+
+    fn run(&mut self, i: usize, nested: bool) -> R<usize> {
+        let n = self.n;
+        let mut i = i;
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut command = true;
+        let mut pending: Vec<(String, bool)> = Vec::new();
+        while i < n {
+            let c = self.b[i];
+            if c == b'\n' {
+                i += 1;
+                if !pending.is_empty() {
+                    i = self.bodies(i, &pending)?;
+                    pending.clear();
+                }
+                command = true;
+            } else if b" \t\r".contains(&c) {
+                i += 1;
+            } else if c == b'\\' && self.at(i + 1, "\n") {
+                i += 2;
+            } else if c == b'#' {
+                i = self.comment(i);
+            } else if c == b'&' && self.at(i + 1, ">") {
+                i += 2;
+                while i < n && self.b[i] == b'>' {
+                    i += 1;
+                }
+            } else if b";&|".contains(&c) {
+                i += 1;
+                command = true;
+            } else if c == b'<' || c == b'>' {
+                if self.at(i, "<<<") {
+                    i += 3;
+                } else if self.at(i, "<<") {
+                    i += 2;
+                    let strip = self.at(i, "-");
+                    if strip {
+                        i += 1;
+                    }
+                    while i < n && b" \t".contains(&self.b[i]) {
+                        i += 1;
+                    }
+                    let j = self.word_end(i)?;
+                    if j == i {
+                        return Err(self.fail(i, "a heredoc names no delimiter"));
+                    }
+                    let delim: String = slice(self.t, i, j)
+                        .chars()
+                        .filter(|c| !matches!(c, '"' | '\'' | '\\'))
+                        .collect();
+                    pending.push((delim, strip));
+                    i = j;
+                } else if self.at(i + 1, "(") {
+                    i = self.run(i + 2, true)?;
+                    command = false;
+                } else {
+                    i += 1;
+                    while i < n && b"<>&|-".contains(&self.b[i]) {
+                        i += 1;
+                    }
+                }
+            } else if c == b'(' {
+                if command && self.at(i + 1, "(") {
+                    i = self.matched(i + 2, 2, "a ((", b'(', b')', false)?;
+                    command = false;
+                } else {
+                    stack.push(Frame {
+                        kind: "(",
+                        name: None,
+                        start: i,
+                    });
+                    i += 1;
+                    command = true;
+                }
+            } else if c == b')' {
+                let top = stack.last().map(|f| f.kind);
+                if top == Some("(") {
+                    stack.pop();
+                } else if top != Some("case") {
+                    if nested && top.is_none() {
+                        return Ok(i + 1);
+                    }
+                    return Err(self.fail(i, "a ) closes nothing"));
+                }
+                i += 1;
+                command = true;
+            } else {
+                (i, command) = self.word(i, command, &mut stack, nested)?;
+            }
+        }
+        if nested {
+            return Err(self.fail(n, "a $( or <( is not closed"));
+        }
+        if !pending.is_empty() {
+            return Err(self.fail(n, "a heredoc at the end has no body"));
+        }
+        if let Some(top) = stack.last() {
+            return Err(self.fail(top.start, &format!("a {} is not closed", top.kind)));
+        }
+        Ok(i)
+    }
+}
+
+/// Split a shell text into its top-level functions and the code outside them, comments and the
+/// dispatch lines left out. A redefinition keeps both texts under the name.
+pub fn parse_shell(text: &str) -> R<ShellDefs> {
+    let mut reader = Reader {
+        t: text,
+        b: text.as_bytes(),
+        n: text.len(),
+        comments: Vec::new(),
+        defs: Vec::new(),
+    };
+    reader.run(0, false)?;
+    let bytes = text.as_bytes();
+    let mut found = reader.comments.clone();
+    found.sort();
+    // A comment that is its whole line goes with its line; one after code, with the blanks before it.
+    let mut comments: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in found {
+        let line = text[..a].rfind('\n').map_or(0, |p| p + 1);
+        if slice(text, line, a).trim_matches([' ', '\t']).is_empty() {
+            comments.push((line, (b + 1).min(text.len())));
+        } else {
+            let mut a = a;
+            while matches!(bytes[a - 1], b' ' | b'\t') {
+                a -= 1;
+            }
+            comments.push((a, b));
+        }
+    }
+    let starts: Vec<usize> = comments.iter().map(|c| c.0).collect();
+    let code = |lo: usize, hi: usize| -> String {
+        let mut out = String::new();
+        let mut at = lo;
+        let mut k = bisect_left(&starts, lo);
+        while k < comments.len() && comments[k].0 < hi {
+            let (a, b) = comments[k];
+            out.push_str(slice(text, at, a));
+            at = b.min(hi);
+            k += 1;
+        }
+        out.push_str(slice(text, at, hi));
+        out
+    };
+    let mut funcs: IndexMap<String, String> = IndexMap::new();
+    let mut top = String::new();
+    let mut at = 0;
+    for (name, start, close) in &reader.defs {
+        let nl = text
+            .get(*close..)
+            .and_then(|rest| rest.find('\n'))
+            .map(|p| p + close);
+        let eol = nl.unwrap_or(text.len());
+        top.push_str(&code(at, *start));
+        funcs
+            .entry(name.clone())
+            .or_default()
+            .push_str(&code(*start, *close));
+        // The rest of the closing line goes with the function when it holds nothing to run.
+        at = if py::strip(&code(*close, eol)).is_empty() {
+            nl.map_or(text.len(), |p| p + 1)
+        } else {
+            *close
+        };
+    }
+    top.push_str(&code(at, text.len()));
+    Ok(ShellDefs {
+        funcs,
+        top: crate::runci_plan::dispatch_re().sub_str(&top, ""),
+    })
+}
+
+/// The lines of a shell or python text that are not whole-line comments, a continuation joined
+/// first as the shell joins it.
+pub fn executed(text: &str) -> String {
+    let joined = text.replace("\\\n", "  ");
+    py::splitlines(&joined)
+        .into_iter()
+        .filter(|line| !py::lstrip(line).starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A whole word in the shape a function's name takes (`header_re`).
+fn function_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"(?<![\w:.-])[A-Za-z_][\w:.-]*", pyre::NONE))
+}
+
+/// What lists the functions or runs a computed command: `eval`, `compgen`, and `declare` or
+/// `typeset` with `-f` or `-F` and no name after it.
+fn computed_call_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"(?<![\w./-])(?:eval|compgen)(?![\w./-])|(?<![\w./-])(?:declare|typeset)[ \t]+-[A-Za-z]*[fF][A-Za-z]*(?=[ \t]*(?:$|[;&|)<>]))",
+            pyre::M,
+        )
+    })
+}
+
+/// The name characters a word holds right before an expansion (a quote between them is no break).
+fn glued_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r#"(?<![\w:.-])([A-Za-z_][\w:.-]*)["']?(?=\$[{(A-Za-z_0-9@*#?!$-])"#,
+            pyre::NONE,
+        )
+    })
+}
+
+/// `spelled`: the names a shell text spells: each identifier, and each word a function name may
+/// be, so a call of `a-b` names `a-b` and not only `a`.
+pub fn spelled(text: &str) -> BTreeSet<String> {
+    let body = executed(text);
+    word_re()
+        .findall(&body)
+        .into_iter()
+        .chain(function_word_re().findall(&body))
+        .collect()
+}
+
+/// `computed_calls`: the constructs of a shell text that can call a function by a name the text
+/// does not spell, each as it is written. `function_closure` reads names, so a lane whose texts
+/// hold one is keyed by the whole script.
+pub fn computed_calls(text: &str, funcs: &IndexMap<String, String>) -> Vec<String> {
+    let body = executed(text);
+    let mut found: Vec<String> = computed_call_re()
+        .finditer(&body)
+        .iter()
+        .map(|m| py::split_ws(m.whole()).join(" "))
+        .collect();
+    for m in glued_re().finditer(&body) {
+        if funcs.keys().any(|name| name.starts_with(m.g(1))) {
+            found.push(m.whole().to_string());
+        }
+    }
+    found
+}
+
+/// Every function the seeds name, and every function those name, transitively; sorted.
+pub fn function_closure<'s>(
+    funcs: &IndexMap<String, String>,
+    seeds: impl IntoIterator<Item = &'s str>,
+) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut stack: Vec<String> = seeds
+        .into_iter()
+        .filter(|s| funcs.contains_key(*s))
+        .map(String::from)
+        .collect();
+    while let Some(name) = stack.pop() {
+        if out.contains(&name) {
+            continue;
+        }
+        let words = spelled(&funcs[&name]);
+        out.insert(name);
+        stack.extend(
+            words
+                .into_iter()
+                .filter(|w| funcs.contains_key(w) && !out.contains(w)),
+        );
+    }
+    out.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_reader_splits_functions_and_top() {
+        let text = "#!/bin/bash\n# lead\nA=1 # set\nf() {\n  echo \"}\" '{' $(g) # c\n  if x; then y; fi\n}\nfunction g {\n  cat <<EOF\n}\nEOF\n}\nrun_layer F layer_f || overall=1\necho done\n";
+        let defs = parse_shell(text).unwrap();
+        assert_eq!(defs.funcs.keys().collect::<Vec<_>>(), ["f", "g"]);
+        assert_eq!(
+            defs.funcs["f"],
+            "f() {\n  echo \"}\" '{' $(g)\n  if x; then y; fi\n}"
+        );
+        assert_eq!(defs.funcs["g"], "function g {\n  cat <<EOF\n}\nEOF\n}");
+        assert_eq!(defs.top, "A=1\n\necho done\n");
+    }
+
+    #[test]
+    fn shell_reader_refuses_what_it_cannot_place() {
+        assert_eq!(
+            parse_shell("f() {\n echo 'x\n}\n"),
+            Err(ShellParseError("line 2: a ' is not closed".into()))
+        );
+        assert_eq!(
+            parse_shell("f() (\n x\n)\n"),
+            Err(ShellParseError(
+                "line 1: the body of function f is not a { } group".into()
+            ))
+        );
+        assert_eq!(
+            parse_shell("if x; then\n y\n"),
+            Err(ShellParseError("line 1: a if is not closed".into()))
+        );
+        assert_eq!(
+            parse_shell("echo )\n"),
+            Err(ShellParseError("line 1: a ) closes nothing".into()))
+        );
+        assert_eq!(
+            parse_shell("cat <<E\nx\n"),
+            Err(ShellParseError(
+                "line 3: the heredoc ending in E has no end".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn shell_closure_follows_named_functions() {
+        let defs =
+            parse_shell("a() {\n  b\n}\nb() {\n  # c\n  d\n}\nc() {\n  :\n}\nd() {\n  :\n}\n")
+                .unwrap();
+        assert_eq!(function_closure(&defs.funcs, ["a"]), ["a", "b", "d"]);
+        assert_eq!(function_closure(&defs.funcs, ["zz"]), Vec::<String>::new());
+        assert_eq!(executed("a \\\nb\n  # c\nd"), "a   b\nd");
+    }
+
+    #[test]
+    fn shell_spelled_names_and_computed_calls() {
+        // Red if spelled reads only identifiers: a call of a function whose name holds a - would
+        // leave the closure.
+        let funcs: IndexMap<String, String> = [("a", "a() { a-b x; }"), ("a-b", "a-b() { :; }")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(
+            function_closure(&funcs, ["a"]).contains(&"a-b".to_string()),
+            "a function whose name holds a - is followed"
+        );
+        let layers: IndexMap<String, String> = [("layer_x", "")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(
+            computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n", &layers),
+            ["eval", "declare -F", "compgen", "layer_"]
+        );
+    }
+}

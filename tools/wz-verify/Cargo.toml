@@ -6,11 +6,12 @@
 # crates/: it reads the tree as text and as syntax, and links nothing of wz.
 #
 # wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of
-# each file per process); wz-verify is the gates over it and their command line. README.md
-# gives the structure and how parity with the Python gates is shown.
+# each file per process); wz-verify is the gates over it and their command line; wz-plan is
+# the lane planner of RFC 0001. README.md gives the structure and how parity with the Python
+# gates is shown.
 
 [workspace]
-members = ["wz-corpus", "wz-verify"]
+members = ["wz-corpus", "wz-verify", "wz-plan"]
 resolver = "2"
 
 [workspace.package]

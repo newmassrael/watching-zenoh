@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The cargo calls of an executed shell text (`lane_digest`'s `cargo_calls`, with the variable
+//! reading it rests on: `_constant_words` and `_expand`).
+
+use crate::py;
+use crate::pyre::{self, Re};
+use crate::shell::executed;
+use indexmap::IndexMap;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// `Call`: one cargo call as read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub sub: String,
+    pub packages: Vec<String>,
+    pub manifest: Option<String>,
+    pub whole: bool,
+    pub cwd: Option<String>,
+    /// why it cannot be read ("" when it can)
+    pub unresolved: String,
+}
+
+fn re(cell: &'static OnceLock<Re>, pattern: &str) -> &'static Re {
+    cell.get_or_init(|| Re::new(pattern, pyre::NONE))
+}
+
+fn cargo_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"(?<![\w/.-])cargo(?:\s+\+[\w.-]+)?\s+([A-Za-z][\w-]*)([^\n;&|)]*)",
+    )
+}
+
+pub fn spawns_cargo_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"["']cargo["']\s*,"#)
+}
+
+fn cd_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"\bcd\s+["']?([^\s"';&|)]+)"#)
+}
+
+fn assign_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r#"^\s*(?:local\s+|export\s+|readonly\s+)?([A-Za-z_]\w*)=(["']?)([^"'\s;()\x60]*)\2\s*$"#,
+    )
+}
+
+fn var_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\$\{?([A-Za-z_]\w*)\}?")
+}
+
+/// A word of a python argv list that reads as one shell word.
+pub fn plain_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"[^\s"'\x60$;&|()<>\\]+"#)
+}
+
+fn for_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(
+        &RE,
+        r"^\s*for\s+([A-Za-z_]\w*)\s+in\s+(.*?)\s*(?:;\s*do\b.*)?$",
+    )
+}
+
+fn literal_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"(["']?)([A-Za-z0-9_.+-]+)\1"#)
+}
+
+fn rebinds_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"\b(?:read|local|declare|typeset|mapfile|readarray)\b")
+}
+
+fn literal_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r"[A-Za-z0-9_.+-]+")
+}
+
+fn bare_cd_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    re(&RE, r#"^\s*cd\s+["']?([^\s"';&|)]+)["']?\s*$"#)
+}
+
+/// `_expand`: `value` with the text's own plain assignments substituted, three rounds.
+pub fn expand(value: &str, assigned: &IndexMap<String, String>) -> String {
+    let mut value = value.to_string();
+    for _ in 0..3 {
+        value = var_re().sub(&value, |m| {
+            assigned
+                .get(m.g(1))
+                .cloned()
+                .unwrap_or_else(|| m.whole().to_string())
+        });
+    }
+    value
+}
+
+/// `_constant_words`: each variable an executed shell text binds only by whole-line assignments
+/// of one literal word, with every word it is given there.
+pub fn constant_words(body: &str) -> IndexMap<String, Vec<String>> {
+    let lines = py::splitlines(body);
+    let mut words: IndexMap<String, BTreeSet<String>> = IndexMap::new();
+    let mut computed: BTreeSet<String> = BTreeSet::new();
+    for line in &lines {
+        if let Some(a) = assign_re().match_(line) {
+            if literal_re().fullmatch(a.g(3)).is_some() {
+                words
+                    .entry(a.g(1).to_string())
+                    .or_default()
+                    .insert(a.g(3).to_string());
+            } else {
+                computed.insert(a.g(1).to_string());
+            }
+        }
+    }
+    let mut names: Vec<&String> = words.keys().filter(|n| !computed.contains(*n)).collect();
+    names.sort();
+    let mut out = IndexMap::new();
+    for name in names {
+        let mention = Re::new(&format!(r"(?<!\w){}(?!\w)", pyre::escape(name)), pyre::NONE);
+        let mut clean = true;
+        for line in &lines {
+            if assign_re().match_(line).is_some_and(|a| a.g(1) == name) {
+                continue;
+            }
+            let stray = mention.finditer(line).iter().any(|m| {
+                let before = &line[..m.start()];
+                let after = &line[m.end()..];
+                !(before.ends_with('$')
+                    || (before.ends_with("${")
+                        && !(after.starts_with('=') || after.starts_with(":="))))
+            });
+            if stray {
+                clean = false;
+                break;
+            }
+        }
+        if clean {
+            out.insert(name.clone(), words[name].iter().cloned().collect());
+        }
+    }
+    out
+}
+
+/// `cargo_calls`: every cargo call of an executed shell text.
+pub fn cargo_calls(text: &str) -> Vec<Call> {
+    let mut out = Vec::new();
+    let mut assigned: IndexMap<String, String> = IndexMap::new();
+    let mut looped: IndexMap<String, Vec<String>> = IndexMap::new();
+    let mut last_cd: Option<String> = None;
+    let body = executed(text);
+    let constant = constant_words(&body);
+    for line in py::splitlines(&body) {
+        if let Some(a) = assign_re().match_(line) {
+            let v = expand(a.g(3), &assigned);
+            assigned.insert(a.g(1).to_string(), v);
+        }
+        if let Some(lp) = for_re().match_(line) {
+            let words: Vec<Option<String>> = py::split_ws(lp.g(2))
+                .into_iter()
+                .map(|w| literal_word_re().fullmatch(w).map(|m| m.g(2).to_string()))
+                .collect();
+            if !words.is_empty() && words.iter().all(Option::is_some) {
+                looped
+                    .entry(lp.g(1).to_string())
+                    .or_default()
+                    .extend(words.into_iter().flatten());
+            } else {
+                looped.shift_remove(lp.g(1));
+            }
+        } else {
+            let names: Vec<String> = looped.keys().cloned().collect();
+            for name in names {
+                let assigns = Re::new(
+                    &format!(r"^\s*(?:local\s+|export\s+|readonly\s+)?{name}="),
+                    pyre::NONE,
+                )
+                .match_(line)
+                .is_some();
+                let rebinds = rebinds_re().search(line).is_some()
+                    && Re::new(&format!(r"(?<![\w${{]){name}(?![\w}}])"), pyre::NONE)
+                        .search(line)
+                        .is_some();
+                if assigns || rebinds {
+                    looped.shift_remove(&name);
+                }
+            }
+        }
+        if let Some(bare) = bare_cd_re().match_(line) {
+            last_cd = Some(expand(bare.g(1), &assigned));
+        }
+        for m in cargo_re().finditer(line) {
+            let quoted = line[..m.start()].matches('"').count() % 2 == 1;
+            let toks: Vec<&str> = py::split_ws(m.g(2))
+                .into_iter()
+                .map(|t| py::strip_chars(t, "\"'"))
+                .collect();
+            let mut packages: Vec<String> = Vec::new();
+            let mut manifest: Option<String> = None;
+            let mut whole = false;
+            let mut bad = String::new();
+            let mut i = 0;
+            while i < toks.len() {
+                let tok = toks[i];
+                let mut value: Option<String> = None;
+                if (tok == "-p" || tok == "--package") && i + 1 < toks.len() {
+                    value = Some(toks[i + 1].to_string());
+                    i += 1;
+                } else if let Some(v) = tok.strip_prefix("--package=") {
+                    value = Some(v.to_string());
+                } else if tok.starts_with("-p") && tok.chars().count() > 2 && !tok.starts_with("--")
+                {
+                    value = Some(tok[2..].to_string());
+                } else if tok == "--manifest-path" && i + 1 < toks.len() {
+                    manifest = Some(expand(toks[i + 1], &assigned));
+                    i += 1;
+                } else if let Some(v) = tok.strip_prefix("--manifest-path=") {
+                    manifest = Some(expand(v, &assigned));
+                } else if tok == "--workspace" || tok == "--all" {
+                    whole = true;
+                }
+                if let Some(value) = value {
+                    let var = var_re().fullmatch(&value).map(|v| v.g(1).to_string());
+                    if let Some(words) = var.as_ref().and_then(|v| looped.get(v)) {
+                        packages.extend(words.iter().cloned());
+                    } else if let Some(words) = var.as_ref().and_then(|v| constant.get(v)) {
+                        packages.extend(words.iter().cloned());
+                    } else {
+                        if value.contains('$') || value.contains('\x60') || value.is_empty() {
+                            let shown = if value.is_empty() {
+                                "nothing"
+                            } else {
+                                value.as_str()
+                            };
+                            bad = format!(
+                                "cargo {} names its packages through a variable ({shown})",
+                                m.g(1)
+                            );
+                        }
+                        packages.push(value);
+                    }
+                }
+                i += 1;
+            }
+            let cds = cd_re().findall(&line[..m.start()]);
+            let cwd = match cds.last() {
+                Some(cd) => Some(expand(cd, &assigned)),
+                None => last_cd.clone(),
+            };
+            if quoted && packages.is_empty() && manifest.is_none() {
+                continue;
+            }
+            out.push(Call {
+                sub: m.g(1).to_string(),
+                packages,
+                manifest,
+                whole,
+                cwd,
+                unresolved: bad,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(calls: &[Call]) -> Vec<(Vec<String>, bool)> {
+        calls
+            .iter()
+            .map(|c| (c.packages.clone(), !c.unresolved.is_empty()))
+            .collect()
+    }
+
+    fn strs(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn calls_are_read_from_executed_lines() {
+        let calls = cargo_calls("cd crates && cargo test -p a --features x\necho \"cargo test failed\"\ncargo build --manifest-path \"$ROOT/deploy/x/Cargo.toml\"\n# cargo test -p commented\n");
+        let got: Vec<(&str, Vec<String>, Option<&str>, Option<&str>)> = calls
+            .iter()
+            .map(|c| {
+                (
+                    c.sub.as_str(),
+                    c.packages.clone(),
+                    c.manifest.as_deref(),
+                    c.cwd.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("test", strs(&["a"]), None, Some("crates")),
+                ("build", vec![], Some("$ROOT/deploy/x/Cargo.toml"), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn calls_read_loop_and_constant_variables() {
+        let looped = cargo_calls("for crate in a \"b\"; do\n    (cd crates && cargo build -p \"$crate\")\ndone\nread -r crate\ncargo build -p \"${crate}\"\n");
+        assert_eq!(
+            shape(&looped),
+            vec![(strs(&["a", "b"]), false), (strs(&["${crate}"]), true)]
+        );
+        let over = cargo_calls("for m in $list; do cargo test -p \"$m\"; done\n");
+        assert_eq!(shape(&over), vec![(strs(&["$m"]), true)]);
+        let plain = cargo_calls(
+            "BIN=wz-a\nbuild() {\n    cargo build -p \"$BIN\"\n}\nR=a\nR=\"b\"\ncargo test -p \"${R}\"\nP=a\nread -r P\ncargo build -p \"$P\"\nQ=a\nQ=\"$1\"\ncargo build -p \"$Q\"\nS=a\necho \"${S:=b}\"\ncargo build -p \"$S\"\n",
+        );
+        assert_eq!(
+            shape(&plain),
+            vec![
+                (strs(&["wz-a"]), false),
+                (strs(&["a", "b"]), false),
+                (strs(&["$P"]), true),
+                (strs(&["$Q"]), true),
+                (strs(&["$S"]), true)
+            ]
+        );
+    }
+}
