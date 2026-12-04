@@ -20,8 +20,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::{py, Literals};
 
 use crate::gate::{Context, Gate, Report};
 
@@ -77,7 +77,7 @@ pub const ADJUDICATED: &[(&str, &str)] = &[
         "REFUSE",
     ),
     ("out/wz-codecs/msg_put.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/msg_put.rs::judge::", "REFUSE"),
+    ("out/wz-codecs/msg_put.rs::read_with::", "REFUSE"),
     ("out/wz-codecs/zbuf_slice.rs::read_into::", "REFUSE"),
     (
         "crates/wz-session-core/src/dissect.rs::walk_query_sliced_value::slice_count",
@@ -108,6 +108,66 @@ static FN: LazyLock<Re> = LazyLock::new(|| {
         pyre::NONE,
     )
 });
+/// The function each line of `src` lies in, one name per line, "" outside every function: the
+/// script's `enclosing_fns`, whose docstring says why it reads brace depth.
+///
+/// The text is read with its comments and literal bodies blanked (`wz_corpus::strip`), which
+/// keeps every line where it was, so the names line up with `py::splitlines(src)`.
+pub fn enclosing_fns(src: &str) -> Vec<String> {
+    let stripped = wz_corpus::strip(src, Literals::Blank);
+    let mut out = Vec::new();
+    // (function, brace depth its body opened at)
+    let mut stack: Vec<(String, i64)> = Vec::new();
+    // (function, nesting its signature began at)
+    let mut pending: Option<(String, i64)> = None;
+    let (mut depth, mut nest, mut angle) = (0i64, 0i64, 0i64);
+    for line in py::splitlines(&stripped) {
+        let top = stack.last().map(|(name, _)| name.clone()).unwrap_or_default();
+        let mut opened = String::new();
+        if let Some(m) = FN.match_(line) {
+            pending = Some((m.g(1).to_string(), nest));
+            angle = 0;
+        }
+        let header = pending.as_ref().map(|(name, _)| name.clone()).unwrap_or_default();
+        let mut prev = '\0';
+        for ch in line.chars() {
+            let at_level = pending.as_ref().is_some_and(|(_, at)| nest == *at) && angle <= 0;
+            match ch {
+                '(' | '[' => nest += 1,
+                ')' | ']' => nest -= 1,
+                '<' if pending.is_some() => angle += 1,
+                '>' if pending.is_some() && prev != '-' => angle -= 1,
+                '{' => {
+                    depth += 1;
+                    if at_level {
+                        if let Some((name, _)) = pending.take() {
+                            opened = name.clone();
+                            stack.push((name, depth));
+                        }
+                    }
+                }
+                '}' => {
+                    if stack.last().is_some_and(|(_, at)| *at == depth) {
+                        stack.pop();
+                    }
+                    depth -= 1;
+                }
+                ';' if at_level => pending = None,
+                _ => {}
+            }
+            prev = ch;
+        }
+        out.push(if !opened.is_empty() {
+            opened
+        } else if !header.is_empty() {
+            header
+        } else {
+            top
+        });
+    }
+    out
+}
+
 /// A call, with the reader's whole name captured.
 static CALLER: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
@@ -158,11 +218,8 @@ pub fn census_text(
 ) -> Result<BTreeMap<String, String>, String> {
     let call_re = call_pattern(widths)?;
     let mut found = BTreeMap::new();
-    let mut enclosing = String::new();
-    for (lineno, line) in py::splitlines(src).into_iter().enumerate() {
-        if let Some(m) = FN.match_(line) {
-            enclosing = m.g(1).to_string();
-        }
+    let lines = py::splitlines(src);
+    for (lineno, (line, enclosing)) in lines.into_iter().zip(enclosing_fns(src)).enumerate() {
         if py::lstrip(line).starts_with("//") {
             continue;
         }
@@ -200,11 +257,8 @@ pub fn census(sources: &[(String, &str)]) -> Result<BTreeMap<String, String>, St
 pub fn callers_outside(name: &str, sources: &[(String, &str)]) -> Vec<String> {
     let mut out = Vec::new();
     for (rel, src) in sources {
-        let mut enclosing = String::new();
-        for (lineno, line) in py::splitlines(src).into_iter().enumerate() {
-            if let Some(m) = FN.match_(line) {
-                enclosing = m.g(1).to_string();
-            }
+        let lines = py::splitlines(src);
+        for (lineno, (line, enclosing)) in lines.into_iter().zip(enclosing_fns(src)).enumerate() {
             if py::lstrip(line).starts_with("//") || enclosing == name {
                 continue;
             }
@@ -377,6 +431,42 @@ const CASES: &[(&str, &str, &[&str])] = &[
         "fn vle_u24(&mut self, name: &str) {}\nfn walk_w(c: &mut C) {\n    c.vle_u24(\"hop\")?;\n}\n",
         &["fx.rs::vle_u24::", "fx.rs::walk_w::hop"],
     ),
+    (
+        "a function declared INSIDE another one ends where its body does: the read after a local \
+         `fn judge` is the outer function's, as the generated readers lay it out",
+        concat!(
+            "fn read_with(cursor: &mut C) -> Self {\n",
+            "    impl Judge for Noted {\n",
+            "        fn judge(&mut self) {\n",
+            "            self.n.note();\n",
+            "        }\n",
+            "    }\n",
+            "    let n = cursor.read_vle_u32();\n",
+            "    Self { n }\n",
+            "}\n",
+        ),
+        &["fx.rs::read_with::"],
+    ),
+    (
+        "a brace in a literal or a comment moves no scope",
+        concat!(
+            "fn walk_v(c: &mut C) {\n",
+            "    let s = format!(\"}}\");\n",
+            "    let t = '}'; // }\n",
+            "    c.vle_u16(\"depth\")?;\n",
+            "}\n",
+        ),
+        &["fx.rs::walk_v::depth"],
+    ),
+    (
+        "a const generic in the signature is not the body",
+        concat!(
+            "fn walk_g(c: &mut C) -> Bounded<u8, { usize::MAX }> {\n",
+            "    c.vle_u32(\"len\")?;\n",
+            "}\n",
+        ),
+        &["fx.rs::walk_g::len"],
+    ),
 ];
 
 /// Python's `repr` of a sorted list of keys.
@@ -458,8 +548,8 @@ impl Gate for NarrowVleReadCensus {
 #[cfg(test)]
 mod tests {
     use super::{
-        callers_outside, case_failures, census, census_text, censused, narrow_widths, ADJUDICATED,
-        CASES, DECLS,
+        callers_outside, case_failures, census, census_text, censused, enclosing_fns,
+        narrow_widths, ADJUDICATED, CASES, DECLS,
     };
     use std::collections::BTreeSet;
 
@@ -478,7 +568,32 @@ mod tests {
     #[test]
     fn narrow_vle_read_census_selftest_holds() {
         assert_eq!(case_failures(), Vec::<String>::new());
-        assert_eq!(CASES.len(), 5);
+        assert_eq!(CASES.len(), 8);
+    }
+
+    #[test]
+    fn narrow_vle_read_census_reads_past_a_local_fn_to_the_outer_one() {
+        assert_eq!(keys(CASES[5].1), set(&["fx.rs::read_with::"]));
+        assert_eq!(
+            enclosing_fns(CASES[5].1),
+            [
+                "read_with",
+                "read_with",
+                "judge",
+                "judge",
+                "judge",
+                "read_with",
+                "read_with",
+                "read_with",
+                "read_with"
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_vle_read_census_reads_no_scope_off_a_literal_or_a_signature() {
+        assert_eq!(keys(CASES[6].1), set(&["fx.rs::walk_v::depth"]));
+        assert_eq!(keys(CASES[7].1), set(&["fx.rs::walk_g::len"]));
     }
 
     #[test]

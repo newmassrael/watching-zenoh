@@ -83,6 +83,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rust_comments  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # The trees whose Rust wz owns the reader choice in. `vendor/` is excluded
@@ -137,6 +140,56 @@ def call_pattern(widths: list[str]) -> re.Pattern[str]:
     )
 ARG = re.compile(r"\(\s*\"([^\"]+)\"")
 FN = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+|async\s+|unsafe\s+)*fn\s+([A-Za-z0-9_]+)")
+
+
+def enclosing_fns(src: str) -> list[str]:
+    """The function each line of `src` lies in, one name per line, "" outside every function.
+
+    Read by brace depth over the text with its comments and literal bodies blanked, so a brace
+    in `format!("{x}")`, in `'{'` or in a comment moves no scope. A function's body is the
+    first `{` of its signature's own level, outside its parentheses, brackets and angle
+    brackets (a const generic `{ N }` in a return type is not the body); a `;` at that level
+    ends a declaration that has none. The header lines of a function are its own, and a
+    function declared inside another one (a local `impl` the generated readers declare before
+    a read) ends where its body does, so what follows it is the outer function's again.
+    Taking the last `fn` line seen instead put a generated read after such a local `fn judge`
+    under `judge`.
+    """
+    out: list[str] = []
+    stack: list[tuple[str, int]] = []  # (function, brace depth its body opened at)
+    pending: tuple[str, int] | None = None  # (function, nesting its signature began at)
+    depth = nest = angle = 0
+    for line in rust_comments.strip_comments(src, blank_literals=True).splitlines():
+        top = stack[-1][0] if stack else ""
+        opened = ""
+        m = FN.match(line)
+        if m:
+            pending = (m.group(1), nest)
+            angle = 0
+        header = pending[0] if pending else ""
+        for i, ch in enumerate(line):
+            if ch in "([":
+                nest += 1
+            elif ch in ")]":
+                nest -= 1
+            elif pending and ch == "<":
+                angle += 1
+            elif pending and ch == ">" and line[i - 1 : i] != "-":
+                angle -= 1
+            elif ch == "{":
+                depth += 1
+                if pending and nest == pending[1] and angle <= 0:
+                    stack.append((pending[0], depth))
+                    opened = pending[0]
+                    pending = None
+            elif ch == "}":
+                if stack and stack[-1][1] == depth:
+                    stack.pop()
+                depth -= 1
+            elif ch == ";" and pending and nest == pending[1] and angle <= 0:
+                pending = None
+        out.append(opened or header or top)
+    return out
 
 # site key -> (verdict, why). The key is `<path>::<enclosing fn>::<field>`:
 # a path and a NAME, never a line number, because a line number goes stale on
@@ -273,13 +326,10 @@ ADJUDICATED: dict[str, tuple[str, str]] = {
         "the generated sibling of `walk_msg_put`'s `slice_count`, correct for "
         "the same reason: the count is `Zenoh080Bounded::<u32>` upstream.",
     ),
-    # The key names `judge` and not `read_with`: the census takes the last `fn` line before a
-    # read as its enclosing function, and the generated `read_with` declares a local chain judge
-    # (`fn judge`) over its extensions before it reads the slice count.
-    "out/wz-codecs/msg_put.rs::judge::": (
+    "out/wz-codecs/msg_put.rs::read_with::": (
         "REFUSE",
-        "the same field as `read_into` above, read in `read_with` where a chain "
-        "hook drives the decode.",
+        "the same field as `read_into` above, read where a chain hook drives "
+        "the decode.",
     ),
     "out/wz-codecs/zbuf_slice.rs::read_into::": (
         "REFUSE",
@@ -371,11 +421,8 @@ def callers_outside(name: str, sources: list[tuple[str, str]]) -> list[str]:
     """
     out: list[str] = []
     for rel, src in sources:
-        enclosing = ""
-        for lineno, line in enumerate(src.splitlines(), start=1):
-            m = FN.match(line)
-            if m:
-                enclosing = m.group(1)
+        lines = src.splitlines()
+        for lineno, (line, enclosing) in enumerate(zip(lines, enclosing_fns(src)), start=1):
             stripped = line.lstrip()
             if stripped.startswith("//") or enclosing == name:
                 continue
@@ -412,11 +459,8 @@ def census_text(rel: str, src: str, widths: list[str]) -> dict[str, str]:
     """
     call_re = call_pattern(widths)
     found: dict[str, str] = {}
-    enclosing = ""
-    for lineno, line in enumerate(src.splitlines(), start=1):
-        m = FN.match(line)
-        if m:
-            enclosing = m.group(1)
+    lines = src.splitlines()
+    for lineno, (line, enclosing) in enumerate(zip(lines, enclosing_fns(src)), start=1):
         # A doc comment naming the reader is prose about it, not a read.
         stripped = line.lstrip()
         if stripped.startswith("//"):
@@ -510,6 +554,36 @@ def selftest() -> int:
             # precisely so a reader cannot enter the tree without someone
             # naming what upstream does at that width.
             {"fx.rs::vle_u24::", "fx.rs::walk_w::hop"},
+        ),
+        (
+            "a function declared INSIDE another one ends where its body does: the read after "
+            "a local `fn judge` is the outer function's, as the generated readers lay it out",
+            "fn read_with(cursor: &mut C) -> Self {\n"
+            "    impl Judge for Noted {\n"
+            "        fn judge(&mut self) {\n"
+            "            self.n.note();\n"
+            "        }\n"
+            "    }\n"
+            "    let n = cursor.read_vle_u32();\n"
+            "    Self { n }\n"
+            "}\n",
+            {"fx.rs::read_with::"},
+        ),
+        (
+            "a brace in a literal or a comment moves no scope",
+            "fn walk_v(c: &mut C) {\n"
+            "    let s = format!(\"}}\");\n"
+            "    let t = '}'; // }\n"
+            "    c.vle_u16(\"depth\")?;\n"
+            "}\n",
+            {"fx.rs::walk_v::depth"},
+        ),
+        (
+            "a const generic in the signature is not the body",
+            "fn walk_g(c: &mut C) -> Bounded<u8, { usize::MAX }> {\n"
+            "    c.vle_u32(\"len\")?;\n"
+            "}\n",
+            {"fx.rs::walk_g::len"},
         ),
     ]
     failed = False
