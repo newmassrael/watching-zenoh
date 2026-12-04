@@ -11012,7 +11012,8 @@ mod local_subscribers_tests {
             }
             table.register("a/b", |_| {}).unwrap();
             let mut peer: SubscriberPeer = SubscriberPeer::default();
-            peer.answer_subscriber_interest(&mut table, 7, Some("a/*"), false, true, true);
+            let keys = <crate::bounded::Profile as crate::bounded::Storage>::Keys::default();
+            peer.answer_subscriber_interest(&keys, &mut table, 7, Some("a/*"), false, true, true);
             let answered = peer.take_staged_sub_interest_replies();
             assert!(
                 matches!(
@@ -11021,9 +11022,13 @@ mod local_subscribers_tests {
                 ),
                 "keeps {keeps}: the CURRENT half is answered and ends with its Final"
             );
-            assert_eq!(peer.interest_count(), usize::from(keeps), "keeps {keeps}");
+            assert_eq!(
+                peer.interest_count(&keys),
+                usize::from(keeps),
+                "keeps {keeps}"
+            );
             let later = table.register("a/c", |_| {}).unwrap();
-            peer.stage_registered(&table, later.as_u64());
+            peer.stage_registered(&keys, &table, later.as_u64());
             let told = peer.take_staged_sub_interest_replies();
             assert_eq!(
                 told.iter()
