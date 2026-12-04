@@ -98,6 +98,7 @@ type Tables = SessionTables<Calls>;
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The key expressions the session declared, as the id space a peer's key is resolved in.
+    #[cfg(all(feature = "alloc", feature = "storage-profile"))]
     fn declared_space(&self) -> crate::wireexpr_resolve::OwnSpace<'_, P> {
         crate::wireexpr_resolve::OwnSpace::of_keyexprs(self.keyexprs())
     }

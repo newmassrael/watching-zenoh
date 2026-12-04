@@ -2471,7 +2471,7 @@ impl<P: Storage> PeerTokens<P> {
         }
         #[cfg(not(feature = "storage-profile"))]
         {
-            let _ = (subs, cx, room);
+            let _ = (keys, subs, cx, room);
             (0, true)
         }
     }
@@ -2492,7 +2492,7 @@ impl<P: Storage> PeerTokens<P> {
         }
         #[cfg(not(feature = "storage-profile"))]
         {
-            let _ = token_id;
+            let _ = (keys, token_id);
             None
         }
     }
@@ -2624,7 +2624,7 @@ impl<P: Storage> PeerTokens<P> {
         }
         #[cfg(not(feature = "storage-profile"))]
         {
-            let _ = (subs, interest_id, after);
+            let _ = (keys, subs, interest_id, after);
             None
         }
     }
