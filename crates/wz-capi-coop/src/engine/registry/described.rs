@@ -36,24 +36,20 @@ use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 use super::{App, AppHold, FaceRow};
 use crate::engine::CoopTables;
 
-/// The rows a region keeps for one face's row: its peer's stagings. Its peer's queries owe their
-/// Finals in the rows of the queryables' plane (`query::FinalHolds`), so it keeps none of them. A
-/// plan keeps none, and reads no line's offset into them.
+/// The rows a region keeps for one face's row: its peer's stagings, which the face's set lends its
+/// peer's tables as it is built (`PeerTables::lend_rows`). Its peer's queries owe their Finals in
+/// the rows of the queryables' plane (`query::FinalHolds`), so it keeps none of them. A plan keeps
+/// none.
 pub(super) struct FaceRowRows {
-    peer: PeerTableRows,
+    pub(super) peer: PeerTableRows,
 }
 
-/// The description of a face's row at `at` and, in a region, its `FaceRowRows` at `rows`: the
-/// session core's description of the row ([`FaceRow::places`]) and its peer's tables' lines, each
-/// lent by a plan the count of the face's rows that holds it.
-pub(super) const fn row_places(at: usize, rows: usize) -> RegionLines<FACE_ROW_LINES> {
-    FaceRow::places(at, rows.wrapping_add(offset_of!(FaceRowRows, peer)), None)
-}
-
-/// The description of a face's row from its start: the lines `FaceRow::lend_set_at` lends a
-/// face's set and `set_peer_bytes` counts.
-#[cfg(wz_face_spans)]
-pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = row_places(0, 0);
+/// The description of a face's row from its start: the session core's description of the row
+/// ([`FaceRow::places`]). A plan lends each of its peer's tables' lines the arena's next span, the
+/// count of the face's rows that holds it (`FaceRow::lend_set_at`, `set_peer_bytes`), and reads
+/// no line's offset into rows; on the region policy it names the tables' handles to the key arena
+/// alone, the set lending the tables their rows itself.
+pub(super) const ROW_LINES: RegionLines<FACE_ROW_LINES> = FaceRow::places(0, 0, None);
 
 /// The bytes of an arena a set's peer's tables take, `peer` rows of them: the set's description's
 /// lines of the peer's counts and the row the peer's side composes keys in, which no line names,

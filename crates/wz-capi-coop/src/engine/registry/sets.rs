@@ -22,11 +22,13 @@
 //! and takes nothing of the pools, and the spans are the other places'.
 
 use core::mem::MaybeUninit;
+#[cfg(not(any(wz_face_spans, wz_on_use)))]
+use core::ptr::addr_of_mut;
 #[cfg(not(wz_on_use))]
 use core::ptr::NonNull;
 
 #[cfg(not(any(wz_face_spans, wz_on_use)))]
-use super::described::{row_places, FaceRowRows};
+use super::described::{FaceRowRows, ROW_LINES};
 use super::{FaceRow, RowHold};
 #[cfg(any(wz_face_spans, wz_on_use))]
 use crate::arena::FacePeers;
@@ -296,21 +298,23 @@ impl SetSource {
             FaceRow::write_set_over_zero(row, &self.limits);
             row
         };
-        // The place's rows lie after every place of the region (`RegistryRows`), so their offset
-        // from the row is positive. Counted in bytes: a build that keeps no row for a set has
-        // rows of no size.
-        let rows = (self.rows.as_ptr() as usize)
-            .wrapping_add(at.wrapping_mul(core::mem::size_of::<FaceRowRows>()));
-        let lines = row_places(0, rows.wrapping_sub(row as usize));
-        // SAFETY: the lines are the row's description from its start over the place's rows, which
-        // only this set's tables reach (`Self::region`); the tables hold no value and the key
-        // handles no key, as written above; the key arena is the region's, which outlives the row.
+        // SAFETY: the lines are the row's description from its start, which on the region policy
+        // names its tables' handles to the key arena alone; the handles hold no key, as written
+        // above; the key arena is the region's, which outlives the row.
         unsafe {
             wz_session_core::key_arena::place_region(
                 NonNull::new_unchecked(row).cast::<u8>(),
                 self.keys,
-                &lines,
+                &ROW_LINES,
             )
         };
+        // SAFETY: `at` is a place of the region, so its rows are the `at`th of the array `self.rows`
+        // points at, of the region's provenance (`Self::region`), apart from the row; no set holds a
+        // value in them (the place's last set dropped what it held where it lay), and only this
+        // set's tables reach them from now on.
+        unsafe {
+            let rows = self.rows.as_ptr().add(at);
+            FaceRow::peer_at(row).lend_rows(NonNull::new_unchecked(addr_of_mut!((*rows).peer)));
+        }
     }
 }
