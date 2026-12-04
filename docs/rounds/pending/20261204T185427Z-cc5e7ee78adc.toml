@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Repay the two static reds the second wave of gate ports left on main. prose_feature_gate and prose_named_identifier_gate read every tracked file, and the ports' test fixtures in tools/wz-verify spell cargo commands with made-up features and an upstream name in code position; the first read them as written-down commands naming features no package has, the second as this tree carrying a name it pins as uncarried. The verifier reads the tree and is not a subject of either gate, as each gate's own pinned data is not, so both the scripts and their ports skip tools/wz-verify/ rather than every fixture being assembled by hand, which each new port would have to remember.
+'''
+changes = '''
+- scripts/lib/prose_feature_gate.py, prose_named_identifier_gate.py and their ports: skip tools/wz-verify/
+'''
+verification = '''
+Both scripts' --check and --selftest pass on the tree; the ports' named tests (13) and clippy -D warnings pass; wz-verify parity of both gates is equal.
+'''
+carry = '''
+None.
+'''
