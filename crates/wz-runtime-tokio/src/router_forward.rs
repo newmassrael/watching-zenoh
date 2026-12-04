@@ -5109,6 +5109,22 @@ impl RouterForwarder {
         &self.policy
     }
 
+    /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
+    /// matching status of its own face is asked: its `local-subscriber` and `local-queryable`
+    /// policies, read by its publications, its queries and its matching alike so that what is
+    /// counted is what is delivered. zenoh's router hands a publication of its session to that
+    /// session's subscribers in the session itself, whenever the destination admits it
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), and
+    /// zenoh-c's session is zenoh's; zenoh-pico's default build reaches none of its own
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
+    pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
+        match plane {
+            MatchPlane::Subscribers => self.policy.local_subscriber(),
+            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+        }
+    }
+
     /// Hold the node's own machines to `limits`, the snapshot of session limits its creator
     /// resolved, the one its sessions are handed (builder): the replies a hosted queryable writes
     /// are staged under the bounds it states. A forwarder not handed one holds the build's.
@@ -12741,7 +12757,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 false,
             );
         }
-        if destination.allows_local() {
+        if destination.allows_local() && self.counts_own(MatchPlane::Subscribers) {
             self.deliver_to_hosted_subscribers(true, own, Some(own_relative));
         }
         if destination.allows_remote() {
@@ -12888,16 +12904,18 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         calls: &local_publish::DeliveryScope<'_>,
     ) -> usize {
         let target = read_request_target(request);
+        let complete_required = matches!(target, Some(QueryTarget::AllComplete));
+        let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
         let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
                 .filter(|lq| keyexpr_intersects(&lq.keyexpr, keyexpr))
-                .filter(|lq| !matches!(target, Some(QueryTarget::AllComplete)) || lq.complete)
+                .filter(|lq| !complete_required || lq.complete)
                 // The query is the node's own session's when it came from the `Local` face.
                 .filter(|lq| {
                     if inbound == LOCAL_FACE {
-                        lq.origin.allows_local()
+                        asks_own && lq.origin.allows_local()
                     } else {
                         lq.origin.allows_remote()
                     }
@@ -13128,7 +13146,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         };
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
-                locality.allows_local()
+                locality.allows_local() && self.counts_own(plane)
             } else {
                 locality.allows_remote()
             };
