@@ -57,8 +57,7 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{QueryHolder, QueryableSink};
 use wz_session_core::keyexpr_canon::CanonKey;
-use wz_session_core::query_sink::{QueryView, ReplyMeta, ReplyOut};
-use wz_session_core::value_records::QueryRef;
+use wz_session_core::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 
 use crate::abi::{
     impl_handle_ownership7, z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t, z_view_string_t,
@@ -341,7 +340,7 @@ enum KeyVerdict {
 
 /// The owned marshal behind a borrowed `z_loaned_query_t` during one callback.
 ///
-/// Reads the query's keyexpr, parameters and value where the wz [`QueryView`] holds them for the
+/// Reads the query's keyexpr, parameters and value where the wz [`QueryRef`] holds them for the
 /// call, caches the loaned views the accessors hand back, and hands each reply the callback asks
 /// for to the dispatch's responder as it is asked for ([`Self::answer_with`]).
 pub(crate) struct QueryMarshal {
@@ -450,8 +449,7 @@ impl QueryMarshal {
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
-    unsafe fn new(view: &dyn QueryView) -> Self {
-        let view = QueryRef::of(view);
+    unsafe fn new(view: &QueryRef<'_>) -> Self {
         // Read where the view holds them, as the payload is: the marshal is dropped before the
         // view's borrow ends, and an escaped copy keeps copies of its own.
         let parameters = view.parameters.unwrap_or_default();
@@ -803,31 +801,19 @@ impl QueryMarshal {
     }
 }
 
-/// R2953 — the marshal IS the query the dispatch handed the callback, so it is
+/// R2953 — the marshal IS the query the dispatch handed the callback, so its record is
 /// what an escape keeps ([`QueryHolder::keep_query`]). Only what the hold
-/// reads is answered from the marshal's own fields; an empty payload or
-/// attachment reads as absent, as the view it was built from would.
-impl QueryView for QueryMarshal {
-    fn keyexpr(&self) -> &str {
-        self.key_text()
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        Some(self.parameter_bytes())
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        (!self.attachment.is_empty()).then_some(self.attachment.as_slice())
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        (!self.payload.is_empty()).then_some(self.payload.as_slice())
-    }
-    fn rid(&self) -> wz_session_core::wire_id::RequestId {
-        self.rid
-    }
-    fn is_local(&self) -> bool {
-        self.is_local
-    }
-    fn qos(&self) -> wz_session_core::sample::QosLevel {
-        self.qos
+/// reads is taken from the marshal's own fields; an empty payload or
+/// attachment reads as absent, as the record it was built from would.
+impl QueryMarshal {
+    fn record(&self) -> QueryRef<'_> {
+        QueryRef {
+            parameters: Some(self.parameter_bytes()),
+            attachment: (!self.attachment.is_empty()).then_some(self.attachment.as_slice()),
+            payload: (!self.payload.is_empty()).then_some(self.payload.as_slice()),
+            is_local: self.is_local,
+            ..QueryRef::new(self.rid, self.key_text(), self.qos)
+        }
     }
 }
 
@@ -923,7 +909,7 @@ unsafe impl Sync for CQueryClosure {}
 fn hand_query(
     call: unsafe extern "C" fn(*const z_loaned_query_t, *mut c_void),
     context: *mut c_void,
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     holder: &dyn QueryHolder,
     session: &EngineHandle,
@@ -1028,7 +1014,7 @@ pub(crate) fn queryable_sink(
         call: wz_capi_port::CCall,
         context: *mut c_void,
         session: &wz_capi_port::SessionWord,
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         out: &mut dyn ReplyOut,
         holder: &dyn QueryHolder,
     ) {
@@ -1128,7 +1114,7 @@ fn keep_escaped(
     holder: &dyn QueryHolder,
     engine: &EngineHandle,
 ) -> Result<Deferred, ZResult> {
-    match holder.keep_query(marshal) {
+    match holder.keep_query(&marshal.record()) {
         Ok(Some(id)) => Ok(Deferred::kept(engine, id)),
         Ok(None) => Err(crate::result::Z_ERR_GENERIC),
         Err(wz_capi_port::Refusal::Closed) => Err(Z_ERR_SESSION_CLOSED),
@@ -2172,31 +2158,20 @@ mod tests {
         );
     }
 
-    /// A `QueryView` carrying a value payload + an attachment.
+    /// A query carrying a value payload + an attachment.
     struct FakeQuery {
         keyexpr: String,
         payload: Vec<u8>,
         attachment: Vec<u8>,
     }
 
-    impl QueryView for FakeQuery {
-        fn keyexpr(&self) -> &str {
-            &self.keyexpr
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            Some(&self.attachment)
-        }
-        fn payload(&self) -> Option<&[u8]> {
-            Some(&self.payload)
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
+    impl FakeQuery {
+        fn record(&self) -> QueryRef<'_> {
+            QueryRef {
+                attachment: Some(&self.attachment),
+                payload: Some(&self.payload),
+                ..QueryRef::new(7, &self.keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
+            }
         }
     }
 
@@ -2242,24 +2217,12 @@ mod tests {
         parameters: Vec<u8>,
     }
 
-    impl QueryView for ParamsQuery {
-        fn keyexpr(&self) -> &str {
-            "a/b"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            Some(&self.parameters)
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn payload(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
+    impl ParamsQuery {
+        fn record(&self) -> QueryRef<'_> {
+            QueryRef {
+                parameters: Some(&self.parameters),
+                ..QueryRef::new(7, "a/b", wz_session_core::sample::QosLevel::DEFAULT)
+            }
         }
     }
 
@@ -2352,18 +2315,19 @@ mod tests {
             let shown = String::from_utf8_lossy(list);
             let anyke = pico_has_anyke(list);
             flagged += usize::from(anyke);
-            let query = ParamsQuery {
+            let asked = ParamsQuery {
                 parameters: list.clone(),
             };
-            // SAFETY: the marshal is dropped before `query`.
+            let query = asked.record();
+            // SAFETY: the marshal is dropped before `asked`.
             let mut marshal = unsafe { QueryMarshal::new(&query) };
             marshal.bind();
             let mut staged = CountStaged::default();
             let mut responder = wz_session_core::query::QueryResponder::borrowing(
-                query.rid(),
-                query.keyexpr(),
+                query.rid,
+                query.keyexpr,
                 ReplyKeyExpr::from_parameter_bytes_in(ReplyKeyDialect::Pico, Some(list)),
-                query.qos(),
+                query.qos,
                 &mut staged,
             );
             marshal.answer_with(&mut responder, |marshal| unsafe {
@@ -2416,7 +2380,7 @@ mod tests {
         // Exactly the shape `hand_query` uses: construct, move out
         // of `new`, then bind at the final address.
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
 
         assert_eq!(
@@ -2585,7 +2549,7 @@ mod tests {
             attachment: Vec::new(),
         };
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         let mut tap = QosTap::default();
         marshal.answer_with(&mut tap, |marshal| unsafe {
@@ -2701,7 +2665,7 @@ mod tests {
                 attachment: Vec::new(),
             };
             // SAFETY: the marshal is dropped before `view`.
-            let mut marshal = unsafe { QueryMarshal::new(&view) };
+            let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
             marshal.bind();
             assert_eq!(marshal.own_verdict.get(), KeyVerdict::Unread);
             let mut tap = KeyTap::default();
@@ -2794,7 +2758,7 @@ mod tests {
             attachment: Vec::new(),
         };
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         let mut tap = FormTap::default();
         marshal.answer_with(&mut tap, |marshal| unsafe {
@@ -2907,7 +2871,7 @@ mod tests {
             attachment: Vec::new(),
         };
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         let mut tap = AttachmentTap::default();
         marshal.answer_with(&mut tap, |marshal| unsafe {
@@ -2955,27 +2919,17 @@ mod tests {
         encoding: wz_session_core::sample::EncodingHint,
     }
 
-    impl QueryView for EncodedQuery {
-        fn keyexpr(&self) -> &str {
-            "demo/encoded"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn payload(&self) -> Option<&[u8]> {
-            Some(b"x")
-        }
-        fn encoding(&self) -> Option<&wz_session_core::sample::EncodingHint> {
-            Some(&self.encoding)
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
+    impl EncodedQuery {
+        fn record(&self) -> QueryRef<'_> {
+            QueryRef {
+                payload: Some(b"x"),
+                encoding: Some((self.encoding.packed_id, self.encoding.schema.as_deref())),
+                ..QueryRef::new(
+                    7,
+                    "demo/encoded",
+                    wz_session_core::sample::QosLevel::DEFAULT,
+                )
+            }
         }
     }
 
@@ -3145,9 +3099,9 @@ mod tests {
             payload: b"p".to_vec(),
             attachment: Vec::new(),
         };
-        let linked = wz_session_core::link_peer::LinkedQuery {
-            inner: &view,
+        let linked = QueryRef {
             link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+            ..view.record()
         };
         // SAFETY: the marshal is dropped before `linked` and `view`.
         let marshal = unsafe { QueryMarshal::new(&linked) };
@@ -3157,7 +3111,7 @@ mod tests {
         drop(marshal);
         assert_eq!(read(&kept), named, "the kept copy keeps it");
         // SAFETY: the marshal is dropped before `view`.
-        let plain = unsafe { QueryMarshal::new(&view) };
+        let plain = unsafe { QueryMarshal::new(&view.record()) };
         assert_eq!(read(&plain).0, none, "a query of no link");
     }
 
@@ -3171,7 +3125,7 @@ mod tests {
             attachment: b"att".to_vec(),
         };
         // SAFETY: the marshal is dropped before `view`.
-        let marshal = unsafe { QueryMarshal::new(&view) };
+        let marshal = unsafe { QueryMarshal::new(&view.record()) };
         assert_eq!(marshal.payload.as_slice().as_ptr(), view.payload.as_ptr());
         assert_eq!(
             marshal.attachment.as_slice().as_ptr(),
@@ -3199,7 +3153,7 @@ mod tests {
             },
         };
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         let query = &marshal as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: a query this crate marshalled and bound.
@@ -3240,7 +3194,7 @@ mod tests {
             attachment: Vec::new(),
         };
         // SAFETY: the marshal is dropped before `plain`.
-        let mut none = unsafe { QueryMarshal::new(&plain) };
+        let mut none = unsafe { QueryMarshal::new(&plain.record()) };
         none.bind();
         let none_query = &none as *const QueryMarshal as *const z_loaned_query_t;
         // SAFETY: a query this crate marshalled and bound.
@@ -3259,7 +3213,7 @@ mod tests {
             attachment: Vec::new(),
         };
         // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { QueryMarshal::new(&view) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()) };
         marshal.bind();
         let mut tap = QosTap::default();
         marshal.answer_with(&mut tap, |_| {});
@@ -3309,7 +3263,7 @@ mod tests {
     impl QueryHolder for Keeping {
         fn keep_query(
             &self,
-            _view: &dyn QueryView,
+            _view: &QueryRef<'_>,
         ) -> Result<Option<wz_capi_port::HeldQueryId>, wz_capi_port::Refusal> {
             self.asked.fetch_add(1, Ordering::SeqCst);
             self.answer
@@ -3334,7 +3288,7 @@ mod tests {
         session: Option<&EngineHandle>,
     ) -> (ZResult, z_owned_query_t) {
         // SAFETY: the marshal is dropped before `view`, `holder` and `session`.
-        let mut marshal = unsafe { QueryMarshal::new(view).with_holder(holder) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()).with_holder(holder) };
         if let Some(session) = session {
             // SAFETY: as above.
             marshal = unsafe { marshal.with_session(session) };
@@ -3493,8 +3447,8 @@ mod tests {
         };
         let holder = Keeping::answering(Ok(None));
         let mut tap = QosTap::default();
-        sink.call(&view, &mut tap, &holder);
-        sink.call(&view, &mut tap, &holder);
+        sink.call(&view.record(), &mut tap, &holder);
+        sink.call(&view.record(), &mut tap, &holder);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(ROW_CONTEXT.load(Ordering::SeqCst), 0x5a);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
@@ -3536,7 +3490,7 @@ mod tests {
         let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
         let sink = queryable_sink(closure, no_session(), None);
         let mut tap = QosTap::default();
-        sink.call(&view, &mut tap, &Keeping::answering(KEPT));
+        sink.call(&view.record(), &mut tap, &Keeping::answering(KEPT));
         assert_eq!(
             CLONED.load(Ordering::SeqCst),
             1,
@@ -3843,24 +3797,13 @@ mod pooled_text_tests {
         parameters: &'static [u8],
     }
 
-    impl QueryView for Asked {
-        fn keyexpr(&self) -> &str {
-            &self.key
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            Some(self.parameters)
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn payload(&self) -> Option<&[u8]> {
-            Some(b"value")
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
+    impl Asked {
+        fn record(&self) -> QueryRef<'_> {
+            QueryRef {
+                parameters: Some(self.parameters),
+                payload: Some(b"value"),
+                ..QueryRef::new(1, &self.key, wz_session_core::sample::QosLevel::DEFAULT)
+            }
         }
     }
 
@@ -3877,7 +3820,7 @@ mod pooled_text_tests {
             parameters: b"a=1;b=two",
         };
         // SAFETY: the marshal is dropped before `short`.
-        let marshal = unsafe { QueryMarshal::new(&short) };
+        let marshal = unsafe { QueryMarshal::new(&short.record()) };
         let EscapedParts { block, starts } = marshal
             .escaped_parts()
             .expect("CONTROL: room for a short query");
@@ -3906,7 +3849,7 @@ mod pooled_text_tests {
             parameters: b"",
         };
         // SAFETY: the marshal is dropped before `long`.
-        let marshal = unsafe { QueryMarshal::new(&long) };
+        let marshal = unsafe { QueryMarshal::new(&long.record()) };
         assert!(
             marshal.escaped_parts().is_err(),
             "a query past the largest payload block is refused"

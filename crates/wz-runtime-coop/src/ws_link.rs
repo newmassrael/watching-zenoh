@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's link over a WebSocket: the stream link
-//! ([`StreamDriver`](crate::stream_link::StreamDriver)) over a TCP connection,
+//! ([`StreamFlow`](crate::stream_link::StreamFlow)) over a TCP connection,
 //! each batch one BINARY message of RFC 6455 as zenoh's WebSocket link writes it
 //! (`io/zenoh-links/zenoh-link-ws/src/unicast.rs` @ `let msg = buffer.into();`), its frames read
 //! and written by `WsFraming` with the session core's pieces (`wz_session_core::ws_link`).

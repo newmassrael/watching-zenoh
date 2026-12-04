@@ -1,8 +1,8 @@
 {
  "format": "wz-capi-abi-baseline",
  "version": 2,
+ "major": 1,
  "revision": 13,
- "frozen": true,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",

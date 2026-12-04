@@ -236,7 +236,7 @@ impl SnapshotService {
     #[cfg(feature = "adminspace-core")]
     pub fn answer(
         &self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         zid_hex: &str,
         read: bool,

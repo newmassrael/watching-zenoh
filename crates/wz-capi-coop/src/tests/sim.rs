@@ -18,7 +18,7 @@
 //! tell them which links to read run here as they run on a host. The stand-in's end waits in its
 //! own loop, as the stand-in of the host tests does.
 //!
-//! An end receives as the host's datagram link does (`UdpDriver`): it lends each datagram from a
+//! An end receives as the host's datagram link does (`DatagramFlow`): it lends each datagram from a
 //! buffer of its own, where the datagram lies until the end's next receive, and lends one it was
 //! told to keep again from there. The round's form reads a record's parts only where its link
 //! lent them, so an end that handed out a copy would have every sample with a payload refused.
@@ -767,7 +767,7 @@ impl TxStore for SimTx {
 
 /// One end of a link on the simulated network: its session's outbound sink and its drive loop's
 /// inbound pump in one object. It names no wait for its room and has room at once, as the UDP
-/// link it stands in for (`UdpDriver`) does: a socket takes a datagram whole, so what fills is a
+/// link it stands in for (`DatagramFlow`) does: a socket takes a datagram whole, so what fills is a
 /// stream's (`SimStream`).
 pub(super) struct SimEnd {
     net: Net,
@@ -863,7 +863,7 @@ impl BoxedLinkDriver for SimEnd {
         Some(LinkEnds::ip(LinkProto::Udp.kind(), self.local, peer))
     }
 
-    // The end reports itself as the UDP link it stands in for reports itself (`UdpDriver`), so a
+    // The end reports itself as the UDP link it stands in for reports itself (`DatagramFlow`), so a
     // face's row reads its kind from the link the world gives as it reads it on a host.
     fn link_subject(&self) -> Option<&LinkSubject> {
         Some(LinkProto::Udp.subject())
@@ -2965,7 +2965,7 @@ fn a_dial_meets_its_plan_on_the_session_clock() {
 }
 
 /// A datagram end names no wait for its room and has room at once, as the UDP link it stands in
-/// for does (`UdpDriver`): a socket takes a datagram whole, so the room the test withholds from a
+/// for does (`DatagramFlow`): a socket takes a datagram whole, so the room the test withholds from a
 /// peer is a stream's and leaves the end that dialled the peer as it was. The CONTROL is a stream
 /// to the same peer, which the same withholding leaves with none. Turned red by an end that names
 /// a wait for room, which a session holds a room's place for where the host's datagram link makes
@@ -3994,7 +3994,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 allowed_origin: Locality::Remote,
                 sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                        query.keyexpr(),
+                        query.keyexpr,
                         b"one",
                     ))
                     .expect("a reply on the query's own key");

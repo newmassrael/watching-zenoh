@@ -865,9 +865,7 @@ impl NodeSession for RouterForwarder {
             keyexpr,
             complete,
             Box::new(move |query, replies| {
-                log.lock()
-                    .unwrap()
-                    .push(format!("asked {}", query.keyexpr()));
+                log.lock().unwrap().push(format!("asked {}", query.keyexpr));
                 let _ = replies.send(wz_session_core::query_sink::AnswerParts::put(
                     name.as_bytes(),
                 ));

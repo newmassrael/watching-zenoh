@@ -113,7 +113,7 @@ pub enum RefusalKind {
 }
 
 impl RefusalKind {
-    /// Every refusal, in the order of the schema's `x-wz-refusals`.
+    /// Every refusal, in the order of the schema's `x-zext-refusals`.
     pub const ALL: [Self; 32] = [
         Self::Syntax,
         Self::UnknownField,

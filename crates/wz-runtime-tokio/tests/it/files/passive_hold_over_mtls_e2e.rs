@@ -61,9 +61,7 @@ use wz_session_core::lifecycle_query::{
     Answered, CloseVerdict, LifecycleQueries, OpenVerdict, ResetVerdict, SessionLinks,
     StatusVerdict,
 };
-use wz_session_core::query_sink::{
-    AnswerParts, BorrowedQuery, ErrParts, ProvenQuery, QueryView, ReplyError, ReplyOut,
-};
+use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyError, ReplyOut};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -125,18 +123,8 @@ impl ReplyOut for Recorder {
     }
 }
 
-fn query(keyexpr: &str) -> impl QueryView + '_ {
-    BorrowedQuery {
-        keyexpr,
-        parameters: None,
-        attachment: None,
-        source_info: None,
-        payload: None,
-        encoding: None,
-        rid: 1,
-        is_local: false,
-        qos: QosLevel::DEFAULT,
-    }
+fn query(keyexpr: &str) -> QueryRef<'_> {
+    QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
 }
 
 /// Which zid the dialling node claims on the wire.
@@ -178,12 +166,9 @@ impl Pair {
             zid_to_zenoh_hex(&self.a_zid)
         );
         let mut out = Recorder::default();
-        // The view borrows `key`; it is bound so that it is dropped before `key` is.
-        let asked = query(&key);
-        let proven = ProvenQuery {
-            inner: &asked,
-            peer: wz_session_core::credential_identity::zid_from_key_text(OPERATOR),
-            encoding: None,
+        let proven = QueryRef {
+            requester: wz_session_core::credential_identity::zid_from_key_text(OPERATOR),
+            ..query(&key)
         };
         self.queries.answer(&proven, &mut out)
     }
