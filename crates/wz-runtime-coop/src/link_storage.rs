@@ -109,6 +109,20 @@ impl<F: CellFlag> LinkTables<F> {
         Some((RxRegion::counted(rx), TxRegion::slotted(tx, self.slot_len)))
     }
 
+    /// The outbound storage of one link whose socket lends what it reads, which takes no receive
+    /// buffer: [`Self::claim`]'s other half, or `None` when the tables have none left.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    pub(crate) fn claim_sending(&self) -> Option<TxRegion<F>> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some(places) = self.places {
+            return Some(TxRegion::pooled(
+                PoolClaim::over(self.tx, places.capacity()),
+                places.claim()?,
+            ));
+        }
+        Some(TxRegion::slotted(self.tx.claim()?, self.slot_len))
+    }
+
     /// How many links the tables hold storage for: the session's link places.
     pub const fn links(&self) -> usize {
         match self.places {
@@ -162,6 +176,17 @@ pub trait BufferSource<F: CellFlag>: Copy + Default {
         tx_slots: usize,
         tx_len: usize,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError>;
+
+    /// The buffers of a link whose socket lends each datagram where it queued it, at most `lent`
+    /// bytes long (`DatagramSocket::LENT_CAPACITY`): no receive buffer, which the link would not
+    /// read into, and the outbound storage [`Self::buffers`] gives a link whose receive buffer is
+    /// `lent` bytes long; [`LinkOpenError::Exhausted`] when there is none to give.
+    fn lending_buffers(
+        &self,
+        lent: usize,
+        tx_slots: usize,
+        tx_len: usize,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError>;
 }
 
 /// The tables a session lent, while it lent some: a link claims its buffers there, and one they
@@ -183,6 +208,20 @@ impl<F: CellFlag> BufferSource<F> for Option<LinkTables<F>> {
         tx_len: usize,
     ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
         heap_link_buffers(self.as_ref(), rx, tx_slots, tx_len)
+    }
+
+    #[inline(always)]
+    fn lending_buffers(
+        &self,
+        lent: usize,
+        tx_slots: usize,
+        tx_len: usize,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let tx = match self {
+            Some(tables) => tables.claim_sending(),
+            None => TxRegion::try_for_link(tx_slots, tx_len, lent),
+        };
+        Ok((RxRegion::absent(), tx.ok_or(LinkOpenError::Exhausted)?))
     }
 }
 
@@ -239,6 +278,17 @@ impl<F: CellFlag> BufferSource<F> for LentBuffers<F> {
             .as_ref()
             .and_then(LinkTables::claim)
             .ok_or(LinkOpenError::Exhausted)
+    }
+
+    #[inline(always)]
+    fn lending_buffers(
+        &self,
+        _lent: usize,
+        _tx_slots: usize,
+        _tx_len: usize,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let tx = self.0.as_ref().and_then(LinkTables::claim_sending);
+        Ok((RxRegion::absent(), tx.ok_or(LinkOpenError::Exhausted)?))
     }
 }
 
@@ -352,6 +402,17 @@ impl<F: CellFlag> HeapBuffers<F> {
             }
         }
     }
+
+    /// The outbound storage of a link that opens now, `slots` slots of `slot_len` bytes: one slot
+    /// under the session's count where it bounds its links, its own otherwise; `None` when the
+    /// heap has no room for it.
+    fn sending(&self, slots: usize, slot_len: usize) -> Option<TxRegion<F>> {
+        #[cfg(feature = "session-unicast-accept")]
+        if let Some((count, links)) = self.bound {
+            return TxRegion::counted(slot_len, PoolClaim::over(count, links));
+        }
+        TxRegion::try_heap(slots, slot_len)
+    }
 }
 
 /// A session that accepts links: each link's slots its own, or one under the session's count.
@@ -376,13 +437,22 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         let exhausted = LinkOpenError::Exhausted;
         let (rx_len, slots, slot_len) = self.shape(rx, tx_slots, tx_len);
         let rx = RxRegion::try_heap(rx_len).ok_or(exhausted)?;
-        let tx = match self.bound {
-            Some((count, links)) => {
-                TxRegion::counted(slot_len, PoolClaim::over(count, links)).ok_or(exhausted)?
-            }
-            None => TxRegion::try_heap(slots, slot_len).ok_or(exhausted)?,
-        };
+        let tx = self.sending(slots, slot_len).ok_or(exhausted)?;
         Ok((rx, tx))
+    }
+
+    #[inline(always)]
+    fn lending_buffers(
+        &self,
+        lent: usize,
+        tx_slots: usize,
+        tx_len: usize,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let (_, slots, slot_len) = self.shape(lent, tx_slots, tx_len);
+        let tx = self
+            .sending(slots, slot_len)
+            .ok_or(LinkOpenError::Exhausted)?;
+        Ok((RxRegion::absent(), tx))
     }
 }
 
@@ -408,8 +478,22 @@ impl<F: CellFlag> BufferSource<F> for HeapBuffers<F> {
         let exhausted = LinkOpenError::Exhausted;
         let (rx_len, slots, slot_len) = self.shape(rx, tx_slots, tx_len);
         let rx = RxRegion::try_heap(rx_len).ok_or(exhausted)?;
-        let tx = TxRegion::try_heap(slots, slot_len).ok_or(exhausted)?;
+        let tx = self.sending(slots, slot_len).ok_or(exhausted)?;
         Ok((rx, tx))
+    }
+
+    #[inline(always)]
+    fn lending_buffers(
+        &self,
+        lent: usize,
+        tx_slots: usize,
+        tx_len: usize,
+    ) -> Result<(RxRegion<F>, TxRegion<F>), LinkOpenError> {
+        let (_, slots, slot_len) = self.shape(lent, tx_slots, tx_len);
+        let tx = self
+            .sending(slots, slot_len)
+            .ok_or(LinkOpenError::Exhausted)?;
+        Ok((RxRegion::absent(), tx))
     }
 }
 
