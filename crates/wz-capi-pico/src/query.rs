@@ -4378,4 +4378,168 @@ mod kept_query_tests {
             }
         }
     }
+
+    /// A querier's undeclaration ends every get it asked that is still pending, one the program
+    /// gave a token of its own among them, as zenoh-pico's undeclaration ends its querier's pending
+    /// queries by the querier's id (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`), and returns
+    /// after their drops ran: a get a kept query holds open past its Final ends with it. The
+    /// CONTROL is that get, open before the undeclaration. Turned red by a querier's get asked for
+    /// no owner (`GetFor::owner` left null, so the engine ends none by the querier), or by a
+    /// release that ends none (`free_querier`).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_queriers_undeclaration_ends_its_pending_gets_a_token_of_their_own_among_them() {
+        use crate::cancellation::{
+            z_cancellation_token_move, z_cancellation_token_new, z_owned_cancellation_token_t,
+        };
+        use crate::querier::{
+            z_declare_querier, z_owned_querier_t, z_querier_get, z_querier_get_options_default,
+            z_querier_get_options_t, z_querier_loan, z_querier_move, z_querier_options_default,
+            z_querier_options_t, z_undeclare_querier,
+        };
+
+        let seen = Seen::default();
+        let context = core::ptr::from_ref(&seen).cast_mut().cast::<c_void>();
+        let mut asked: Vec<Box<Asking>> = Vec::new();
+        // SAFETY: every pointer is to a live owned value of this frame, and `seen` and `asked`
+        // outlive both sessions, whose callbacks read them.
+        unsafe {
+            let mut listener = listening_on_loopback();
+            let locator = engine_held(
+                session_handle(z_session_loan(&listener)).expect("an open session has its handle"),
+            )
+            .listening()
+            .into_iter()
+            .next()
+            .expect("the listener is bound");
+            let locator = CString::new(locator).expect("a locator");
+
+            let mut key: z_view_keyexpr_t = core::mem::zeroed();
+            assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
+            let mut closure: z_owned_closure_query_t = core::mem::zeroed();
+            assert_eq!(
+                z_closure_query(&mut closure, Some(keep_first), None, context),
+                Z_OK
+            );
+            let mut options: z_queryable_options_t = core::mem::zeroed();
+            z_queryable_options_default(&mut options);
+            let mut queryable: z_owned_queryable_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_queryable(
+                    z_session_loan(&listener),
+                    &mut queryable,
+                    z_view_keyexpr_loan(&key),
+                    z_closure_query_move(&mut closure),
+                    &options,
+                ),
+                Z_OK
+            );
+
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_CONNECT_KEY,
+                    locator.as_ptr()
+                ),
+                Z_OK
+            );
+            let mut dialler: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut dialler, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            // No deadline inside the test's waits, so only a Final or the undeclaration ends a get.
+            let mut declared: z_querier_options_t = core::mem::zeroed();
+            z_querier_options_default(&mut declared);
+            declared.timeout_ms = 120_000;
+            let mut querier: z_owned_querier_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_querier(
+                    z_session_loan(&dialler),
+                    &mut querier,
+                    z_view_keyexpr_loan(&key),
+                    &mut declared,
+                ),
+                Z_OK
+            );
+
+            // The querier asks until a query reaches the queryable, each get under parameters that
+            // name it and with a token of its own, which the program never cancels.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while seen.kept.lock().expect("an unpoisoned lock").is_none() {
+                assert!(Instant::now() < deadline, "no query reached the queryable");
+                let asking = Box::new(Asking::default());
+                let get_context = core::ptr::from_ref(&*asking).cast_mut().cast::<c_void>();
+                let named = CString::new(format!("n={}", asked.len())).expect("parameters");
+                asked.push(asking);
+                let mut reply: z_owned_closure_reply_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_reply(
+                        &mut reply,
+                        Some(asking_heard),
+                        Some(asking_ended),
+                        get_context
+                    ),
+                    Z_OK
+                );
+                let mut token: z_owned_cancellation_token_t = core::mem::zeroed();
+                assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+                let mut get: z_querier_get_options_t = core::mem::zeroed();
+                z_querier_get_options_default(&mut get);
+                get.cancellation_token = z_cancellation_token_move(&mut token);
+                let _ = z_querier_get(
+                    z_querier_loan(&querier),
+                    named.as_ptr(),
+                    z_closure_reply_move(&mut reply),
+                    &mut get,
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let mut kept = seen
+                .kept
+                .lock()
+                .expect("an unpoisoned lock")
+                .take()
+                .expect("the copy");
+            let query = z_query_loan(&kept);
+            let mut parameters: z_view_string_t = core::mem::zeroed();
+            z_query_parameters(query, &mut parameters);
+            let named = core::slice::from_raw_parts(parameters._start, parameters._len);
+            let get: usize = core::str::from_utf8(named)
+                .ok()
+                .and_then(|named| named.strip_prefix("n="))
+                .and_then(|index| index.parse().ok())
+                .expect("the kept query names its get");
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(
+                !asked[get].ended.load(Ordering::SeqCst),
+                "CONTROL: the kept query holds its get open"
+            );
+
+            assert_eq!(z_undeclare_querier(z_querier_move(&mut querier)), Z_OK);
+            let open: Vec<usize> = (0..asked.len())
+                .filter(|at| !asked[*at].ended.load(Ordering::SeqCst))
+                .collect();
+            assert!(
+                open.is_empty(),
+                "every get of the querier ended before its undeclaration returned: {open:?} open"
+            );
+
+            z_query_drop(z_query_move(&mut kept));
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut queryable)),
+                Z_OK
+            );
+            for session in [&mut listener, &mut dialler] {
+                assert_eq!(
+                    z_close(z_session_loan_mut(session), core::ptr::null()),
+                    Z_OK
+                );
+                z_session_drop(z_session_move(session));
+            }
+        }
+    }
 }
