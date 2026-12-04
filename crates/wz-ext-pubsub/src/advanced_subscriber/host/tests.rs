@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
-use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::EngineHolder;
 use wz_capi_port::IdentifiedLoan;
@@ -642,7 +642,7 @@ impl SessionEngine for Script {
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        _fan: Option<&CancellableFan>,
+        _token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // The script asks queries alone, as the subscriber does.

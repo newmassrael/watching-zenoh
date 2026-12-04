@@ -1513,6 +1513,157 @@ fn a_kept_query_answers_and_ends_through_the_port(
     keeper.undeclare_entity(queryable);
 }
 
+/// A get asked through `asker`'s port under a token, of a queryable of `keeper` that keeps the
+/// query and answers nothing: the token's cancel ends the get while the query is still kept, and
+/// returns once the get's callback was let go of, the engine holding the get's fan until after it;
+/// a get asked under a token already cancelled is refused `Cancelled` and let go of in the call.
+fn a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+    keeper: &Arc<dyn SessionEngine>,
+    asker: &Arc<dyn SessionEngine>,
+    key: &str,
+) {
+    use wz_capi_port::cancellation::{CancellationToken, TokenRef};
+
+    let kept: Arc<Mutex<Vec<(String, QueryRow)>>> = Arc::default();
+    let into = Arc::clone(&kept);
+    let engine = Arc::downgrade(keeper);
+    let queryable = keeper
+        .declare_entity_on_wire(
+            &format!("{key}/*"),
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+                    let held = engine
+                        .upgrade()
+                        .expect("the keeper outlives the calls of its queryable")
+                        .keep_query(row)
+                        .expect("room to keep the query")
+                        .expect("the query this handler answers");
+                    into.lock().unwrap().push((query.keyexpr.to_owned(), held));
+                }),
+            },
+        )
+        .expect("a session has queryables")
+        .id;
+    let ask = |asked: &str, token: &wz_capi_port::lodge::Strong<CancellationToken>| {
+        let legs = Arc::new(Legs::default());
+        let end = LegEnd {
+            legs: Arc::clone(&legs),
+            answered: AtomicBool::new(false),
+        };
+        let issued = asker.get(
+            wz_capi_port::GetAsk {
+                keyexpr: asked,
+                wire: &WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
+            },
+            Some(TokenRef::shared(token.clone())),
+            wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                let _held = &end;
+            }),
+        );
+        (issued, legs)
+    };
+
+    // Each ask names a key of its own, under a token of its own, so the keep of the last one is
+    // told from a keep of an earlier ask that arrived late.
+    let deadline = Instant::now() + WAIT;
+    let mut attempt = 0_u32;
+    let (token, legs) = loop {
+        attempt += 1;
+        let asked = format!("{key}/{attempt}");
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, legs) = ask(&asked, &token);
+        assert!(issued.is_ok(), "{issued:?}");
+        let waited = Instant::now() + Duration::from_millis(500);
+        let is_kept = || kept.lock().unwrap().iter().any(|(of, _)| *of == asked);
+        while !is_kept() && Instant::now() < waited {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if is_kept() {
+            break (token, legs);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no query reached the keeping queryable"
+        );
+    };
+    assert_eq!(
+        legs.ended.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the get is open while its query is kept"
+    );
+    let cancelling = token.clone();
+    let (cancelled_tx, cancelled) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        cancelling.cancel();
+        let _ = cancelled_tx.send(());
+    });
+    cancelled
+        .recv_timeout(WAIT)
+        .expect("the cancel returned while the query is kept");
+    assert_eq!(
+        legs.ended.load(Ordering::SeqCst),
+        1,
+        "the cancel returned once the get's callback was let go of"
+    );
+    assert_eq!(token.active(), 0, "the get's fan was let go of");
+    assert!(!kept.lock().unwrap().is_empty(), "the query is still kept");
+
+    let (issued, refused) = ask(&format!("{key}/cancelled"), &token);
+    assert_eq!(issued, Err(Refusal::Cancelled));
+    assert_eq!(
+        refused.ended.load(Ordering::SeqCst),
+        1,
+        "a refused get's callback is let go of in the call"
+    );
+
+    let all: Vec<QueryRow> = kept
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|(_, held)| held)
+        .collect();
+    for each in all {
+        keeper.release_query(each);
+    }
+    keeper.undeclare_entity(queryable);
+}
+
+/// A get of the node asked under a token, the registry's client keeping its query: the node keeps
+/// the get's fan with its callback and its cancel ends the node's query. Turned red by a node that
+/// refuses a get's token or keeps no fan of it (`fan_on` in the node's `get`), or one that lets
+/// the fan go before the callback (`fan_undo::holding_fan`).
+#[test]
+fn a_get_of_the_node_under_a_token_is_ended_by_its_cancel() {
+    let (router, peer) = pair();
+    a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+        &peer.as_engine(),
+        &router.as_engine(),
+        "wz/port/token/node",
+    );
+    peer.close();
+    router.close();
+}
+
+/// The same of the registry's client asking, the node keeping the query: the registry holds the
+/// get's fan in its record of the get (`PlacedGet`), after the callback.
+#[test]
+fn a_get_of_the_registry_under_a_token_is_ended_by_its_cancel() {
+    let (router, peer) = pair();
+    a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
+        &router.as_engine(),
+        &peer.as_engine(),
+        "wz/port/token/registry",
+    );
+    peer.close();
+    router.close();
+}
+
 /// A query a node's own queryable keeps past its handler is answered and ended through the node's
 /// port, the registry's client asking.
 #[test]

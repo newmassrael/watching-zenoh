@@ -150,6 +150,35 @@ pub fn owned_get(
     (Some(own), callback)
 }
 
+/// `callback` holding `fan`, the get's registration on the token it was asked under
+/// (`wz_capi_port::cancellation::fan_on`), for an engine that keeps no record of the get but its
+/// callback: the fan is let go of after the callback, so a cancel waiting on it returns once the
+/// callback was dropped. The callback as it is for a get of no token.
+pub fn holding_fan(
+    fan: Option<wz_capi_port::lodge::Strong<CancellableFan>>,
+    callback: ReplyCallback,
+) -> ReplyCallback {
+    let Some(fan) = fan else {
+        return callback;
+    };
+    let held = FannedGet {
+        callback,
+        _fan: fan,
+    };
+    // The whole of `held` is moved into the callback, as `owned_get`'s is.
+    ReplyCallback::shared(move |reply| {
+        let held = &held;
+        held.callback.call(reply);
+    })
+}
+
+/// A get as its callback holds it with its fan, let go of in its fields' order: the callback,
+/// whose drop is the get's end, then the fan.
+struct FannedGet {
+    callback: ReplyCallback,
+    _fan: wz_capi_port::lodge::Strong<CancellableFan>,
+}
+
 /// An owner's get as its callback holds it, let go of in its fields' order: the callback, whose
 /// drop is the get's end, then its fan, which tells a cancellation waiting for it, then the column
 /// that owns it.

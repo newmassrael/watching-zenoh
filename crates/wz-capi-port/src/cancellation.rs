@@ -589,17 +589,14 @@ pub fn register_fan(
     Ok(unsafe { fan.register(TokenRef::shared(token.clone())) }.then_some(fan))
 }
 
-/// The fan of a get whose callback names its token ([`crate::ReplyCallback::cancelled_by`]), in a
-/// box of its own and registered on that token, for an engine that keeps the get's legs on the
-/// heap and no row of the get to keep the fan in: `Ok(None)` for a callback of no token,
-/// [`crate::Refusal::Cancelled`] when the token started cancelling already, and
-/// [`crate::Refusal::NoRoom`] when the heap has no room for the fan. The caller holds the fan
-/// until after the get's callback is let go of, so a cancel waiting on it returns after the
-/// callback's drop.
-pub fn fan_of_callback(
-    callback: &mut crate::ReplyCallback,
-) -> Result<Option<Strong<CancellableFan>>, crate::Refusal> {
-    let Some(token) = callback.take_token() else {
+/// The fan of a get asked under `token` ([`crate::SessionEngine::get`]), in a box of its own and
+/// registered on it, for an engine that keeps the get's legs on the heap and no row of the get to
+/// keep the fan in: `Ok(None)` for a get of no token, [`crate::Refusal::Cancelled`] when the
+/// token started cancelling already, and [`crate::Refusal::NoRoom`] when the heap has no room for
+/// the fan. The engine holds the fan until after the get's callback is let go of, so a cancel
+/// waiting on it returns after the callback's drop.
+pub fn fan_on(token: Option<TokenRef>) -> Result<Option<Strong<CancellableFan>>, crate::Refusal> {
+    let Some(token) = token else {
         return Ok(None);
     };
     let fan = Strong::new_at(
@@ -830,55 +827,26 @@ mod tests {
         );
     }
 
-    /// A get whose callback names no token is handed no fan; one whose callback names a token
-    /// gets a fan registered on it, counted by the token until the fan's drop; one whose token
-    /// was cancelled already is refused as cancelled, and its token is taken either way. Turned
-    /// red by a fan made for a callback of no token, a fan left unregistered, or a cancelled token
-    /// read as want of room.
+    /// A get of no token is given no fan; one asked under a token gets a fan registered on it,
+    /// counted by the token until the fan's drop; one whose token was cancelled already is
+    /// refused as cancelled. Turned red by a fan made for a get of no token, a fan left
+    /// unregistered, or a cancelled token read as want of room.
     #[test]
-    fn a_callbacks_token_gives_its_get_a_registered_fan_or_refuses_it_cancelled() {
-        use wz_session_core::reply_sink::ReplyView;
-        unsafe fn nothing(
-            _call: crate::CCall,
-            _context: *mut core::ffi::c_void,
-            _: &dyn ReplyView,
-        ) {
-        }
-        // SAFETY: the closure has no context, no function and no drop.
-        let plain =
-            || unsafe { crate::ReplyCallback::c(nothing, None, core::ptr::null_mut(), None, None) };
-        let mut untokened = plain();
-        assert!(matches!(fan_of_callback(&mut untokened), Ok(None)));
-
+    fn a_gets_token_gives_it_a_registered_fan_or_refuses_it_cancelled() {
+        assert!(matches!(fan_on(None), Ok(None)));
         let token = CancellationToken::new().expect("a token place is free");
-        let Ok(mut named) = plain().cancelled_by(TokenRef::shared(token.clone())) else {
-            panic!("a C program's closure carries its token");
-        };
-        let fan = fan_of_callback(&mut named)
+        let fan = fan_on(Some(TokenRef::shared(token.clone())))
             .expect("a fresh token registers")
             .expect("a token's get has a fan");
         assert_eq!(token.active(), 1, "the fan is registered");
-        assert!(named.take_token().is_none(), "the token was taken");
         drop(fan);
         assert_eq!(token.active(), 0);
-
         token.cancel();
-        let Ok(mut late) = plain().cancelled_by(TokenRef::shared(token.clone())) else {
-            panic!("a C program's closure carries its token");
-        };
         assert!(matches!(
-            fan_of_callback(&mut late),
+            fan_on(Some(TokenRef::shared(token.clone()))),
             Err(crate::Refusal::Cancelled)
         ));
-        assert!(late.take_token().is_none(), "the token was taken");
-
-        let shared = crate::ReplyCallback::shared(|_: &dyn ReplyView| {});
-        assert!(
-            shared
-                .cancelled_by(TokenRef::shared(token.clone()))
-                .is_err(),
-            "a Rust program's closure carries no token and hands it back"
-        );
+        assert_eq!(token.active(), 0, "a refused get registered nothing");
     }
 
     /// A cancel that does not wait cancels every registered fan through its engine and returns

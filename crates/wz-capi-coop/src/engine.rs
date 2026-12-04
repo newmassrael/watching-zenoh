@@ -479,7 +479,7 @@ mod get;
 pub(crate) use get::{GetCall, GetShown, ReplyRow};
 #[cfg(feature = "query")]
 use {
-    wz_capi_port::cancellation::{CancellableFan, FanCanceller, FanKey},
+    wz_capi_port::cancellation::{CancellableFan, FanCanceller, FanKey, TokenRef},
     wz_capi_port::ReplyCallback,
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
@@ -6579,11 +6579,10 @@ struct LegAsk<'a> {
     /// The get's one callback, which the caller handed the engine, moved into the get's row when
     /// it is begun; a get that reached nobody drops it with its ask, with no lock held.
     callback: Option<ReplyCallback>,
-    /// The token the callback named (`ReplyCallback::cancelled_by`), which the get's fan is
-    /// registered on as its row is begun, in the hold that begins it, before any leg is asked.
-    token: Option<wz_capi_port::cancellation::TokenRef>,
-    /// The fan in the get's row, once registered: the issue reads it as it reads a fan its caller
-    /// keeps (`LegAsk::fan_or`).
+    /// The token the get is asked under, which the get's fan is registered on as its row is
+    /// begun, in the hold that begins it, before any leg is asked.
+    token: Option<TokenRef>,
+    /// The fan in the get's row, once registered (`LegAsk::row_fan`).
     row_fan: Option<NonNull<CancellableFan>>,
     /// The token was cancelling as the row was begun: the get was cancelled in that hold and is
     /// refused (`Declined::Cancelled`), nothing asked.
@@ -6599,15 +6598,16 @@ struct LegAsk<'a> {
 
 #[cfg(feature = "query")]
 impl LegAsk<'_> {
-    /// The fan the issue reads: `kept`, the one its caller keeps, or the one in the get's row.
+    /// The fan in the get's row, registered on the get's token; none for a get of no token, or
+    /// before its row is begun.
     ///
     /// # Safety
     /// Read only while the get's row stands: no thread but the issuer ends the get until its fan
-    /// is attached, after the issue (`CoopEngine::attach_after_issue`), as for a fan its caller
-    /// keeps, and the issue reads no fan after it cut the get short.
-    unsafe fn fan_or<'f>(&self, kept: Option<&'f CancellableFan>) -> Option<&'f CancellableFan> {
+    /// is attached, after the issue (`CoopEngine::attach_after_issue`), and the issue reads no fan
+    /// after it cut the get short.
+    unsafe fn row_fan<'f>(&self) -> Option<&'f CancellableFan> {
         // SAFETY: the caller's; the row lies in the session's arena, which never moves a row.
-        kept.or_else(|| self.row_fan.map(|fan| unsafe { &*fan.as_ptr() }))
+        self.row_fan.map(|fan| unsafe { &*fan.as_ptr() })
     }
 }
 
@@ -14032,8 +14032,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Attach this engine to `fan` as what ends the get its row `get` is, naming the fan by that
     /// row ([`row_id`]), once the issue is over and before the asker's own leg ends: from here a
     /// cancel on any thread ends the get. Until then no thread but the issuer ends it
-    /// ([`Self::cut_short`]), so the get's callback, and the fan where its caller keeps it, stand
-    /// for the whole issue. A fan cancelled after the issuing last looked ends the get here, as
+    /// ([`Self::cut_short`]), so the get's row, its callback and its fan in it, stands for the
+    /// whole issue. A fan cancelled after the issuing last looked ends the get here, as
     /// the issuing would have; a get none of whose legs was held has no row and nothing to end.
     /// The last read of the fan by the issue.
     #[cfg(feature = "query")]
@@ -14804,10 +14804,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     pub fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
-        self.get_on(ask, RowLinks::ANY, None, fan, callback)
+        self.get_on(ask, RowLinks::ANY, None, token, callback)
     }
 
     /// [`Self::get`] of a liveliness snapshot asked on the links of `snapshot_links` alone; a
@@ -14820,7 +14820,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         ask: wz_capi_port::GetAsk<'_, '_>,
         snapshot_links: RowLinks,
         filtered: Option<Plane>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         // As a declaration: a close that has begun asks nothing more, the callback let go of with
@@ -14845,7 +14845,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         };
         let mut issue = GetIssue::default();
-        let issued = self.ask_legs(ask.keyexpr, ask.wire, asked_for, fan, callback, &mut issue);
+        let issued = self.ask_legs(
+            ask.keyexpr,
+            ask.wire,
+            asked_for,
+            token,
+            callback,
+            &mut issue,
+        );
         if issue.asker.is_some() {
             if let Some(mut core) = self.live() {
                 self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended);
@@ -14865,14 +14872,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         keyexpr: &str,
         wire: &WireKey,
         asked_for: GetAsked<'_, '_>,
-        fan: Option<&CancellableFan>,
-        mut callback: ReplyCallback,
+        token: Option<TokenRef>,
+        callback: ReplyCallback,
         issue: &mut GetIssue,
     ) -> Result<usize, Declined> {
         let GetIssue { asker: get, ended } = issue;
         // A get asked under a token keeps its fan in its row, registered as the row is begun.
-        let token = callback.take_token();
-        let cancellable = fan.is_some() || token.is_some();
+        let cancellable = token.is_some();
         let ended = &*ended;
         // One leg for each face whose link is up, when the destination admits a peer, and for a
         // query one to the session's own queryables, when it admits the session, the build has
@@ -14902,12 +14908,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             Some(opts) => reach.of_query(opts),
             None => reach,
         };
-        // A fan cancelled before a leg is issued issues none: the get reached nobody, and its
-        // callback is told it was cancelled.
-        if fan.is_some_and(CancellableFan::is_cancelled) {
-            callback.note_end(wz_capi_port::GetOutcome::Cancelled);
-            return Ok(0);
-        }
         // What the get reads of the session before its first leg (the row of its own Final, the
         // timestamp policy) is read under the hold of that leg, the faces' places taken before the
         // session's lock as every operation that sends takes them: one hold for both.
@@ -14954,8 +14954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // The asker's own leg ends in the hold of the get's last leg, so the issue takes no hold of
         // its own to end it, but only for a get no token can cancel: the issue reads a fan after
         // its last leg (`Self::cut_short`, `Self::attach_after_issue`), so the asker's leg of a get
-        // with one, which keeps the get's row standing and with it the fan, where its caller keeps
-        // it or in the row, ends after the issue (`Self::get`).
+        // with one, whose row keeps the fan, ends after the issue (`Self::get`).
         let ends_in_hold = !cancellable;
         // A get the tables refused to begin, its callback with it, dropped once no lock is held.
         let mut unbegun: Option<ReplyRow> = None;
@@ -15206,7 +15205,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         // A fan cancelled while the legs are issued stops the issuing.
         // SAFETY: the issue has not cut the get short, so its row stands.
-        if self.cut_short(unsafe { ask.fan_or(fan) }, *ask.get) {
+        if self.cut_short(unsafe { ask.row_fan() }, *ask.get) {
             return Ok(issued);
         }
         // Where the read steps each group itself, each group's row is walked in the order of the
@@ -15302,7 +15301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 drop(place);
                 issued = issued.saturating_add(1);
                 // SAFETY: the issue has not cut the get short, so its row stands.
-                if self.cut_short(unsafe { ask.fan_or(fan) }, *ask.get) {
+                if self.cut_short(unsafe { ask.row_fan() }, *ask.get) {
                     return Ok(issued);
                 }
             }
@@ -15335,7 +15334,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if let Some(asked) = asked {
                 issued = issued.saturating_add(1);
                 // SAFETY: the issue has not cut the get short, so its row stands.
-                let cut = self.cut_short(unsafe { ask.fan_or(fan) }, *ask.get);
+                let cut = self.cut_short(unsafe { ask.row_fan() }, *ask.get);
                 self.hand_own_get(asked, &query::OwnGet::of(keyexpr, opts, rid));
                 // A get cut short let go of its callback with its row, and of the fan its caller
                 // keeps with it: the issue reads the fan no more.
@@ -15345,7 +15344,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
         }
         // SAFETY: the issue has not cut the get short, so its row stands.
-        self.attach_after_issue(unsafe { ask.fan_or(fan) }, *ask.get);
+        self.attach_after_issue(unsafe { ask.row_fan() }, *ask.get);
         drop(unbegun);
         get_outcome(issued, unheld, unsent)
     }
@@ -16894,7 +16893,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         &self,
         filter: FilterId,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         let filtered = self.live().and_then(|core| {
@@ -16903,7 +16902,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
             }
             Self::filter_row(&core.0, Some(filter)).map(|row| row.plane())
         });
-        self.get_on(ask, RowLinks::ANY, filtered, fan, callback)
+        self.get_on(ask, RowLinks::ANY, filtered, token, callback)
     }
 
     // A query states its set in its options, so one asked with a set here is refused as the
@@ -16914,19 +16913,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
         if matches!(ask.of, wz_capi_port::GetOf::Query(_)) {
             wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-            return CoopEngine::get(self, ask, fan, callback);
+            return CoopEngine::get(self, ask, token, callback);
         }
         if links.is_restricted() && self.refuses_links() {
             return Err(Declined::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        self.get_on(ask, link_sets::of_set(links), None, fan, callback)
+        self.get_on(ask, link_sets::of_set(links), None, token, callback)
     }
 
     fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
@@ -17536,10 +17535,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
-        CoopEngine::get(self, ask, fan, callback)
+        CoopEngine::get(self, ask, token, callback)
     }
 
     // Each get's row is retired by one of the walks that tell its callback how it ended: the

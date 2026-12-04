@@ -897,10 +897,10 @@ impl SessionEngine for SharedSession {
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
-        self.get_reaching(ask, None, fan, callback)
+        self.get_reaching(ask, None, token, callback)
     }
 
     // Under `write-filter-scope = link` the querier's get is asked only where a peer declared a
@@ -910,14 +910,14 @@ impl SessionEngine for SharedSession {
         &self,
         filter: FilterId,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         let reach = SharedSession::filter_reach(self, filter);
         let matching = reach
             .as_ref()
             .map(|(plane, keyexpr)| crate::faces::FilterMatch::of(*plane, keyexpr));
-        self.get_reaching(ask, matching, fan, callback)
+        self.get_reaching(ask, matching, token, callback)
     }
 
     // A column of the process's table, walked under its own lock and let go of with the
@@ -967,7 +967,7 @@ impl SessionEngine for SharedSession {
         _wire: &WireKey,
         opts: &wz_session_core::query_options::QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         if SharedSession::is_closed(self) {
@@ -976,9 +976,8 @@ impl SessionEngine for SharedSession {
         // Refused past the session's pending gets, as `get`'s is.
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // Registered on the token its callback names, as `get`'s is.
-        let mut callback = callback;
-        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
-        let fan = token_fan.as_deref().or(fan);
+        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let fan = token_fan.as_deref();
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
@@ -1114,16 +1113,16 @@ impl SessionEngine for SharedSession {
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         links: LinkRestriction,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         match ask.of {
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                self.liveliness_get_on_port(ask.keyexpr, (timeout_ms, told), links, fan, callback)
+                self.liveliness_get_on_port(ask.keyexpr, (timeout_ms, told), links, token, callback)
             }
             wz_capi_port::GetOf::Query(_) => {
                 wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
-                SessionEngine::get(self, ask, fan, callback)
+                SessionEngine::get(self, ask, token, callback)
             }
         }
     }
@@ -1138,7 +1137,7 @@ impl SharedSession {
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         matching: Option<crate::faces::FilterMatch<'_>>,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         let wz_capi_port::GetAsk { keyexpr, wire, of } = ask;
@@ -1150,7 +1149,7 @@ impl SharedSession {
                     keyexpr,
                     (timeout_ms, told),
                     LinkRestriction::Any,
-                    fan,
+                    token,
                     callback,
                 );
             }
@@ -1165,9 +1164,8 @@ impl SharedSession {
         // callback let go of here (`crate::pending_gets`).
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // A get its callback names a token of is registered on it before any leg is asked.
-        let mut callback = callback;
-        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
-        let fan = token_fan.as_deref().or(fan);
+        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let fan = token_fan.as_deref();
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let fan = own.as_deref().or(fan);
@@ -1241,7 +1239,7 @@ impl SharedSession {
         keyexpr: &str,
         (timeout_ms, told): (u32, wz_session_core::reply_sink::DeadlineTold),
         links: LinkRestriction,
-        fan: Option<&crate::cancellation::CancellableFan>,
+        token: Option<wz_capi_port::cancellation::TokenRef>,
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         if self.is_closed() {
@@ -1253,9 +1251,8 @@ impl SharedSession {
             .admit()
             .ok_or(Refusal::TableFull)?;
         // Registered on the token its callback names, as a query's is.
-        let mut callback = callback;
-        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
-        let fan = token_fan.as_deref().or(fan);
+        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let fan = token_fan.as_deref();
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback: self.live_gets.counted(callback),
             _fan: token_fan.clone(),

@@ -179,7 +179,7 @@ fn a_reply_read_in_place_answers_its_get() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     settle(&router, &engine, Command::Answer("demo/g/**", b"r"));
-    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
+    let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     until(&engine, "the leg to end", || leg.lock().unwrap().ended);
     assert_eq!(

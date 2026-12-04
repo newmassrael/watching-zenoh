@@ -103,7 +103,7 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
         let engine = sim.open(sim.config());
         super::get::settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));
         let opts = super::get::remote_get().with_consolidation(ConsolidationMode::Latest);
-        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
         assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
         let before = engine.reply_dispatches();
         // The Response and its Final, each counted as the read hands it to the gets.
@@ -1217,7 +1217,7 @@ fn reads_on_held_input_still_serve_what_falls_due() {
         let mut opts = super::get::remote_get();
         opts.timeout_ms = 300;
         let asked = sim.clock().now_us();
-        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
         assert_eq!(issued, Ok(1));
         let mut ended_at = None;
         let mut open_halfway = None;
@@ -2191,7 +2191,7 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             (entries(RecordKind::Declare), entries(RecordKind::Interest));
         router.send(Command::DeclareSubscriber(1, "demo/s"));
         let opts = super::get::remote_get().with_consolidation(ConsolidationMode::None);
-        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
+        let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None);
         assert!(matches!(issued, Ok(1)), "one leg: the link's peer");
         sim.reads_until(&engine, "the reply, its Final and the declaration", || {
             leg.lock().unwrap().ended && hands(RecordKind::Declare) > declares

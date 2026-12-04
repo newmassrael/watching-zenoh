@@ -116,9 +116,9 @@ impl Drop for PendingPlace {
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 pub(crate) struct PlacedGet {
     pub(crate) callback: wz_capi_port::ReplyCallback,
-    /// The fan of a get its callback names a token of, registered on it
-    /// (`wz_capi_port::cancellation::fan_of_callback`), let go of after the callback, so a
-    /// cancel waiting on the fan returns after the callback's drop.
+    /// The fan of a get asked under a token, registered on it
+    /// (`wz_capi_port::cancellation::fan_on`), let go of after the callback, so a cancel waiting
+    /// on the fan returns after the callback's drop.
     pub(crate) _fan:
         Option<wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellableFan>>,
     pub(crate) _place: PendingPlace,

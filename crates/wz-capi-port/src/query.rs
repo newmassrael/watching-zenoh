@@ -264,9 +264,6 @@ fn no_reply_call(_call: crate::CCall, _context: *mut core::ffi::c_void, _reply: 
 pub struct CReplyCallback {
     plain: crate::PlainCallback<CReplyMarshal>,
     owner: *const core::ffi::c_void,
-    /// The token the get is cancelled by ([`ReplyCallback::cancelled_by`]), until the engine
-    /// takes it to register the get's fan where its row keeps it ([`ReplyCallback::take_token`]).
-    token: Option<crate::cancellation::TokenRef>,
 }
 
 /// How a get ended, as an engine that keeps it tells the get's callback
@@ -361,37 +358,7 @@ impl ReplyCallback {
         Self::C(ManuallyDrop::new(CReplyCallback {
             plain: crate::PlainCallback::new(marshal, no_reply_call, call, context, drop, then),
             owner: core::ptr::null(),
-            token: None,
         }))
-    }
-
-    /// A C program's closure as its ABI holds it ([`Self::c`]) cancelled by `token`: the engine
-    /// keeps the get's fan in the get's row and registers it on `token` once the row is made,
-    /// before the get's first leg is asked, so the get takes no place of its caller's for it
-    /// ([`Self::take_token`]). A token already cancelling refuses the get
-    /// ([`crate::Refusal::Cancelled`]). Any other form carries no token and is handed back with
-    /// it: its caller keeps a fan of its own and hands it beside the callback
-    /// ([`crate::SessionEngine::get`]).
-    pub fn cancelled_by(
-        mut self,
-        token: crate::cancellation::TokenRef,
-    ) -> Result<Self, (Self, crate::cancellation::TokenRef)> {
-        match &mut self {
-            Self::C(c) => {
-                c.token = Some(token);
-                Ok(self)
-            }
-            Self::Raw(_) | Self::Shared(_) | Self::Owned(_) => Err((self, token)),
-        }
-    }
-
-    /// The token the get is cancelled by ([`Self::cancelled_by`]), taken by the engine that
-    /// registers the get's fan on it; none after, and none for a get of no token.
-    pub fn take_token(&mut self) -> Option<crate::cancellation::TokenRef> {
-        match self {
-            Self::C(c) => c.token.take(),
-            Self::Raw(_) | Self::Shared(_) | Self::Owned(_) => None,
-        }
     }
 
     /// A C program's closure ([`Self::raw`], [`Self::raw_told`], [`Self::c`]) asked for `owner`, which
