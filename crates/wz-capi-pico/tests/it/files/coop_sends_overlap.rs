@@ -332,6 +332,15 @@ unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session
         Z_OK,
         "the build holds the limits {limits:?}"
     );
+    #[cfg(feature = "tx-stream-owed")]
+    assert_eq!(
+        wz_capi_pico::config_policy::zext_config_set_policy(
+            z_config_loan_mut(&mut cfg),
+            c"tx-stream-owed".as_ptr(),
+            c"on".as_ptr()
+        ),
+        Z_OK
+    );
     let endpoint = CString::new(endpoint).unwrap();
     assert_eq!(
         zp_config_insert(z_config_loan_mut(&mut cfg), endpoint_key, endpoint.as_ptr()),
@@ -635,6 +644,50 @@ fn getter(run: &Run, node: usize) -> usize {
     answers
 }
 
+static DIAG_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+fn diag_dump() {
+    // SAFETY: a process-wide setting with no pointer argument.
+    unsafe {
+        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY, 0, 0, 0);
+    }
+    let pid = std::process::id().to_string();
+    let path = std::env::temp_dir().join(format!("overlap-gdb-{pid}.txt"));
+    let file = std::fs::File::create(&path).expect("gdb file");
+    let status = std::process::Command::new("gdb")
+        .args(["-batch", "-ex", "thread apply all bt", "-p", &pid])
+        .stdout(file.try_clone().expect("gdb file"))
+        .stderr(file)
+        .status();
+    eprintln!(
+        "DIAG gdb {status:?}\n{}",
+        std::fs::read_to_string(&path).unwrap_or_default()
+    );
+    if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
+        for t in dir.flatten() {
+            let p = t.path();
+            let rd = |n: &str| std::fs::read_to_string(p.join(n)).unwrap_or_default();
+            eprintln!(
+                "DIAG task {:?} comm={} stat={} wchan={} syscall={}",
+                t.file_name(),
+                rd("comm").trim(),
+                rd("stat").trim(),
+                rd("wchan").trim(),
+                rd("syscall").trim()
+            );
+        }
+    }
+    let port = format!(":{:04X}", DIAG_PORT.load(Ordering::SeqCst));
+    for line in std::fs::read_to_string("/proc/net/tcp")
+        .unwrap_or_default()
+        .lines()
+    {
+        if line.contains(&port) {
+            eprintln!("DIAG tcp {line}");
+        }
+    }
+}
+
 /// Wait while the threads run; a run in which none makes a call for [`STALL`] fails with what
 /// each was doing.
 fn watch(run: &Run) {
@@ -659,6 +712,9 @@ fn watch(run: &Run) {
             .iter()
             .map(|beat| beat.doing.load(Ordering::SeqCst))
             .collect();
+        if moved.elapsed() >= STALL {
+            diag_dump();
+        }
         assert!(
             moved.elapsed() < STALL,
             "no thread made a call for {STALL:?}; the call each was in, node after node, its putters then its getter (0 between calls): {doing:?}"
@@ -696,6 +752,7 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     let _program = crate::programs::admit();
     report_panics();
     let port = free_port();
+    DIAG_PORT.store(port, Ordering::SeqCst);
     // SAFETY: every handle is made here and let go of once at the end, after every thread ended.
     let nodes: Vec<Node> = (0..NODES).map(|at| unsafe { node(at, port) }).collect();
     // The listener hears every dialler, and every dialler hears the listener.
