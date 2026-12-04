@@ -10,4 +10,6 @@
 #![allow(dead_code)]
 
 pub mod artifact_root;
+pub mod cargo_activation;
+pub mod cargo_workspaces;
 pub mod test_sources;
