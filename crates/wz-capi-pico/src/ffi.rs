@@ -456,10 +456,19 @@ pub extern "C" fn zext_callbacks_get_refused() -> usize {
     0
 }
 
+// The form of the mark this build links, under one name for `InCallback`. The three forms' modules
+// are named apart, so no two module declarations of the file share a name in any build.
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
+use one_thread_depth as callback_depth;
+#[cfg(feature = "engine-tokio")]
+use thread_local_depth as callback_depth;
+#[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
+use thread_set_depth as callback_depth;
+
 /// How many of the program's callbacks each thread is running: a thread-local count in the tokio
 /// engine's build, which links `std`.
 #[cfg(feature = "engine-tokio")]
-mod callback_depth {
+mod thread_local_depth {
     use core::cell::Cell;
 
     std::thread_local! {
@@ -493,7 +502,7 @@ mod callback_depth {
 /// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
 /// thread-local storage and a session takes no heap after it opens.
 #[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
-mod callback_depth {
+mod thread_set_depth {
     use wz_platform::os::ThreadSet;
 
     static IN_CALLBACK: ThreadSet = ThreadSet::new();
@@ -513,7 +522,7 @@ mod callback_depth {
 /// threads asks, and no task of the library's runs a callback, so one count is every thread's.
 /// Read and written in two steps, with no read-modify-write a target without one would lack.
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
-mod callback_depth {
+mod one_thread_depth {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     static DEPTH: AtomicUsize = AtomicUsize::new(0);

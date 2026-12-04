@@ -38,14 +38,70 @@ const MIN_FILES: usize = 500;
 
 const ADVICE: &str = "\nTwo declarations of one name in one scope are a defect under every\nfeature combination \u{2014} rustc only says so for a build that enables both.\nRename one of them.";
 
-/// Every file-scope module name in `text`, with its 1-based line.
+/// `text` with every comment and every string, byte-string and char literal blanked to spaces,
+/// its newlines kept, as the script's `code_only` blanks it: a gate's selftest holds Rust sources
+/// as string fixtures, whose `mod tests {` at column zero is no declaration of the file's.
+fn code_only(text: &str) -> String {
+    let t: Vec<char> = text.chars().collect();
+    let n = t.len();
+    let find = |needle: &[char], from: usize| -> Option<usize> {
+        (from..n.saturating_sub(needle.len() - 1)).find(|&p| t[p..p + needle.len()] == *needle)
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < n {
+        let c = t[i];
+        let next = t.get(i + 1).copied();
+        let end = if c == '/' && next == Some('/') {
+            Some(find(&['\n'], i).unwrap_or(n))
+        } else if c == '/' && next == Some('*') {
+            Some(find(&['*', '/'], i + 2).map_or(n, |j| j + 2))
+        } else if c == 'r' && matches!(next, Some('#' | '"')) {
+            let mut k = i + 1;
+            while k < n && t[k] == '#' {
+                k += 1;
+            }
+            (k < n && t[k] == '"').then(|| {
+                let mut close = vec!['"'];
+                close.extend(std::iter::repeat_n('#', k - i - 1));
+                find(&close, k + 1).map_or(n, |j| j + close.len())
+            })
+        } else if c == '"' {
+            let mut j = i + 1;
+            while j < n && t[j] != '"' {
+                j += if t[j] == '\\' { 2 } else { 1 };
+            }
+            Some((j + 1).min(n))
+        } else if c == '\'' && next == Some('\\') {
+            Some(find(&['\''], i + 3).map_or(n, |j| j + 1))
+        } else if c == '\'' && t.get(i + 2) == Some(&'\'') {
+            Some(i + 3)
+        } else {
+            None
+        };
+        match end {
+            Some(j) => {
+                out.extend(t[i..j].iter().map(|&c| if c == '\n' { '\n' } else { ' ' }));
+                i = j;
+            }
+            None => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Every file-scope module name in `text`'s code, with its 1-based line.
 fn declarations(text: &str) -> Vec<(String, usize)> {
-    DECL.finditer(text)
+    let code = code_only(text);
+    DECL.finditer(&code)
         .into_iter()
         .map(|m| {
             (
                 m.g(1).to_string(),
-                text[..m.start()].matches('\n').count() + 1,
+                code[..m.start()].matches('\n').count() + 1,
             )
         })
         .collect()
@@ -154,6 +210,20 @@ mod tests {
                 ("c".to_string(), 6)
             ]
         );
+    }
+
+    /// A module line inside a string fixture, a raw string or a comment is no declaration, and a
+    /// char literal holding a quote opens no string, so the declaration after it is read. Turned
+    /// red by declarations read off the text rather than its code, or a `'"'` read as a quote.
+    #[test]
+    fn duplicate_module_lint_reads_no_module_inside_a_literal_or_a_comment() {
+        let text = "mod tests;\nconst F: &str = \"\nmod tests {\n}\";\nconst R: &str = r#\"\nmod tests;\n\"#;\n/*\nmod tests;\n*/\nconst Q: char = '\"';\nconst E: char = '\\'';\nmod after;\n";
+        assert_eq!(
+            declarations(text),
+            [("tests".to_string(), 1), ("after".to_string(), 13)]
+        );
+        let lifetime = "fn f<'a>(x: &'a str) -> &'a str { x }\nmod kept;\n";
+        assert_eq!(declarations(lifetime), [("kept".to_string(), 2)]);
     }
 
     #[test]
