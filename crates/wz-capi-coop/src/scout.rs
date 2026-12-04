@@ -74,7 +74,7 @@ pub fn run_scout<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    window_hellos::<S, C>(clock, ask, false, table, buffer);
+    scout_window::<S, C>(clock, ask, false, table, buffer);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -91,11 +91,16 @@ pub fn scout_first<'t, S: MulticastSocket + ReadableAmong, C: ClockSource>(
     table: &'t mut HelloTable,
     buffer: &mut [u8],
 ) -> Option<TableHello<'t>> {
-    window_hellos::<S, C>(clock, ask, true, table, buffer);
+    scout_window::<S, C>(clock, ask, true, table, buffer);
     table.first()
 }
 
-fn window_hellos<S: MulticastSocket + ReadableAmong, C: ClockSource>(
+/// One window over the host's sockets `S` for `ask`, recording the Hellos that answer in `table`,
+/// which it clears, each datagram read into `buffer`: the one body a scout and an open's lookup
+/// both run, ending at the first Hello when `exit_on_first`, as both of zenoh-pico's run
+/// `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @
+/// `_z_hello_slist_t *_z_scout_inner(const z_what_t what, _z_id_t zid, const _z_string_t *locator, const uint32_t timeout,`).
+pub fn scout_window<S: MulticastSocket + ReadableAmong, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     exit_on_first: bool,

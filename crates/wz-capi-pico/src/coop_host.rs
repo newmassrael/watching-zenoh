@@ -338,7 +338,7 @@ pub(crate) use zephyr_host::*;
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]
 mod scouting {
     use wz_capi_port::ScoutAsk;
-    use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
+    use wz_session_core::scouting_host::hello_table::HelloTable;
 
     use super::Datagram;
 
@@ -346,23 +346,20 @@ mod scouting {
     /// window is `budget_ms` of `clock`: the host's, or the time base the scout's config names.
     /// Each datagram is read into `buffer`, the caller's: zenoh-pico's multicast batch as the
     /// scout's snapshot holds it, which is what its scout reads into.
-    pub(crate) fn run_scout<C: wz_capi_coop::ClockSource>(
+    pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
+        exit_on_first: bool,
         table: &mut HelloTable,
         buffer: &mut [u8],
-        on_hello: impl FnMut(TableHello<'_>),
-    ) -> usize {
-        wz_capi_coop::scout_datagram::run_scout::<Datagram, _>(clock, ask, table, buffer, on_hello)
-    }
-
-    pub(crate) fn scout_first<'t, C: wz_capi_coop::ClockSource>(
-        clock: &C,
-        ask: ScoutAsk,
-        table: &'t mut HelloTable,
-        buffer: &mut [u8],
-    ) -> Option<TableHello<'t>> {
-        wz_capi_coop::scout_datagram::scout_first::<Datagram, _>(clock, ask, table, buffer)
+    ) {
+        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(
+            clock,
+            ask,
+            exit_on_first,
+            table,
+            buffer,
+        )
     }
 }
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]
