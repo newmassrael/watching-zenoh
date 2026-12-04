@@ -100,7 +100,7 @@ pub const EMITTERS: &[(&str, &str, &str)] = &[
     (CAPTURE_FIELDS, "document_selected", "the field document"),
     (
         CAPTURE_SESSIONS,
-        "session_table_json",
+        "push_table_foot",
         "the session table document",
     ),
 ];
@@ -417,7 +417,7 @@ mod tests {
             ),
             (
                 "crates/wz-capture/src/session_table_json.rs".to_string(),
-                emit("session_table_json"),
+                emit("push_table_foot"),
             ),
         ]
     }

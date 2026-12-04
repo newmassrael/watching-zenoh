@@ -62,8 +62,8 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
-        needles: &["scripts/lib/upstream_citation_anchor_gate.py"],
-        seconds: "10.7 (form arm 9.9)",
+        needles: &["scripts/wz-verify.sh", "upstream_citation_anchor_gate"],
+        seconds: "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
         why: "root-less citation ratchet: a README paragraph naming two upstream source lines \
               without a root raised it by one and hosted Layer C0 went red, for a gate the hook \
               named only below the boundary",
@@ -107,7 +107,7 @@ const SELDOM: &str = "owner decision 2026-10-27: the push hook keeps only the ch
 
 const DEFERRED: &[Deferred] = &[
     Deferred {
-        needle: "scripts/lib/store_reason_citation_gate.py",
+        needle: "scripts/wz-verify.sh store_reason_citation_gate",
         why: SELDOM,
     },
     Deferred {
@@ -344,6 +344,9 @@ fn every_required() -> Vec<String> {
             let first = r.needles[0];
             if first == "scripts/run-ci.sh" {
                 format!("bash scripts/run-ci.sh {}", r.needles[1])
+            } else if first == "scripts/wz-verify.sh" {
+                // a ported gate, named by its module, through the one entry point
+                format!("bash scripts/wz-verify.sh {} --resolve-if-pinned", r.needles[1])
             } else if first.ends_with(".py") && r.needles.len() == 2 {
                 format!("python3 {first} --range x {}", r.needles[1])
             } else if !first.contains('/') {
