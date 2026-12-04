@@ -948,7 +948,7 @@ impl InterestCensus {
         // resolves exactly as a declaration's does — through the same tables,
         // with the mapping bit choosing the space.
         let resolved = body
-            .and_then(|b| b.keyexpr.as_ref())
+            .and_then(|b| b.keyexpr.as_option())
             .map(|ke| spaces.resolve(direction, &ke.body));
         let (keyexpr, unresolved) = match resolved {
             Some(Ok(k)) => (Some(k), None),
@@ -993,7 +993,7 @@ impl InterestCensus {
         // `direction`; the interest it answers was asked by the OTHER side.
         // Backwards, every answer would be credited to the peer that produced
         // it and the table would still look plausible.
-        let solicited_by = declare.interest_id;
+        let solicited_by = declare.interest_id.as_option().copied();
         let answering = solicited_by.and_then(|id| {
             let key = (self.list, dir_index(direction.peer()), id);
             match correlation.asked.get(&key) {
@@ -2105,7 +2105,7 @@ mod tests {
         let mut declare = declare_build::build_declare_subscriber(id, 0, Some(keyexpr))
             .expect("the production builder must build a subscriber");
         declare.header |= 0x20;
-        declare.interest_id = Some(interest_id);
+        declare.interest_id = Some(interest_id).into();
         let borrowed = declare.try_as_borrowed().expect("and it must re-borrow");
         borrowed.encode_to_vec()
     }
@@ -2330,10 +2330,10 @@ mod tests {
                 false,
                 wz_codecs::lent::InterestBody {
                     header: 0b0000_0001,
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         }
         .encode_to_vec();
         let d = wire(&[(true, interest)]);
@@ -2503,10 +2503,10 @@ mod tests {
                 false,
                 wz_codecs::lent::InterestBody {
                     header: 0b0000_0010,
-                    keyexpr: None,
+                    keyexpr: Default::default(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         }
         .encode_to_vec()
     }
@@ -2795,11 +2795,9 @@ mod tests {
                 let mut declare = declare_build::build_declare_subscriber(0, 9, Some("tail"))
                     .expect("the production builder must build a subscriber");
                 declare.header |= 0x20;
-                declare.interest_id = Some(15);
-                declare
-                    .try_as_borrowed()
-                    .expect("re-borrow")
-                    .encode_to_vec()
+                declare.interest_id = Some(15).into();
+                let view = declare.try_as_borrowed().expect("re-borrow");
+                view.encode_to_vec()
             }),
         ]);
         let census = interests(&d);

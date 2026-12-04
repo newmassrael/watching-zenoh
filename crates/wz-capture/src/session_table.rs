@@ -463,7 +463,7 @@ impl LinkIngest {
         match &frame.frame {
             Ok(InboundFrame::Init { is_ack, body, .. }) => {
                 if *is_ack {
-                    self.init_ack_cookie[seat] = body.cookie.as_ref().map(|c| c.to_vec());
+                    self.init_ack_cookie[seat] = body.cookie.as_option().map(|c| c.to_vec());
                 }
                 if !body.zid.is_empty() {
                     self.named[seat] = Some((body.zid.to_vec(), *is_ack));
@@ -474,7 +474,7 @@ impl LinkIngest {
                 is_ack: false,
                 body,
                 ..
-            }) => self.observe_cookie_echo(seat, body.cookie.as_ref().map(|c| &c[..])),
+            }) => self.observe_cookie_echo(seat, body.cookie.as_option().map(|c| &c[..])),
             _ => {}
         }
     }

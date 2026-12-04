@@ -1604,7 +1604,9 @@ impl PayloadCensus {
         let encoding = match declared {
             Some(e) => Encoding::from_packed(
                 e.packed_id,
-                e.schema.as_ref().map(|s| s.as_bytes().into_inner()),
+                e.schema
+                    .as_option()
+                    .map(|s| s.as_bytes().into_inner().as_slice()),
             ),
             None => Encoding::Absent,
         };
@@ -1868,7 +1870,7 @@ fn carried_payload(
     ) {
         (
             k,
-            p.encoding.as_ref(),
+            p.encoding.as_option(),
             crate::agg::put_bytes(p),
             crate::agg::put_payload_is_elsewhere(p),
         )
@@ -1894,7 +1896,7 @@ fn carried_payload(
             },
             ResponseOwnedVariant::CodecZenohErr(e) => Some((
                 &r.keyexpr.body,
-                e.encoding.as_ref(),
+                e.encoding.as_option(),
                 e.payload.as_slice(),
                 carries_shm_marker(wz_session_core::held_list::HeldList::entries(&e.extensions)),
             )),
@@ -2247,13 +2249,14 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_PUT_E,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (encoding_id as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                payload_len: Some(payload.len() as u64),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -2404,13 +2407,14 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_PUT_E,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (encoding_id as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                payload_len: Some(payload.len() as u64),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -2440,11 +2444,12 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_ERR_E,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (encoding_id as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
                 payload_len: payload.len() as u64,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 ..Default::default()
             }),
             ..Default::default()
@@ -2477,19 +2482,22 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_PUT_Z,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (encoding_id as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                slice_count: Some(1),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                slice_count: Some(1).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 {
                     extensions: Default::default(),
                     slices: wz_codecs::Bounded::new(
-                        core::iter::once(wz_codecs::lent::ZbufSlice {
-                            kind: u32::from(wz_session_core::put_payload::SLICE_KIND_SHM_PTR),
-                            len: descriptor.len() as u64,
-                            bytes: wz_codecs::Bounded::new(descriptor).unwrap(),
-                        })
-                        .collect(),
+                        wz_codecs::BoundedList::try_from_iter(core::iter::once(
+                            wz_codecs::lent::ZbufSlice {
+                                kind: u32::from(wz_session_core::put_payload::SLICE_KIND_SHM_PTR),
+                                len: descriptor.len() as u64,
+                                bytes: wz_codecs::Bytes::try_from(descriptor).unwrap(),
+                            },
+                        ))
+                        .expect("one slice"),
                     )
                     .unwrap(),
                 },
@@ -2525,7 +2533,7 @@ pub(crate) mod tests_support {
                 | wz_session_core::ext_header::EXT_ENC_ZBUF,
             body: wz_codecs::lent::ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
                 value_len: 1,
-                value: wz_codecs::Bounded::new(&[0xABu8] as &[u8]).unwrap(),
+                value: wz_codecs::Bytes::try_from(&[0xABu8] as &[u8]).unwrap(),
             }),
         };
         wz_codecs::lent::Response {
@@ -2538,14 +2546,20 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_ERR_Z,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (encoding_id as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
                 extensions: Some(
-                    wz_codecs::Bounded::new(core::iter::once(foreign).collect()).unwrap(),
-                ),
+                    wz_codecs::Bounded::new(
+                        wz_codecs::BoundedList::try_from_iter(core::iter::once(foreign))
+                            .expect("one entry"),
+                    )
+                    .unwrap(),
+                )
+                .into(),
                 payload_len: payload.len() as u64,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             }),
             ..Default::default()
         }
@@ -6313,10 +6327,10 @@ mod census_tests {
             header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
             keyexpr: fx::sender_space(0, Some(keyexpr)),
             body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -6508,13 +6522,14 @@ mod census_tests {
                     | wz_codecs::wire_const::FLAG_Z_PUT_E,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: (ID_TEXT as u32) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                payload_len: Some(2),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                payload_len: Some(2).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(b"hi" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"hi" as &[u8]).unwrap(),
                 },
                 ..Default::default()
             }),

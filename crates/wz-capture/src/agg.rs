@@ -2594,21 +2594,21 @@ pub(crate) fn source_timestamp(
     match message {
         NetworkMessage::Push(p) => match &p.body {
             PushOwnedVariant::CodecZenohMsgPut(m) | PushOwnedVariant::Default { body: m, .. } => {
-                m.timestamp.as_ref()
+                m.timestamp.as_option()
             }
-            PushOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_ref(),
+            PushOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_option(),
         },
         NetworkMessage::Request(r) => match &r.body {
-            RequestOwnedVariant::CodecZenohMsgPut(m) => m.timestamp.as_ref(),
-            RequestOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_ref(),
+            RequestOwnedVariant::CodecZenohMsgPut(m) => m.timestamp.as_option(),
+            RequestOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_option(),
             _ => None,
         },
         NetworkMessage::Response(r) => match &r.body {
             ResponseOwnedVariant::CodecZenohReply(reply)
             | ResponseOwnedVariant::Default { body: reply, .. } => match &reply.body {
                 ReplyOwnedVariant::CodecZenohMsgPut(m)
-                | ReplyOwnedVariant::Default { body: m, .. } => m.timestamp.as_ref(),
-                ReplyOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_ref(),
+                | ReplyOwnedVariant::Default { body: m, .. } => m.timestamp.as_option(),
+                ReplyOwnedVariant::CodecZenohMsgDel(m) => m.timestamp.as_option(),
             },
             ResponseOwnedVariant::CodecZenohErr(_) => None,
         },
@@ -3057,8 +3057,8 @@ pub(crate) mod tests {
         Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         }
     }
@@ -3099,7 +3099,7 @@ pub(crate) mod tests {
                         | wz_session_core::wire_const::FLAG_D_N,
                     id,
                     keyexpr: sender_space(0, Some(suffix)),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
@@ -3127,7 +3127,7 @@ pub(crate) mod tests {
                         | wz_session_core::wire_const::FLAG_D_N,
                     id,
                     keyexpr: sender_space(scope, suffix),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
@@ -3201,7 +3201,7 @@ pub(crate) mod tests {
                 wz_codecs::lent::UndeclKexpr {
                     header: wz_session_core::wire_const::D_MID_UNDECL_KEXPR,
                     id,
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
@@ -3244,8 +3244,10 @@ pub(crate) mod tests {
             // when the application declared none. The LSB is the has-schema
             // flag, so setting it shifts the id and adds the two schema fields.
             packed_id: if schema.is_some() { 1 } else { 0 },
-            schema_len: schema.map(|s| s.len() as u64),
-            schema: schema.map(|s| wz_codecs::Bounded::new(s.as_bytes()).unwrap()),
+            schema_len: schema.map(|s| s.len() as u64).into(),
+            schema: schema
+                .map(|s| wz_codecs::Bytes::try_from(s.as_bytes()).unwrap())
+                .into(),
         }
         .encode_to_vec();
         wz_codecs::VecSink::new(&mut body)
@@ -3329,8 +3331,8 @@ pub(crate) mod tests {
         use wz_codecs::SceSink;
         let mut body = wz_codecs::encoding::Encoding {
             packed_id: 0,
-            schema_len: None,
-            schema: None,
+            schema_len: Default::default(),
+            schema: Default::default(),
         }
         .encode_to_vec();
         wz_codecs::VecSink::new(&mut body)
@@ -3384,7 +3386,8 @@ pub(crate) mod tests {
                     .expect("the fixture value is an encoding and a payload"),
                 ))
                 .expect("a chain of one entry follows its law"),
-            );
+            )
+            .into();
             owned.header |= 0x80;
         }
         // The Request is built owned around the owned query, and borrowed back to
@@ -3624,7 +3627,7 @@ pub(crate) mod tests {
                     header: body_ext_id::SHM | EXT_ENC_ZBUF,
                     body: ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
                         value_len: 1,
-                        value: wz_codecs::Bounded::new(&[0xABu8] as &[u8]).unwrap(),
+                        value: wz_codecs::Bytes::try_from(&[0xABu8] as &[u8]).unwrap(),
                     }),
                 }),
             }
@@ -3669,16 +3672,18 @@ pub(crate) mod tests {
             // place and no other entry.
             wz_codecs::lent::MsgPut {
                 header: wz_codecs::lent::MsgPut::default().header | z_put,
-                slice_count: Some(1),
+                slice_count: Some(1).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 {
                     extensions: Default::default(),
                     slices: wz_codecs::Bounded::new(
-                        core::iter::once(wz_codecs::lent::ZbufSlice {
-                            kind: u32::from(wz_session_core::put_payload::SLICE_KIND_SHM_PTR),
-                            len: payload.len() as u64,
-                            bytes: wz_codecs::Bounded::new(payload).unwrap(),
-                        })
-                        .collect(),
+                        wz_codecs::BoundedList::try_from_iter(core::iter::once(
+                            wz_codecs::lent::ZbufSlice {
+                                kind: u32::from(wz_session_core::put_payload::SLICE_KIND_SHM_PTR),
+                                len: payload.len() as u64,
+                                bytes: wz_codecs::Bytes::try_from(payload).unwrap(),
+                            },
+                        ))
+                        .expect("one slice"),
                     )
                     .unwrap(),
                 },
@@ -3687,13 +3692,16 @@ pub(crate) mod tests {
         } else {
             wz_codecs::lent::MsgPut {
                 header: wz_codecs::lent::MsgPut::default().header | z_put,
-                payload_len: Some(payload.len() as u64),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: entry.clone().map(|e| {
-                        wz_codecs::Chain::new(core::iter::once(e).collect())
-                            .expect("an extension other than the marker")
+                        wz_codecs::Chain::new(
+                            wz_codecs::BoundedList::try_from_iter(core::iter::once(e))
+                                .expect("one entry"),
+                        )
+                        .expect("an extension other than the marker")
                     }),
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }
@@ -3736,11 +3744,17 @@ pub(crate) mod tests {
                     keyexpr: kexpr,
                     body: wz_codecs::lent::ResponseVariant::CodecZenohErr(wz_codecs::lent::Err {
                         header: wz_codecs::lent::Err::default().header | z_err,
-                        extensions: entry.map(|e| {
-                            wz_codecs::Bounded::new(core::iter::once(e).collect()).unwrap()
-                        }),
+                        extensions: entry
+                            .map(|e| {
+                                wz_codecs::Bounded::new(
+                                    wz_codecs::BoundedList::try_from_iter(core::iter::once(e))
+                                        .expect("one entry"),
+                                )
+                                .unwrap()
+                            })
+                            .into(),
                         payload_len: payload.len() as u64,
-                        payload: wz_codecs::Bounded::new(payload).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -4415,7 +4429,7 @@ pub(crate) mod tests {
                     id: 2,
                     // id 1's literal, plus a suffix.
                     keyexpr: sender_space(1, Some("/child")),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
