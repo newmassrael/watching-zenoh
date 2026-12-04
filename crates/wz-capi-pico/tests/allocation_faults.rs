@@ -604,6 +604,41 @@ impl Tally {
     }
 }
 
+/// How many times more a run whose call left blocks live is run. A block a failure leaves is
+/// left at every run of its point; a buffer a runtime thread keeps for its life and grows to a
+/// new high (a worker's list of deferred wakes) is grown in one run and not in the next, and the
+/// thread was made at the open, before the window.
+const LEFT_RERUNS: usize = 2;
+
+/// The run of `call` whose `point`-th allocation fails, a process of its own.
+fn run_point(call: Call, point: u64) -> Outcome {
+    outcome(run_child(
+        call.test_name(),
+        &format!("{}:{point}", call.name()),
+    ))
+}
+
+/// `outcome`, the run of `call` at `point`, held to the fewest blocks of its call it left: a run
+/// that returned with some live is run again, up to `LEFT_RERUNS` times, and a rerun that met
+/// its failure as the first did gives its count when lower. Everything else of the first run
+/// stands as it was.
+fn fewest_left(call: Call, point: u64, outcome: Outcome) -> Outcome {
+    let Outcome::Returned(mut verdict) = outcome else {
+        return outcome;
+    };
+    for _ in 0..LEFT_RERUNS {
+        if verdict.left == 0 {
+            break;
+        }
+        if let Outcome::Returned(again) = run_point(call, point) {
+            if again.fired == verdict.fired {
+                verdict.left = verdict.left.min(again.left);
+            }
+        }
+    }
+    Outcome::Returned(verdict)
+}
+
 /// The test of `call`: a run of this process started by the sweep, or the sweep.
 fn sweep(call: Call) {
     if let Ok(request) = std::env::var(RUN_VARIABLE) {
@@ -628,7 +663,7 @@ fn sweep(call: Call) {
     } else {
         "cooperative engine"
     };
-    let reference = match outcome(run_child(call.test_name(), &format!("{}:0", call.name()))) {
+    let reference = match fewest_left(call, 0, run_point(call, 0)) {
         Outcome::Returned(verdict) => verdict,
         other => panic!(
             "{}: the run with no failure did not return: {other:?}",
@@ -702,9 +737,8 @@ fn sweep(call: Call) {
         let runs: Vec<(u64, JoinHandle<Outcome>)> = points
             .iter()
             .map(|&point| {
-                let request = format!("{}:{point}", call.name());
                 let run =
-                    std::thread::spawn(move || outcome(run_child(call.test_name(), &request)));
+                    std::thread::spawn(move || fewest_left(call, point, run_point(call, point)));
                 (point, run)
             })
             .collect();
@@ -758,12 +792,10 @@ const DECLARE_POINTS: [(Call, u64); 3] = [
 ];
 const DECLARE_REPEATS: usize = 4;
 
-/// The verdict of the run of `call` whose `point`-th allocation fails, which must have returned.
+/// The verdict of the run of `call` whose `point`-th allocation fails, which must have returned,
+/// held to the fewest blocks of its call it left (`fewest_left`).
 fn returned(call: Call, point: u64) -> Verdict {
-    match outcome(run_child(
-        call.test_name(),
-        &format!("{}:{point}", call.name()),
-    )) {
+    match fewest_left(call, point, run_point(call, point)) {
         Outcome::Returned(verdict) => verdict,
         other => panic!(
             "{} at {point}: the run did not return: {other:?}",
