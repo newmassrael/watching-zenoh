@@ -419,6 +419,10 @@ impl Gate for StoreReasonCitation {
         "scripts/lib/store_reason_citation_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check(&self, cx: &Context) -> Report {
         check(cx)
     }
@@ -1098,6 +1102,12 @@ mod tests {
     fn holds(run: Run) {
         assert_eq!(run.failures, 0, "{}", run.report.stdout);
         assert!(!run.report.stdout.contains("selftest FAIL"));
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(GATE.wired());
+        assert_eq!(GATE.name(), "store_reason_citation_gate");
     }
 
     #[test]

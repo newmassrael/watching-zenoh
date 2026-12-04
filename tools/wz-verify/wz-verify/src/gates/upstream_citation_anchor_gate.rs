@@ -1853,10 +1853,11 @@ impl Tree {
     }
 }
 
-/// `RESOLVE_WIRED`.
+/// The call of the resolution arm in `scripts/run-ci.sh`, through the entry point every wired gate
+/// runs by.
 static RESOLVE_WIRED: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"upstream_citation_anchor_gate\.py\s+--check\s+--resolve",
+        r"scripts/wz-verify\.sh\s+upstream_citation_anchor_gate\s+--check\s+--resolve",
         pyre::NONE,
     )
 });
@@ -2756,6 +2757,10 @@ pub const GATE: &dyn Gate = &UpstreamCitationAnchor;
 impl Gate for UpstreamCitationAnchor {
     fn python(&self) -> &'static str {
         "scripts/lib/upstream_citation_anchor_gate.py"
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -3810,7 +3815,7 @@ fn case_run_verdicts(s: &mut Sel) {
 
 /// A `run-ci.sh` that runs the resolution arm.
 const WIRED: &str =
-    "#!/usr/bin/env bash\npython3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve\n";
+    "#!/usr/bin/env bash\nbash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve\n";
 
 fn case_run_wiring(s: &mut Sel) {
     let fx = s.fx;
@@ -3818,7 +3823,7 @@ fn case_run_wiring(s: &mut Sel) {
     let body = format!("// `{}` @ `fn keeper()`\n{}", n.unicast, n.mark);
     let commented = concat!(
         "#!/usr/bin/env bash\n",
-        "#   python3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve\n",
+        "#   bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve\n",
         "echo 'the resolution arm used to run here'\n"
     );
     let wired = Tree::in_memory(&[("f.rs", body.as_str())], Some(WIRED));
@@ -4326,6 +4331,12 @@ mod tests {
             .into_keys()
             .chain(ROOTLESS_SEGMENTS.iter().map(|s| s.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(GATE.wired());
+        assert_eq!(GATE.name(), "upstream_citation_anchor_gate");
     }
 
     fn holds(name: &str) {
