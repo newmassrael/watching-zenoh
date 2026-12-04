@@ -4752,6 +4752,10 @@ pub struct OpenStance {
     /// made; zenoh-pico's ABI states its session's `outbound-key-canon` policy
     /// ([`OutboundKeyGate::of_policy`]), off as zenoh-pico sends the text its key holds.
     pub key_gate: OutboundKeyGate,
+    /// The most gets of each kind the session holds pending at once, which the calling ABI states:
+    /// zenoh-pico's ABI the session's limits within the build's values, as the cooperative engine
+    /// bounds them ([`crate::pending_gets::PendingGetBounds::of_limits`]), zenoh's API none.
+    pub pending_gets: crate::pending_gets::PendingGetBounds,
     /// The transport the program supplies, which carries every link the session dials or listens
     /// on in place of the system's sockets; `None` opens on the sockets the locators name. A
     /// locator the transport does not carry fails the open as a scheme this build does not know.
@@ -4989,6 +4993,7 @@ pub fn open_blocking(
         session_limits,
         runtime_limits,
         key_gate,
+        pending_gets,
         #[cfg(feature = "app-transport")]
         app_transport,
         ..
@@ -5164,6 +5169,7 @@ pub fn open_blocking(
                 key_gate,
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
+                pending_gets,
             },
         )
         .map_err(|_| OpenError::DriveFailed)?,
@@ -6760,6 +6766,7 @@ mod tests {
             session_limits: wz_session_core::limits::SessionLimits::defaults(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
             key_gate: OutboundKeyGate::of_policy(&SessionPolicy::defaults()),
+            pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
             #[cfg(feature = "app-transport")]
             app_transport: None,
         }
@@ -7176,6 +7183,130 @@ mod tests {
         let row = kept.lock().unwrap().take().expect("the kept query");
         wz_capi_port::SessionEngine::release_query(&*state.shared, row);
         assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
+    }
+
+    /// A session whose ABI bounds its pending queries refuses the get past the bound before it is
+    /// asked, its callback let go of within the call, as the cooperative engine's table of pending
+    /// gets does and with the refusal it answers, and admits a get again once the one pending
+    /// ended. The CONTROL is the first get, held open by the query the session's own queryable
+    /// keeps. Turned red by a get past the bound that is asked (`PendingGets::admit` not read in
+    /// `get_reaching`), or a place not given back at the get's end.
+    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        /// The get's callback's own drop: counted.
+        struct Ends(Arc<AtomicUsize>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        /// Ask a get of the session's own queryable, whose callback's drop counts in `ends`.
+        fn ask(
+            state: &SessionState,
+            ends: &Arc<AtomicUsize>,
+        ) -> Result<usize, wz_capi_port::Refusal> {
+            let end = Ends(Arc::clone(ends));
+            let callback = wz_capi_port::ReplyCallback::shared(move |_| {
+                let _ = &end;
+            });
+            let mut opts = wz_session_core::query_options::QueryOptions::get();
+            opts.allowed_destination = wz_session_core::locality::Locality::Any;
+            wz_capi_port::SessionEngine::get(
+                &*state.shared,
+                wz_capi_port::GetAsk {
+                    keyexpr: "demo/bound/kept",
+                    wire: &wz_capi_port::WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                callback,
+            )
+        }
+
+        let state = open_blocking(
+            Vec::new(),
+            vec!["tcp/127.0.0.1:0".to_owned()],
+            SessionTls::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            OpenStance {
+                pending_gets: crate::pending_gets::PendingGetBounds {
+                    queries: Some(1),
+                    liveliness_gets: None,
+                },
+                ..peer_stance()
+            },
+        )
+        .expect("a listening peer opens");
+        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+        let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+                *keeping.lock().unwrap() = Some(row);
+            }
+        });
+        wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &*state.shared,
+            "demo/bound/kept",
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: true,
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink,
+            },
+        )
+        .expect("the session declares its queryable");
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        let first = Arc::new(AtomicUsize::new(0));
+        assert!(
+            ask(&state, &first).is_ok(),
+            "CONTROL: the first get is asked"
+        );
+        while kept.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the queryable keeps the query");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(first.load(Ordering::SeqCst), 0, "the kept query holds it");
+
+        let second = Arc::new(AtomicUsize::new(0));
+        assert_eq!(
+            ask(&state, &second),
+            Err(wz_capi_port::Refusal::TableFull),
+            "past the bound"
+        );
+        assert_eq!(
+            second.load(Ordering::SeqCst),
+            1,
+            "its callback let go of within the call"
+        );
+
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        while first.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "the release ends the first get");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The place goes just after the callback, on the thread that let it go.
+        let third = Arc::new(AtomicUsize::new(0));
+        while ask(&state, &third).is_err() {
+            assert!(
+                Instant::now() < deadline,
+                "the ended get gave its place back"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        state.close();
     }
 
     /// The close returns after a get's end that runs on a thread the drive is not: a get that

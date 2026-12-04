@@ -3114,6 +3114,10 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             // zenoh-pico reads which reply keys a query accepts by its bare `_anyke` alone, and
             // judges each token of a liveliness get against its key.
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+            // zenoh-pico refuses a pending get it has no room for, and the engine holds the
+            // number the cooperative engine's tables are laid out by: the gets a door asks keep
+            // no place of the door's to bound them.
+            pending_gets: wz_capi_core::pending_gets::PendingGetBounds::of_limits(&limits),
             // zenoh-pico has no gossip: its peers are introduced by scouting alone.
             gossip: None,
             // Its one listener's bind failing has always failed the open, at the first attempt.
