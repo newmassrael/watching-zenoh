@@ -2271,8 +2271,8 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     }
 
     /// The queryables' plane of a Request lent where its frame lies, for a caller that takes every
-    /// query ahead of the planes (`TakenAhead::queries`) and keeps what each owes of its Final
-    /// itself (`finals`), the replies staged in `peers` as the plane's own are.
+    /// query ahead of the planes (`TakenAhead::queries`), keeps what each owes of its Final itself
+    /// (`finals`) and is handed what its queryables answer while the plane runs (`replies`).
     #[cfg(all(wz_lent_records, feature = "query-queryable"))]
     pub fn dispatch_query_record<T: Storage, F: crate::reply_stage::RequestFinals>(
         &mut self,
@@ -2280,19 +2280,10 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         peers: &mut PeerTables<T>,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         finals: &mut F,
+        replies: &mut dyn crate::reply_stage::StagesReplies,
     ) {
         let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
-        // Tables that keep no stage of replies (`Storage::PeerStages`) hand the plane one of no
-        // rows, which refuses what it is handed.
-        let mut no_replies;
-        let replies = match <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
-            Some(replies) => replies,
-            None => {
-                no_replies = crate::reply_stage::ReplyStage::<T>::default();
-                &mut no_replies
-            }
-        };
         peers
             .queries
             .dispatch_record(&mut queryables, cx, record, spaces, replies, finals);

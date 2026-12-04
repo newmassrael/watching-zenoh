@@ -10925,12 +10925,13 @@ fn subscribers_under_one_aggregate_put_one_declaration_on_the_wire() {
 /// R2290 (open-debt item 626) — build a session whose link driver reports, per
 /// emitted frame, whether the observer mutex was free at that instant.
 ///
-/// Gated as the union of the two tests below, for the reason the fixture it
+/// Gated as the union of the tests that use it, for the reason the fixture it
 /// calls carries the same union: a `--no-default-features` subset that
-/// compiles neither test must not see this as dead code under `-D warnings`.
+/// compiles none of them must not see this as dead code under `-D warnings`.
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 fn build_probing_session() -> (
     TokioSession,
@@ -17345,6 +17346,98 @@ fn queryable_handler_runs_deferred_replies_then_final_on_wire() {
     assert!(
         reply_frame.windows(4).any(|w| w == b"22.5"),
         "first frame is the Reply (carries the payload bytes) — Reply precedes Final"
+    );
+}
+
+/// A queryable that replies inside its callback, on a link whose every send asks for room: the
+/// reply and the query's Final leave with the observer FREE, and each ask for room is made with
+/// it free. The probe's ask waits on a condition variable, so under the lock-order checker a
+/// reply sent from under the observer panics here, as on a full link it stops the drive thread
+/// and every subscribe or publish that needs the observer until the link drains. Turned red by a
+/// dispatch that writes a reply, or sends one it kept, before it lets the observer go.
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_reply_made_in_a_queryables_callback_leaves_with_the_observer_free() {
+    let (session, driver) = build_probing_session();
+    let fired = Arc::new(AtomicUsize::new(0));
+    let fired_cb = fired.clone();
+    let _q = session
+        .declare_queryable(
+            "home/**",
+            QueryableOptions::default(),
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                fired_cb.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(out.send(AnswerParts::put(b"22.5")), Ok(()));
+            },
+        )
+        .expect("query-queryable on in this lane");
+    // Armed AFTER the declare so the population is what the query owes.
+    driver.arm(session.observer().clone(), |obs| {
+        !obs.read_app(|app_half| app_half.queryables.is_empty())
+    });
+
+    let outcome = query_frame_outcome(make_request_query(11, "home/temp"));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
+
+    assert_eq!(fired.load(Ordering::SeqCst), 1, "the handler ran");
+    assert_eq!(
+        driver.emits(),
+        vec![Some(true), Some(true)],
+        "the Response and the ResponseFinal leave with the observer mutex FREE \
+         (`None` is a send inside the acquisition) and the queryable registered"
+    );
+    let asks = driver.room_asks();
+    assert!(!asks.is_empty(), "the sends asked the link for room");
+    assert!(
+        asks.iter().all(|&free| free),
+        "every ask for room is made with the observer mutex free: {asks:?}"
+    );
+}
+
+/// A queryable called under the observer, as one registered straight into the observer's own
+/// table is, has its reply refused as one with no route: nothing leaves from under the lock, and
+/// the query's Final still does, so the requester is not left waiting. Turned red by a dispatch
+/// that lends a writer which keeps the reply, or hands none and drops the query's Final.
+#[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
+#[test]
+fn a_reply_made_under_the_observer_is_refused_and_the_final_still_leaves() {
+    use wz_session_core::query_sink::ReplyError;
+
+    let (session, driver) = build_session();
+    let answered = Arc::new(Mutex::new(Vec::new()));
+    let told = answered.clone();
+    session.observer().lock().unwrap().with_app(|app_half| {
+        app_half
+            .queryables
+            .register("home/temp", move |_query, responder| {
+                told.lock()
+                    .unwrap()
+                    .push(responder.send(AnswerParts::put(b"22.5")));
+            })
+            .expect("no quota is stated on this table")
+    });
+    let base = driver.frame_count();
+
+    let outcome = query_frame_outcome(make_request_query(12, "home/temp"));
+    crate::session_glue::deliver_frame_for_test(&outcome, |event| {
+        session.dispatch_iteration_event(event)
+    });
+
+    assert_eq!(
+        *answered.lock().unwrap(),
+        [Err(ReplyError::NoQuery)],
+        "the reply made under the observer has no route"
+    );
+    assert_eq!(
+        driver.frame_count() - base,
+        1,
+        "the ResponseFinal alone left the session"
+    );
+    assert!(
+        !driver.frame_bytes(base).windows(4).any(|w| w == b"22.5"),
+        "the frame that left carries no reply"
     );
 }
 

@@ -33,7 +33,8 @@ use wz_runtime_tokio_test_support::fixture_session_init_params;
 // `--no-default-features` subsets, exactly as the type itself was dead code.
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 use crate::observer::ApplicationLayerObserver;
 use crate::runtime_impl::TokioTime;
@@ -456,16 +457,18 @@ pub(crate) fn refusing_actions(
 ///
 /// GATED AS THE UNION OF ITS CONSUMERS, exactly like `recording_driver`'s
 /// `session-reconnect` sibling and `RecordingLinkDriver::reset`'s
-/// `routing-router-hat` one: the two tests that use it are
-/// `all(declare-subscriber, declare-undeclare)` and `liveliness-token`, and a
-/// `--no-default-features` subset that compiles neither must not see this as
+/// `routing-router-hat` one: the tests that use it are
+/// `all(declare-subscriber, declare-undeclare)`, `liveliness-token` and
+/// `all(query-queryable, codec-response-final)`, and a
+/// `--no-default-features` subset that compiles none must not see this as
 /// dead code. Measured: gate 4b refused a push because nine such legs died at
 /// `-D dead-code` rather than printing a libtest summary — the failure is a
 /// COMPILE one in a feature combination no default-feature lane builds, which
 /// is why `cargo test -p wz-runtime-tokio` was green the whole time.
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 pub(crate) struct ObserverProbeLinkDriver {
     /// The observer to probe and the question that says whether the entity under test is still
@@ -488,7 +491,8 @@ pub(crate) struct ObserverProbeLinkDriver {
 /// What [`ObserverProbeLinkDriver::arm`] installs.
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 struct ObserverProbe {
     observer: Arc<crate::sync::PlainMutex<ApplicationLayerObserver>>,
@@ -497,7 +501,8 @@ struct ObserverProbe {
 
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 impl ObserverProbeLinkDriver {
     /// Start probing against `observer`, reading whether the entity under test is still
@@ -533,7 +538,8 @@ impl ObserverProbeLinkDriver {
 
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 impl BoxedLinkDriver for ObserverProbeLinkDriver {
     fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
@@ -581,7 +587,8 @@ impl BoxedLinkDriver for ObserverProbeLinkDriver {
 /// a doc link into a `cfg`-absent item is a BROKEN one Layer C1bz counts).
 #[cfg(any(
     all(feature = "declare-subscriber", feature = "declare-undeclare"),
-    feature = "liveliness-token"
+    feature = "liveliness-token",
+    all(feature = "query-queryable", feature = "codec-response-final")
 ))]
 pub(crate) fn probing_actions() -> (Arc<SessionLinkActions>, Arc<ObserverProbeLinkDriver>) {
     let driver = Arc::new(ObserverProbeLinkDriver {

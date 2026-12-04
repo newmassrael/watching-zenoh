@@ -63,6 +63,22 @@ impl<F: FnMut(ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
     }
 }
 
+/// Where a reply made under a lock of the session goes when nothing may leave from under it:
+/// nowhere. A host whose every queryable answers from a job it runs once the lock is let go, each
+/// reply written through a [`ReplyPass`] as it is made, lends this to the dispatch it makes under
+/// the lock, so a responder handed out there refuses each reply ([`ReplyError::NoQuery`]: the
+/// query has no route from under the lock) instead of keeping it for a send that would wait for
+/// room on the link with the lock held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoReplyUnderLock;
+
+impl StagesReplies for NoReplyUnderLock {
+    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
+        let _ = parts;
+        Err(ReplyError::NoQuery)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,5 +184,21 @@ mod tests {
             }
         );
         assert_eq!(handed, 1, "only the reply within the bound was handed on");
+    }
+
+    /// A reply made under the lock is refused, whatever it carries, and the refusal says the query
+    /// has no route from there: an empty reply as a full one. Turned red by a writer that keeps
+    /// a reply, or refuses it as a full stage would.
+    #[test]
+    fn a_reply_made_under_the_lock_has_no_route() {
+        let mut under_lock = NoReplyUnderLock;
+        assert_eq!(
+            under_lock.stage_reply(put(1, b"")),
+            Err(ReplyError::NoQuery)
+        );
+        assert_eq!(
+            under_lock.stage_reply(put(2, b"a full reply")),
+            Err(ReplyError::NoQuery)
+        );
     }
 }

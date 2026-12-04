@@ -64,6 +64,29 @@
 //! TimeSource>` reparam (R311at+) lifts to `Arc<R::Mutex<...>>`
 //! mechanically; the underlying type on the AP profile is unchanged.
 //!
+//! ## A callback runs with no lock held, and a reply is written where it is made
+//!
+//! A dispatch of what the link carried runs under the declaration order
+//! (`SessionInner::declaration_order`) and, inside it, the observer. Under the observer it
+//! decides and sends nothing:
+//!
+//! - a queryable that matches is not called there. Its sink pins what its call needs and queues
+//!   one job on the session's queue: a copy of the query, a clone of the cell that holds the
+//!   handler, the route its replies leave by and, for this session's own query, a hold that keeps
+//!   the query's Final behind the job. A reply made under the observer has no route: the dispatch
+//!   lends `NoReplyUnderLock`, which refuses it.
+//! - a peer's Interest is answered into the declaration order's `OwedReplies`, and so is what the
+//!   subscription table owes the peer since it last looked.
+//!
+//! With the observer let go, the declarations owed are sent, still under the declaration order,
+//! so one decided before a retraction leaves before it. Then the queued jobs run with no lock of
+//! the session held: each handler is called and writes each reply to its route as it makes it
+//! (`ReplyPass`). A send that waits for room on a full link stops no thread that needs the
+//! observer, so a subscribe, a publish or the drive thread go on meanwhile.
+//!
+//! An undeclaration kills the handler's cell: a job queued before it runs nothing, and the
+//! query's Final, held by the session's Finals and the job's hold, still leaves when the job ends.
+//!
 //! ## Wire / loopback symmetry today (R228) vs zenoh-pico
 //!
 //! zenoh-pico's `_z_write` constructs the same [`crate::sample::Sample`]-
@@ -4331,11 +4354,11 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
             self.transport.keyexprs.asked(&event);
             self.transport.tx.request_join();
         }
-        // The replies the dispatch staged are taken under the observer and pushed onto the group
-        // with it let go, as the unicast dispatch sends them: a push waits for room on its lane
-        // ([`SessionInner::declaration_order`]). The answers to a member's Interests are written
-        // into `owed` by the dispatch and wait there for the JOIN it asked (the hook
-        // `Self::new_multicast` installs).
+        // Nothing leaves the group from under the observer: a push waits for room on its lane
+        // ([`SessionInner::declaration_order`]). A queryable answers from its job, once the
+        // observer is let go, and a reply made under it is refused (`NoReplyUnderLock`). The
+        // answers to a member's Interests are written into `owed` by the dispatch and wait there
+        // for the JOIN it asked (the hook `Self::new_multicast` installs).
         R::with_mutex_mut(&self.declaration_order, |owed| {
             R::with_mutex_mut(&self.observer, |obs| {
                 // The group's own answer to a query it cannot resolve, as the unicast dispatch
@@ -4363,18 +4386,14 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
                         fires: &self.fires,
                         send: move |rid, qos| route.send_final(rid, qos),
                     };
-                    obs.dispatch_event_with_finals(event, &mut arriving, &*owed);
-                    obs.take_owed_reply_bodies(owed);
+                    obs.dispatch_event_with_finals(
+                        event,
+                        &mut arriving,
+                        &*owed,
+                        &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                    );
                 }
             });
-            #[cfg(all(
-                feature = "query-queryable",
-                feature = "codec-push",
-                feature = "codec-response-final"
-            ))]
-            owed.send_replies(&<Multicast as TransportState<R, T>>::reply_route(
-                &self.transport,
-            ));
         });
         self.drain_deferred_fires();
     }
@@ -5321,12 +5340,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         // this span ends, after the locks below are let go and before what the dispatch staged on
         // the queue runs, which is what the rows staged behind ([`sample_round`]).
         let round = sample_round::RoundScope::enter();
-        // What the dispatch owes the peer (the replies its queryables staged, the declarations
-        // that answer the peer's interests) is decided under the observer and sent once the
-        // observer is let go, all under the declaration order ([`SessionInner::declaration_order`]).
+        // What the dispatch owes the peer (the declarations that answer the peer's interests) is
+        // decided under the observer and sent once the observer is let go, all under the
+        // declaration order ([`SessionInner::declaration_order`]).
         R::with_mutex_mut(&self.declaration_order, |owed| {
             self.arriving(|| self.dispatch_under_observer(event, under_lock, owed));
-            owed.send(self.actions().as_ref());
+            owed.send_declarations(self.actions().as_ref());
         });
         drop(round);
         self.drain_deferred_fires();
@@ -5426,7 +5445,12 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                     fires: &self.fires,
                     send: move |rid, qos| actions.send_response_final(rid, qos),
                 };
-                obs.dispatch_event_with_finals(event, &mut arriving, &*owed);
+                obs.dispatch_event_with_finals(
+                    event,
+                    &mut arriving,
+                    &*owed,
+                    &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                );
             }
             #[cfg(not(feature = "query-queryable"))]
             obs.dispatch_event(event, &*owed);
@@ -5453,17 +5477,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 feature = "adminspace-core"
             ))]
             self.refresh_admin_declarations(obs);
-            // R311nf — the unicast reply flush + ResponseFinal staging run
-            // UNCONDITIONALLY now: this method lives on `Session<R, T, Unicast>`,
-            // so `actions()` is the infallible unicast bundle borrow. The
-            // R311nd `if let Ok(actions)` guard (which silently skipped these
-            // legs on a multicast session — the illegal-state-representable the
-            // review flagged) is gone: a multicast session is a distinct type
-            // that does not have this method, and is driven by
-            // `dispatch_multicast_iteration_event` instead. Taken, not sent: the caller sends
-            // what is owed once it has let go of the observer, before the finals the dispatch
-            // staged leave with the deferred fires.
-            obs.take_owed_replies(owed, self.actions().as_ref());
+            // The liveliness gets that ended are pruned here, which sends nothing: the queryables
+            // answer from their jobs and the answers to the peer's interests wait in `owed`, both
+            // with the observer let go.
+            obs.prune_ended_gets(self.actions().as_ref());
             under_lock(obs);
         });
     }

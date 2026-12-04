@@ -115,7 +115,6 @@ use crate::declare::liveliness_get::LivelinessGetRegistry;
 #[cfg(feature = "liveliness-token")]
 use crate::declare::local_token::LocalTokenRegistry;
 use crate::driver_loop::IterationEvent;
-use crate::owed_replies::OwedReplies;
 use crate::peer_tables::PeerTables;
 #[cfg(feature = "query-queryable")]
 use crate::query::QueryableRegistry;
@@ -859,15 +858,18 @@ impl ApplicationLayerObserver {
     /// [`Self::dispatch_event`] for a session that keeps what each query owes of its Final itself,
     /// in `finals` (its rows of the queries it answers, `crate::query_plane::FinalHolds`): every
     /// query the event carries arrives at `finals`, and nothing of it is staged in the peer's own
-    /// Finals. A build that dispatches no lent record, or answers no query, dispatches no query
-    /// here, and tells `finals` nothing.
+    /// Finals. What a queryable answers while the dispatch runs is written into `replies`, not the
+    /// peer's stage: a session whose queryables answer once the observer is let go lends one that
+    /// refuses them (`crate::reply_pass::NoReplyUnderLock`). A build that dispatches no lent record,
+    /// or answers no query, dispatches no query here, and tells `finals` and `replies` nothing.
     pub fn dispatch_event_with_finals<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
         finals: &mut F,
         answers: &dyn DeclareReplySink,
+        replies: &mut dyn crate::reply_stage::StagesReplies,
     ) {
-        self.fan(event, Some(finals), answers);
+        self.fan(event, Some((finals, replies)), answers);
     }
 
     /// Write into `answers` what the subscription table has done since this face's peer last
@@ -886,12 +888,12 @@ impl ApplicationLayerObserver {
     }
 
     /// The fan of [`Self::dispatch_event`] in one hold of the application half. With `finals`,
-    /// the event's queries are taken ahead of the planes and arrive at `finals`
-    /// ([`Self::dispatch_event_with_finals`]).
+    /// the event's queries are taken ahead of the planes, arrive at its keeper of Finals and are
+    /// answered into its writer of replies ([`Self::dispatch_event_with_finals`]).
     fn fan<F: crate::reply_stage::RequestFinals>(
         &mut self,
         event: IterationEvent<'_, '_>,
-        finals: Option<&mut F>,
+        finals: Option<(&mut F, &mut dyn crate::reply_stage::StagesReplies)>,
         answers: &dyn DeclareReplySink,
     ) {
         let (peers, requesters) = (&mut self.peers, &mut self.requesters);
@@ -917,8 +919,8 @@ impl ApplicationLayerObserver {
                 answers,
             );
             #[cfg(all(wz_lent_records, feature = "query-queryable"))]
-            if let (Some(finals), IterationEvent::InPlace(record)) = (finals, event) {
-                app.dispatch_query_record(&mut (), &mut *peers, &record, finals);
+            if let (Some((finals, replies)), IterationEvent::InPlace(record)) = (finals, event) {
+                app.dispatch_query_record(&mut (), &mut *peers, &record, finals, replies);
             }
             #[cfg(not(all(wz_lent_records, feature = "query-queryable")))]
             let _ = finals;
@@ -1018,11 +1020,11 @@ impl ApplicationLayerObserver {
     /// R311li — this combined form (replies AND finals under one call)
     /// remains the raw-registry / MCU direct-drive drain. The
     /// Session-tier dispatch SSOT instead keeps each query's Final in the
-    /// session's own rows ([`Self::dispatch_event_with_finals`]) and calls
-    /// [`Self::flush_pending_replies`] under the observer lock, the Final
-    /// leaving when its last deferred handler lets go, so a deferred
-    /// queryable handler's replies (emitted at the drain, outside the lock)
-    /// still precede their ResponseFinal on the wire.
+    /// session's own rows and refuses a reply made under the observer
+    /// ([`Self::dispatch_event_with_finals`]), the Final leaving when its
+    /// last deferred handler lets go, so a deferred queryable handler's
+    /// replies (written by its job, outside the lock) still precede their
+    /// ResponseFinal on the wire.
     ///
     /// R311lq — the `actions` bound is the union of the two observer
     /// drain-sink concerns ([`ResponseSink`] + [`LivelinessGetPrune`])
@@ -1075,23 +1077,14 @@ impl ApplicationLayerObserver {
         self.drain_query_finals(sink);
     }
 
-    /// [`Self::flush_pending_replies`] for a host that sends after it lets go of this observer:
-    /// the staged query replies move into `owed` whole, and the liveliness-get prunes, which put
-    /// nothing on a link, run through `prunes` here. The host sends `owed` ([`OwedReplies::send`])
-    /// once it has let go of the observer, and before it takes again. The answers to the peer's
-    /// Interests are not here: a host that sends after it lets go dispatches into `owed` itself.
-    ///
-    /// A send may wait for room on its link, for as long as the link stays full, and whoever
-    /// holds this observer meanwhile stops every thread that needs it, the drive thread first.
-    pub fn take_owed_replies<P: LivelinessGetPrune>(&mut self, owed: &mut OwedReplies, prunes: &P) {
-        self.take_owed_reply_bodies(owed);
+    /// The liveliness gets that ended since the last look, pruned through `prunes`, which puts
+    /// nothing on a link: what [`Self::flush_pending_replies`] does besides its sends, for a host
+    /// whose dispatch sends nothing from under this observer. Its queryables answer once the
+    /// observer is let go ([`Self::dispatch_event_with_finals`]), and the answers to its peer's
+    /// Interests are written into the host's own [`OwedReplies`](crate::owed_replies::OwedReplies)
+    /// by the dispatch.
+    pub fn prune_ended_gets<P: LivelinessGetPrune>(&mut self, prunes: &P) {
         self.drain_get_prunes(prunes);
-    }
-
-    /// The staged query replies alone, into `owed`: [`Self::flush_query_reply_bodies`] for a host
-    /// that sends after it lets go of this observer (see [`Self::take_owed_replies`]).
-    pub fn take_owed_reply_bodies(&mut self, owed: &mut OwedReplies) {
-        owed.take_replies_from(&mut self.peers.replies);
     }
 
     /// R311lq — drain the staged queryable data replies (`peers.replies`)
@@ -3554,6 +3547,7 @@ mod shared_half_window_tests {
                 event,
                 &mut told,
                 &crate::declare_reply_sink::Unanswered,
+                &mut crate::reply_pass::NoReplyUnderLock,
             );
         });
         assert_eq!(

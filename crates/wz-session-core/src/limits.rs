@@ -1019,7 +1019,7 @@ mod enforcement {
 
     /// `MAX_PENDING_REPLIES` stated as two: the third reply is refused to the handler as a full
     /// stage and counted, the two staged and the query's `Final` are kept, and the stage keeps
-    /// its quota when its replies are taken to be sent. A peer's tables, where a slot observer
+    /// its quota when its replies are sent. A peer's tables, where a slot observer
     /// stages, are held the same, and keep the quota when the peer is forgotten.
     #[cfg(feature = "query-queryable")]
     #[test]
@@ -1027,6 +1027,19 @@ mod enforcement {
         use crate::query_sink::ReplyError;
         use crate::reply_stage::ReplyStaging;
         use std::sync::{Arc, Mutex};
+        /// A link that takes every reply sent to it.
+        struct Taken;
+        impl crate::response_sink::ResponseSink for Taken {
+            #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
+            fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
+            #[cfg(feature = "codec-response-final")]
+            fn send_response_final(
+                &self,
+                _request_id: crate::wire_id::RequestId,
+                _qos: crate::sample::QosLevel,
+            ) {
+            }
+        }
         held_to_two(
             SessionLimits::select_max_pending_replies,
             MaxPendingReplies::DOMAIN.is_singleton(),
@@ -1060,8 +1073,7 @@ mod enforcement {
                     "the query still owes its Final"
                 );
 
-                let mut owed = crate::owed_replies::OwedReplies::new();
-                observer.take_owed_reply_bodies(&mut owed);
+                observer.flush_query_reply_bodies(&Taken);
                 assert_eq!(observer.pending_reply_count(), 0);
                 crate::driver_loop::deliver_frame(&queries(1..2), |event| {
                     observer.dispatch_event(event, &crate::declare_reply_sink::Unanswered)
