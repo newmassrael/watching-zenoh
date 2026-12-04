@@ -136,7 +136,9 @@ use wz_runtime_coop::faces::{
 // A link's gates and its actions lie in cells of the session's tables where the round holds the
 // links back; the direct read places neither.
 use wz_runtime_coop::link_cells::CellRef;
-use wz_runtime_coop::reassembly_rx::{session_reassembly, ChainStore};
+#[cfg(feature = "reassembly-router")]
+use wz_runtime_coop::reassembly_rx::session_reassembly;
+use wz_runtime_coop::reassembly_rx::ChainStore;
 #[cfg(feature = "group")]
 use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", feature = "threads"))]
@@ -1190,7 +1192,10 @@ impl Drop for AbiValue {
 struct LentApart {
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
     /// lies inline in the engine's place; a table of the arena's rows makes each row's own.
-    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
     router: SessionReassembly,
     handle_place: Option<HandlePlace>,
     abi_value: AbiValue,
@@ -1211,7 +1216,10 @@ struct SessionLent<Rec: 'static> {
     /// once into the open's frame and once more into this value.
     transport: TransportTables,
     /// The Router of the round's links, or of the dial role's where its row lies inline.
-    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
     router: SessionReassembly,
     /// The rows of the faces' read slots and send places the plan laid out, the dial role's
     /// first (`ArenaPlan::lay_direct_faces`), which the open lends and makes.
@@ -1390,7 +1398,11 @@ fn lend_session<Rec: 'static>(
     from: &OpenFrom<'_>,
     memory: &'static dyn ArenaMemory,
     config: &CoopConfig<Counted>,
-    #[cfg(not(any(feature = "listen", feature = "group")))] policy: &SessionPolicy,
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
+    policy: &SessionPolicy,
 ) -> Result<(), ArenaRefused> {
     // A region's plan is read where the region keeps it; only an open laid out from its config
     // makes a plan, here.
@@ -1541,7 +1553,10 @@ fn lend_session<Rec: 'static>(
     } = claimed;
     #[cfg(not(wz_on_use))]
     let abi_value = AbiValue::at(abi_value);
-    #[cfg(not(any(feature = "listen", feature = "group")))]
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
     let router = chain_router(policy, &transport.reassembly);
     // SAFETY: as above, for the step places' fields.
     let steps = unsafe { StatePlaces::steps(region_places) };
@@ -1669,7 +1684,10 @@ fn lend_session<Rec: 'static>(
     // lends them is written once, below, from the local it was made in.
     unsafe {
         addr_of_mut!((*at).transport).write(transport);
-        #[cfg(not(any(feature = "listen", feature = "group")))]
+        #[cfg(all(
+            not(any(feature = "listen", feature = "group")),
+            feature = "reassembly-router"
+        ))]
         addr_of_mut!((*at).router).write(router);
         #[cfg(any(feature = "listen", feature = "group"))]
         addr_of_mut!((*at).face_rows).write(plan.peers().sets());
@@ -1721,7 +1739,10 @@ fn lend_session<Rec: 'static>(
     let _every_field_is_written = |lent: &SessionLent<Rec>| {
         let SessionLent {
             transport: _,
-            #[cfg(not(any(feature = "listen", feature = "group")))]
+            #[cfg(all(
+                not(any(feature = "listen", feature = "group")),
+                feature = "reassembly-router"
+            ))]
                 router: _,
             #[cfg(any(feature = "listen", feature = "group"))]
                 face_rows: _,
@@ -4899,6 +4920,7 @@ pub(crate) type SessionReassembly = wz_runtime_coop::reassembly_rx::SessionReass
 pub(crate) type ChainSource = <crate::StatePolicy as ChainStore>::Source;
 
 /// A reassembly Router of the session under `policy`, its chains staged as `chains` says.
+#[cfg(feature = "reassembly-router")]
 fn chain_router(policy: &SessionPolicy, chains: &ChainSource) -> SessionReassembly {
     session_reassembly(policy, <crate::StatePolicy as ChainStore>::chains(chains))
 }
@@ -9844,7 +9866,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             &from,
             memory,
             &config,
-            #[cfg(not(any(feature = "listen", feature = "group")))]
+            #[cfg(all(
+                not(any(feature = "listen", feature = "group")),
+                feature = "reassembly-router"
+            ))]
             &policy,
         )?;
         // SAFETY: the lend answered Ok, so it wrote a whole lend in `lent_at`, which nothing else
@@ -9905,7 +9930,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let taken = direct::lend_face_rows::<L, C>(
             lent.arena.arena_mut(),
             lent.face_rows,
+            #[cfg(feature = "reassembly-router")]
             &policy,
+            #[cfg(feature = "reassembly-router")]
             &lent.transport.reassembly,
         )
         .map_err(ArenaRefused::Lend)?;
@@ -9913,8 +9940,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // role's alone made: each other face is made at its place's first face or its group's
         // join, its Router over the same chain buffers.
         #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
-        let taken =
-            direct::count_face_rows::<L, C>(lent.face_rows, &policy, &lent.transport.reassembly)?;
+        let taken = direct::count_face_rows::<L, C>(
+            lent.face_rows,
+            #[cfg(feature = "reassembly-router")]
+            &policy,
+            #[cfg(feature = "reassembly-router")]
+            &lent.transport.reassembly,
+        )?;
         // The rows of the groups the config states, as many as the open makes a place for (one, the
         // session's transport, unless `multicast-beside-unicast` holds groups beside its links),
         // each made where it lies and kept there for the session's life: the arena's, or, where the
@@ -10401,7 +10433,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // here, and nothing drops the lend.
         let apart = unsafe {
             LentApart {
-                #[cfg(not(any(feature = "listen", feature = "group")))]
+                #[cfg(all(
+                    not(any(feature = "listen", feature = "group")),
+                    feature = "reassembly-router"
+                ))]
                 router: core::ptr::read(&lent.router),
                 handle_place: core::ptr::read(&lent.handle_place),
                 abi_value: core::ptr::read(&lent.abi_value),
@@ -10440,7 +10475,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                             handed: _,
                     },
-                #[cfg(not(any(feature = "listen", feature = "group")))]
+                #[cfg(all(
+                    not(any(feature = "listen", feature = "group")),
+                    feature = "reassembly-router"
+                ))]
                     router: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     face_rows: _,
@@ -10507,7 +10545,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
     ) -> EngineHold<Self> {
         let LentApart {
-            #[cfg(not(any(feature = "listen", feature = "group")))]
+            #[cfg(all(
+                not(any(feature = "listen", feature = "group")),
+                feature = "reassembly-router"
+            ))]
             router,
             handle_place,
             abi_value,
@@ -10621,7 +10662,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         unsafe {
             direct::init_face_rows(
                 NonNull::new_unchecked(addr_of_mut!((*at).direct)),
-                #[cfg(not(any(feature = "listen", feature = "group")))]
+                #[cfg(all(
+                    not(any(feature = "listen", feature = "group")),
+                    feature = "reassembly-router"
+                ))]
                 router,
                 #[cfg(any(feature = "listen", feature = "group"))]
                 taken,
