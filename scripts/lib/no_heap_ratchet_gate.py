@@ -33,7 +33,11 @@ handler), so its families are read off a C program, `crates/wz-capi-pico/tests/c
 pico_no_heap_after_open.c`, built against that library and run as two processes, each counting
 every allocation its process makes from its open to its close: one window of every round, no
 warm-up left out, so its `grown` is 0 by construction and its `allocs` hold what a warm-up would.
-Its lines are a second reading; `--check` and `--fill` read every reading they are given as one.
+It is built in each of zenoh-pico's threading arms, and reads families of its own in each (a family
+whose macro ends in `_MT` is one of the multi-threaded arm). Its lines are a second reading;
+`--check` and `--fill` read every reading they are given as one. The package test of a Windows
+package runs the same program against the release DLL, counting in the slots of the DLL's import
+address table, and judges its arm's families alone (`--check --arm`).
 
 ## Why the least window
 
@@ -89,6 +93,10 @@ and 0 only when every row was judged and held.
     --check READING...   judge the readings, read as one, against the table
     --fill READING...    print the `families` object the readings write, to commit; a filled row
                          is never loosened by it
+    --check READING --arm single-threaded|multi-threaded
+                         judge the C program's families of that arm alone: the reading of
+                         one Windows package (pico_windows_package.py --test), whose library
+                         is one arm
     --release-form=ARGS  fail when the cargo arguments a release profile resolved to (the first
                          line of `wz_config.py --resolve-build`) name the on-use form, before the
                          lane builds it (docs/c-abi-migration/heap-native.md, 9.2); given with
@@ -116,6 +124,10 @@ TEST_FILE = Path("crates/wz-capi-pico/tests/no_heap_after_open.rs")
 # names from its `#define NO_HEAP_FAMILY_<ROLE> "<name>"` lines.
 PROGRAM_FILE = Path("crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c")
 PROGRAM_FAMILY = re.compile(r'^#define NO_HEAP_FAMILY_[A-Z_]+ "([^"]+)"\s*$', re.M)
+# The same lines with the macro's name: a name that ends in `_MT` is a family of the library's
+# multi-threaded arm, every other one of its single-threaded arm (`--arm`).
+PROGRAM_ARM_FAMILY = re.compile(r'^#define NO_HEAP_FAMILY_([A-Z_]+) "([^"]+)"\s*$', re.M)
+ARMS = {"single-threaded": False, "multi-threaded": True}
 SCHEMA = "wz-no-heap-ratchet/1"
 TABLE_KEYS = {"about", "schema", "tolerance", "families"}
 # What the table says of each capability of the measured build's profile: the families that
@@ -557,9 +569,12 @@ def exit_status(judged: list[Judged], findings: list[str]) -> int:
     return 3 if "NOT-MEASURED" in outcomes else 0
 
 
-def check(reading_text: str, table_text: str, capabilities: set[str] | None = None) -> int:
+def check(reading_text: str, table_text: str, capabilities: set[str] | None = None,
+          only: set[str] | None = None) -> int:
     """Judge a reading against a table, print every family's outcome, and return the status; with
-    `capabilities`, the profile's, each judged by its row too (`coverage`)."""
+    `capabilities`, the profile's, each judged by its row too (`coverage`); with `only`, the
+    families of one arm of the C program (`program_arm_families`), those rows alone, a family of
+    the reading outside them failing as one of another arm's."""
     try:
         tolerance, rows = load_table(table_text)
         cap_rows = load_capabilities(table_text)
@@ -571,7 +586,14 @@ def check(reading_text: str, table_text: str, capabilities: set[str] | None = No
         print(f"  no-heap-ratchet FAIL: {finding}", file=sys.stderr)
     if findings:
         return 1
-    judged = judge(found, rows, tolerance)
+    stray: list[Judged] = []
+    if only is not None:
+        rows = {family: row for family, row in rows.items() if family in only}
+        stray = [Judged(family, "FAIL", "the reading has this family and the arm it judges has "
+                                        "not: the program ran in another arm than the one named")
+                 for family in sorted(set(found) - only)]
+        found = {family: reading for family, reading in found.items() if family in only}
+    judged = stray + judge(found, rows, tolerance)
     if capabilities is not None:
         judged += coverage(capabilities, cap_rows, found)
     for j in judged:
@@ -620,6 +642,13 @@ def declared_families(text: str) -> list[str]:
 
 def program_families(text: str) -> list[str]:
     return PROGRAM_FAMILY.findall(text)
+
+
+def program_arm_families(text: str, multi: bool) -> set[str]:
+    """The families the C program reads in the multi-threaded arm (`multi`) or the
+    single-threaded one, by the name of the macro that names each."""
+    return {family for macro, family in PROGRAM_ARM_FAMILY.findall(text)
+            if macro.endswith("_MT") == multi}
 
 
 def declared(table_text: str, test_text: str, program_text: str | None = None) -> list[str]:
@@ -861,6 +890,40 @@ def selftest() -> int:
         "no program family read"
     cases += 1
 
+    # The C program's families split by arm on their macro's name, and a reading judged by one arm
+    # holds that arm's rows alone: a clean reading of the arm passes, one missing a family of the
+    # arm, carrying a family of the other arm, or allocating fails.
+    arm_program = ('#define NO_HEAP_FAMILY_DIAL "nostd-put"\n'
+                   '#define NO_HEAP_FAMILY_DIAL_MT "nostd-mt-put"\n')
+    assert program_arm_families(arm_program, False) == {"nostd-put"}, arm_program
+    assert program_arm_families(arm_program, True) == {"nostd-mt-put"}, arm_program
+    arm_table = _table(**{"put-small": _row(2.0), "nostd-put": _row(0, locked=True, debt=None),
+                          "nostd-mt-put": _row(0, locked=True, debt=None)})
+    one_window = {"windows": 1}
+
+    def _run_arm(reading: str, only: set[str]) -> tuple[int, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = check(reading, arm_table, None, only)
+        return status, out.getvalue() + err.getvalue()
+
+    status, shown = _run_arm(_line("nostd-mt-put", 0, **one_window), {"nostd-mt-put"})
+    assert status == 0 and "put-small" not in shown, f"a clean reading of its arm failed: {shown}"
+    status, shown = _run_arm(_line("nostd-mt-put", 0, **one_window), {"nostd-mt-put", "nostd-put"})
+    assert status == 1 and "FAIL nostd-put" in shown, f"an arm's family left out passed: {shown}"
+    status, shown = _run_arm("\n".join([_line("nostd-mt-put", 0, **one_window),
+                                        _line("nostd-put", 0, **one_window)]), {"nostd-mt-put"})
+    assert status == 1 and "another arm" in shown, f"a family of the other arm passed: {shown}"
+    status, shown = _run_arm(_line("nostd-mt-put", 3, **one_window), {"nostd-mt-put"})
+    assert status == 1 and "FAIL nostd-mt-put" in shown, f"an allocation of the arm passed: {shown}"
+    real_program = (ROOT / PROGRAM_FILE).read_text(encoding="utf-8")
+    assert program_arm_families(real_program, False) and program_arm_families(real_program, True), \
+        f"{PROGRAM_FILE} declares no family of one arm"
+    with contextlib.redirect_stderr(io.StringIO()):
+        refused = main(["--check", "/nonexistent", "--arm", "single-threaded", "--profile", "x"])
+    assert refused == 1, "--arm with --profile was taken"
+    cases += 1
+
     # Each capability of the profile is held by a row: its families read and built, or a reason
     # that names its code; one with neither, or whose family was not built, is NOT-MEASURED.
     caps_table = json.dumps({"about": "fixture", "schema": SCHEMA, "tolerance": 0.05,
@@ -911,7 +974,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--table", type=Path, default=ROOT / TABLE)
     ap.add_argument("--profile", type=Path, metavar="PROFILE",
                     help="with --check: every capability this profile turns on is held by a row")
+    ap.add_argument("--arm", choices=sorted(ARMS),
+                    help="with --check: judge the C program's families of this arm alone, a "
+                         "reading of one library's package")
     args = ap.parse_args(argv)
+    if args.arm is not None and (args.check is None or args.profile is not None):
+        print("  no-heap-ratchet FAIL: --arm judges a reading of the C program with --check and "
+              "no --profile, whose capabilities the whole table holds", file=sys.stderr)
+        return 1
     if args.selftest:
         return selftest()
     if args.release_form is not None:
@@ -961,7 +1031,16 @@ def main(argv: list[str] | None = None) -> int:
                       f"of the pico C ABI: the reader stopped matching, which a pass would hide",
                       file=sys.stderr)
                 return 1
-        return check(reading_text, table_text, capabilities)
+        only = None
+        if args.arm is not None:
+            only = program_arm_families((ROOT / PROGRAM_FILE).read_text(encoding="utf-8"),
+                                        ARMS[args.arm])
+            if not only:
+                print(f"  no-heap-ratchet FAIL: {PROGRAM_FILE} declares no family of the "
+                      f"{args.arm} arm: the reader stopped matching, which a pass would hide",
+                      file=sys.stderr)
+                return 1
+        return check(reading_text, table_text, capabilities, only)
     rows, notes = fill(reading_text, table_text)
     if rows is None:
         for note in notes:

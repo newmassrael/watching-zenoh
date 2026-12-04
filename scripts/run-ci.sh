@@ -13890,7 +13890,8 @@ _c1p32_pico_profile_tests() {
 # table that grows once at its first use after open allocates in a warm-up and in no counted round.
 # The library without `std` is measured too (`nostd-` families), by the C program
 # crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c: the release library's form, whose
-# allocations a Rust test cannot see.
+# allocations a Rust test cannot see, in each of zenoh-pico's threading arms the release ships a
+# library of (`nostd-mt-` the multi-threaded one, whose read task runs on a thread of the library).
 #
 # The build measured is the release library's: the cargo arguments and the limits of the profile
 # the Windows package is built from (configs/profiles/host-peer-ext-admin.conf), resolved as the packager
@@ -13934,16 +13935,22 @@ layer_c1nh_no_heap_after_open() {
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
-    # it: a C program built against it in its single-threaded arm counts what each of its two
-    # processes allocates from the open on, in a reading of its own, which the gate reads with the
-    # test's. The program stands in front of glibc's allocator, so the leg is a Linux one.
+    # it: a C program built against it counts what each of its two processes allocates from the
+    # open on, in a reading of its own, which the gate reads with the test's; once in the
+    # single-threaded arm and once in the multi-threaded one, each a library and a reading of its
+    # own. The program stands in front of glibc's allocator, so the legs are Linux ones.
     local nostd_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd.txt"
-    rm -f "$nostd_reading"
+    local nostd_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-mt.txt"
+    rm -f "$nostd_reading" "$nostd_mt_reading"
     _runci_leg measure_nostd -- env "${limit_env[@]}" WZ_NO_HEAP_READING="$nostd_reading" \
         WZ_PICO_ENGINE=coop WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
         "what the pico C ABI without std allocates after open" peer
-    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" --profile "$profile"
+    _runci_leg measure_nostd_mt -- env "${limit_env[@]}" WZ_NO_HEAP_READING="$nostd_mt_reading" \
+        WZ_PICO_ENGINE=coop WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
+        bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
+        "what the pico C ABI without std allocates after open, multi-threaded" peer,multi-thread
+    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
     _runci_legs_close
 }
 
