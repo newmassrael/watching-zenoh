@@ -5,9 +5,8 @@
 //! datagram link (`udp_link`), a dial to `tcp/...` the stream link (`stream_link`), a dial to
 //! `tls/...` the stream link over the secure channel the stack was given (`with_tls`; without one
 //! it is unsupported). On the slot profile each is an [`IpDriver`], so a session slot holds one type
-//! for all; on the heap profile each is a variant of one `IpLink` in its
-//! cell, read as that type where nothing adds to the stack's links (`IpLinks::closed`) and behind
-//! its variant's table where a stack wrapping this one does (`OwnedHeapLink`).
+//! for all; on the heap profile each is a variant of one `IpLink` in its cell, read as that type,
+//! the links a stack wrapping this one makes among them.
 //!
 //! On the slot profile the stack is `IpStack`, whose links claim their buffers from the image's
 //! tables and live in the session slots. On the heap profile it is `IpLinks`, the session shell's
@@ -28,8 +27,6 @@ use core::net::{IpAddr, SocketAddr};
 use wz_session_core::byte_cells::ByteSource;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::group_locator::GroupLocator;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_session_core::link::BoxedLinkDriver;
 #[cfg(feature = "session-slot")]
 use wz_session_core::session_slot::SlotDriver;
 
@@ -38,7 +35,7 @@ use crate::erased_socket::{ErasedSocket, HoldsSocket, SOCKET_WORDS};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::ip_link::{ClosedSet, IpLink, LinkSet, OwnedOpenSet, PlacesStream};
+use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
@@ -134,34 +131,28 @@ where
 /// named, one body whatever the socket ([`LinkBody`]), its receive buffer and the memory it
 /// encodes its frames into lent by the image's byte tables. A stream link is written where the
 /// session's slot keeps it ([`LinkBody::stream_in`]) rather than built in the frame of the dial and
-/// moved there. The heap profile holds each link behind its own table instead (`OwnedHeapLink`).
+/// moved there. The heap profile holds the same body in a cell of its own (`IpLink`).
 pub type IpDriver = LinkBody;
 
-/// A link of the heap profile's stack ([`IpLinks`]), as the session shell's pump reads it: the
-/// datagram or stream driver the dial named, behind one pointer, each read going through the
-/// driver's own table and nothing else, a reference that counts nothing on the link its session's
-/// sink owns (`crate::ip_link::OwnedOpenSet`). The heap profile's sessions already reach their link
-/// through a table, so the slot profile's one type for every link, [`IpDriver`], would be a second
-/// dispatch under the first there.
+/// A link of a stack read behind its tables, as the session shell's pump reads it: each read going
+/// through the link's own table, a reference that counts nothing on the link its session's sink
+/// owns ([`crate::ip_link::owned_behind_tables`]), what a stack whose links are of more than one
+/// type hands its session (a test's stand-in, a program's transport).
 ///
 /// `N` is how the cells the links lie in are counted (`crate::link_cells::CountKind`).
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type OwnedHeapLink<N = OneTask> = crate::ip_link::OwnedLink<dyn SessionDatagramLink, N>;
 
-/// The link of [`IpLinks`] over the datagram sockets `U` and its streams, beside the kind of link
-/// the set `F` adds, as `F` hands it to its session (`SessionLinks::Pump`).
+/// The link of [`IpLinks`] over the datagram sockets `U` and its streams, beside the one kind `X`
+/// its composer holds, as the stack hands it to its session (`SessionLinks::Pump`): a reference
+/// that counts nothing on the one type every link of the stack is, which its sink owns.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type SetPump<N, F> = <F as LinkSet<N>>::Pump<IpLink<N, <F as LinkSet<N>>::Added>>;
+pub type IpPump<N = OneTask, X = NoLink> = OwnedLink<IpLink<N, X>, N>;
 
 /// What the opening of a link of [`IpLinks`] over `U` and its streams answers: the link as the
-/// set `F` hands it to its session ([`SetPump`]), or why it was refused.
+/// stack hands it to its session ([`IpPump`]), or why it was refused.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type SetOpened<N, F> = Result<OpenedLink<SetPump<N, F>, N>, LinkOpenError>;
-
-/// The links [`IpLinks`] over `U` and its streams makes, beside the kind of link the set `F`
-/// adds, as one type.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type IpLinkOf<N, F> = IpLink<N, <F as LinkSet<N>>::Added>;
+pub type IpOpened<N = OneTask, X = NoLink> = Result<OpenedLink<IpPump<N, X>, N>, LinkOpenError>;
 
 /// The cell a link that opens now is made in (`LinkCell::made`), had once what the link is made
 /// of is: refused [`LinkOpenError::Unsupported`] when `fits` says the rows of the build do not name
@@ -193,10 +184,9 @@ pub(crate) struct LinkCell<K, N: CountKind = OneTask>(CellClaim<K, N>);
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<K, N: CountKind> LinkCell<K, N> {
     /// The link `make` writes in the cell's place, which it is handed, as a handle on the cell:
-    /// what a stack hands its session as the set of its links reads them, the stack's own type
-    /// where the set is closed ([`crate::ip_link::IpLink`]) and its traits' tables where it is
-    /// open ([`crate::ip_link::OwnedOpenSet`]). [`LinkOpenError::Exhausted`] when `make` left the
-    /// link elsewhere, the cell given back unread.
+    /// what a stack hands its session, the stack's own type ([`crate::ip_link::IpLink`]).
+    /// [`LinkOpenError::Exhausted`] when `make` left the link elsewhere, the cell given back
+    /// unread.
     /// Inlined: what `make` captures is then written into the cell from where it lies, not first
     /// gathered into the maker on the stack.
     #[inline]
@@ -222,11 +212,11 @@ impl<K, N: CountKind> LinkCell<K, N> {
 /// `N` is how the sessions the links serve count the handles on a link
 /// (`crate::link_cells::CountKind`), which the cells they are lent are flagged by. Each link they
 /// make waits for its input in its own loop, until [`IpLinks::waited_by_owner`] makes its owner
-/// the one that waits. `F` is how a session reads the links
-/// ([`LinkSet`]): behind their variants' tables, one of a set a stack wrapping these adds to, until
-/// [`IpLinks::closed`] says nothing does and the session reads each as [`IpLink`] itself.
+/// the one that waits. A session reads each link as the one type every link of the stack is,
+/// [`IpLink`], beside the one kind `X` its composer holds ([`IpLinks::closed`]), so each call
+/// on a link is a tag test and its variant's body and no table is reached.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct IpLinks<U, D, L = NoDial, G = NoGroups, N: CountKind = OneTask, F = OwnedOpenSet> {
+pub struct IpLinks<U, D, L = NoDial, G = NoGroups, N: CountKind = OneTask, X = NoLink> {
     local: IpAddr,
     dial: D,
     tls: L,
@@ -242,7 +232,7 @@ pub struct IpLinks<U, D, L = NoDial, G = NoGroups, N: CountKind = OneTask, F = O
     /// group of links given none has the transport's own buffer.
     group_rx: N::Groups,
     datagrams: core::marker::PhantomData<fn() -> U>,
-    set: core::marker::PhantomData<fn() -> F>,
+    added: core::marker::PhantomData<fn() -> X>,
 }
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
@@ -368,20 +358,20 @@ impl<N: CountKind> Default for LinkPlace<N> {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<N: CountKind> LinkPlace<N> {
     /// The stream link over the connected `socket` (a `tcp/` link over a plain stream, a `tls/`
-    /// one over a secure channel), over the buffers `rx` and `tx`, read as the set `F` reads its
-    /// links: refused when the build's rows do not name both its ends, written where it lies, in a
+    /// one over a secure channel), over the buffers `rx` and `tx`, as the stack's one type:
+    /// refused when the build's rows do not name both its ends, written where it lies, in a
     /// cell when the stack was lent some, and waited on by its owner when the stack says so. The
     /// socket comes held as the link holds it, so one body opens the link of every stream type the
     /// stack carries, out of line: a dial, a dial made later and a port's accept each open one.
     #[inline(never)]
-    fn stream<F: LinkSet<N>>(
+    fn stream<X: HeldKind>(
         &self,
         socket: ErasedSocket<SOCKET_WORDS, N::Flag>,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> SetOpened<N, F> {
+    ) -> IpOpened<N, X> {
         let fits = socket.ends().is_some_and(StreamEnds::fit);
-        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
+        crate::ip_link::open_link::<N, X>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::stream_in(place, |flow| {
                 let flow =
                     StreamFlow::erased_in(flow, socket, rx, 0, tx, StreamFraming::LengthPrefix);
@@ -401,22 +391,22 @@ impl<N: CountKind> LinkPlace<N> {
     /// link socket a port's peer's link holds too (`LinkSocket`), so every datagram link is one
     /// driver. Left to the compiler to inline: a build that only dials has one caller, and a body
     /// of its own there would add a call and save nothing.
-    fn udp<U, F>(
+    fn udp<U, X>(
         &self,
         socket: U,
         peer: Option<SocketAddr>,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> SetOpened<N, F>
+    ) -> IpOpened<N, X>
     where
         U: DatagramSocket + 'static,
         N::Flag: HoldsDatagram<U, N>,
-        F: LinkSet<N>,
+        X: HeldKind,
     {
         #[cfg(feature = "udp-listen")]
         let socket = LinkSocket::<U, N::Shared, N::Ports>::Own(socket);
         let fits = datagram_ends_fit(&socket, peer);
-        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
+        crate::ip_link::open_link::<N, X>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, socket, peer, rx, tx);
                 if self.owner_waits {
@@ -430,21 +420,21 @@ impl<N: CountKind> LinkPlace<N> {
     /// [`Self::udp`] for the link of the peer `peer` a `udp/` port told apart, over its share
     /// of the port: the same variant and driver as a socket of the stack's own (`LinkSocket`).
     #[cfg(feature = "udp-listen")]
-    fn peer<U, F>(
+    fn peer<U, X>(
         &self,
         share: PortPeerOf<U, N>,
         peer: SocketAddr,
         rx: RxOf<N>,
         tx: TxOf<N>,
-    ) -> SetOpened<N, F>
+    ) -> IpOpened<N, X>
     where
         U: DatagramSocket + 'static,
         N::Flag: HoldsDatagram<U, N>,
-        F: LinkSet<N>,
+        X: HeldKind,
     {
         let share = LinkSocket::<U, N::Shared, N::Ports>::Port(share);
         let fits = datagram_ends_fit(&share, Some(peer));
-        crate::ip_link::open_link::<N, F>(heap_link(&self.cells, fits)?, |place| {
+        crate::ip_link::open_link::<N, X>(heap_link(&self.cells, fits)?, |place| {
             LinkBody::datagram_in(place, |flow| {
                 let flow = DatagramFlow::with_peer_in(flow, share, Some(peer), rx, tx);
                 if self.owner_waits {
@@ -488,13 +478,13 @@ where
             ports: None,
             group_rx: Default::default(),
             datagrams: core::marker::PhantomData,
-            set: core::marker::PhantomData,
+            added: core::marker::PhantomData,
         }
     }
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, F> IpLinks<U, D, L, G, N, F>
+impl<U, D, L, G, N: CountKind, X> IpLinks<U, D, L, G, N, X>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -503,12 +493,12 @@ where
     L::Stream: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
     /// The same links, for sessions that count the handles on a link as `M` does
     /// ([`SessionLinks`]'s `N`): asked before a session is opened over them, which is when it
     /// lends them its cells.
-    pub fn counted_by<M: CountKind>(self) -> IpLinks<U, D, L, G, M, F> {
+    pub fn counted_by<M: CountKind>(self) -> IpLinks<U, D, L, G, M, X> {
         #[cfg(feature = "udp-listen")]
         debug_assert!(
             self.ports.is_none(),
@@ -528,12 +518,12 @@ where
             ports: None,
             group_rx: Default::default(),
             datagrams: self.datagrams,
-            set: self.set,
+            added: self.added,
         }
     }
 
     /// The same links, whose `tls/` links run over the secure channels `tls` opens.
-    pub fn with_tls<S: StreamDial>(self, tls: S) -> IpLinks<U, D, S, G, N, F> {
+    pub fn with_tls<S: StreamDial>(self, tls: S) -> IpLinks<U, D, S, G, N, X> {
         IpLinks {
             local: self.local,
             dial: self.dial,
@@ -544,13 +534,13 @@ where
             ports: self.ports,
             group_rx: self.group_rx,
             datagrams: self.datagrams,
-            set: self.set,
+            added: self.added,
         }
     }
 
     /// The same links, which join the multicast groups `groups` joins
     /// ([`SessionLinks::open_group`]).
-    pub fn with_groups<J: GroupJoiner>(self, groups: J) -> IpLinks<U, D, L, J, N, F> {
+    pub fn with_groups<J: GroupJoiner>(self, groups: J) -> IpLinks<U, D, L, J, N, X> {
         IpLinks {
             local: self.local,
             dial: self.dial,
@@ -561,7 +551,7 @@ where
             ports: self.ports,
             group_rx: self.group_rx,
             datagrams: self.datagrams,
-            set: self.set,
+            added: self.added,
         }
     }
 
@@ -574,17 +564,13 @@ where
         self
     }
 
-    /// The same links, read by their sessions as the one type they are ([`IpLink`]): what a build
-    /// whose sessions open over these links and no others states, so that each call a session's
-    /// read makes on a link is the tag test and the variant's body, and no table is reached. `X` is
-    /// the one kind of link the build's composer adds beside these, held as that type's
-    /// [`LinkBody::Added`] ([`crate::session_drive::HoldsLink`]); [`crate::ip_link::NoLink`]
-    /// where it adds none. A wrapping stack's link (`ws/`, `unixpipe/`, `serial/`) is the
+    /// The same links beside the one kind of link `Y` the build's composer holds, held as their
+    /// one type's [`LinkBody::Added`] ([`crate::session_drive::HoldsLink`]) and sent through as
+    /// every link of the stack is; [`crate::ip_link::NoLink`], the kind links are made with,
+    /// where it holds none. A wrapping stack's link (`ws/`, `unixpipe/`, `serial/`) is the
     /// type's stream variant ([`PlacesStream`]).
     #[must_use]
-    pub fn closed<X: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        self,
-    ) -> IpLinks<U, D, L, G, N, ClosedSet<X>> {
+    pub fn closed<Y: HeldKind>(self) -> IpLinks<U, D, L, G, N, Y> {
         IpLinks {
             local: self.local,
             dial: self.dial,
@@ -595,7 +581,7 @@ where
             ports: self.ports,
             group_rx: self.group_rx,
             datagrams: self.datagrams,
-            set: core::marker::PhantomData,
+            added: core::marker::PhantomData,
         }
     }
 
@@ -631,7 +617,7 @@ where
     /// the other end does not take is [`LinkOpenError::Refused`]; a protocol the links do not
     /// carry (a `tls/` dial on links given no secure channel) is [`LinkOpenError::Unsupported`],
     /// before any buffer is claimed; buffers claimed before a refusal go back with it.
-    pub fn dial(&self, to: Locator) -> SetOpened<N, F> {
+    pub fn dial(&self, to: Locator) -> IpOpened<N, X> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -641,7 +627,7 @@ where
                 let (rx, tx) = self.shape.buffers(self.shape.datagram_rx)?;
                 // Port 0 has the stack choose a free one, one per initiator session.
                 let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
-                self.shape.place.udp::<U, F>(socket, Some(ip.at), rx, tx)
+                self.shape.place.udp::<U, X>(socket, Some(ip.at), rx, tx)
             }
             LinkProto::Tcp if !D::CARRIED => Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
@@ -649,7 +635,7 @@ where
                 let socket = self.dial.dial(ip.at)?;
                 self.shape
                     .place
-                    .stream::<F>(ErasedSocket::stream(socket), rx, tx)
+                    .stream::<X>(ErasedSocket::stream(socket), rx, tx)
             }
             LinkProto::Tls if !L::CARRIED => Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
@@ -657,7 +643,7 @@ where
                 let channel = self.tls.dial(ip.at)?;
                 self.shape
                     .place
-                    .stream::<F>(ErasedSocket::stream(channel), rx, tx)
+                    .stream::<X>(ErasedSocket::stream(channel), rx, tx)
             }
         }
     }
@@ -672,7 +658,7 @@ pub(crate) const fn opens_ipv6<U: DatagramSocket, D: StreamDial, L: StreamDial>(
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, F> SessionLinks<N> for IpLinks<U, D, L, G, N, F>
+impl<U, D, L, G, N: CountKind, X> SessionLinks<N> for IpLinks<U, D, L, G, N, X>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -681,23 +667,23 @@ where
     L::Stream: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
-    type Pump = SetPump<N, F>;
+    type Pump = IpPump<N, X>;
 
     #[cfg(feature = "dial-in-flight")]
-    type Dial = LinkDial<D::Stream, L::Stream, N, F>;
+    type Dial = LinkDial<D::Stream, L::Stream, N, X>;
 
     // The transport of the host's joiner the links were given, held by the group's session as
     // its own type.
     type Group = G::Transport;
 
     #[cfg(feature = "udp-listen")]
-    type Listener = LinkPort<U, D::Stream, L::Stream, N, F>;
+    type Listener = LinkPort<U, D::Stream, L::Stream, N, X>;
 
     // Links that listen on no `udp/` port listen on streams alone.
     #[cfg(not(feature = "udp-listen"))]
-    type Listener = StreamPort<D::Stream, L::Stream, N, F>;
+    type Listener = StreamPort<D::Stream, L::Stream, N, X>;
 
     // Every link of these is made in the call that begins its dial, a stream's connect waited for
     // there as zenoh-pico's open waits for it, so a dial is its made link.
@@ -730,7 +716,7 @@ where
         let (rx, tx) = self.shape.buffers(self.shape.datagram_rx)?;
         // The peer is whoever opens a session first; the driver is bound by its InitSyn.
         let socket = U::bind(SocketAddr::new(self.local, port)).map_err(bind_refused::<U>)?;
-        self.shape.place.udp::<U, F>(socket, None, rx, tx)
+        self.shape.place.udp::<U, X>(socket, None, rx, tx)
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
@@ -745,9 +731,9 @@ where
 
     /// The cell every link of these takes: one link of the stack's one type, whose variant is a
     /// datagram link, a link of a `udp/` port's peer, a plain stream's or a secure channel's. The
-    /// kind the set adds is a variant of the type too, though none of its links is made in a cell
-    /// a session lent (`crate::session_drive::HoldsLink`).
-    const LINK_CELL_BYTES: usize = CellRc::<IpLinkOf<N, F>>::cell_bytes();
+    /// kind its composer holds is a variant of the type too, though none of its links is made in a
+    /// cell a session lent (`crate::session_drive::HoldsLink`).
+    const LINK_CELL_BYTES: usize = CellRc::<IpLink<N, X>>::cell_bytes();
 
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, is placed through `cells`.
@@ -829,7 +815,7 @@ where
                 let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 self.shape
                     .place
-                    .udp::<U, F>(socket, Some(ip.at), rx, tx)
+                    .udp::<U, X>(socket, Some(ip.at), rx, tx)
                     .map(LinkDial::from)
             }
             LinkProto::Tcp => Ok(LinkDial(Dialing::Tcp(PendingStream {
@@ -878,7 +864,7 @@ where
                 return Ok(LinkPort::Datagram(DatagramPort {
                     port: CellRc::try_on_heap(port).ok_or(LinkOpenError::Exhausted)?,
                     shape: self.shape,
-                    set: core::marker::PhantomData,
+                    added: core::marker::PhantomData,
                 }));
             }
             LinkProto::Tcp if D::CARRIED => PortListener::Tcp(self.dial.listen(ip.at)?),
@@ -888,7 +874,7 @@ where
         let port = StreamPort {
             listener,
             shape: self.shape,
-            set: core::marker::PhantomData,
+            added: core::marker::PhantomData,
         };
         #[cfg(feature = "udp-listen")]
         let port = LinkPort::Stream(port);
@@ -912,10 +898,9 @@ where
 }
 
 /// A stack places a wrapping stack's stream link as its body's stream variant, in a cell of its
-/// own one type, handed on as its set hands every link of it: no table between a read and the
-/// link where the set is closed, behind the link's tables where it is open.
+/// own one type, handed on as it hands every link of it: no table between a read and the link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<U, D, L, G, N: CountKind, F> PlacesStream<N> for IpLinks<U, D, L, G, N, F>
+impl<U, D, L, G, N: CountKind, X> PlacesStream<N> for IpLinks<U, D, L, G, N, X>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -924,37 +909,37 @@ where
     L::Stream: 'static,
     <N as CountKind>::Flag: HoldsSocket<D::Stream> + HoldsSocket<L::Stream> + HoldsDatagram<U, N>,
     G: GroupJoiner,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
-    type Placed = CellRc<IpLinkOf<N, F>, N>;
+    type Placed = CellRc<IpLink<N, X>, N>;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
         make: impl FnOnce(&mut core::mem::MaybeUninit<StreamFlow<N::Flag>>) -> &mut StreamFlow<N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
-        heap_link::<IpLinkOf<N, F>, N>(cells, fits)?.made(|place| LinkBody::stream_in(place, make))
+        heap_link::<IpLink<N, X>, N>(cells, fits)?.made(|place| LinkBody::stream_in(place, make))
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        F::opened(placed, crate::session_drive::DynLink::ref_into_dyn)
+        crate::ip_link::owned_opened(placed)
     }
 }
 
 /// A dial of [`IpLinks`] ([`SessionLinks::begin_initiator`]): a link made when it was begun, or a
 /// `tcp/` (`S`) or `tls/` (`T`) stream still being made, whose link is one of the stack's links
-/// read as the set `F` reads them. The stream is held as its own type until it is made, and only
+/// of the stack's one type. The stream is held as its own type until it is made, and only
 /// then as its link holds it (`LinkPlace::stream`), so the wait for it asks the stream itself.
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "dial-in-flight"
 ))]
-pub struct LinkDial<S, T, N: CountKind = OneTask, F = OwnedOpenSet>(Dialing<S, T, N, F>)
+pub struct LinkDial<S, T, N: CountKind = OneTask, X = NoLink>(Dialing<S, T, N, X>)
 where
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
-    F: LinkSet<N>;
+    X: HeldKind;
 
 /// Where a [`LinkDial`] stands: its link made, or a stream of either protocol being made.
 // A dial is held by value in its face's row of the dials, a place the session reserved, so a
@@ -966,13 +951,13 @@ where
     not(feature = "session-slot"),
     feature = "dial-in-flight"
 ))]
-enum Dialing<S, T, N: CountKind, F>
+enum Dialing<S, T, N: CountKind, X>
 where
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
-    Made(Dialled<SetPump<N, F>, N>),
+    Made(Dialled<IpPump<N, X>, N>),
     Tcp(PendingStream<S, N>),
     Tls(PendingStream<T, N>),
 }
@@ -982,18 +967,18 @@ where
     not(feature = "session-slot"),
     feature = "dial-in-flight"
 ))]
-impl<S, T, N: CountKind, F> PendingDial<SetPump<N, F>, N> for LinkDial<S, T, N, F>
+impl<S, T, N: CountKind, X> PendingDial<IpPump<N, X>, N> for LinkDial<S, T, N, X>
 where
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N::Flag: HoldsSocket<S> + HoldsSocket<T>,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
-    fn poll(&mut self) -> Option<SetOpened<N, F>> {
+    fn poll(&mut self) -> Option<IpOpened<N, X>> {
         match &mut self.0 {
             Dialing::Made(made) => made.poll(),
-            Dialing::Tcp(stream) => stream.made::<F>(),
-            Dialing::Tls(channel) => channel.made::<F>(),
+            Dialing::Tcp(stream) => stream.made::<X>(),
+            Dialing::Tls(channel) => channel.made::<X>(),
         }
     }
 }
@@ -1003,13 +988,13 @@ where
     not(feature = "session-slot"),
     feature = "dial-in-flight"
 ))]
-impl<S, T, N: CountKind, F> From<OpenedLink<SetPump<N, F>, N>> for LinkDial<S, T, N, F>
+impl<S, T, N: CountKind, X> From<OpenedLink<IpPump<N, X>, N>> for LinkDial<S, T, N, X>
 where
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
-    fn from(opened: OpenedLink<SetPump<N, F>, N>) -> Self {
+    fn from(opened: OpenedLink<IpPump<N, X>, N>) -> Self {
         Self(Dialing::Made(Dialled::new(opened)))
     }
 }
@@ -1034,10 +1019,10 @@ struct PendingStream<P: StreamSocket + 'static, N: CountKind> {
     feature = "dial-in-flight"
 ))]
 impl<P: StreamSocket + 'static, N: CountKind> PendingStream<P, N> {
-    /// The link over the stream, once the stream is made, read as the set `F` reads its links;
+    /// The link over the stream, once the stream is made, as the stack's one type;
     /// the refusal, once the other end or the stack refused it, the buffers given back; `None`
     /// while it is still being made, and after it has answered.
-    fn made<F: LinkSet<N>>(&mut self) -> Option<SetOpened<N, F>>
+    fn made<X: HeldKind>(&mut self) -> Option<IpOpened<N, X>>
     where
         N::Flag: HoldsSocket<P>,
     {
@@ -1053,7 +1038,7 @@ impl<P: StreamSocket + 'static, N: CountKind> PendingStream<P, N> {
             Ok(true) => {
                 let socket = self.socket.take()?;
                 let (rx, tx) = self.buffers.take()?;
-                Some(self.place.stream::<F>(ErasedSocket::stream(socket), rx, tx))
+                Some(self.place.stream::<X>(ErasedSocket::stream(socket), rx, tx))
             }
         }
     }
@@ -1067,21 +1052,21 @@ impl<P: StreamSocket + 'static, N: CountKind> PendingStream<P, N> {
 /// tables when it lent the stack some; the port reads and holds the datagrams it sorts for each
 /// peer in what its session gave the stack's ports ([`SessionLinks::lend_ports`]).
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub struct DatagramPort<U: DatagramSocket, N: CountKind, F> {
+pub struct DatagramPort<U: DatagramSocket, N: CountKind, X> {
     /// The port, shared by the listener and every peer's link, which may be held by faces on
     /// several threads: counted as what the links share is.
     port: CellRc<UdpPort<U, N::Shared, N::Ports>, N::Shared>,
     shape: LinkShape<N>,
     /// The set that reads the links the port yields.
-    set: core::marker::PhantomData<fn() -> F>,
+    added: core::marker::PhantomData<fn() -> X>,
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<U, N: CountKind, F> LinkListener<SetPump<N, F>, N> for DatagramPort<U, N, F>
+impl<U, N: CountKind, X> LinkListener<IpPump<N, X>, N> for DatagramPort<U, N, X>
 where
     U: DatagramSocket + 'static,
     N::Flag: HoldsDatagram<U, N>,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
     fn local(&self) -> Locator {
         Locator::udp(self.port.local())
@@ -1090,7 +1075,7 @@ where
     /// A socket that failed to read is looked at again on the next call, as a stack with no
     /// buffer for a connection is: UDP has no connection to lose, and a datagram the next read
     /// takes is sorted as any other.
-    fn accept(&self) -> Result<Option<OpenedLink<SetPump<N, F>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<IpPump<N, X>, N>>, LinkOpenError> {
         let Some(share) = UdpPort::take_fresh(&self.port).map_err(|_| LinkOpenError::Exhausted)?
         else {
             return Ok(None);
@@ -1101,7 +1086,7 @@ where
         // As a stream port's: the source is off the port before the buffers are claimed, so one
         // the session's tables have none left for is let go of, not left waiting.
         let (rx, tx) = self.shape.buffers(self.shape.datagram_rx)?;
-        self.shape.place.peer::<U, F>(share, peer, rx, tx).map(Some)
+        self.shape.place.peer::<U, X>(share, peer, rx, tx).map(Some)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1127,21 +1112,21 @@ enum PortListener<S, T> {
 /// same link a dial opens, shaped as the stack's links are, so a session opened over one is run as
 /// one over a dialled link, and the acceptor's role is the handshake's alone.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct StreamPort<S, T, N: CountKind, F> {
+pub struct StreamPort<S, T, N: CountKind, X> {
     listener: PortListener<S, T>,
     shape: LinkShape<N>,
     /// The set that reads the links the port yields.
-    set: core::marker::PhantomData<fn() -> F>,
+    added: core::marker::PhantomData<fn() -> X>,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<S, T, N, F> LinkListener<SetPump<N, F>, N> for StreamPort<S, T, N, F>
+impl<S, T, N, X> LinkListener<IpPump<N, X>, N> for StreamPort<S, T, N, X>
 where
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N: CountKind,
     N::Flag: HoldsSocket<S> + HoldsSocket<T>,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
     fn local(&self) -> Locator {
         match &self.listener {
@@ -1150,7 +1135,7 @@ where
         }
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<SetPump<N, F>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<IpPump<N, X>, N>>, LinkOpenError> {
         let stream = match &self.listener {
             PortListener::Tcp(listener) => listener.accept()?.map(ErasedSocket::stream),
             PortListener::Tls(listener) => listener.accept()?.map(ErasedSocket::stream),
@@ -1161,7 +1146,7 @@ where
         // The connection is off the port before the buffers are claimed, so one the session's
         // tables have none left for is closed, not left queued, as `IpAcceptor` closes it.
         let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-        self.shape.place.stream::<F>(stream, rx, tx).map(Some)
+        self.shape.place.stream::<X>(stream, rx, tx).map(Some)
     }
 
     fn input_wait(&self) -> Option<WaitOn> {
@@ -1182,11 +1167,11 @@ where
 /// or a stream one, as its locator named. One type for both, so the listening face holds it by
 /// value and each call is the variant's own, with no table between.
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-pub enum LinkPort<U: DatagramSocket, S, T, N: CountKind, F> {
+pub enum LinkPort<U: DatagramSocket, S, T, N: CountKind, X> {
     /// A `udp/` port, whose peers are told apart by the address each datagram came from.
-    Datagram(DatagramPort<U, N, F>),
+    Datagram(DatagramPort<U, N, X>),
     /// A `tcp/` or `tls/` port.
-    Stream(StreamPort<S, T, N, F>),
+    Stream(StreamPort<S, T, N, X>),
 }
 
 /// Every call of a port of [`IpLinks`], answered by the variant it is.
@@ -1201,19 +1186,19 @@ macro_rules! on_port {
 }
 
 #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
-impl<U, S, T, N: CountKind, F> LinkListener<SetPump<N, F>, N> for LinkPort<U, S, T, N, F>
+impl<U, S, T, N: CountKind, X> LinkListener<IpPump<N, X>, N> for LinkPort<U, S, T, N, X>
 where
     U: DatagramSocket + 'static,
     S: StreamSocket + 'static,
     T: StreamSocket + 'static,
     N::Flag: HoldsDatagram<U, N> + HoldsSocket<S> + HoldsSocket<T>,
-    F: LinkSet<N>,
+    X: HeldKind,
 {
     fn local(&self) -> Locator {
         on_port!(self, port => port.local())
     }
 
-    fn accept(&self) -> Result<Option<OpenedLink<SetPump<N, F>, N>>, LinkOpenError> {
+    fn accept(&self) -> Result<Option<OpenedLink<IpPump<N, X>, N>>, LinkOpenError> {
         on_port!(self, port => port.accept())
     }
 
@@ -1574,10 +1559,8 @@ mod tests {
     use core::ffi::c_int;
     #[cfg(feature = "session-slot")]
     use wz_session_core::byte_cells::ByteCells;
-    #[cfg(feature = "session-slot")]
-    use wz_session_core::link::BoxedLinkDriver;
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
-    use wz_session_core::link::LinkEndsText;
+    use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::link::{LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2153,16 +2136,15 @@ mod tests {
         link.link_subject().and_then(|subject| subject.kind)
     }
 
-    /// A stack whose set is open opens each link behind the tables of its variant, held by its
-    /// sink, the one owner, and read by its pump through a reference: the sink names the link's
-    /// protocol and ends, and the pump reads the link while the sink holds it. Turned red by a
-    /// stack that hands a counted handle on, or opens a link of another protocol than the one
-    /// dialled.
+    /// A stack opens each link as its one type, held by its sink, the one owner, and read by its
+    /// pump through a reference: the sink names the link's protocol and ends, and the pump reads
+    /// the link while the sink holds it. Turned red by a stack that hands a counted handle on, or
+    /// opens a link of another protocol than the one dialled.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
-    fn an_open_stack_opens_each_link_held_by_its_sink() {
+    fn a_stack_opens_each_link_held_by_its_sink() {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_tx_buffers(2, 34);
-        let udp: crate::ip_link::OwnedOpenLink<OneTask> = links
+        let udp: OpenedLink<IpPump> = links
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link");
         assert_eq!(
@@ -2979,21 +2961,18 @@ mod tests {
         );
     }
 
-    /// Links closed by their build are read and sent through as the stack's one type: a `udp/`
-    /// dial is the stack's own link over its datagram flow and a `tcp/` one over its stream flow,
-    /// each field where the variant's layout puts it, and the sink the session sends through owns the whole link the
-    /// pump reads, whose sends each answer as the variant's. Links left open pump the variant
-    /// behind its own table instead, beside the whole link their sink owns. Turned red by a variant
-    /// written under another tag, by a field written anywhere but `align_of` of it into the link,
-    /// by a closed set that pumps or sends through the variant behind its table, by an open set
-    /// that pumps the whole link, or by a send the link answers itself instead of passing to its
-    /// variant.
+    /// Links are read and sent through as the stack's one type: a `udp/` dial is the stack's own
+    /// link over its datagram flow and a `tcp/` one over its stream flow, each field where the
+    /// variant's layout puts it, and the sink the session sends through owns the whole link the
+    /// pump reads, whose sends each answer as the variant's. Turned red by a variant written under
+    /// another tag, by a field written anywhere but `align_of` of it into the link, by a pump or a
+    /// sink that reads the variant apart from the whole link, or by a send the link answers itself
+    /// instead of passing to its variant.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn closed_links_are_read_as_the_stacks_one_type() {
         use crate::ip_link::NoLink;
         use crate::link_cells::CellRef;
-        use wz_session_core::link::BoxedLinkDriver;
 
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink>();
         let datagram = links
@@ -3036,17 +3015,6 @@ mod tests {
         assert!(
             BoxedLinkDriver::batch_length_prefixed(&**stream.sink()),
             "a send through the whole link answers as its stream variant"
-        );
-
-        let open = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
-            .open_initiator(Locator::udp(ROUTER))
-            .expect("a datagram link");
-        // SAFETY: the copy is read while the opened link, which holds its sink, lives.
-        let pumped = CellRef::as_ptr(&unsafe { open.pump().reference() }).cast::<u8>() as usize;
-        let owned = core::ptr::from_ref(&**open.sink()).cast::<u8>() as usize;
-        assert_eq!(
-            pumped, owned,
-            "links left open pump the link the sink owns, whose one tag their table reads"
         );
     }
 
@@ -3109,7 +3077,6 @@ mod tests {
     #[test]
     fn a_closed_link_answers_its_stores_as_its_variant() {
         use crate::ip_link::NoLink;
-        use wz_session_core::link::BoxedLinkDriver;
 
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).closed::<NoLink>();
         for at in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
@@ -3142,7 +3109,7 @@ mod tests {
         }
     }
 
-    /// A link a closed set adds beside the stack's is held as the stack's one type, in a cell of
+    /// A link the stack's composer holds beside the stack's is held as the stack's one type, in a cell of
     /// its own: the whole link is the type the stack's links are sent through, its tag the added
     /// variant's and its field where the variant's layout puts it, the typed handle on that field
     /// shares the cell, and a send or a read through the whole link answers as the added link; the
@@ -3226,9 +3193,9 @@ mod tests {
         }
 
         /// The stack's links, closed over the kind `Added`.
-        type Closed = IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, ClosedSet<Added>>;
+        type Closed = IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, Added>;
         /// The one type those links are sent through.
-        type Whole = IpLinkOf<OneTask, ClosedSet<Added>>;
+        type Whole = IpLink<OneTask, Added>;
 
         /// The two handles name the one type: the stack's links' sink and the added link's.
         fn one_type<K: ?Sized>(
@@ -3349,7 +3316,7 @@ mod tests {
         }
 
         /// The stack's links, closed over no added kind.
-        type Closed = IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, ClosedSet<NoLink>>;
+        type Closed = IpLinks<Datagrams, Dial, NoDial, NoGroups, OneTask, NoLink>;
 
         let drops = Rc::new(Cell::new(0));
         let placed = <Closed as PlacesStream<OneTask>>::place(&None, true, |place| {
@@ -3864,10 +3831,10 @@ mod tests {
         const SYN: &[u8] = &[0x01, 0x09];
 
         /// A listener over a fresh [`Inbox`], with the queue the test fills and what was sent:
-        /// counted for one task and held by their sinks, as the links it opens (`OwnedHeapLink`)
+        /// counted for one task and held by their sinks, as the links it opens (`IpPump`)
         /// are, its port over rows of two peers and slots enough for one peer's whole backlog beside
         /// the slot read into.
-        fn listener() -> (DatagramPort<Inbox, OneTask, OwnedOpenSet>, Queue, Sent) {
+        fn listener() -> (DatagramPort<Inbox, OneTask, NoLink>, Queue, Sent) {
             let queued = Queue::default();
             let sent = Sent::default();
             let socket = Inbox {
@@ -3880,13 +3847,13 @@ mod tests {
             let listener = DatagramPort {
                 port: CellRc::try_on_heap(port).expect("the heap has room"),
                 shape: LinkShape::default(),
-                set: core::marker::PhantomData,
+                added: core::marker::PhantomData,
             };
             (listener, queued, sent)
         }
 
         /// Everything `link` reads now, a datagram at a time.
-        fn read_all(link: &OpenedLink<OwnedHeapLink>) -> Vec<Vec<u8>> {
+        fn read_all(link: &OpenedLink<IpPump>) -> Vec<Vec<u8>> {
             let mut got = Vec::new();
             while link.pump().recv_with(&mut |bytes| got.push(bytes.to_vec())) {}
             got

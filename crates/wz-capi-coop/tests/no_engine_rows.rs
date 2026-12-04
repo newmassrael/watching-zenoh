@@ -29,9 +29,9 @@ use wz_session_core::WhatAmI;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
-/// The host's links, counted as the engine's sessions count the parts of a link and waited for by
-/// their owner, as the engine opens over them.
-type PosixLinks = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
+/// The host's links, counted as the engine's sessions count the parts of a link, read as the one
+/// type the engine composes of them and waited for by their owner, as the engine opens over them.
+type PosixLinks = <wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
 type Engine = CoopEngine<PosixLinks, PosixClock>;
 
 /// The arenas the allocator gave and was not given back.
@@ -93,7 +93,8 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
             Engine::assemble(
                 wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial)
                     .counted_by::<wz_capi_coop::LinkCount>()
-                    .waited_by_owner(),
+                    .waited_by_owner()
+                    .closed(),
                 PosixClock,
                 PosixEntropy,
                 input,

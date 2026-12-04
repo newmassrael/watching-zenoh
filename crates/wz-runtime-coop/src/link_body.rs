@@ -54,9 +54,8 @@ pub enum LinkBody<C: CellFlag = Cell<bool>, X = NoLink> {
     Datagram(DatagramFlow<C>) = DATAGRAM,
     /// A link over a connected stream, under its framing.
     Stream(StreamFlow<C>) = STREAM,
-    /// A link the stack does not open, of the kind the set it is read through adds: made and
-    /// placed by the set's composer (`crate::session_drive::HoldsLink`), never one where the set
-    /// adds [`NoLink`].
+    /// A link the stack does not open, of the one kind its composer holds: made and placed by the
+    /// composer (`crate::session_drive::HoldsLink`), never one where it holds [`NoLink`].
     Added(X) = ADDED,
 }
 

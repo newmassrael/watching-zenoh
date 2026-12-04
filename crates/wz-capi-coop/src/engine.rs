@@ -21887,22 +21887,15 @@ pub trait ComposedLinks {
     type Closed;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X>
 where
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
-    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F>;
+    type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, X>;
     #[cfg(not(feature = "group"))]
-    type Closed = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink>,
-    >;
+    type Closed = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N>;
     #[cfg(feature = "group")]
     type Closed = wz_runtime_coop::ip_stack::IpLinks<
         U,
@@ -21910,9 +21903,7 @@ where
         L,
         G,
         N,
-        wz_runtime_coop::ip_link::ClosedSet<
-            group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
-        >,
+        group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
     >;
 }
 

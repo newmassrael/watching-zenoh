@@ -167,9 +167,9 @@ mod tests {
 
     use wz_runtime_coop::session_drive::SessionLinks;
 
-    /// What the session shell holds of a stack: its links, each pumped through its own table and
-    /// held by its session's sink.
-    fn shell_links<L: SessionLinks<Pump = wz_runtime_coop::ip_stack::OwnedHeapLink>>(_: &L) {}
+    /// What the session shell holds of a stack: its links, each the heap stack's one type, held by
+    /// its session's sink.
+    fn shell_links<L: SessionLinks<Pump = wz_runtime_coop::ip_stack::IpPump>>(_: &L) {}
 
     /// Zephyr's two sockets meet every bound the heap profile's stack asks of a platform's, so the
     /// session shell takes them as it takes the host's: the stack is made without opening a

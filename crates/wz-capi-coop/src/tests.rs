@@ -62,8 +62,10 @@ use crate::{CoopConfig, CoopEngine};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link.
-pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
+/// form holds a link, and read as the one type the engine composes of them
+/// (`ComposedLinks::Closed`).
+pub(crate) type HostLinks =
+    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
 /// by their owner (`waited_by_owner`).
@@ -72,7 +74,9 @@ pub(crate) type PosixLinks = HostLinks;
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
 pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
+    wz_runtime_posix::links::PosixLinks::new(local, dial)
+        .counted_by::<crate::LinkCount>()
+        .closed()
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
@@ -659,7 +663,7 @@ fn run_router(
     };
     let _ = ready.send(());
     let stand_in = StandInSession::start(
-        opened,
+        wz_runtime_coop::ip_link::opened_behind_tables(opened),
         StandInNode {
             zid,
             whatami,
@@ -3594,11 +3598,21 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
         }
     }
 
+    /// The host's links over the watched datagram socket, as the engine reads them.
+    type WatchedLinks = <IpLinks<
+        WatchedUdp,
+        PosixTcpDial,
+        wz_runtime_coop::stream_link::NoDial,
+        wz_runtime_coop::group_transport::NoGroups,
+        crate::LinkCount,
+    > as crate::ComposedLinks>::Closed;
+
     let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::open(
+    let engine = CoopEngine::<WatchedLinks, _>::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         StoppedClock,
         PosixEntropy,
         CoopConfig {

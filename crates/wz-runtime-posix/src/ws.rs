@@ -50,7 +50,7 @@ wz_runtime_coop::with_heap_link_seams! {
         use wz_runtime_coop::session_drive::{
             LinkListener, Locator, PendingDial, SessionDatagramLink, SessionLinks,
         };
-        use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
+        use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
 
         use crate::links::PosixLinks;
