@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land the U3 closed link set through L6a. The link set a session opens is closed at build: the closed IP engine and its open path are gone, each link kind is one table row over the stack the image holds, and the stack is what owns the IP state.
+'''
+changes = '''
+- capi-coop: L5b-L5d close the link set; the closed IP engine is gone
+- deploy: L6a moves the link rows onto the stack the image holds
+- docs: L5 and L6 rows, the four L6b contracts, the IpStack reason
+'''
+verification = '''
+On the lane merged onto main, the capi-coop crate checked clean with all targets. The Zephyr images build only under their board build, so their lanes run once after the landing with every other lane.
+'''
+carry = '''
+None.
+'''
