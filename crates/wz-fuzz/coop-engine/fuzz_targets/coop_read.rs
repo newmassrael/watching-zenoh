@@ -51,7 +51,7 @@ use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[global_allocator]
@@ -212,8 +212,8 @@ fuzz_target!(|data: &[u8]| {
         None,
         EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|sample: &dyn SampleView| {
-                assert!(!sample.keyexpr().is_empty(), "a sample names its key");
+            sink: SubscriberSink::shared(|sample: &SampleRef<'_>| {
+                assert!(!sample.keyexpr.is_empty(), "a sample names its key");
             }),
         },
     );

@@ -16,7 +16,7 @@
 //! the keyexpr is `z_declare_keyexpr`'d full-length,
 //! `examples/unix/c11/z_put.c:52,57`). The slice-2 write-path override engine's
 //! LIVE capture path (`apply_sample_wildcard_aware`) was previously exercised
-//! ONLY by unit tests that call `apply_sample` on a HAND-BUILT `SampleView`. This
+//! ONLY by unit tests that call `apply_sample` on a HAND-BUILT `SampleRef`. This
 //! leg closes the wire-to-`apply_sample` gap: a FOREIGN pico's DeclareKeyExpr +
 //! wildcard Push crosses a real socket, wz's keyexpr resolver reconstructs
 //! `demo/**`, the storage's capture subscriber fires on the wildcard-vs-wildcard

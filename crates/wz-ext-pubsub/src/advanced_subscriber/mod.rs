@@ -48,8 +48,8 @@ pub use plans::history_selector;
 pub use plans::GetParameters;
 #[cfg(feature = "advanced-recovery")]
 pub use plans::{
-    parse_heartbeat_source, recovered_sample_from_reply, recovery_query_timeout_ms,
-    AdvPublisherSource, PendingGets, RecoveredView,
+    parse_heartbeat_source, recovered_record, recovered_sample_from_reply,
+    recovery_query_timeout_ms, AdvPublisherSource, PendingGets,
 };
 #[cfg(feature = "engine-host")]
 pub use state::{hold_back_bytes, HoldBack, HOLD_BACK_ALIGN};

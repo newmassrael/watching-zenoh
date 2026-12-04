@@ -16,9 +16,10 @@
 //!
 //! # What hiding means
 //!
-//! [`crate::timestamp_visibility::HiddenTimestamp`] is a [`crate::sink::SampleView`] over another one that answers the same to every
-//! question but the timestamp's, which it answers as a sample with none. It is a view and not a
-//! copy: nothing is allocated, and the payload and every other field are the inner view's.
+//! A sample's or a reply's record is handed on with its timestamp cleared and every other field as
+//! it is ([`crate::sink::SampleRef::without_timestamp`],
+//! [`crate::reply_sink::ReplyRef::without_timestamp`]): the record is a few borrows, so nothing is
+//! allocated, and the payload and every other field are the sample's own.
 //!
 //! # A time given to a publisher
 //!
@@ -26,8 +27,6 @@
 //! value and the publisher supplies its node's identity, so a caller cannot sign a sample as
 //! another node. [`crate::timestamp_visibility::ntp64_from_unix_ms`] is the conversion for a caller whose clock counts
 //! milliseconds.
-
-use crate::sink::SampleView;
 
 /// What an entity that states no choice about timestamps gets, by the `entity-timestamp-opt-in`
 /// policy of `policy`, the snapshot of the session it is declared on: `true` (it takes part)
@@ -112,156 +111,6 @@ pub const fn ntp64_from_unix_ms(unix_ms: u64) -> u64 {
     ((secs & 0xFFFF_FFFF) << 32) | ((frac_ms << 32) / 1000)
 }
 
-/// A [`SampleView`] that shows no timestamp and is the inner view in every other way.
-pub struct HiddenTimestamp<'a>(pub &'a dyn SampleView);
-
-impl SampleView for HiddenTimestamp<'_> {
-    fn keyexpr(&self) -> &str {
-        self.0.keyexpr()
-    }
-    fn payload(&self) -> &[u8] {
-        self.0.payload()
-    }
-    fn kind(&self) -> crate::sample_kind::SampleKind {
-        self.0.kind()
-    }
-    fn reliability(&self) -> crate::reliability::Reliability {
-        self.0.reliability()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.0.qos()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn attachment(&self) -> Option<&[u8]> {
-        self.0.attachment()
-    }
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.attachment_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        None
-    }
-    #[cfg(feature = "alloc")]
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        self.0.encoding()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.0.ts_stack()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.0.routed()
-    }
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        self.0.link_peer()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.0.source_info()
-    }
-    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
-        None
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.0.encoding_parts()
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.payload_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared_owned(&self) -> Option<crate::link::RxBytes> {
-        self.0.payload_shared_owned()
-    }
-    fn keyexpr_unchanged(&self) -> bool {
-        self.0.keyexpr_unchanged()
-    }
-    // A plain Put has no timestamp to hide, so the inner view's answer is also this one's; and a
-    // sample with a timestamp is not plain, which is the conservative answer for the view that
-    // hides it too (the caller then reads the fields one by one and finds none).
-    fn is_plain_put(&self) -> bool {
-        self.0.is_plain_put()
-    }
-    #[cfg(feature = "alloc")]
-    fn plain_facts(&self) -> Option<crate::sink::PlainFacts> {
-        self.0.plain_facts()
-    }
-}
-
-/// A [`ReplyView`](crate::reply_sink::ReplyView) that shows no timestamp and is the inner view in
-/// every other way: [`HiddenTimestamp`]'s counterpart for the reply a querier is handed.
-pub struct HiddenReplyTimestamp<'a>(pub &'a dyn crate::reply_sink::ReplyView);
-
-impl crate::reply_sink::ReplyView for HiddenReplyTimestamp<'_> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.0.rid()
-    }
-    fn keyexpr(&self) -> &str {
-        self.0.keyexpr()
-    }
-    fn kind(&self) -> crate::reply_sink::ReplyKind {
-        self.0.kind()
-    }
-    fn payload(&self) -> &[u8] {
-        self.0.payload()
-    }
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.0.err_encoding()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.0.attachment()
-    }
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.0.put_encoding()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.0.source_info()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        None
-    }
-    #[cfg(feature = "alloc")]
-    fn timestamp(&self) -> Option<&crate::sample::TimestampHint> {
-        None
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.payload_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.0.attachment_shared()
-    }
-    // What is not the sample's timestamp stays as the inner view has it: the node that answered,
-    // the quality of service, and the timestamp stack the Response carried.
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.0.responder()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> Option<crate::sample::QosLevel> {
-        self.0.qos()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.0.ts_stack()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn routed(&self) -> bool {
-        self.0.routed()
-    }
-    #[cfg(feature = "link-peer")]
-    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
-        self.0.link_peer()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,30 +185,30 @@ mod tests {
         assert!(!StampTimestamp::Chosen(false).resolve(&upstream));
     }
 
+    /// A sample's record with its timestamp hidden carries none, and the key, the payload and the
+    /// kind as the sample does. Turned red by `SampleRef::without_timestamp` keeping the
+    /// timestamp.
     #[cfg(feature = "alloc")]
     #[test]
-    fn a_hidden_view_shows_no_timestamp_and_everything_else_as_the_inner_view_does() {
+    fn a_hidden_sample_shows_no_timestamp_and_everything_else_as_the_sample_does() {
         use crate::sample::{Sample, TimestampHint};
         let sample = Sample::new_put("home/a", b"payload".as_slice())
             .with_timestamp(TimestampHint::new(7, &[1u8, 2]).unwrap());
-        assert_eq!(SampleView::timestamp(&sample).map(|t| t.time), Some(7));
-        let hidden = HiddenTimestamp(&sample);
-        assert!(SampleView::timestamp(&hidden).is_none());
-        assert!(hidden.timestamp_parts().is_none());
-        assert_eq!(hidden.keyexpr(), "home/a");
-        assert_eq!(hidden.payload(), b"payload");
-        assert_eq!(hidden.kind(), SampleView::kind(&sample));
-        assert!(
-            !hidden.is_plain_put(),
-            "a stamped sample is not a plain put"
-        );
+        let record = sample.record();
+        assert_eq!(record.timestamp.map(|(time, _)| time), Some(7), "CONTROL");
+        let hidden = record.without_timestamp();
+        assert!(hidden.timestamp.is_none() && hidden.timestamp_hint().is_none());
+        assert_eq!(hidden.keyexpr, "home/a");
+        assert_eq!(hidden.payload, b"payload");
+        assert_eq!(hidden.kind, record.kind);
+        assert!(!hidden.plain, "a stamped sample is not a plain put");
     }
 
     /// The stack a message carries is not a timestamp of the sample, so hiding the timestamp
-    /// leaves it, and the fact that the message was routed, as the inner view has them.
+    /// leaves it, and the fact that the message was routed, as the sample has them.
     #[cfg(feature = "pubsub-ts-stack")]
     #[test]
-    fn a_hidden_view_shows_the_timestamp_stack_and_the_routing_of_the_inner_view() {
+    fn a_hidden_sample_shows_the_timestamp_stack_and_the_routing_of_the_sample() {
         use crate::{
             sample::Sample,
             ts_stack::{point, TsStack},
@@ -369,19 +218,20 @@ mod tests {
         let sample = Sample::new_put("home/a", b"payload".as_slice())
             .with_ts_stack(stack.clone())
             .with_routed(true);
-        let hidden = HiddenTimestamp(&sample);
-        assert_eq!(hidden.ts_stack(), Some(&stack));
-        assert!(hidden.routed());
+        let hidden = sample.record().without_timestamp();
+        assert_eq!(hidden.ts_stack, Some(&stack));
+        assert!(hidden.routed);
     }
 
-    /// Hiding the timestamp of a reply hides that and nothing else: the node that answered, the
-    /// quality of service and the stack of the Response are the inner view's.
+    /// Hiding the timestamp of a reply hides that and nothing else: the key, the value, the node
+    /// that answered, the quality of service and the stack of the Response are the record's own.
+    /// Turned red by `ReplyRef::without_timestamp` clearing a field beside the timestamp.
     #[cfg(feature = "pubsub-ts-stack")]
     #[test]
-    fn a_hidden_reply_view_shows_what_is_not_the_timestamp_as_the_inner_view_has_it() {
+    fn a_reply_without_its_timestamp_keeps_what_is_not_the_timestamp() {
         use crate::{
             reply::{InboundReply, InboundReplyBody, ReplyStamp},
-            reply_sink::ReplyView,
+            sample::TimestampHint,
             ts_stack::{point, TsStack},
         };
         let mut stack = TsStack::new(point::SEND);
@@ -389,9 +239,12 @@ mod tests {
         let reply = InboundReply {
             rid: 1,
             keyexpr_literal: "a/b".into(),
-            body: InboundReplyBody::Err {
+            body: InboundReplyBody::Put {
+                payload: crate::link::RxBytes::from(alloc::vec![b'v']),
+                attachment: None,
                 encoding: None,
-                payload: alloc::vec![b'e'],
+                source_info: None,
+                timestamp: TimestampHint::new(7, &[1u8, 2]),
             },
             responder: Some((alloc::vec![0xAB], 4)),
             qos: Some(crate::sample::QosLevel::from_raw(0b0001_1010)),
@@ -400,17 +253,23 @@ mod tests {
                 routed: true,
             },
         };
-        let hidden = HiddenReplyTimestamp(&reply);
-        assert_eq!(hidden.responder(), Some((&[0xAB][..], 4)));
-        assert_eq!(
-            hidden.qos(),
-            Some(crate::sample::QosLevel::from_raw(0b0001_1010))
-        );
-        assert_eq!(hidden.ts_stack(), Some(&stack));
-        assert!(hidden.routed());
+        let record = reply.record();
+        assert_eq!(record.timestamp.map(|stamp| stamp.time), Some(7), "CONTROL");
+        let hidden = record.without_timestamp();
         assert!(
-            hidden.timestamp().is_none(),
+            hidden.timestamp.is_none(),
             "the timestamp is what is hidden"
         );
+        assert_eq!(
+            (hidden.rid, hidden.keyexpr, hidden.payload),
+            (1, "a/b", &b"v"[..])
+        );
+        assert_eq!(hidden.responder, Some((&[0xAB][..], 4)));
+        assert_eq!(
+            hidden.qos,
+            Some(crate::sample::QosLevel::from_raw(0b0001_1010))
+        );
+        assert_eq!(hidden.ts_stack, Some(&stack));
+        assert!(hidden.routed);
     }
 }

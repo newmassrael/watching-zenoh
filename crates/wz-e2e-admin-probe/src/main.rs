@@ -169,13 +169,13 @@ async fn run_get(
             let seen = replies_cb.fetch_add(1, Ordering::SeqCst) + 1;
             log::info!(
                 "{BINARY}: STEP {n} GET reply #{seen} keyexpr='{}'",
-                reply.keyexpr()
+                reply.keyexpr
             );
             // R2844 — and what the reply SAID, one log line per body line, so a
             // fixture can read a host's answer and not only count it. A text
             // body is every admin leg this tree serves; a binary one is logged
             // by length alone rather than guessed at.
-            match std::str::from_utf8(reply.payload()) {
+            match std::str::from_utf8(reply.payload) {
                 Ok(text) => {
                     for line in text.lines() {
                         log::info!("{BINARY}: STEP {n} BODY #{seen} {line}");
@@ -183,7 +183,7 @@ async fn run_get(
                 }
                 Err(_) => log::info!(
                     "{BINARY}: STEP {n} BODY #{seen} <binary, {} bytes>",
-                    reply.payload().len()
+                    reply.payload.len()
                 ),
             }
         },

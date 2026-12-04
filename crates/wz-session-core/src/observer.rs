@@ -776,7 +776,7 @@ impl ApplicationLayerObserver {
     pub fn subscribe(
         &mut self,
         keyexpr_pattern: &str,
-        callback: impl FnMut(&dyn crate::sink::SampleView) + Send + 'static,
+        callback: impl FnMut(&crate::sink::SampleRef<'_>) + Send + 'static,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
         self.subscribe_with_locality(keyexpr_pattern, crate::locality::Locality::Any, callback)
     }
@@ -786,7 +786,7 @@ impl ApplicationLayerObserver {
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
-        callback: impl FnMut(&dyn crate::sink::SampleView) + Send + 'static,
+        callback: impl FnMut(&crate::sink::SampleRef<'_>) + Send + 'static,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
         self.register_subscriber(
             keyexpr_pattern,

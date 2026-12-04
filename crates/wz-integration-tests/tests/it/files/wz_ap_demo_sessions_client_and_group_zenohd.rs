@@ -270,7 +270,7 @@ async fn a_sessions_file_runs_a_zenohd_client_and_a_group_peer_in_one_demo() {
         let control_seen = control_seen.clone();
         let group_seen = group_seen.clone();
         x_session.declare_subscriber(SUBSCRIBED, SubscribeOptions::default(), move |sample| {
-            match sample.keyexpr() {
+            match sample.keyexpr {
                 CONTROL_KEY => control_seen.fetch_add(1, Ordering::SeqCst),
                 GROUP_KEY => group_seen.fetch_add(1, Ordering::SeqCst),
                 other => panic!("an unexpected key on zenohd's side: {other}"),

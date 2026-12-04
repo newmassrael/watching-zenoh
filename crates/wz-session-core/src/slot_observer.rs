@@ -825,7 +825,7 @@ impl ObserverSinks for HeapSinks {
 pub enum NoSink {}
 
 impl SampleSink for NoSink {
-    fn deliver(&mut self, _sample: &dyn crate::sink::SampleView) {
+    fn deliver(&mut self, _sample: &crate::sink::SampleRef<'_>) {
         match *self {}
     }
 }
@@ -2910,7 +2910,7 @@ mod tests {
     use crate::locality::Locality;
     use crate::network_message::NetworkMessage;
     use crate::reply_sink::BoxedReplySink;
-    use crate::sink::{BoxedSink, SampleView};
+    use crate::sink::{BoxedSink, SampleRef};
     use alloc::boxed::Box;
     use alloc::string::{String, ToString};
     use alloc::vec;
@@ -2990,8 +2990,8 @@ mod tests {
                 .register_sink(
                     literal,
                     Locality::Any,
-                    BoxedSink::new(move |s: &dyn SampleView| {
-                        into.lock().unwrap().push(s.keyexpr().to_string());
+                    BoxedSink::new(move |s: &SampleRef<'_>| {
+                        into.lock().unwrap().push(s.keyexpr.to_string());
                     }),
                 )
                 .expect("register");
@@ -3054,8 +3054,8 @@ mod tests {
                 .register_sink(
                     literal,
                     Locality::Any,
-                    BoxedSink::new(move |s: &dyn SampleView| {
-                        into.lock().unwrap().push(s.keyexpr().to_string());
+                    BoxedSink::new(move |s: &SampleRef<'_>| {
+                        into.lock().unwrap().push(s.keyexpr.to_string());
                     }),
                 )
                 .expect("register");
@@ -3109,8 +3109,8 @@ mod tests {
                 "topic/a",
                 Locality::Any,
                 KeyForm::default(),
-                BoxedSink::new(move |s: &dyn SampleView| {
-                    into.lock().unwrap().push(s.keyexpr().to_string());
+                BoxedSink::new(move |s: &SampleRef<'_>| {
+                    into.lock().unwrap().push(s.keyexpr.to_string());
                 }),
             )
             .expect("a table of the build's bound has room");
@@ -3143,8 +3143,8 @@ mod tests {
                 "topic/a",
                 Locality::Any,
                 KeyForm::default(),
-                BoxedSink::new(move |s: &dyn SampleView| {
-                    into.lock().unwrap().push(s.keyexpr().to_string());
+                BoxedSink::new(move |s: &SampleRef<'_>| {
+                    into.lock().unwrap().push(s.keyexpr.to_string());
                 }),
             )
             .expect("a table of the build's bound has room");
@@ -3196,8 +3196,8 @@ mod tests {
                 "topic/a",
                 Locality::Any,
                 KeyForm::default(),
-                BoxedSink::new(move |s: &dyn SampleView| {
-                    into.lock().unwrap().push(s.keyexpr().to_string());
+                BoxedSink::new(move |s: &SampleRef<'_>| {
+                    into.lock().unwrap().push(s.keyexpr.to_string());
                 }),
             )
             .expect("a table of the build's bound has room");
@@ -3221,7 +3221,7 @@ mod tests {
             &mut self,
             id: crate::session_tables::SubscriberHandle,
             _row: crate::sink::RowAccess<'_, BoxedSink>,
-            _sample: &dyn SampleView,
+            _sample: &SampleRef<'_>,
             _turn: crate::sink::FanOut,
         ) {
             self.0.push(id);
@@ -3292,7 +3292,7 @@ mod tests {
                 "topic/a",
                 Locality::Any,
                 KeyForm::default(),
-                BoxedSink::new(move |_s: &dyn SampleView| {
+                BoxedSink::new(move |_s: &SampleRef<'_>| {
                     *into.lock().unwrap() += 1;
                 }),
             )
@@ -3456,7 +3456,7 @@ mod tests {
                 "topic/a",
                 Locality::Any,
                 KeyForm::default(),
-                BoxedSink::new(|_s: &dyn SampleView| {}),
+                BoxedSink::new(|_s: &SampleRef<'_>| {}),
             )
             .expect("a table of the build's bound has room");
         let declare = wz_codecs::lent::Declare {
@@ -3603,7 +3603,7 @@ mod tests {
             &mut self,
             _id: crate::session_tables::SubscriberHandle,
             _row: crate::sink::RowAccess<'_, BoxedSink>,
-            _sample: &dyn SampleView,
+            _sample: &SampleRef<'_>,
             _turn: crate::sink::FanOut,
         ) {
         }
@@ -3883,7 +3883,7 @@ mod tests {
             &mut self,
             _id: crate::session_tables::SubscriberHandle,
             _row: crate::sink::RowAccess<'_, BoxedSink>,
-            _sample: &dyn SampleView,
+            _sample: &SampleRef<'_>,
             _turn: crate::sink::FanOut,
         ) {
         }
@@ -4729,15 +4729,15 @@ mod placed_tests {
     use crate::registry_error::RegisterError;
     use crate::reply::ReplyHandle;
     use crate::reply_acceptance::ReplyAcceptance;
-    use crate::reply_sink::{BoxedReplySink, ReplyView};
+    use crate::reply_sink::{BoxedReplySink, ReplyRef};
     use crate::session_tables::tests::{placed, PLACED_KEY_BYTES};
     use crate::session_tables::KeyForm;
-    use crate::sink::{BoxedSink, SampleView};
+    use crate::sink::{BoxedSink, SampleRef};
     use crate::wire_id::RequestId;
     use core::ptr::NonNull;
 
     fn sink() -> BoxedSink {
-        BoxedSink::new(|_sample: &dyn SampleView| {})
+        BoxedSink::new(|_sample: &SampleRef<'_>| {})
     }
 
     /// The callbacks of the table set an observer keeps its subscriptions in: boxed closures for
@@ -5146,7 +5146,7 @@ mod placed_tests {
     }
 
     fn reply_sink() -> BoxedReplySink {
-        BoxedReplySink::new(|_reply: &dyn ReplyView| {}, |_rid: RequestId| {})
+        BoxedReplySink::new(|_reply: &ReplyRef<'_>| {}, |_rid: RequestId| {})
     }
 
     /// Hold query `rid` pending in `requesters`, accepting a reply on any key.
@@ -5459,9 +5459,9 @@ mod on_use_tests {
     use crate::registry_error::RegisterError;
     use crate::reply::ReplyHandle;
     use crate::reply_acceptance::ReplyAcceptance;
-    use crate::reply_sink::{BoxedReplySink, ReplyView};
+    use crate::reply_sink::{BoxedReplySink, ReplyRef};
     use crate::session_tables::{KeyForm, TableRows};
-    use crate::sink::{BoxedSink, SampleView};
+    use crate::sink::{BoxedSink, SampleRef};
     use crate::wire_id::RequestId;
 
     /// A key budget of `bytes` the test leaks, so it outlives every table and key counted against
@@ -5481,11 +5481,11 @@ mod on_use_tests {
     }
 
     fn sink() -> BoxedSink {
-        BoxedSink::new(|_sample: &dyn SampleView| {})
+        BoxedSink::new(|_sample: &SampleRef<'_>| {})
     }
 
     fn reply_sink() -> BoxedReplySink {
-        BoxedReplySink::new(|_reply: &dyn ReplyView| {}, |_rid: RequestId| {})
+        BoxedReplySink::new(|_reply: &ReplyRef<'_>| {}, |_rid: RequestId| {})
     }
 
     /// An observer of table-set subscriptions counted `subscribers` rows of that set under

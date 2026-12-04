@@ -69,7 +69,7 @@
 //!   `register` wraps an arbitrary
 //!   capturing closure in a heap `Box`, type-erasing differently-
 //!   captured closures behind a homogeneous sink list (the dynamic-
-//!   opt-in side). The closure receives `&dyn SampleView` — the
+//!   opt-in side). The closure receives `&SampleRef<'_>` — the
 //!   accessor contract, a borrowed fat pointer with no heap and no
 //!   copy — so it inspects the resolved keyexpr / kind / payload /
 //!   reliability without taking ownership.
@@ -77,9 +77,9 @@
 //!   that impls [`SampleSink`] with no heap, registered through the
 //!   generic [`register_sink`](SubscriberRegistry::register_sink).
 //!
-//! Dispatch passes the projected owned `Sample` directly as
-//! `&dyn SampleView` (`Sample: SampleView`), so there is no
-//! intermediate projection step. `BoxedSink` is `Send`; callers that
+//! Dispatch passes the projected owned `Sample`'s record
+//! (`Sample::record`) as `&SampleRef<'_>`, a borrow of its parts, so no
+//! copy is made. `BoxedSink` is `Send`; callers that
 //! need cross-task sharing wrap the registry in `Arc<Mutex<…>>` as
 //! before.
 
@@ -211,7 +211,7 @@ use crate::sample::Reliability;
     any(feature = "pubsub-put", feature = "pubsub-delete")
 ))]
 use crate::sample::{Sample, SampleKind, TimestampHint};
-use crate::sink::{FanOut, RowAccess, SampleDelivery, SampleSink, SampleView};
+use crate::sink::{FanOut, RowAccess, SampleDelivery, SampleRef, SampleSink};
 #[cfg(all(
     feature = "alloc",
     feature = "declare-subscriber",
@@ -1563,13 +1563,13 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// and so fire on both origins.
     /// R311gb (Track 2) — no-heap fire entry: match `view`'s keyexpr
     /// against every subscription and deliver the borrowed
-    /// [`SampleView`] to each matching sink, applying the locality
+    /// [`SampleRef`] to each matching sink, applying the locality
     /// filter. Borrow-driven (no owned `Sample` materialization), so it
     /// is the MCU no-heap delivery path; the AP wire path
     /// (`dispatch_push`) funnels its owned
-    /// `Sample` through the same matcher via the `Sample: SampleView`
-    /// coercion (one matching SSOT). Returns the count of sinks fired.
-    pub fn dispatch_borrowed(&mut self, view: &dyn SampleView, is_remote: bool) -> usize
+    /// `Sample` through the same matcher as its record
+    /// (one matching SSOT). Returns the count of sinks fired.
+    pub fn dispatch_borrowed(&mut self, view: &SampleRef<'_>, is_remote: bool) -> usize
     where
         C: SampleSink,
     {
@@ -1579,7 +1579,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// [`Self::dispatch_borrowed`] for a message from a peer whose declared class is `class`: what a
     /// closed image that declares its peers must call, since without a class a message from a peer is
     /// allowed nothing.
-    pub fn dispatch_borrowed_from(&mut self, view: &dyn SampleView, class: Option<ClassId>) -> usize
+    pub fn dispatch_borrowed_from(&mut self, view: &SampleRef<'_>, class: Option<ClassId>) -> usize
     where
         C: SampleSink,
     {
@@ -1588,7 +1588,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
 
     fn fire_to_subscribers(
         &mut self,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
         is_remote: bool,
         class: Option<ClassId>,
     ) -> usize
@@ -1599,7 +1599,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         let mut turn = FanOut::begin();
         if is_remote {
             return self.deliver_from_peer(
-                view.keyexpr(),
+                view.keyexpr,
                 class,
                 PeerDelivery::default(),
                 |id, row| {
@@ -1613,7 +1613,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
             &mut self.subscribers,
             &mut self.memo,
             self.epoch,
-            view.keyexpr(),
+            view.keyexpr,
             HeardFrom::Session,
             false,
             |id, row| {
@@ -1689,11 +1689,12 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(sample) = self.project_push(&*subs, push, reliability, is_remote, sender) else {
             return 1;
         };
+        let sample = sample.record();
         // The rows this sample reaches are handed it in one fan-out, each told its turn.
         let mut turn = FanOut::begin();
         let reached = if is_remote {
             subs.deliver_from_peer(
-                sample.keyexpr(),
+                sample.keyexpr,
                 self.class,
                 PeerDelivery {
                     face: self.face,
@@ -1705,7 +1706,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 },
             )
         } else {
-            subs.fire_matching(sample.keyexpr(), true, false, |id, row| {
+            subs.fire_matching(sample.keyexpr, true, false, |id, row| {
                 cx.deliver(id, row, &sample, turn);
                 turn = FanOut::later();
             })
@@ -5358,13 +5359,13 @@ pub trait LocalSubscribers {
     fn local_publish<X: SampleDelivery<Self::Sink, Self::RowId>>(
         &mut self,
         cx: &mut X,
-        sample: &dyn SampleView,
+        sample: &SampleRef<'_>,
     ) -> usize
     where
         Self: Sized,
     {
         let mut turn = FanOut::begin();
-        self.fire_matching(sample.keyexpr(), true, false, |id, row| {
+        self.fire_matching(sample.keyexpr, true, false, |id, row| {
             cx.deliver(id, row, sample, turn);
             turn = FanOut::later();
         })
@@ -5825,7 +5826,7 @@ impl SubscriberTable<BoxedSink> {
     pub fn register(
         &mut self,
         keyexpr_pattern: &str,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<SubscriptionId, RegisterError> {
         self.register_with_locality(keyexpr_pattern, crate::locality::Locality::Any, callback)
     }
@@ -5835,7 +5836,7 @@ impl SubscriberTable<BoxedSink> {
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<SubscriptionId, RegisterError> {
         self.register_sink(keyexpr_pattern, allowed_origin, BoxedSink::new(callback))
     }
@@ -5861,7 +5862,7 @@ impl SubscriberRegistry<BoxedSink> {
     }
 
     /// Register a subscriber closure for a keyexpr pattern. The
-    /// closure receives `&dyn SampleView` — the resolved keyexpr,
+    /// closure receives `&SampleRef<'_>` — the resolved keyexpr,
     /// SampleKind, payload bytes, and reliability (R311gb-2b: the seam
     /// accessor contract replaces the prior owned `&Sample`; this is
     /// the `feedback_signature_stability` wire-data principled
@@ -5883,7 +5884,7 @@ impl SubscriberRegistry<BoxedSink> {
     pub fn register(
         &mut self,
         keyexpr_pattern: &str,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<SubscriptionId, RegisterError> {
         self.register_with_locality(keyexpr_pattern, crate::locality::Locality::Any, callback)
     }
@@ -5905,7 +5906,7 @@ impl SubscriberRegistry<BoxedSink> {
         &mut self,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<SubscriptionId, RegisterError> {
         self.register_sink(keyexpr_pattern, allowed_origin, BoxedSink::new(callback))
     }
@@ -6349,7 +6350,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("topic/a", move |sample| {
-                *captured_clone.lock().unwrap() = Some(sample.reliability());
+                *captured_clone.lock().unwrap() = Some(sample.reliability);
             })
             .expect("no quota is stated on this table");
         let push = push_with_keyexpr("topic/a");
@@ -6364,7 +6365,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("topic/a", move |sample| {
-                *captured_clone.lock().unwrap() = Some(sample.reliability());
+                *captured_clone.lock().unwrap() = Some(sample.reliability);
             })
             .expect("no quota is stated on this table");
         let push = push_with_keyexpr("topic/a");
@@ -6386,7 +6387,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("topic/a", move |sample| {
-                *captured_clone.lock().unwrap() = Some(sample.reliability());
+                *captured_clone.lock().unwrap() = Some(sample.reliability);
             })
             .expect("no quota is stated on this table");
         let push = push_with_keyexpr("topic/a");
@@ -7142,7 +7143,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("home/temp", move |sample| {
-                *captured_clone.lock().unwrap() = Some(Sample::from_view(sample));
+                *captured_clone.lock().unwrap() = Some(Sample::from_record(sample));
             })
             .expect("no quota is stated on this table");
 
@@ -7164,7 +7165,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("clear/me", move |sample| {
-                *captured_clone.lock().unwrap() = Some(Sample::from_view(sample));
+                *captured_clone.lock().unwrap() = Some(Sample::from_record(sample));
             })
             .expect("no quota is stated on this table");
 
@@ -7192,7 +7193,7 @@ mod tests {
         let captured_clone = captured.clone();
         registry
             .register("sensors/**", move |sample| {
-                *captured_clone.lock().unwrap() = Some(sample.keyexpr().to_string());
+                *captured_clone.lock().unwrap() = Some(sample.keyexpr.to_string());
             })
             .expect("no quota is stated on this table");
 
@@ -8116,7 +8117,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 1, "Any subscriber fires on loopback");
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -8138,7 +8139,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(
             fired, 1,
             "Locality::SessionLocal fires on R227 loopback (is_remote=false)"
@@ -8164,7 +8165,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(
             fired, 0,
             "Locality::Remote suppresses loopback (allows_local() == false)"
@@ -8190,7 +8191,7 @@ mod tests {
         );
         // The prediction agrees with the delivery.
         let sample = Sample::new_put("home/temp", b"1".to_vec());
-        assert_eq!(registry.local_publish(&mut (), &sample), 1);
+        assert_eq!(registry.local_publish(&mut (), &sample.record()), 1);
     }
 
     /// A criterion that counts as zenoh's session does sees a subscriber that hears peers alone,
@@ -8241,7 +8242,7 @@ mod tests {
         );
         let sample = Sample::new_put("home/temp", b"1".to_vec());
         assert_eq!(
-            registry.local_publish(&mut (), &sample),
+            registry.local_publish(&mut (), &sample.record()),
             0,
             "and the delivery agrees"
         );
@@ -8326,7 +8327,7 @@ mod tests {
         }
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(
             fired, 2,
             "loopback fires Any + SessionLocal, suppresses Remote"
@@ -8364,7 +8365,7 @@ mod tests {
         // iteration assumption.
         let mut registry = SubscriberRegistry::new();
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 0);
     }
 
@@ -8383,7 +8384,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 0);
         assert_eq!(counter.load(Ordering::SeqCst), 0);
     }
@@ -8415,7 +8416,7 @@ mod tests {
         }
 
         let sample = Sample::new_put("home/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 2, "both matching subscribers fire");
         assert_eq!(hits_a.load(Ordering::SeqCst), 1);
         assert_eq!(hits_b.load(Ordering::SeqCst), 1);
@@ -8437,7 +8438,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/kitchen/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 1, "`home/**` matches `home/kitchen/temp`");
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -8458,7 +8459,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/temp_42", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 1);
         assert_eq!(counter.load(Ordering::SeqCst), 1);
     }
@@ -8475,7 +8476,7 @@ mod tests {
         let observed_clone = observed.clone();
         registry
             .register("home/temp", move |sample| {
-                *observed_clone.lock().unwrap() = Some(Sample::from_view(sample));
+                *observed_clone.lock().unwrap() = Some(Sample::from_record(sample));
             })
             .expect("no quota is stated on this table");
 
@@ -8483,7 +8484,7 @@ mod tests {
             .with_reliability(Rel::BestEffort)
             .with_qos(QosLevel::from_raw(0x12))
             .with_attachment(b"attach".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 1);
 
         let got = observed
@@ -8510,13 +8511,13 @@ mod tests {
         let observed_clone = observed.clone();
         registry
             .register("home/temp", move |sample| {
-                *observed_clone.lock().unwrap() = Some(sample.kind());
-                assert!(sample.payload().is_empty(), "Del Sample carries no payload");
+                *observed_clone.lock().unwrap() = Some(sample.kind);
+                assert!(sample.payload.is_empty(), "Del Sample carries no payload");
             })
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_del("home/temp");
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(fired, 1);
         assert_eq!(*observed.lock().unwrap(), Some(SampleKind::Del));
     }
@@ -8539,7 +8540,7 @@ mod tests {
             .expect("no quota is stated on this table");
 
         let sample = Sample::new_put("home/kitchen/temp", b"22.5".to_vec());
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
         assert_eq!(
             fired, 0,
             "Locality::Remote suppresses loopback even when the wildcard pattern matches"
@@ -8823,7 +8824,7 @@ mod tests {
         let seen = delivered.clone();
         registry
             .register("demo/shm", move |sample| {
-                seen.store(sample.payload().as_ptr() as usize, Ordering::SeqCst);
+                seen.store(sample.payload.as_ptr() as usize, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
         registry.set_shm_negotiated(true);
@@ -8904,12 +8905,12 @@ mod tests {
         let (slices_seen, joined_seen) = (seen.clone(), joined.clone());
         registry
             .register("demo/shm", move |sample| {
-                let payload = sample.payload_shared().expect("a shared payload");
+                let payload = sample.payload_shared.expect("a shared payload");
                 *slices_seen.lock().expect("seen") = payload
                     .slices()
                     .map(|slice| (slice.as_ptr() as usize, slice.len()))
                     .collect();
-                *joined_seen.lock().expect("joined") = sample.payload().to_vec();
+                *joined_seen.lock().expect("joined") = sample.payload.to_vec();
             })
             .expect("no quota is stated on this table");
         registry.set_shm_negotiated(true);
@@ -9240,7 +9241,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.encoding().is_some() {
+                if sample.encoding_hint().is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9268,7 +9269,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.encoding().is_some() {
+                if sample.encoding.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9302,7 +9303,7 @@ mod tests {
         registry
             .register("demo/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.source_info().is_some() {
+                if sample.source_info.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9333,7 +9334,7 @@ mod tests {
         registry
             .register("demo/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.source_info().is_some() {
+                if sample.source_info.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9403,7 +9404,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.qos().is_some() {
+                if sample.qos.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9431,7 +9432,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.qos().is_some() {
+                if sample.qos.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9529,7 +9530,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.timestamp().is_some() {
+                if sample.timestamp_hint().is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9553,7 +9554,7 @@ mod tests {
         let cap = captured.clone();
         registry
             .register("home/temp", move |sample| {
-                *cap.lock().unwrap() = sample.attachment().map(<[u8]>::to_vec);
+                *cap.lock().unwrap() = sample.attachment.map(<[u8]>::to_vec);
             })
             .expect("no quota is stated on this table");
         registry.dispatch(
@@ -9651,7 +9652,7 @@ mod tests {
         // must NOT engage because is_remote=false.
         let sample = Sample::new_put("demo/temp", b"local".to_vec())
             .with_source_info(crate::sample::SourceInfo::new(&own, 0, 0));
-        let fired = registry.local_publish(&mut (), &sample);
+        let fired = registry.local_publish(&mut (), &sample.record());
 
         assert_eq!(
             fired, 1,
@@ -9724,37 +9725,31 @@ mod tests {
     /// R311gb (Track 2) — direct exercise of the no-heap fire entry
     /// `dispatch_borrowed`: the wire path reaches `fire_to_subscribers`
     /// via `dispatch_push`, but this proves the public no-heap entry
-    /// itself delivers a borrowed `SampleView` to a matching sink (and
+    /// itself delivers a borrowed `SampleRef` to a matching sink (and
     /// filters non-matches) without an owned `Sample`.
     #[test]
     fn dispatch_borrowed_delivers_borrowed_sample_to_matching_sink() {
-        use crate::sink::BorrowedSample;
         let mut reg = SubscriberRegistry::new();
         let hits = Arc::new(AtomicUsize::new(0));
         let h = hits.clone();
-        reg.register("home/temp", move |v: &dyn SampleView| {
-            assert_eq!(v.keyexpr(), "home/temp");
+        reg.register("home/temp", move |v: &SampleRef<'_>| {
+            assert_eq!(v.keyexpr, "home/temp");
             h.fetch_add(1, Ordering::SeqCst);
         })
         .expect("no quota is stated on this table");
         let fired = reg.dispatch_borrowed(
-            &BorrowedSample {
-                keyexpr: "home/temp",
-                payload: b"21.5",
-                kind: SampleKind::Put,
-                reliability: Reliability::BestEffort,
-            },
+            &SampleRef::new(
+                "home/temp",
+                b"21.5",
+                SampleKind::Put,
+                Reliability::BestEffort,
+            ),
             /* is_remote = */ true,
         );
         assert_eq!(fired, 1);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let none = reg.dispatch_borrowed(
-            &BorrowedSample {
-                keyexpr: "other/x",
-                payload: b"",
-                kind: SampleKind::Put,
-                reliability: Reliability::BestEffort,
-            },
+            &SampleRef::new("other/x", b"", SampleKind::Put, Reliability::BestEffort),
             true,
         );
         assert_eq!(none, 0, "non-matching keyexpr does not fire");
@@ -9768,20 +9763,17 @@ mod tests {
     #[test]
     fn the_match_memory_follows_the_subscriptions_and_the_locality() {
         use crate::locality::Locality;
-        use crate::sink::BorrowedSample;
+
         use std::sync::Mutex;
         use std::vec::Vec;
 
         let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
         let log = |name: &'static str| {
             let order = order.clone();
-            move |_: &dyn SampleView| order.lock().unwrap().push(name)
+            move |_: &SampleRef<'_>| order.lock().unwrap().push(name)
         };
-        let key = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let key = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
         let mut reg = SubscriberRegistry::new();
         let wildcard = reg
@@ -9839,13 +9831,9 @@ mod tests {
     /// is delivered. A key a subscription's registration made stale is matched again either way.
     #[test]
     fn a_repeated_key_is_matched_once_with_slots_and_every_time_without() {
-        use crate::sink::BorrowedSample;
         let scans = || MATCH_SCANS.with(|count| count.get());
-        let key = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let key = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
         // `SubscriberRegistry::new()` is of this build's profile, so the count that applies is the
         // one its storage policy reads.
@@ -9855,7 +9843,7 @@ mod tests {
             1
         };
         let mut reg = SubscriberRegistry::new();
-        reg.register("a/*", |_: &dyn SampleView| {})
+        reg.register("a/*", |_: &SampleRef<'_>| {})
             .expect("no quota is stated on this table");
 
         let start = scans();
@@ -9865,7 +9853,7 @@ mod tests {
         let first_key = scans() - start;
         assert_eq!(first_key, remembered, "five messages on one key");
 
-        reg.register("a/x", |_: &dyn SampleView| {})
+        reg.register("a/x", |_: &SampleRef<'_>| {})
             .expect("no quota is stated on this table");
         let start = scans();
         for _ in 0..5 {
@@ -9885,18 +9873,14 @@ mod tests {
     /// key's facts wrongly.
     #[test]
     fn a_key_reaches_the_rows_it_matches_and_an_over_depth_one_none() {
-        use crate::sink::BorrowedSample;
         const DEEP: &str = "k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k";
         assert_eq!(DEEP.split('/').count(), MAX_KEYEXPR_CHUNKS + 1);
-        let key = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let key = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
         let mut reg = SubscriberRegistry::new();
         for pattern in ["**", "a/b", "a/*"] {
-            reg.register(pattern, |_: &dyn SampleView| {})
+            reg.register(pattern, |_: &SampleRef<'_>| {})
                 .expect("no quota is stated on this table");
         }
         assert_eq!(reg.dispatch_borrowed(&key("a/b"), true), 3);
@@ -9915,19 +9899,15 @@ mod tests {
     #[test]
     fn a_fixed_table_remembers_a_key_where_its_own_slots_ask_and_never_one_too_long() {
         use crate::bounded::Static;
-        use crate::sink::BorrowedSample;
 
         struct Noop;
         impl SampleSink for Noop {
-            fn deliver(&mut self, _sample: &dyn SampleView) {}
+            fn deliver(&mut self, _sample: &SampleRef<'_>) {}
         }
 
         let scans = || MATCH_SCANS.with(|count| count.get());
-        let key = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let key = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
         let remembered = if caps::MATCH_MEMO_FIXED_SLOTS == 0 {
             5
@@ -9975,22 +9955,18 @@ mod tests {
     fn a_concrete_key_walks_only_the_wildcard_subscriptions() {
         use crate::bounded::Static;
         use crate::keyexpr_match::INTERSECT_WALKS;
-        use crate::sink::BorrowedSample;
 
         struct Noop;
         impl SampleSink for Noop {
-            fn deliver(&mut self, _sample: &dyn SampleView) {}
+            fn deliver(&mut self, _sample: &SampleRef<'_>) {}
         }
 
         if caps::MAX_SUBSCRIPTIONS < 3 {
             return;
         }
         let walks = || INTERSECT_WALKS.with(|count| count.get());
-        let key = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let key = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
         let mut reg: SubscriberRegistry<Noop, Static> = SubscriberRegistry::default();
         for pattern in ["s/one", "s/two", "s/*"] {
@@ -10225,7 +10201,7 @@ mod metadata_decode_isolation_tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.timestamp().is_some() {
+                if sample.timestamp.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -10256,7 +10232,7 @@ mod metadata_decode_isolation_tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.attachment().is_some() {
+                if sample.attachment.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -10297,7 +10273,7 @@ mod fixed_backing_interest_staging_tests {
 
     struct Noop;
     impl SampleSink for Noop {
-        fn deliver(&mut self, _sample: &dyn SampleView) {}
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {}
     }
 
     /// A registry of `subscriptions` subscriptions, each on a key of its own.
@@ -10443,7 +10419,7 @@ mod entity_id_space_tests {
     struct Tagged(u8);
 
     impl SampleSink for Tagged {
-        fn deliver(&mut self, _sample: &dyn SampleView) {}
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {}
     }
 
     /// A subscription is read and taken by its place in the table's order, the ones after it
@@ -10674,14 +10650,14 @@ mod match_memo_position_tests {
     use crate::bounded::Heap;
     use crate::locality::Locality;
     use crate::sample::{Reliability, SampleKind};
-    use crate::sink::BorrowedSample;
+
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     /// Counts each delivery into the counter it shares.
     struct Count(Arc<AtomicUsize>);
     impl SampleSink for Count {
-        fn deliver(&mut self, _sample: &dyn SampleView) {
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -10707,12 +10683,7 @@ mod match_memo_position_tests {
             .expect("a heap table grows");
         assert_eq!(table.len(), usize::from(u16::MAX) + 2);
 
-        let sample = BorrowedSample {
-            keyexpr: "k",
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-        };
+        let sample = SampleRef::new("k", b"x", SampleKind::Put, Reliability::Reliable);
         let start = scans();
         for _ in 0..3 {
             assert_eq!(table.dispatch_borrowed(&sample, false), 1);
@@ -10741,12 +10712,7 @@ mod match_memo_position_tests {
             // A literal key: a build without the wildcard features matches `a/*` only as text.
             .register_sink("a/x", Locality::Any, Count(delivered.clone()))
             .expect("a heap table grows");
-        let sample = BorrowedSample {
-            keyexpr: "a/x",
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-        };
+        let sample = SampleRef::new("a/x", b"x", SampleKind::Put, Reliability::Reliable);
         for (stated, matched) in [(0, 5), (1, 1)] {
             table.limit_memo_to(stated);
             assert_eq!(table.memo_slot_count(), stated);
@@ -10781,11 +10747,8 @@ mod match_memo_position_tests {
             .register_sink("a/x", Locality::Any, Count(delivered.clone()))
             .expect("a heap table grows");
         table.limit_memo_to(1);
-        let sample = |keyexpr: &'static str| BorrowedSample {
-            keyexpr,
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
+        let sample = |keyexpr: &'static str| {
+            SampleRef::new(keyexpr, b"x", SampleKind::Put, Reliability::Reliable)
         };
 
         let (hashed, scanned) = (hashes(), scans());
@@ -10845,7 +10808,7 @@ mod heap_table_interest_staging_tests {
 
     struct Noop;
     impl SampleSink for Noop {
-        fn deliver(&mut self, _sample: &dyn SampleView) {}
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {}
     }
 
     /// One interest more than a table of the fixed policy holds.
@@ -10957,7 +10920,7 @@ mod local_subscribers_tests {
     #[test]
     fn a_local_sample_reaches_only_the_sinks_that_hear_the_session() {
         use crate::sample::{Reliability, SampleKind};
-        use crate::sink::BorrowedSample;
+
         use core::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         let mut table = SubscriberTable::<BoxedSink>::new();
@@ -10975,12 +10938,7 @@ mod local_subscribers_tests {
                 heard.fetch_add(1, Ordering::Relaxed);
             })
             .unwrap();
-        let sample = BorrowedSample {
-            keyexpr: "a/b",
-            payload: b"x",
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-        };
+        let sample = SampleRef::new("a/b", b"x", SampleKind::Put, Reliability::Reliable);
         assert_eq!(
             table.fire_matching("a/b", true, false, |id, row: RowAccess<'_, BoxedSink>| {
                 SampleDelivery::<BoxedSink, _>::deliver(&mut (), id, row, &sample, FanOut::begin())

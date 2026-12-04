@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use crate::EngineHold;
 use wz_capi_port::SessionDrive;
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// A call the test hands a session's thread.
 type Handed<E> = Box<dyn FnOnce(&E) + Send>;
@@ -112,7 +112,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 fn hearing<E, T>(
     session: &OwnThread<E>,
     pattern: &'static str,
-    read: fn(&dyn SampleView) -> T,
+    read: fn(&SampleRef<'_>) -> T,
 ) -> Arc<std::sync::Mutex<Vec<T>>>
 where
     E: SessionDrive + wz_capi_port::SessionEngine,
@@ -131,7 +131,7 @@ where
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(read(sample));
                     }),
                 },
@@ -143,8 +143,8 @@ where
 
 /// The payload of a sample.
 #[cfg(any(feature = "listen", all(feature = "group", feature = "app-transport")))]
-fn payload(sample: &dyn SampleView) -> Vec<u8> {
-    sample.payload().to_vec()
+fn payload(sample: &SampleRef<'_>) -> Vec<u8> {
+    sample.payload.to_vec()
 }
 
 /// `session` puts `payload` on `keyexpr`, named as the literal, for the peers alone.
@@ -533,7 +533,7 @@ mod shared_key_ids {
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
     use wz_session_core::publish_options::PublishOptions;
     use wz_session_core::shared_key_ids::KeyIds;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
 
     use super::super::{client_config, config_zid, Engine, LOOPBACK};
@@ -562,8 +562,8 @@ mod shared_key_ids {
     }
 
     /// The key of a sample.
-    fn key(sample: &dyn SampleView) -> String {
-        sample.keyexpr().to_owned()
+    fn key(sample: &SampleRef<'_>) -> String {
+        sample.keyexpr.to_owned()
     }
 
     /// A put by an id of the dictionary both ends hold, alone and with a suffix, reaches a

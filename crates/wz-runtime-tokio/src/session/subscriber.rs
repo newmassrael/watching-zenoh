@@ -114,8 +114,8 @@ impl SubscribeOptions {
     }
 
     /// Whether the callback sees the timestamp of the samples it is handed. When it does not,
-    /// every sample reads as one with no timestamp (`SampleView::timestamp` and
-    /// `timestamp_parts` answer `None`) and is the same in every other way.
+    /// every sample's record has no timestamp (`SampleRef::timestamp` is `None`) and is the
+    /// same in every other way.
     ///
     /// What a declaration that does not say gets is the `entity-timestamp-opt-in` policy of the
     /// session it is declared on ([`Self::expose_timestamp_by`]): the callback sees the timestamp
@@ -242,7 +242,7 @@ pub struct Subscriber<R: SessionRuntime = TokioRuntime> {
 /// holds: erased at registration so the [`Subscriber`] handle has a
 /// nameable cell type (the [`DeclListener`] / [`MatchingListener`]
 /// convention).
-pub(super) type BoxedSampleCallback = Box<dyn FnMut(&dyn SampleView) + Send + 'static>;
+pub(super) type BoxedSampleCallback = Box<dyn FnMut(&SampleRef<'_>) + Send + 'static>;
 
 /// What a subscriber's handle holds of its callback, which is what its teardown stops.
 pub(super) enum SubscriberCallback<R: SessionRuntime> {
@@ -283,7 +283,7 @@ pub(super) trait CallbackForm {
 /// its samples, through a deferred cell.
 pub(super) struct ExclusiveCallback<F>(pub(super) F);
 
-impl<F: FnMut(&dyn SampleView) + Send + 'static> CallbackForm for ExclusiveCallback<F> {
+impl<F: FnMut(&SampleRef<'_>) + Send + 'static> CallbackForm for ExclusiveCallback<F> {
     fn install<R: SessionRuntime>(
         self,
         queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
@@ -292,13 +292,11 @@ impl<F: FnMut(&dyn SampleView) + Send + 'static> CallbackForm for ExclusiveCallb
         let mut callback = self.0;
         // `entity-timestamp-opt-in`: the one place a subscriber's samples are handed to its
         // callback, so the one place the declaration's choice about the timestamp is applied.
-        let callback = move |sample: &dyn SampleView| {
+        let callback = move |sample: &SampleRef<'_>| {
             if expose {
                 callback(sample);
             } else {
-                callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
-                    sample,
-                ));
+                callback(&sample.without_timestamp());
             }
         };
         let (cell, sink) = deferred_sample_sink(queue, callback);
@@ -312,7 +310,7 @@ impl<F: FnMut(&dyn SampleView) + Send + 'static> CallbackForm for ExclusiveCallb
 pub(super) struct SharedCallback<F>(pub(super) F);
 
 #[cfg(feature = "transport-unicast")]
-impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for SharedCallback<F> {
+impl<F: Fn(&SampleRef<'_>) + Send + Sync + 'static> CallbackForm for SharedCallback<F> {
     fn install<R: SessionRuntime>(
         self,
         queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
@@ -331,7 +329,7 @@ pub(super) struct WatchedCallback<F> {
 }
 
 #[cfg(feature = "transport-unicast")]
-impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for WatchedCallback<F> {
+impl<F: Fn(&SampleRef<'_>) + Send + Sync + 'static> CallbackForm for WatchedCallback<F> {
     fn install<R: SessionRuntime>(
         self,
         queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
@@ -344,7 +342,7 @@ impl<F: Fn(&dyn SampleView) + Send + Sync + 'static> CallbackForm for WatchedCal
 /// The row's sink and the handle's part of a shared callback, its row watched by `watch` when
 /// there is one.
 #[cfg(feature = "transport-unicast")]
-fn install_shared<R: SessionRuntime, F: Fn(&dyn SampleView) + Send + Sync + 'static>(
+fn install_shared<R: SessionRuntime, F: Fn(&SampleRef<'_>) + Send + Sync + 'static>(
     callback: F,
     watch: Option<super::OfferWatch>,
     queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
@@ -354,10 +352,8 @@ fn install_shared<R: SessionRuntime, F: Fn(&dyn SampleView) + Send + Sync + 'sta
     let callback: super::sample_round::SharedSampleFn = if expose {
         Box::new(callback)
     } else {
-        Box::new(move |sample: &dyn SampleView| {
-            callback(&wz_session_core::timestamp_visibility::HiddenTimestamp(
-                sample,
-            ));
+        Box::new(move |sample: &SampleRef<'_>| {
+            callback(&sample.without_timestamp());
         })
     };
     let callback = super::sample_round::SharedSampleCallback::new(callback);
@@ -391,13 +387,13 @@ pub(super) type SampleCell<R> =
 
 /// R311lh — build the deferred cell + the staging sink an exclusive callback's declaration
 /// installs in the registry: the sink materializes each matched borrowed view into the owned
-/// retention [`crate::sample::Sample`] (via `Sample::from_view` — full-fidelity copy including
+/// retention [`crate::sample::Sample`] (via `Sample::from_record` — full-fidelity copy including
 /// the five rich metadata fields) and stages one job on `queue` per sample; the job redelivers
-/// the owned sample as `&dyn SampleView` when it invokes the user callback OUTSIDE the observer
+/// the owned sample as `&SampleRef<'_>` when it invokes the user callback OUTSIDE the observer
 /// lock. The callback signature is unchanged — deferral is invisible at the type level.
 fn deferred_sample_sink<R: SessionRuntime>(
     queue: &wz_session_core::deferred_fire::DeferredFireQueue<R>,
-    callback: impl FnMut(&dyn SampleView) + Send + 'static,
+    callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
 ) -> (SampleCell<R>, wz_session_core::sink::BoxedSink) {
     let erased: BoxedSampleCallback = Box::new(callback);
     let cell: SampleCell<R> = wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -522,10 +518,10 @@ struct PlainItem {
 }
 
 impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<R> {
-    fn sample(&mut self, view: &dyn SampleView) {
-        let owned = crate::sample::Sample::from_view(view);
+    fn sample(&mut self, view: &SampleRef<'_>) {
+        let owned = crate::sample::Sample::from_record(view);
         let cell = self.cell.clone();
-        cell.stage(&self.queue, move |cb| cb(&owned));
+        cell.stage(&self.queue, move |cb| cb(&owned.record()));
     }
 
     fn plain(&mut self, sample: &wz_session_core::sink::PlainSample<'_>) {
@@ -575,7 +571,7 @@ impl<R: SessionRuntime> wz_session_core::sink::FrameSink for DeferredSampleSink<
                     sample = sample.with_single_run_frame();
                 }
                 previous = Some(item.key);
-                cb(&sample);
+                cb(&sample.record());
             }
             // The frame goes back to its pool now; the lists go back to the sink, emptied of
             // items and keeping their key text's room for the next frame.
@@ -1068,10 +1064,10 @@ mod plain_lists_tests {
     fn a_frame_gathered_in_the_lists_of_the_frame_before_delivers_its_own_keys() {
         let delivered: Delivered = Arc::default();
         let seen = Arc::clone(&delivered);
-        let callback: BoxedSampleCallback = Box::new(move |view: &dyn SampleView| {
+        let callback: BoxedSampleCallback = Box::new(move |view: &SampleRef<'_>| {
             seen.lock()
                 .expect("the log")
-                .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                .push((view.keyexpr.to_owned(), view.payload.to_vec()));
         });
         let queue = wz_session_core::deferred_fire::DeferredFireQueue::<TokioRuntime>::new();
         let mut sink = DeferredSampleSink {
@@ -1121,10 +1117,10 @@ mod plain_lists_tests {
     fn a_frame_another_thread_left_open_is_not_gathered_into_this_threads_frame() {
         let delivered: Delivered = Arc::default();
         let seen = Arc::clone(&delivered);
-        let callback: BoxedSampleCallback = Box::new(move |view: &dyn SampleView| {
+        let callback: BoxedSampleCallback = Box::new(move |view: &SampleRef<'_>| {
             seen.lock()
                 .expect("the log")
-                .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                .push((view.keyexpr.to_owned(), view.payload.to_vec()));
         });
         let queue = wz_session_core::deferred_fire::DeferredFireQueue::<TokioRuntime>::new();
         let sink = std::sync::Mutex::new(DeferredSampleSink {

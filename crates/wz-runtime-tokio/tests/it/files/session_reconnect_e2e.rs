@@ -577,7 +577,7 @@ async fn a_dying_link_takes_its_tokens_out_of_the_admin_introspection_answer() {
             &format!("@/{zid_hex}/{whatami}/token/**"),
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                if reply.keyexpr() == want {
+                if reply.keyexpr == want {
                     *h.lock().unwrap() = true;
                 }
             },

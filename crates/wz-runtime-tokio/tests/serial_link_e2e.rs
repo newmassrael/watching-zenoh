@@ -419,9 +419,9 @@ async fn wz_to_wz_handshakes_and_delivers_push_over(
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the serial-delivered Push payload matches byte-for-byte"
                 );
@@ -580,9 +580,9 @@ async fn wz_to_wz_fragments_and_reassembles_an_oversize_put_over(
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the reassembled serial payload matches the oversize Put byte-for-byte"
                 );
@@ -1519,9 +1519,9 @@ async fn wz_acceptor_binds_a_serial_listen_string_and_delivers_a_push() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the Push delivered over the LISTENED serial link matches byte-for-byte"
                 );

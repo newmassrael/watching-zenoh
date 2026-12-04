@@ -37,7 +37,7 @@ use wz_session_core::face::FaceEventKind;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
 use super::*;
 use crate::drive::{FaceDrive, NodeRole};
@@ -60,7 +60,7 @@ fn answering(
             .upgrade()
             .expect("the engine outlives the calls of its queryables");
         assert_eq!(
-            engine.answer_query(row, query.keyexpr(), &mut |out| answer(query, out)),
+            engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out)),
             Ok(()),
             "the row of a call answers its query"
         );
@@ -281,12 +281,12 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         replies
                             .lock()
                             .unwrap()
-                            .push((reply.keyexpr().to_owned(), reply.payload().to_vec()));
+                            .push((reply.keyexpr.to_owned(), reply.payload.to_vec()));
                     }
                 }),
             )
@@ -433,7 +433,7 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn wz_session_core::sink::SampleView| {}),
+                sink: SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
             },
         )
         .expect("a node has subscribers")
@@ -687,10 +687,10 @@ fn a_liveliness_get_through_the_port_finds_the_tokens_alive() {
         let ended = Arc::new(AtomicUsize::new(0));
         let into = Arc::clone(&keys);
         let end = Ended(Arc::clone(&ended));
-        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
+        let callback = wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
             let _ = &end;
-            if reply.kind() == ReplyKind::Put {
-                into.lock().unwrap().push(reply.keyexpr().to_owned());
+            if reply.kind == ReplyKind::Put {
+                into.lock().unwrap().push(reply.keyexpr.to_owned());
             }
         });
         engine
@@ -783,7 +783,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -836,7 +836,7 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -1007,7 +1007,7 @@ fn a_listeners_undeclaration_through_the_port_waits_for_its_running_call() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )
@@ -1167,7 +1167,7 @@ fn a_node_that_dials_a_node_holds_it_as_a_face() {
 fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
     use wz_session_core::admission_retry::AdmissionRetry;
     use wz_session_core::link_restriction::LinkRestriction;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let router = open_node();
     let engine = router.as_engine();
@@ -1223,7 +1223,7 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 None,
                 {
                     let into = Arc::clone(&called);
-                    wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+                    wz_capi_port::ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                         into.fetch_add(1, Ordering::SeqCst);
                     })
                 }
@@ -1245,13 +1245,13 @@ fn a_node_refuses_each_statement_by_name_and_takes_a_call_that_states_none() {
                 of: wz_capi_port::GetOf::Query(&QueryOptions::default())
             },
             None,
-            wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {})
+            wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {})
         ),
         Ok(1),
         "a get that states no set is the node's one leg"
     );
 
-    let sink = || SubscriberSink::shared(|_: &dyn SampleView| {});
+    let sink = || SubscriberSink::shared(|_: &SampleRef<'_>| {});
     assert_eq!(
         engine.declare_entity_on_link_set(
             key,
@@ -1357,14 +1357,14 @@ fn ask_counting_legs(
                     legs: Arc::clone(&legs),
                     answered: AtomicBool::new(false),
                 };
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         end.answered.store(true, Ordering::SeqCst);
                         end.legs
                             .replies
                             .lock()
                             .unwrap()
-                            .push(reply.payload().to_vec());
+                            .push(reply.payload.to_vec());
                     }
                 })
             },
@@ -1611,7 +1611,7 @@ fn a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed() {
 mod shared_memory {
     use wz_runtime_tokio::shm_buffer::IssuedBuffer;
     use wz_session_core::query_sink::AnswerParts;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     use super::*;
 
@@ -1663,14 +1663,12 @@ mod shared_memory {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &dyn SampleView| {
+                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let shared = sample
-                        .payload_shared()
+                        .payload_shared
                         .and_then(|bytes| bytes.shm_chunk())
                         .is_some();
-                    sink.lock()
-                        .unwrap()
-                        .push((sample.payload().to_vec(), shared));
+                    sink.lock().unwrap().push((sample.payload.to_vec(), shared));
                 }),
             },
         );
@@ -1765,12 +1763,12 @@ mod shared_memory {
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
                     move |query: &QueryRef<'_>, _row: QueryRow| {
                         let shared = query
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
                         sink.lock()
                             .unwrap()
-                            .push((query.payload().unwrap_or_default().to_vec(), shared));
+                            .push((query.payload.unwrap_or_default().to_vec(), shared));
                     },
                 ) },
             )
@@ -1829,7 +1827,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 ),
                 Ok(1),
                 "a node asks with a chunk on one leg"
@@ -1882,7 +1880,7 @@ mod shared_memory {
                     &QueryOptions::default(),
                     value.send_handle(),
                     None,
-                    wz_capi_port::ReplyCallback::shared(|_: &dyn ReplyView| {}),
+                    wz_capi_port::ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
                 )
                 .expect("a client asks with a chunk");
         });
@@ -1962,15 +1960,13 @@ mod shared_memory {
                         of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                     },
                     None,
-                    wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                        if reply.kind() == ReplyKind::Put {
+                    wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                        if reply.kind == ReplyKind::Put {
                             let shared = reply
-                                .payload_shared()
+                                .payload_shared
                                 .and_then(|bytes| bytes.shm_chunk())
                                 .is_some();
-                            sink.lock()
-                                .unwrap()
-                                .push((reply.payload().to_vec(), shared));
+                            sink.lock().unwrap().push((reply.payload.to_vec(), shared));
                         }
                     }),
                 )
@@ -1998,15 +1994,13 @@ mod shared_memory {
                     of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
                 },
                 None,
-                wz_capi_port::ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                    if reply.kind() == ReplyKind::Put {
+                wz_capi_port::ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                    if reply.kind == ReplyKind::Put {
                         let shared = reply
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
-                        sink.lock()
-                            .unwrap()
-                            .push((reply.payload().to_vec(), shared));
+                        sink.lock().unwrap().push((reply.payload.to_vec(), shared));
                     }
                 }),
             )
@@ -2113,7 +2107,7 @@ struct Holding {
 /// most, so a wait that should not happen ends rather than hangs.
 fn subscribe_holding(node: &Arc<RouterState>, key: &str, holding: &Arc<Holding>) -> EntityRow {
     use wz_capi_port::EngineDeliveries;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let held = LetGoFlag(Arc::clone(&holding.dropped));
     let told = Arc::clone(holding);
@@ -2125,7 +2119,7 @@ fn subscribe_holding(node: &Arc<RouterState>, key: &str, holding: &Arc<Holding>)
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     told.inside
                         .store(deliveries.delivers_here(), Ordering::SeqCst);
@@ -2267,7 +2261,7 @@ fn the_node_lends_a_subscriptions_key_as_its_own_literal_until_it_is_retracted()
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::SubscriberSink::shared(
-                    |_: &dyn wz_session_core::sink::SampleView| {},
+                    |_: &wz_session_core::sink::SampleRef<'_>| {},
                 ),
             },
         )

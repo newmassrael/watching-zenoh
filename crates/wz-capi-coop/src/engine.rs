@@ -479,7 +479,7 @@ use {
     wz_session_core::query_options::QueryOptionsOf,
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
-    wz_session_core::reply_sink::{DeadlineTold, ReplyView},
+    wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
     wz_session_core::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
@@ -11984,7 +11984,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     .map(|call| (GetCall::new(call), self.deliveries.owe()));
                 drop(core);
                 if let Some((call, _owed)) = call {
-                    self.make_get_call(call, &room);
+                    self.make_get_call(call, &room.record());
                     handed = true;
                 }
                 continue;
@@ -14025,7 +14025,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// session inside the call hands out nothing itself; the delivery the caller is inside of, or
     /// enters after, does.
     #[cfg(feature = "query")]
-    fn make_get_call(&self, call: GetCall, reply: &dyn ReplyView) {
+    fn make_get_call(&self, call: GetCall, reply: &ReplyRef<'_>) {
         self.deliveries.within(|_| call.hand(reply));
         self.end_get_call(call);
     }
@@ -15428,6 +15428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // Handed as it lies: a requester that keeps the reply copies what it keeps, and keeps
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
+            let reply = reply.record();
             let call = core.0.hand().admit_local_reply(&reply);
             drop(core);
             if let Some(call) = call {

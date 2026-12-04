@@ -366,11 +366,11 @@ session itself or that the program made, `out` left as it was; `Z_ERR_NULL`. A c
 
 **Engines.** The session's tables read a message off a face's records and do not know the zid the
 face's link was given at its handshake; the engine that holds the face does, and states it on the
-view it hands on, in a build with the session core's `link-peer`, which this capability selects
-(`wz_session_core::link_peer`). A sample carries it as a field (`SampleRef::with_link_peer`); a
-query and a reply, whose views the tables build, are wrapped in `LinkedQuery` and `LinkedReply`,
-which answer it and are the inner view otherwise. A reply a consolidating get holds keeps it in its
-row (`HeldReply`), and the views that hide a timestamp hand it on. The cooperative engine reads the
+message it hands on, in a build with the session core's `link-peer`, which this capability selects.
+A sample's, a query's and a reply's records carry it as a field (`SampleRef::link_peer`,
+`QueryRef::link_peer`, `ReplyRef::link_peer`), which the engine fills over the record the tables
+built. A reply a consolidating get holds keeps it in its row (`HeldReply`), and a record
+with its timestamp hidden keeps it. The cooperative engine reads the
 face's peer as it hands each record out (`hand_lent_push_held`, `hand_query`, `hand_reply`,
 `hand_token`); a group's face names no node, so its messages answer `ZEXT_ERR_NOT_FOUND`. The form that
 hands messages out of the session's round (`wz_round`) keeps no face with them

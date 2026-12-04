@@ -70,13 +70,12 @@ use crate::plane_lock::LockFamily;
 use crate::qos::CongestionControl;
 use crate::query_sink::QueryRef;
 use crate::reliability::Reliability;
-use crate::reply_sink::{ReplyKind, ReplyView};
+use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::row_callback::ThreadForm;
 use crate::sample::{QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
-use crate::sink::{SampleRef, SampleView};
-use crate::value_records::ReplyRef;
+use crate::sink::SampleRef;
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -112,7 +111,7 @@ pub trait TokenCall: RoundCall {
 /// reply is handed to.
 pub trait ReplyCall: RoundCall {
     /// Hand `reply` to the get's callback.
-    fn hand(&self, reply: &dyn ReplyView);
+    fn hand(&self, reply: &ReplyRef<'_>);
 }
 
 /// What a declaration watch is told.
@@ -412,7 +411,7 @@ impl TokenCall for Infallible {
 }
 
 impl ReplyCall for Infallible {
-    fn hand(&self, _reply: &dyn ReplyView) {
+    fn hand(&self, _reply: &ReplyRef<'_>) {
         match *self {}
     }
 }
@@ -1015,7 +1014,7 @@ impl<C: RoundCalls> Table<C> {
 
     /// The text at `span`: a key, whose bytes were a `&str`'s.
     fn text(&self, span: Span) -> &str {
-        // SAFETY: a key's bytes were a `&str`'s (`SampleView::keyexpr`, `ReplyView::keyexpr`,
+        // SAFETY: a key's bytes were a `&str`'s (`SampleRef::keyexpr`, `ReplyRef::keyexpr`,
         // `LivelinessSample::keyexpr`, `DeclEvent::keyexpr`), copied whole, so they are UTF-8.
         unsafe { core::str::from_utf8_unchecked(self.bytes(span)) }
     }
@@ -1612,7 +1611,7 @@ impl<C: RoundCalls> Round<C> {
     }
 
     /// Read the key of a record in the block of `keys`, the session's key arena, that the record
-    /// holds, when the sample names one ([`SampleView::keyexpr_held`]), rather than copy it. Told
+    /// holds, when the sample names one ([`SampleRef::held`]), rather than copy it. Told
     /// once, before the round is shared; a round never told copies every key.
     pub fn reads_keys_in(&mut self, keys: KeySpace) {
         self.table.get_mut().key_space = Some(keys);
@@ -1793,16 +1792,6 @@ impl<C: RoundCalls> Round<C> {
             .unwrap_or_else(BoundedVec::new_static)
     }
 
-    /// [`Self::offer_sample_ref`] for a sample a view hands, read into the session's sample first
-    /// ([`SampleRef::of`]): what a dispatch that holds its sample as a view offers.
-    ///
-    /// # Safety
-    /// As [`Self::offer_sample_ref`]'s.
-    pub unsafe fn offer_sample(&self, call: C::Subscriber, sample: &dyn SampleView, first: bool) {
-        // SAFETY: the caller's contract.
-        unsafe { self.offer_sample_ref(call, &SampleRef::of(sample), first) };
-    }
-
     /// Hold `sample` for `call`, a call of a subscriber's callback begun on its row, read where it
     /// lies when it lies in the datagram a link lends the step; `first` when `call` is the first
     /// row of the sample's fan-out. The first row reads the sample once and writes its record, or
@@ -1814,22 +1803,17 @@ impl<C: RoundCalls> Round<C> {
     /// # Safety
     /// The caller holds the session's lock, and offers a later row of a fan-out in the same hold of
     /// it as the fan-out's first row.
-    pub unsafe fn offer_sample_ref(
-        &self,
-        call: C::Subscriber,
-        sample: &SampleRef<'_>,
-        first: bool,
-    ) {
+    pub unsafe fn offer_sample(&self, call: C::Subscriber, sample: &SampleRef<'_>, first: bool) {
         // SAFETY: the caller's contract.
         unsafe { self.offer_sample_in(call, sample, first, true) };
     }
 
-    /// [`Self::offer_sample_ref`] held in the round even while the session's own put captures the
+    /// [`Self::offer_sample`] held in the round even while the session's own put captures the
     /// calls ([`Self::capture`]): what a subscriber's machine hands of a sample, which keeps its
     /// order with the records the same walk held before it ([`Self::offer_column`]).
     ///
     /// # Safety
-    /// As [`Self::offer_sample_ref`]'s.
+    /// As [`Self::offer_sample`]'s.
     pub unsafe fn offer_sample_held(
         &self,
         call: C::Subscriber,
@@ -1840,11 +1824,11 @@ impl<C: RoundCalls> Round<C> {
         unsafe { self.offer_sample_in(call, sample, first, false) };
     }
 
-    /// [`Self::offer_sample_ref`], the call handed to the session's own put instead when it
+    /// [`Self::offer_sample`], the call handed to the session's own put instead when it
     /// captures and `captures` says so.
     ///
     /// # Safety
-    /// As [`Self::offer_sample_ref`]'s.
+    /// As [`Self::offer_sample`]'s.
     unsafe fn offer_sample_in(
         &self,
         call: C::Subscriber,
@@ -2237,7 +2221,7 @@ impl<C: RoundCalls> Round<C> {
     ///
     /// # Safety
     /// The caller holds the session's lock.
-    pub unsafe fn offer_reply(&self, call: C::Get, view: &dyn ReplyView) {
+    pub unsafe fn offer_reply(&self, call: C::Get, view: &ReplyRef<'_>) {
         // SAFETY: the caller's contract.
         let lending = unsafe { self.lending() };
         // SAFETY: the caller's contract.
@@ -2253,11 +2237,10 @@ impl<C: RoundCalls> Round<C> {
             self.released.end_reply(call);
             return;
         }
-        let view = ReplyRef::of(view);
         let held = view.held;
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_reply(table, &view, held, lending)
+            Self::place_reply(table, view, held, lending)
         } else {
             None
         };
@@ -2847,9 +2830,9 @@ impl<C: RoundCalls> Round<C> {
                 }
                 Held::Reply(reply) => {
                     let reply = <C::Replies as Presence>::read::<HeldReply>(reply);
-                    let view = RoundReply { reply, table };
+                    let record = reply.record(table);
                     for call in owed.iter().filter_map(Owed::reply) {
-                        call.hand(&view);
+                        call.hand(&record);
                     }
                 }
                 Held::Query(query) => {
@@ -2934,74 +2917,35 @@ impl<C: RoundCalls> Drop for Emptied<'_, C> {
     }
 }
 
-/// A reply of the round, read where its parts lie: what its get's callback is handed.
-struct RoundReply<'t, C: RoundCalls> {
-    reply: &'t HeldReply,
-    table: &'t Table<C>,
-}
-
-impl<C: RoundCalls> RoundReply<'_, C> {
-    /// Its encoding, when it is of the kind `kind`.
-    fn encoding_of(&self, kind: ReplyKind) -> Option<(u32, Option<&[u8]>)> {
-        if self.reply.kind != kind {
-            return None;
+impl HeldReply {
+    /// The reply as the record its get's callback is handed, every field read where its part lies
+    /// in `table`. A Del's body carries no encoding on the wire, so its record names none.
+    fn record<'t, C: RoundCalls>(&'t self, table: &'t Table<C>) -> ReplyRef<'t> {
+        let bytes = |span: Span| table.bytes(span);
+        ReplyRef {
+            encoding: match self.kind {
+                ReplyKind::Del => None,
+                ReplyKind::Put | ReplyKind::Err => {
+                    self.encoding.map(|(id, schema)| (id, schema.map(bytes)))
+                }
+            },
+            attachment: self.attachment.map(bytes),
+            source_info: self.source_info.as_ref(),
+            timestamp: self
+                .timestamp
+                .map(|(time, zid)| crate::reply_stage::TimestampParts {
+                    time: time.get(),
+                    zid: bytes(zid),
+                }),
+            qos: self.qos,
+            responder: self.responder.map(|(zid, eid)| (bytes(zid), eid)),
+            ..ReplyRef::new(
+                self.rid,
+                table.text(self.key),
+                self.kind,
+                bytes(self.payload),
+            )
         }
-        self.reply
-            .encoding
-            .map(|(id, schema)| (id, schema.map(|span| self.table.bytes(span))))
-    }
-}
-
-impl<C: RoundCalls> ReplyView for RoundReply<'_, C> {
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.reply.rid
-    }
-
-    fn keyexpr(&self) -> &str {
-        self.table.text(self.reply.key)
-    }
-
-    fn kind(&self) -> ReplyKind {
-        self.reply.kind
-    }
-
-    fn payload(&self) -> &[u8] {
-        self.table.bytes(self.reply.payload)
-    }
-
-    fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Err)
-    }
-
-    fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding_of(ReplyKind::Put)
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        self.reply.attachment.map(|span| self.table.bytes(span))
-    }
-
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.reply.source_info.as_ref()
-    }
-
-    fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
-        self.reply
-            .timestamp
-            .map(|(time, zid)| crate::reply_stage::TimestampParts {
-                time: time.get(),
-                zid: self.table.bytes(zid),
-            })
-    }
-
-    fn responder(&self) -> Option<(&[u8], u32)> {
-        self.reply
-            .responder
-            .map(|(zid, eid)| (self.table.bytes(zid), eid))
-    }
-
-    fn qos(&self) -> Option<QosLevel> {
-        self.reply.qos
     }
 }
 

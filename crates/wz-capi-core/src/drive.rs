@@ -7597,12 +7597,12 @@ mod multicast_face_tests {
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
     #[cfg(feature = "queryable")]
-    use wz_runtime_tokio::reply_sink::ReplyView;
+    use wz_runtime_tokio::reply_sink::ReplyRef;
     use wz_runtime_tokio::runtime_impl::TokioTime;
     use wz_runtime_tokio::session::PublishOptions;
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::session::QueryOptions;
-    use wz_runtime_tokio::sink::SampleView;
+    use wz_runtime_tokio::sink::SampleRef;
     use wz_runtime_tokio_test_support::multicast_bus::GroupBus;
 
     use super::{
@@ -7888,8 +7888,8 @@ mod multicast_face_tests {
         let heard = heard.clone();
         Arc::new(move || {
             let heard = heard.clone();
-            Box::new(move |sample: &dyn SampleView| {
-                assert_eq!(sample.keyexpr(), "demo/mc/put");
+            Box::new(move |sample: &SampleRef<'_>| {
+                assert_eq!(sample.keyexpr, "demo/mc/put");
                 heard.fetch_add(1, Ordering::SeqCst);
             })
         })
@@ -7928,11 +7928,11 @@ mod multicast_face_tests {
 
     #[cfg(feature = "queryable")]
     impl Leg {
-        fn fire(&self, view: &dyn ReplyView) {
+        fn fire(&self, view: &ReplyRef<'_>) {
             self.replies
                 .lock()
                 .expect("replies")
-                .push(view.payload().to_vec());
+                .push(view.payload.to_vec());
         }
     }
 
@@ -8035,7 +8035,7 @@ mod multicast_face_tests {
                         .query(
                             "demo/mc/q",
                             QueryOptions::default().with_timeout_ms(10_000),
-                            move |view: &dyn ReplyView| leg.fire(view),
+                            move |view: &ReplyRef<'_>| leg.fire(view),
                         )
                         .ok()
                         .map(|handle| handle.rid())

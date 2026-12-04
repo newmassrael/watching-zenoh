@@ -154,8 +154,8 @@ async fn wz_subscriber_admits_pico_multicast_push() {
         let captured = captured.clone();
         observer
             .subscribe(KEY, move |sample| {
-                assert_eq!(sample.keyexpr(), KEY, "delivered keyexpr matches");
-                *captured.lock().expect("captured lock") = sample.payload().to_vec();
+                assert_eq!(sample.keyexpr, KEY, "delivered keyexpr matches");
+                *captured.lock().expect("captured lock") = sample.payload.to_vec();
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

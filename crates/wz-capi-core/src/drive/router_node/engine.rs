@@ -1125,15 +1125,12 @@ impl RouterState {
             let held = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(callback) = held.as_ref() {
                 deliveries.within(|| {
-                    callback.call(&wz_runtime_tokio::reply_sink::BorrowedReply {
-                        rid: 0,
-                        keyexpr: key,
-                        kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                        payload: &[],
-                        err_encoding: None,
-                        attachment: None,
-                        put_encoding: None,
-                    });
+                    callback.call(&wz_session_core::reply_sink::ReplyRef::new(
+                        0,
+                        key,
+                        wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                        &[],
+                    ));
                 });
             }
         });
@@ -1196,7 +1193,7 @@ impl RouterState {
         let host = self.forwarder.host_subscriber_from(
             keyexpr,
             allowed_origin,
-            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+            Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
                 deliveries.within(|| sink.call(sample));
             }),
         );

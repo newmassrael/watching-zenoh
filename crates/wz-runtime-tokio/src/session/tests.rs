@@ -302,7 +302,7 @@ fn publish_loopback_sample_carries_options_reliability_and_kind() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some(Sample::from_view(sample));
+            *captured_clone.lock().unwrap() = Some(Sample::from_record(sample));
         })
         .expect("no quota is stated on this table");
 
@@ -333,7 +333,7 @@ fn publish_del_kind_routes_to_del_loopback_with_empty_payload() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some((sample.kind(), sample.payload().to_vec()));
+            *captured_clone.lock().unwrap() = Some((sample.kind, sample.payload.to_vec()));
         })
         .expect("no quota is stated on this table");
 
@@ -599,9 +599,9 @@ fn publish_aliased_del_kind_routes_to_del_aliased_with_empty_payload() {
         .unwrap()
         .subscribe("home/temp", move |sample| {
             *captured_clone.lock().unwrap() = Some((
-                sample.kind(),
-                sample.payload().to_vec(),
-                sample.keyexpr().to_string(),
+                sample.kind,
+                sample.payload.to_vec(),
+                sample.keyexpr.to_string(),
             ));
         })
         .expect("no quota is stated on this table");
@@ -629,7 +629,7 @@ fn publish_aliased_reliability_propagates_to_wire_and_sample() {
         .lock()
         .unwrap()
         .subscribe("home/temp", move |sample| {
-            *captured_clone.lock().unwrap() = Some(sample.reliability());
+            *captured_clone.lock().unwrap() = Some(sample.reliability);
         })
         .expect("no quota is stated on this table");
 
@@ -667,7 +667,7 @@ fn publish_aliased_inline_suffix_passes_through_to_wire() {
         .lock()
         .unwrap()
         .subscribe("home/temp/kitchen", move |sample| {
-            *captured_clone.lock().unwrap() = Some(sample.keyexpr().to_string());
+            *captured_clone.lock().unwrap() = Some(sample.keyexpr.to_string());
         })
         .expect("no quota is stated on this table");
 
@@ -927,7 +927,7 @@ fn a_session_resolves_an_shm_put_without_a_hand_installed_resolver() {
     let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let got_cb = got.clone();
     let _sub = session.declare_subscriber("demo/shm", SubscribeOptions::default(), move |s| {
-        got_cb.lock().unwrap().push(s.payload().to_vec());
+        got_cb.lock().unwrap().push(s.payload.to_vec());
     });
 
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(7).expect("alloc");
@@ -1059,7 +1059,7 @@ fn publish_shm_aliased_auto_resolves_the_declared_id_for_the_wire_and_the_loopba
         got_cb
             .lock()
             .unwrap()
-            .push((s.keyexpr().to_string(), s.payload().to_vec()));
+            .push((s.keyexpr.to_string(), s.payload.to_vec()));
     });
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(4).expect("alloc");
     payload.write(b"loop");
@@ -1124,12 +1124,9 @@ fn publish_shm_hands_a_same_session_subscriber_the_chunk_and_only_when_it_listen
     let seen_cb = seen.clone();
     let _sub = session.declare_subscriber("home/temp", SubscribeOptions::default(), move |s| {
         let is_chunk = s
-            .payload_shared()
+            .payload_shared
             .is_some_and(|bytes| bytes.is_shared_memory());
-        seen_cb
-            .lock()
-            .unwrap()
-            .push((is_chunk, s.payload().to_vec()));
+        seen_cb.lock().unwrap().push((is_chunk, s.payload.to_vec()));
     });
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
     payload.write(b"local");
@@ -1184,7 +1181,7 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
         // Read INSIDE the callback: it runs inside the call, before the caller can drop
         // anything it still holds.
         let unique = s
-            .payload_shared()
+            .payload_shared
             .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
             .unwrap_or(false);
         sole_cb.lock().unwrap().push(unique);
@@ -1430,7 +1427,7 @@ fn a_session_acknowledges_the_shm_slices_it_receives_through_the_counters_its_pe
     let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let got_cb = got.clone();
     let _sub = session.declare_subscriber("demo/shm", SubscribeOptions::default(), move |s| {
-        got_cb.lock().unwrap().push(s.payload().to_vec());
+        got_cb.lock().unwrap().push(s.payload.to_vec());
     });
 
     // One shared-memory Put, sent as production sends it: a reference taken for the
@@ -1635,9 +1632,9 @@ fn a_frame_of_plain_puts_calls_the_callback_once_per_put_in_order() {
     let _sub = session
         .declare_subscriber("home/**", SubscribeOptions::default(), move |sample| {
             seen_cb.lock().unwrap().push((
-                sample.keyexpr().to_string(),
-                sample.payload().to_vec(),
-                sample.reliability() == wz_session_core::reliability::Reliability::Reliable,
+                sample.keyexpr.to_string(),
+                sample.payload.to_vec(),
+                sample.reliability == wz_session_core::reliability::Reliability::Reliable,
             ));
         })
         .expect("declared");
@@ -1713,7 +1710,7 @@ fn a_shared_callback_hears_a_frame_of_plain_puts_from_the_dispatch_that_matched_
             seen_cb
                 .lock()
                 .unwrap()
-                .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
+                .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
         })
         .expect("declared");
 
@@ -1795,7 +1792,7 @@ fn a_shared_callback_hears_a_loopback_publish_before_the_publish_returns() {
     let heard_cb = heard.clone();
     let _sub = session
         .declare_subscriber_shared("home/loop", SubscribeOptions::default(), move |sample| {
-            assert_eq!(sample.payload(), b"x");
+            assert_eq!(sample.payload, b"x");
             heard_cb.fetch_add(1, Ordering::SeqCst);
         })
         .expect("declared");
@@ -2003,7 +2000,7 @@ fn record_loopback_samples(session: &TokioSession, pattern: &str) -> Arc<Mutex<V
         .lock()
         .unwrap()
         .subscribe(pattern, move |s| {
-            captured_clone.lock().unwrap().push(Sample::from_view(s));
+            captured_clone.lock().unwrap().push(Sample::from_record(s));
         })
         .expect("no quota is stated on this table");
     captured
@@ -2298,7 +2295,7 @@ fn timestamp_seen_on(
     let seen = Arc::new(std::sync::Mutex::new((None, Vec::new())));
     let writer = seen.clone();
     let _subscriber = session.declare_subscriber("home/temp", options, move |s| {
-        *writer.lock().unwrap() = (s.timestamp().map(|t| t.time), s.payload().to_vec());
+        *writer.lock().unwrap() = (s.timestamp_hint().map(|t| t.time), s.payload.to_vec());
     });
     let opts = PublishOptions::put()
         .with_locality(Locality::SessionLocal)
@@ -3265,9 +3262,9 @@ fn query_locality_session_local_fires_loopback_only_and_completes_inline() {
         QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
         move |reply| {
             r.fetch_add(1, Ordering::SeqCst);
-            assert_eq!(reply.keyexpr(), "home/temp");
-            assert_eq!(reply.kind(), ReplyKind::Put);
-            assert_eq!(reply.payload(), b"22.5");
+            assert_eq!(reply.keyexpr, "home/temp");
+            assert_eq!(reply.kind, ReplyKind::Put);
+            assert_eq!(reply.payload, b"22.5");
         },
         move |_rid| {
             f.fetch_add(1, Ordering::SeqCst);
@@ -3558,7 +3555,7 @@ fn query_loopback_propagates_del_body() {
             "clear/me",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -3611,7 +3608,7 @@ fn query_loopback_propagates_err_body_with_encoding_tuple() {
             "error/path",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -4215,7 +4212,7 @@ fn query_allcomplete_target_loopback_fires_only_complete_queryable() {
     feature = "query-get",
     feature = "query-queryable",
     feature = "adminspace-core",
-    feature = "transport-shm"
+    feature = "session-extshm"
 ))]
 #[test]
 fn declare_adminspace_reports_the_negotiated_shm_flag() {
@@ -4258,7 +4255,7 @@ fn declare_adminspace_reports_the_negotiated_shm_flag() {
             &root,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
             },
             |_| {},
         )
@@ -4328,7 +4325,7 @@ fn declare_adminspace_applies_a_permitted_config_write_to_what_it_serves() {
                 &root,
                 QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
                 move |reply| {
-                    *p.lock().unwrap() = Some(reply.payload().to_vec());
+                    *p.lock().unwrap() = Some(reply.payload.to_vec());
                 },
                 |_| {},
             )
@@ -4405,9 +4402,9 @@ fn declare_adminspace_answers_root_get_with_local_data_json() {
             &root,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -4486,7 +4483,7 @@ fn declare_adminspace_with_config_answers_a_client_under_its_own_role() {
                 move |reply| {
                     r.lock()
                         .unwrap()
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_| {},
             )
@@ -4617,7 +4614,7 @@ fn a_peer_session_answers_its_north_region_and_a_client_session_none() {
                 move |reply| {
                     r.lock()
                         .unwrap()
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_| {},
             )
@@ -4844,7 +4841,7 @@ fn declare_adminspace_answers_the_subscriber_leg_from_the_peer_faces_table() {
             move |reply| {
                 r.lock()
                     .unwrap()
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -4931,7 +4928,7 @@ fn declare_adminspace_answers_the_token_leg_from_the_peers_liveliness_tokens() {
             move |reply| {
                 r.lock()
                     .unwrap()
-                    .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                    .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -4996,9 +4993,9 @@ fn declare_adminspace_config_get_returns_typed_config_json() {
             &config_key,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -5048,9 +5045,9 @@ fn declare_adminspace_metrics_get_returns_openmetrics_text() {
             &metrics_ke,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *p.lock().unwrap() = Some(reply.payload().to_vec());
+                *p.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -5149,7 +5146,7 @@ fn declare_adminspace_wildcard_get_fires_local_data_and_metrics() {
             &wild,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                r.lock().unwrap().push(reply.keyexpr().to_string());
+                r.lock().unwrap().push(reply.keyexpr.to_string());
             },
             |_| {},
         )
@@ -5247,9 +5244,9 @@ fn declare_adminspace_surface_document_arrives_over_the_query_path() {
             &surface,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *b.lock().unwrap() = Some(reply.payload().to_vec());
+                *b.lock().unwrap() = Some(reply.payload.to_vec());
                 *e.lock().unwrap() = reply
-                    .put_encoding()
+                    .encoding
                     .map(|(id, s)| (id, s.map(|s| String::from_utf8_lossy(s).into_owned())));
             },
             |_| {},
@@ -6514,7 +6511,7 @@ fn query_aliased_inline_suffix_passes_through_to_wire_and_loopback() {
             "home/temp/kitchen",
             get_opts_in_arrival_order(),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -6564,7 +6561,7 @@ fn query_aliased_auto_resolves_loopback_from_outbound_mapping_table() {
             None,
             get_opts_in_arrival_order(),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -6643,7 +6640,7 @@ fn query_aliased_auto_with_inline_suffix_concatenates_for_loopback() {
             Some("/kitchen"),
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -7437,7 +7434,7 @@ fn querier_aliased_get_resolves_loopback_through_outbound_mapping_table() {
     let handle = qa
         .get(
             move |reply| {
-                *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+                *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
             },
             |_| {},
         )
@@ -7507,7 +7504,7 @@ fn querier_aliased_get_threads_inline_suffix_into_composite_literal() {
     );
     qa.get(
         move |reply| {
-            *cap_cb.lock().unwrap() = Some(InboundReply::from_view(reply));
+            *cap_cb.lock().unwrap() = Some(InboundReply::from_record(reply));
         },
         |_| {},
     )
@@ -7602,7 +7599,7 @@ fn reply_timestamps_seen_on(
                 writer
                     .lock()
                     .unwrap()
-                    .push((reply.timestamp().map(|t| t.time), reply.payload().to_vec()));
+                    .push((reply.timestamp.map(|t| t.time), reply.payload.to_vec()));
             },
             |_| {},
         )
@@ -7699,7 +7696,7 @@ fn stamped_reply_outcome(options: QueryableOptions, time: u64) -> StampedReplyOu
                 writer
                     .lock()
                     .unwrap()
-                    .push(reply.timestamp().map(|t| (t.time, t.zid.to_vec())));
+                    .push(reply.timestamp.map(|t| (t.time, t.zid.to_vec())));
             },
             |_| {},
         )
@@ -7772,7 +7769,7 @@ fn plain_reply_stamp_seen_by(options: QueryableOptions) -> (Option<Vec<u8>>, Vec
                 writer
                     .lock()
                     .unwrap()
-                    .push(reply.timestamp().map(|t| t.zid.to_vec()));
+                    .push(reply.timestamp.map(|t| t.zid.to_vec()));
             },
             |_| {},
         )
@@ -8233,7 +8230,7 @@ fn a_local_get_of_a_session_stating_two_pending_replies_hears_all_ten() {
             "home/many",
             get_opts_in_arrival_order().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                h.lock().unwrap().push(reply.payload().to_vec());
+                h.lock().unwrap().push(reply.payload.to_vec());
             },
             move |_| {
                 f.fetch_add(1, Ordering::SeqCst);
@@ -8905,7 +8902,7 @@ fn publisher_delete_routes_to_del_kind_and_drops_payload() {
         .lock()
         .unwrap()
         .subscribe("clear/me", move |sample| {
-            *kind_cb.lock().unwrap() = Some(sample.kind());
+            *kind_cb.lock().unwrap() = Some(sample.kind);
         })
         .expect("no quota is stated on this table");
 
@@ -9039,7 +9036,7 @@ fn publisher_aliased_delete_routes_to_del_kind() {
         .lock()
         .unwrap()
         .subscribe("clear/me", move |sample| {
-            *kind_cb.lock().unwrap() = Some(sample.kind());
+            *kind_cb.lock().unwrap() = Some(sample.kind);
         })
         .expect("no quota is stated on this table");
 
@@ -13501,8 +13498,8 @@ async fn a_pico_dialect_liveliness_get_drops_a_token_off_its_key() {
             .liveliness_get(
                 "live/**",
                 LivelinessGetOptions::default(),
-                move |reply: &dyn wz_session_core::reply_sink::ReplyView| {
-                    got.lock().unwrap().push(reply.keyexpr().to_owned());
+                move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                    got.lock().unwrap().push(reply.keyexpr.to_owned());
                 },
                 |_| {},
             )
@@ -16967,15 +16964,15 @@ fn subscriber_sample_callback_runs_deferred_and_may_publish_back() {
         .declare_subscriber(
             "home/**",
             SubscribeOptions::default(),
-            move |sample: &dyn SampleView| {
+            move |sample: &SampleRef<'_>| {
                 log_cb.lock().unwrap().push((
-                    sample.kind(),
-                    sample.keyexpr().to_string(),
-                    sample.payload().to_vec(),
+                    sample.kind,
+                    sample.keyexpr.to_string(),
+                    sample.payload.to_vec(),
                 ));
                 // Echo exactly once: re-enter publish (locks the observer
                 // for the loopback fan) from inside the callback.
-                if sample.keyexpr() == "home/temp" {
+                if sample.keyexpr == "home/temp" {
                     let delivered = session_cb
                         .publish(
                             "home/echo",
@@ -17020,7 +17017,7 @@ fn subscriber_sample_staged_before_undeclare_is_suppressed() {
         .declare_subscriber(
             "home/**",
             SubscribeOptions::default(),
-            move |_sample: &dyn SampleView| {
+            move |_sample: &SampleRef<'_>| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -17034,7 +17031,7 @@ fn subscriber_sample_staged_before_undeclare_is_suppressed() {
             wz_session_core::pubsub::LocalSubscribers::local_publish(
                 &mut *app_half.subscribers,
                 &mut (),
-                &sample,
+                &sample.record(),
             )
         });
     }
@@ -17258,7 +17255,7 @@ fn local_query_against_deferred_queryable_delivers_before_return() {
             "home/temp",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
             move |reply| {
-                assert_eq!(reply.payload(), b"21.0");
+                assert_eq!(reply.payload, b"21.0");
                 log_r.lock().unwrap().push("reply");
             },
             move |_rid| {
@@ -17359,7 +17356,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
         .declare_subscriber(
             "demo/**",
             SubscribeOptions::default(),
-            move |_v: &dyn wz_session_core::sink::SampleView| {
+            move |_v: &wz_session_core::sink::SampleRef<'_>| {
                 fired_cb.fetch_add(1, Ordering::SeqCst);
             },
         )
@@ -17373,7 +17370,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
         wz_session_core::pubsub::LocalSubscribers::local_publish(
             &mut *app_half.subscribers,
             &mut (),
-            &sample,
+            &sample.record(),
         )
     });
     assert_eq!(
@@ -17387,7 +17384,7 @@ fn remote_only_query_does_not_drain_another_planes_staged_fire() {
     let issued = session.query(
         "q/**",
         opts,
-        |_r: &dyn wz_session_core::reply_sink::ReplyView| {},
+        |_r: &wz_session_core::reply_sink::ReplyRef<'_>| {},
         |_rid: wz_session_core::wire_id::RequestId| {},
     );
     // Non-vacuity: the query must actually have reached the drain site. A query
@@ -17468,7 +17465,7 @@ fn query_with_latest_consolidation_delivers_one_reply_per_keyexpr() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_consolidation(ConsolidationMode::Latest),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17540,7 +17537,7 @@ fn query_with_explicit_none_consolidation_still_delivers_every_reply() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_consolidation(ConsolidationMode::None),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17669,7 +17666,7 @@ fn a_default_get_consolidates_to_the_latest_reply_like_zenoh() {
             "hist/key",
             // NO consolidation named — this is the whole point of the test.
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             move |_| {
                 finals_cb.fetch_add(1, Ordering::SeqCst);
             },
@@ -17746,7 +17743,7 @@ fn a_default_get_with_a_time_range_selector_does_not_consolidate() {
             QueryOptions::get()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_parameters(b"_time=[now(-10s)..]".to_vec()),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17810,7 +17807,7 @@ fn a_default_get_refuses_a_reply_keyed_outside_the_query() {
         .query(
             "demo/inside",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             move |_| {
                 finals_cb.fetch_add(1, Ordering::SeqCst);
             },
@@ -17865,7 +17862,7 @@ fn a_wildcard_get_refuses_a_reply_outside_the_pattern() {
         .query(
             "demo/**",
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -17912,7 +17909,7 @@ fn accept_replies_any_reinstates_a_reply_keyed_outside_the_query() {
             get_opts_in_arrival_order()
                 .with_allowed_destination(Locality::SessionLocal)
                 .with_accept_replies(ReplyKeyExpr::Any),
-            move |reply| seen_cb.lock().unwrap().push(reply.payload().to_vec()),
+            move |reply| seen_cb.lock().unwrap().push(reply.payload.to_vec()),
             |_| {},
         )
         .expect("query-get feature is ON in this test build");
@@ -18942,7 +18939,7 @@ async fn a_buffered_subscription_waits_rather_than_dropping_the_newest_sample() 
             "demo/**",
             SubscribeOptions::default(),
             CAPACITY,
-            |sample: &dyn wz_session_core::sink::SampleView| sample.payload().to_vec(),
+            |sample: &wz_session_core::sink::SampleRef<'_>| sample.payload.to_vec(),
         )
         .expect("buffered subscriber declares");
 
@@ -19498,7 +19495,7 @@ async fn an_offloaded_callback_runs_off_the_loop_and_does_not_hold_it_up() {
             log_cb
                 .lock()
                 .unwrap()
-                .push((std::thread::current().id(), sample.payload().to_vec()));
+                .push((std::thread::current().id(), sample.payload.to_vec()));
         })
         .expect("offloaded subscriber declares");
     for i in 0..3u8 {
@@ -19553,7 +19550,7 @@ async fn a_full_lane_refuses_counts_by_reason_and_by_how_the_sample_was_sent() {
                 .with_overload(wz_session_core::policy::SubscriberOverload::Reject),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19626,7 +19623,7 @@ async fn under_keep_latest_a_full_lane_loses_the_newest_queued_and_delivers_the_
                 .with_overload(wz_session_core::policy::SubscriberOverload::KeepLatest),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19739,7 +19736,7 @@ async fn under_block_a_full_lane_holds_and_the_drain_admits_in_order_when_room_c
             SubscribeOptions::default().with_overload(SubscriberOverload::Block),
             move |sample| {
                 gate_cb.wait();
-                delivered_cb.lock().unwrap().push(sample.payload().to_vec());
+                delivered_cb.lock().unwrap().push(sample.payload.to_vec());
             },
         )
         .expect("offloaded subscriber declares");
@@ -19882,17 +19879,17 @@ async fn the_offloaded_callback_sees_what_the_inline_one_sees() {
         Option<SourceInfo>,
         Option<QosLevel>,
     );
-    let see = |sample: &dyn wz_session_core::sink::SampleView| -> Seen {
+    let see = |sample: &wz_session_core::sink::SampleRef<'_>| -> Seen {
         (
-            sample.keyexpr().to_string(),
-            sample.payload().to_vec(),
-            sample.attachment().map(<[u8]>::to_vec),
-            sample.timestamp_parts().map(|(t, z)| (t, z.to_vec())),
+            sample.keyexpr.to_string(),
+            sample.payload.to_vec(),
+            sample.attachment.map(<[u8]>::to_vec),
+            sample.timestamp.map(|(t, z)| (t, z.to_vec())),
             sample
-                .encoding_parts()
+                .encoding
                 .map(|(id, schema)| (id, schema.map(<[u8]>::to_vec))),
-            sample.source_info().cloned(),
-            sample.qos(),
+            sample.source_info.cloned(),
+            sample.qos,
         )
     };
     let (session, _driver) = build_session();
@@ -20160,7 +20157,7 @@ fn deadline_replies(
 #[cfg(all(feature = "query-get", feature = "query-timeout"))]
 #[test]
 fn a_query_tells_its_deadline_as_its_options_say() {
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
     for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
         let (session, _driver) = build_session();
         let (replies, finals): DeadlineSeen = (
@@ -20176,8 +20173,8 @@ fn a_query_tells_its_deadline_as_its_options_say() {
                     .with_allowed_destination(Locality::Remote)
                     .with_timeout_ms(60_000)
                     .with_deadline_told(told),
-                move |reply: &dyn ReplyView| {
-                    let reply = (reply.kind(), reply.payload().to_vec());
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
                     seen.lock().unwrap().push(reply);
                 },
                 move |_| {
@@ -20207,7 +20204,7 @@ fn a_query_tells_its_deadline_as_its_options_say() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
-    use wz_session_core::reply_sink::{DeadlineTold, ReplyView};
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
     for told in [DeadlineTold::Reply, DeadlineTold::Silent] {
         let (session, _driver) = build_session();
         mark_session_established(&session);
@@ -20223,8 +20220,8 @@ fn a_liveliness_get_tells_its_deadline_as_its_options_say() {
                 LivelinessGetOptions::default()
                     .with_timeout_ms(60_000)
                     .with_deadline_told(told),
-                move |reply: &dyn ReplyView| {
-                    let reply = (reply.kind(), reply.payload().to_vec());
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
                     seen.lock().unwrap().push(reply);
                 },
                 move |_| {

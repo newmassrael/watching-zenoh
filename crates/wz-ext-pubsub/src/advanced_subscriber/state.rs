@@ -24,7 +24,7 @@ use wz_session_core::caps;
 #[cfg(feature = "advanced-history")]
 use wz_session_core::sample::{timestamp_strictly_newer, TimestampHint};
 use wz_session_core::sample::{EntityGlobalId, Sample, TimestampZid};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use crate::advanced_cache::ring::sn_follows;
 #[cfg(feature = "advanced-recovery")]
@@ -1095,32 +1095,20 @@ const HANDED: u32 = u32::MAX;
 
 /// The source `view` names, when it names one.
 #[cfg(feature = "engine-host")]
-fn source_of(view: &dyn SampleView) -> Option<EntityGlobalId> {
-    view.source_info().and_then(|info| info.source_id())
+fn source_of(view: &SampleRef<'_>) -> Option<EntityGlobalId> {
+    view.source_info.and_then(|info| info.source_id())
 }
 
 /// A record of a key alone: what the machine keeps of a token's own key for the get its host asks
 /// on it.
 #[cfg(feature = "engine-host")]
-struct KeyOnly<'a>(&'a str);
-
-#[cfg(feature = "engine-host")]
-impl SampleView for KeyOnly<'_> {
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn payload(&self) -> &[u8] {
-        &[]
-    }
-
-    fn kind(&self) -> wz_session_core::sample::SampleKind {
-        wz_session_core::sample::SampleKind::Del
-    }
-
-    fn reliability(&self) -> wz_session_core::reliability::Reliability {
-        wz_session_core::reliability::Reliability::Reliable
-    }
+fn key_only(key: &str) -> SampleRef<'_> {
+    SampleRef::new(
+        key,
+        &[],
+        wz_session_core::sample::SampleKind::Del,
+        wz_session_core::reliability::Reliability::Reliable,
+    )
 }
 
 /// A queue of values, first in first out, over places its span lends it ([`carve`]).
@@ -1554,11 +1542,18 @@ impl Outlet<'_> {
     fn deliver(&mut self, sample: Delivery<'_>) {
         #[cfg(feature = "engine-host")]
         if let Some(stage) = self.stage.as_mut() {
+            // The walk's own entry is told by the address of the record it lent.
+            let entry = match &sample {
+                Delivery::Lent(view) => core::ptr::eq(
+                    core::ptr::from_ref::<SampleRef<'_>>(*view).cast::<()>(),
+                    stage.entry,
+                ),
+                Delivery::Held(_) => false,
+            };
             let view = sample.view();
-            let entry = core::ptr::eq(core::ptr::from_ref(view).cast::<()>(), stage.entry);
-            let source = source_of(view);
+            let source = source_of(&view);
             if let Some(ring) = self.ring.as_mut() {
-                if let Some(at) = ring.place(HANDED, view) {
+                if let Some(at) = ring.place(HANDED, &view) {
                     if !stage.held(at, source) {
                         ring.let_go(at);
                     }
@@ -1624,7 +1619,7 @@ impl Outlet<'_> {
     fn hold(&mut self, chain: &mut Chain, owner: u32, order: Order, sample: &Delivery<'_>) -> bool {
         self.ring
             .as_mut()
-            .is_some_and(|ring| ring.hold_in(chain, owner, order, sample.view()))
+            .is_some_and(|ring| ring.hold_in(chain, owner, order, &sample.view()))
     }
 
     /// Let the record at `at` of `chain` go unseen.
@@ -1644,7 +1639,7 @@ impl Outlet<'_> {
             #[cfg(feature = "engine-host")]
             if let Some(stage) = self.stage.as_mut() {
                 ring.chain_unlink(chain, at);
-                let source = ring.view_at(at).and_then(|view| source_of(&view));
+                let source = ring.view_at(at).and_then(|view| source_of(&view.record()));
                 if !stage.held(at, source) {
                     ring.let_go(at);
                 }
@@ -1652,7 +1647,7 @@ impl Outlet<'_> {
             }
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             if let Some(view) = ring.view_at(at) {
-                self.on_sample.call(Delivery::Lent(&view));
+                self.on_sample.call(Delivery::Lent(&view.record()));
             }
             ring.chain_let_go(chain, at);
         }
@@ -1673,9 +1668,10 @@ impl Outlet<'_> {
             // In a walk, a record that goes on leaves its chain and is kept until it is handed.
             #[cfg(feature = "engine-host")]
             if let Some(stage) = self.stage.as_mut() {
-                let goes_on = ring
-                    .view_at(at)
-                    .and_then(|view| goes(key, view.timestamp(), stage).then(|| source_of(&view)));
+                let goes_on = ring.view_at(at).and_then(|view| {
+                    let record = view.record();
+                    goes(key, record.timestamp_hint().as_ref(), stage).then(|| source_of(&record))
+                });
                 if let Some(source) = goes_on {
                     ring.chain_unlink(chain, at);
                     if !stage.held(at, source) {
@@ -1688,8 +1684,12 @@ impl Outlet<'_> {
             }
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             if let Some(view) = ring.view_at(at) {
-                if goes(key, view.timestamp(), &mut *self.miss_handlers) {
-                    self.on_sample.call(Delivery::Lent(&view));
+                if goes(
+                    key,
+                    view.record().timestamp_hint().as_ref(),
+                    &mut *self.miss_handlers,
+                ) {
+                    self.on_sample.call(Delivery::Lent(&view.record()));
                 }
             }
             ring.chain_let_go(chain, at);
@@ -1777,17 +1777,17 @@ pub type PeriodicList = wz_session_core::bounded::BoundedVec<
 /// so a delivery is as small as a reference whatever a sample holds.
 pub enum Delivery<'a> {
     /// Read where it lies, for the length of the call.
-    Lent(&'a dyn SampleView),
+    Lent(&'a SampleRef<'a>),
     /// One the machine owns, which the callback may take ([`Self::into_sample`]).
     Held(&'a mut Sample),
 }
 
 impl Delivery<'_> {
     /// The sample, read where it lies.
-    pub fn view(&self) -> &dyn SampleView {
+    pub fn view(&self) -> SampleRef<'_> {
         match self {
-            Self::Lent(view) => *view,
-            Self::Held(sample) => &**sample,
+            Self::Lent(view) => **view,
+            Self::Held(sample) => sample.record(),
         }
     }
 
@@ -1795,7 +1795,7 @@ impl Delivery<'_> {
     /// leaving the machine an empty one to drop, which holds no memory.
     pub fn into_sample(self) -> Sample {
         match self {
-            Self::Lent(view) => Sample::from_view(view),
+            Self::Lent(view) => Sample::from_record(view),
             Self::Held(sample) => core::mem::replace(sample, Sample::new_del(String::new())),
         }
     }
@@ -2282,7 +2282,7 @@ impl State {
     pub(crate) fn keep_key(&mut self, key: &str) -> Option<usize> {
         // SAFETY: as `Self::parts`'s.
         let mut ring = unsafe { RecordRing::over_raw(self.pending) }?;
-        ring.place(HANDED, &KeyOnly(key))
+        ring.place(HANDED, &key_only(key))
     }
 
     /// The table of the sources, and what their samples go on through.
@@ -2348,7 +2348,7 @@ impl State {
     ///   the rule.
     ///
     /// R2554 — ONE arm table, reached by every ingest path in every build. It
-    /// used to be two (a `&dyn SampleView` copy for the live paths and an owned
+    /// used to be two (a `&SampleRef<'_>` copy for the live paths and an owned
     /// `Sample` copy for the recovered one), which is the duplication
     /// [`State::route_sample`] documents the cost of.
     /// R2555 — and it now BUFFERS as well as orders, which is the arm's second
@@ -2364,7 +2364,7 @@ impl State {
     /// of one can hold nothing that reordering would help, so that build
     /// delivers live rather than storing a single sample to hand straight back.
     fn deliver_unsequenced(&mut self, sample: Delivery<'_>, now_ms: u64) {
-        let Some(ts) = sample.view().timestamp().cloned() else {
+        let Some(ts) = sample.view().timestamp_hint() else {
             self.parts().1.deliver(sample);
             return;
         };
@@ -2455,7 +2455,7 @@ impl State {
     ) -> Option<(EntityGlobalId, u32, Delivery<'a>)> {
         let sequenced = sample
             .view()
-            .source_info()
+            .source_info
             .and_then(|info| info.source_id().map(|id| (id, info.sn)));
         match sequenced {
             Some((source, sn)) => Some((source, sn, sample)),
@@ -2564,7 +2564,7 @@ impl State {
     /// is left here is the part that genuinely differs by build: a forward gap
     /// in a build with no retransmission reports a [`Miss`] and advances past
     /// it, where the recovery build buffers and asks.
-    pub fn handle(&mut self, view: &dyn SampleView, now_ms: u64) {
+    pub fn handle(&mut self, view: &SampleRef<'_>, now_ms: u64) {
         let Some((source, sn, sample)) = self.route_sample(Delivery::Lent(view), now_ms) else {
             return;
         };
@@ -2610,7 +2610,7 @@ impl State {
     /// [`RecoveryRequest`] when a forward gap on a retransmission-enabled
     /// source needs a `_sn`-range recovery GET; the caller issues it OUTSIDE
     /// the state lock. `now_ms` is the host's clock reading.
-    pub fn handle_live(&mut self, view: &dyn SampleView, now_ms: u64) -> Option<RecoveryRequest> {
+    pub fn handle_live(&mut self, view: &SampleRef<'_>, now_ms: u64) -> Option<RecoveryRequest> {
         self.admit(Delivery::Lent(view), true, now_ms)
     }
 
@@ -2637,7 +2637,7 @@ impl State {
     /// one in flight. A sample handed on at once is not copied.
     pub fn handle_recovered(
         &mut self,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
         self.admit(Delivery::Lent(view), false, now_ms)

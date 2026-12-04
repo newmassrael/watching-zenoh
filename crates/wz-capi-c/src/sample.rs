@@ -6,9 +6,9 @@
 //!
 //! ## The marshal IS the loaned sample
 //!
-//! wz delivers a [`SampleView`] that borrows the decoded frame, and its lifetime
+//! wz delivers a [`SampleRef`] that borrows the decoded frame, and its lifetime
 //! ends when the callback returns. The C side gets a `z_loaned_sample_t*` and is
-//! documented to copy anything it keeps, so the borrow is legal — but the wz view
+//! documented to copy anything it keeps, so the borrow is legal — but the wz record
 //! borrows a buffer the drive loop is about to reuse, so the fields are COPIED
 //! into a `SampleMarshal` that lives for exactly the duration of the call and
 //! the C pointer is aimed at that.
@@ -25,7 +25,7 @@
 use std::ffi::c_void;
 
 use wz_runtime_tokio::sample::{EncodingHint, QosLevel, SampleKind};
-use wz_runtime_tokio::sink::{SampleRef, SampleView};
+use wz_runtime_tokio::sink::SampleRef;
 
 use crate::abi::{
     z_loaned_bytes_t, z_loaned_encoding_t, z_loaned_keyexpr_t, z_loaned_sample_t, z_sample_kind_t,
@@ -58,11 +58,11 @@ pub(crate) fn sample_kind_of(kind: SampleKind) -> z_sample_kind_t {
 /// [`ReplyMeta`](wz_runtime_tokio::query_sink::ReplyMeta) exists because the
 /// alternative was one flush arm per field COMBINATION.
 ///
-/// [`Self::from_view`] is the other half of the argument, and the more important
+/// [`Self::from_record`] is the other half of the argument, and the more important
 /// one. Three of this crate's four marshal sites copy their fields out of a
-/// [`SampleView`], and before this round each named the accessors itself — so a
-/// field added to the view was carried at whichever sites its author edited.
-/// That is the y563 "one witness, two folds" shape; reading the view in ONE
+/// [`SampleRef`], and before this round each named the fields itself — so a
+/// field added to the record was carried at whichever sites its author edited.
+/// That is the y563 "one witness, two folds" shape; reading the record in ONE
 /// place makes the next field's fan-out a single edit.
 #[derive(Default)]
 pub(crate) struct SampleMeta {
@@ -81,16 +81,15 @@ pub(crate) struct SampleMeta {
     /// R311y568 — the LINK-layer reliability of the frame that carried this
     /// sample, what `z_sample_reliability` reports.
     ///
-    /// Not part of the QoS ext: `SampleView::reliability()` is an unconditional
-    /// accessor because it is a property of the carrying frame rather than of
+    /// Not part of the QoS ext: `SampleRef::reliability` is an unconditional
+    /// field because it is a property of the carrying frame rather than of
     /// the body, which is why it is a separate field here.
     reliability: Option<wz_runtime_tokio::Reliability>,
 }
 
 impl SampleMeta {
-    /// Every optional field a [`SampleView`] carries, read in one place.
-    pub(crate) fn from_view(view: &dyn SampleView) -> Self {
-        let sample = SampleRef::of(view);
+    /// Every optional field a [`SampleRef`] carries, read in one place.
+    pub(crate) fn from_record(sample: &SampleRef<'_>) -> Self {
         Self {
             attachment: sample.attachment.map(<[u8]>::to_vec),
             timestamp: sample
@@ -190,7 +189,7 @@ pub(crate) struct SampleMarshal {
     qos: Option<QosLevel>,
     /// R311y568 — the carrying frame's link-layer reliability.
     reliability: Option<wz_runtime_tokio::Reliability>,
-    /// Whether the fields above are those of a plain Put ([`SampleView::is_plain_put`]): a
+    /// Whether the fields above are those of a plain Put ([`SampleRef::plain`]): a
     /// Put with no attachment, timestamp, source info or encoding. Only [`Self::reload`] sets
     /// it, from the sample it loaded; a marshal that was built, not reloaded, says no.
     plain: bool,
@@ -264,21 +263,21 @@ impl SampleMarshal {
     }
 
     /// Make this marshal the copy of `view`, in place: every field [`Self::new`] and
-    /// [`SampleMeta::from_view`] would set, assigned over the previous sample's, with the
+    /// [`SampleMeta::from_record`] would set, assigned over the previous sample's, with the
     /// keyexpr's text and the payload's boundary list reusing their storage, and the
     /// cached views bound again. The marshal must already sit at its final address (it
     /// was bound once), which is what a kept, boxed one does.
     ///
     /// What a subscriber's callback does for every message is this and not a build and a
     /// drop of a whole marshal.
-    fn reload(&mut self, view: &dyn SampleView) {
+    fn reload(&mut self, view: &SampleRef<'_>) {
         // The stream's common case, a plain Put after a plain Put, asks the view ONE question
         // and not six: everything it varies in comes back together.
         if self.plain {
             if let Some(facts) = view.plain_facts() {
                 if !facts.key_unchanged {
                     self.keyexpr.keyexpr.clear();
-                    self.keyexpr.keyexpr.push_str(view.keyexpr());
+                    self.keyexpr.keyexpr.push_str(view.keyexpr);
                     self.keyexpr.mapping = None;
                 }
                 let payload = Payload::Shared(facts.payload);
@@ -292,57 +291,55 @@ impl SampleMarshal {
             }
         }
         // The text of the last key stays when the caller says this sample's is the same.
-        if !view.keyexpr_unchanged() {
+        if !view.key_unchanged {
             self.keyexpr.keyexpr.clear();
-            self.keyexpr.keyexpr.push_str(view.keyexpr());
+            self.keyexpr.keyexpr.push_str(view.keyexpr);
             self.keyexpr.mapping = None;
         }
         self.payload.reset(payload_of(view));
         // A plain Put after a plain Put differs from it in the QoS and the reliability and in
         // nothing else: the other fields are already what the general path below would write.
-        let plain = view.is_plain_put();
-        if plain && self.plain {
-            self.qos = view.qos();
-            self.reliability = Some(view.reliability());
+        if view.plain && self.plain {
+            self.qos = view.qos;
+            self.reliability = Some(view.reliability);
             return;
         }
-        self.plain = plain;
-        // Read field by field and not as the sample's record: a record holds the key, and a view
-        // that says its key is the last one's need not hand one.
-        //
+        self.plain = view.plain;
         // A stream's samples carry no attachment and no source info, and the default encoding,
         // sample after sample, so each of those is written only when this sample differs from
         // the last: assigning "nothing" over "nothing" was the larger part of this function.
         // The cached views point at the fields, which do not move, so they are bound again
         // only when a field's presence or value changed under one of them.
         let mut rebind = false;
-        match view.attachment() {
+        match view.attachment {
             Some(bytes) => {
                 self.attachment = Some(BytesState::whole(bytes.to_vec()));
                 rebind = true;
             }
             None => rebind |= self.attachment.take().is_some(),
         }
-        self.kind = sample_kind_of(view.kind());
+        self.kind = sample_kind_of(view.kind);
         self.timestamp = view
-            .timestamp()
-            .map(|hint| crate::timestamp::z_timestamp_t::from_parts(hint.time, &hint.zid));
-        match view.source_info() {
+            .timestamp
+            .map(|(time, zid)| crate::timestamp::z_timestamp_t::from_parts(time, zid));
+        match view.source_info {
             Some(info) => {
                 self.source_info = Some(info.clone());
                 rebind = true;
             }
             None => rebind |= self.source_info.take().is_some(),
         }
-        match view.encoding() {
-            Some(hint) => self.encoding = EncodingState::from_hint(hint),
+        match view.encoding {
+            Some((packed_id, schema)) => {
+                self.encoding = EncodingState::from_parts(packed_id, schema)
+            }
             None if !self.encoding.is_default() => {
                 self.encoding = EncodingState::default_encoding()
             }
             None => {}
         }
-        self.qos = view.qos();
-        self.reliability = Some(view.reliability());
+        self.qos = view.qos;
+        self.reliability = Some(view.reliability);
         if rebind {
             self.bind();
         }
@@ -351,10 +348,10 @@ impl SampleMarshal {
 
 /// The payload a marshal holds for `view`: a second reference to the storage the session
 /// delivered it in when the view has one, a copy of the bytes when it has not.
-fn payload_of(view: &dyn SampleView) -> Payload {
+fn payload_of(view: &SampleRef<'_>) -> Payload {
     match view.payload_shared_owned() {
         Some(shared) => Payload::Shared(shared),
-        None => Payload::Owned(view.payload().to_vec()),
+        None => Payload::Owned(view.payload.to_vec()),
     }
 }
 
@@ -381,7 +378,7 @@ impl MarshalCache {
     /// stay out of it, for as long as the subscription is quiet).
     pub(crate) fn with_view<R>(
         &mut self,
-        view: &dyn SampleView,
+        view: &SampleRef<'_>,
         body: impl FnOnce(*const z_loaned_sample_t) -> R,
     ) -> R {
         let marshal = match self.0.as_mut() {
@@ -391,10 +388,10 @@ impl MarshalCache {
             }
             None => {
                 let mut fresh = Box::new(SampleMarshal::new(
-                    view.keyexpr().to_owned(),
+                    view.keyexpr.to_owned(),
                     payload_of(view),
-                    sample_kind_of(view.kind()),
-                    SampleMeta::from_view(view),
+                    sample_kind_of(view.kind),
+                    SampleMeta::from_record(view),
                 ));
                 fresh.bind();
                 self.0.insert(fresh)
@@ -732,7 +729,7 @@ pub unsafe extern "C" fn z_keyexpr_as_view_string(
     });
 }
 
-/// Marshal one wz [`SampleView`] and run `body` with the borrowed
+/// Marshal one wz [`SampleRef`] and run `body` with the borrowed
 /// `z_loaned_sample_t` the C side expects.
 ///
 /// The marshal is a local, so the borrow it hands out ends when this returns —
@@ -742,11 +739,11 @@ pub unsafe extern "C" fn z_keyexpr_as_view_string(
 /// use it to read a single sample, and the subscriber's callback uses the kept one.
 #[cfg(test)]
 pub(crate) fn with_marshalled<R>(
-    view: &dyn SampleView,
+    view: &SampleRef<'_>,
     body: impl FnOnce(*const z_loaned_sample_t) -> R,
 ) -> R {
-    // R311y568 — every optional field the view carries, read through the ONE
-    // place that names its accessors ([`SampleMeta::from_view`]). Before this
+    // R311y568 — every optional field the record carries, read in the ONE
+    // place that names them ([`SampleMeta::from_record`]). Before this
     // round the three metadata fields were named here, and the encoding + QoS
     // this round adds would have been a fourth and fifth transcription.
     // R3052 -- a payload the session delivered where it received it stays there: the
@@ -755,10 +752,10 @@ pub(crate) fn with_marshalled<R>(
     // sample keeps it. Only a view with no shareable payload (a sample the C side
     // built itself, a test's) is copied.
     let mut marshal = SampleMarshal::new(
-        view.keyexpr().to_owned(),
+        view.keyexpr.to_owned(),
         payload_of(view),
-        sample_kind_of(view.kind()),
-        SampleMeta::from_view(view),
+        sample_kind_of(view.kind),
+        SampleMeta::from_record(view),
     );
     // Bind AFTER the move out of `new` — the marshal is at its final address
     // only here. See `SampleMarshal::bind`.
@@ -773,13 +770,7 @@ mod tests {
     use crate::string::{z_string_data, z_string_drop, z_string_len, z_view_string_loan};
     use wz_runtime_tokio::Reliability;
 
-    /// A `SampleView` that can carry an attachment.
-    ///
-    /// `BorrowedSample` — the crate's own loose-bytes view — keeps the trait's
-    /// `attachment() -> None` default, so it cannot exercise the PRESENT arm at
-    /// all. The unit under test is this crate's marshalling of the trait, so the
-    /// view is defined here rather than the accessor being tested only against
-    /// the one implementation that can never return `Some`.
+    /// A sample that may carry an attachment, as the record a subscriber is handed.
     struct View<'a> {
         keyexpr: &'a str,
         payload: &'a [u8],
@@ -787,21 +778,12 @@ mod tests {
         attachment: Option<&'a [u8]>,
     }
 
-    impl SampleView for View<'_> {
-        fn keyexpr(&self) -> &str {
-            self.keyexpr
-        }
-        fn payload(&self) -> &[u8] {
-            self.payload
-        }
-        fn kind(&self) -> SampleKind {
-            self.kind
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            self.attachment
+    impl View<'_> {
+        fn record(&self) -> SampleRef<'_> {
+            SampleRef {
+                attachment: self.attachment,
+                ..SampleRef::new(self.keyexpr, self.payload, self.kind, Reliability::Reliable)
+            }
         }
     }
 
@@ -841,7 +823,7 @@ mod tests {
             kind: SampleKind::Put,
             attachment: Some(b"ATTACHED"),
         };
-        with_marshalled(&view, |sample| {
+        with_marshalled(&view.record(), |sample| {
             // SAFETY: `sample` is the marshal's borrowed view, live for this call.
             unsafe {
                 assert_eq!(z_sample_kind(sample), Z_SAMPLE_KIND_PUT);
@@ -886,7 +868,7 @@ mod tests {
                 kind: SampleKind::Put,
                 attachment,
             };
-            kept.with_view(&view, |sample| {
+            kept.with_view(&view.record(), |sample| {
                 // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
                 unsafe {
                     assert_eq!(to_string(z_sample_payload(sample)), payload, "{key}");
@@ -917,24 +899,21 @@ mod tests {
         source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
     }
 
-    impl SampleView for RichView<'_> {
-        fn keyexpr(&self) -> &str {
-            self.keyexpr
-        }
-        fn payload(&self) -> &[u8] {
-            self.payload
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn encoding(&self) -> Option<&EncodingHint> {
-            self.encoding.as_ref()
-        }
-        fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
-            self.source_info.as_ref()
+    impl RichView<'_> {
+        fn record(&self) -> SampleRef<'_> {
+            SampleRef {
+                encoding: self
+                    .encoding
+                    .as_ref()
+                    .map(|hint| (hint.packed_id, hint.schema.as_deref())),
+                source_info: self.source_info.as_ref(),
+                ..SampleRef::new(
+                    self.keyexpr,
+                    self.payload,
+                    SampleKind::Put,
+                    Reliability::Reliable,
+                )
+            }
         }
     }
 
@@ -989,7 +968,7 @@ mod tests {
                 .into_bytes(),
                 None => b"zenoh/bytes".to_vec(),
             };
-            kept.with_view(&view, |sample| {
+            kept.with_view(&view.record(), |sample| {
                 // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
                 unsafe {
                     assert_eq!(encoding_text(sample), want, "sample {index}: its encoding");
@@ -1044,29 +1023,18 @@ mod tests {
         with_marshalled(&view, check);
     }
 
-    /// A view whose caller says whether its key is the last one's. A view that says it is has
-    /// no key to read: a kept marshal that read it anyway would panic here.
-    struct KeyedView {
-        key: &'static str,
-        unchanged: bool,
-    }
-
-    impl SampleView for KeyedView {
-        fn keyexpr(&self) -> &str {
-            assert!(!self.unchanged, "the key of an unchanged sample was read");
-            self.key
-        }
-        fn payload(&self) -> &[u8] {
-            b"p"
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn keyexpr_unchanged(&self) -> bool {
-            self.unchanged
+    /// A sample whose caller says whether its key is the last one's. One that says it is names
+    /// a key no sample of the test has, so a kept marshal that read it anyway would read as
+    /// that key and not as the last one.
+    fn keyed(key: &'static str, unchanged: bool) -> SampleRef<'static> {
+        SampleRef {
+            key_unchanged: unchanged,
+            ..SampleRef::new(
+                if unchanged { "not/read" } else { key },
+                b"p",
+                SampleKind::Put,
+                Reliability::Reliable,
+            )
         }
     }
 
@@ -1085,7 +1053,7 @@ mod tests {
         ];
         let mut kept = MarshalCache::new();
         for (index, (key, unchanged)) in samples.into_iter().enumerate() {
-            kept.with_view(&KeyedView { key, unchanged }, |sample| {
+            kept.with_view(&keyed(key, unchanged), |sample| {
                 // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
                 unsafe {
                     let mut view_string = crate::abi::z_view_string_t::null_value();
@@ -1112,37 +1080,24 @@ mod tests {
         source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
     }
 
-    impl SampleView for MixedView {
-        fn keyexpr(&self) -> &str {
-            "k"
-        }
-        fn payload(&self) -> &[u8] {
-            b"p"
-        }
-        fn kind(&self) -> SampleKind {
-            if self.delete {
+    impl MixedView {
+        fn record(&self) -> SampleRef<'_> {
+            let kind = if self.delete {
                 SampleKind::Del
             } else {
                 SampleKind::Put
+            };
+            SampleRef {
+                qos: self.qos,
+                attachment: self.attachment,
+                encoding: self
+                    .encoding
+                    .as_ref()
+                    .map(|hint| (hint.packed_id, hint.schema.as_deref())),
+                source_info: self.source_info.as_ref(),
+                plain: self.plain,
+                ..SampleRef::new("k", b"p", kind, Reliability::Reliable)
             }
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn qos(&self) -> Option<QosLevel> {
-            self.qos
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            self.attachment
-        }
-        fn encoding(&self) -> Option<&EncodingHint> {
-            self.encoding.as_ref()
-        }
-        fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
-            self.source_info.as_ref()
-        }
-        fn is_plain_put(&self) -> bool {
-            self.plain
         }
     }
 
@@ -1194,7 +1149,7 @@ mod tests {
         ];
         let mut kept = MarshalCache::new();
         for (index, view) in views.iter().enumerate() {
-            kept.with_view(view, |sample| {
+            kept.with_view(&view.record(), |sample| {
                 // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
                 let m = unsafe { marshal(sample) }.expect("a live sample");
                 assert_eq!(m.qos, view.qos, "sample {index}: its QoS");
@@ -1279,7 +1234,7 @@ mod tests {
                     encoding: None,
                     source_info: None,
                 };
-                kept.with_view(&rich, |sample| {
+                kept.with_view(&rich.record(), |sample| {
                     // SAFETY: `sample` is the kept marshal's borrowed view, live for this call.
                     let m = unsafe { marshal(sample) }.expect("a live sample");
                     assert!(m.attachment.is_some(), "the rich sample's attachment");
@@ -1292,7 +1247,7 @@ mod tests {
             if single {
                 sample = sample.with_single_run_frame();
             }
-            kept.with_view(&sample, |loaned| {
+            kept.with_view(&sample.record(), |loaned| {
                 // SAFETY: `loaned` is the kept marshal's borrowed view, live for this call.
                 let m = unsafe { marshal(loaned) }.expect("a live sample");
                 let want = &frame.as_slice()[range.0 as usize..range.1 as usize];
@@ -1326,7 +1281,7 @@ mod tests {
             kind: SampleKind::Del,
             attachment: None,
         };
-        with_marshalled(&view, |sample| {
+        with_marshalled(&view.record(), |sample| {
             // SAFETY: as above.
             unsafe {
                 assert_eq!(z_sample_kind(sample), Z_SAMPLE_KIND_DELETE);
@@ -1637,24 +1592,16 @@ mod owned_tests {
     use super::*;
     use wz_runtime_tokio::Reliability;
 
-    /// A `SampleView` the escape test can build without a session.
-    struct View;
-
-    impl SampleView for View {
-        fn keyexpr(&self) -> &str {
-            "demo/owned"
-        }
-        fn payload(&self) -> &[u8] {
-            b"BODY"
-        }
-        fn kind(&self) -> SampleKind {
-            SampleKind::Put
-        }
-        fn reliability(&self) -> Reliability {
-            Reliability::Reliable
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            Some(b"ATT")
+    /// A sample the escape test can build without a session.
+    fn view() -> SampleRef<'static> {
+        SampleRef {
+            attachment: Some(b"ATT"),
+            ..SampleRef::new(
+                "demo/owned",
+                b"BODY",
+                SampleKind::Put,
+                Reliability::Reliable,
+            )
         }
     }
 
@@ -1668,7 +1615,7 @@ mod owned_tests {
     #[test]
     fn an_escaped_sample_outlives_the_callback_that_delivered_it() {
         let mut owned = crate::abi::z_owned_sample_t::null_value();
-        with_marshalled(&View, |sample| {
+        with_marshalled(&view(), |sample| {
             // SAFETY: `sample` is live for this call.
             unsafe { z_sample_clone(&mut owned, sample) };
         });

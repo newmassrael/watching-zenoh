@@ -92,7 +92,10 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     fn deliver_held_local_reply(&self, reply: QueryReply) {
         let inbound: crate::reply::InboundReply = reply.into();
         R::with_mutex_mut(&self.observer, |observer| {
-            observer.face().replies.deliver_local_reply(&inbound);
+            observer
+                .face()
+                .replies
+                .deliver_local_reply(&inbound.record());
         });
     }
 

@@ -103,7 +103,7 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 use wz_session_core::sample::EncodingHint;
 use wz_storage::storage_aligner::wire::{
     decode_alignment_query, decode_alignment_reply, encode_alignment_query, encode_alignment_reply,
@@ -361,23 +361,26 @@ fn consolidation_for(query: &AlignmentQuery) -> ConsolidationMode {
 }
 
 /// Project a Put reply's body into the [`RetrievedValue`] a Put `Retrieval`
-/// carries: the payload bytes + the value encoding (`put_encoding`, the inner
-/// `MsgPut` E-flag; A8b). zenoh reads the value off the received reply `sample`
+/// carries: the payload bytes + the value encoding (the record's `encoding` of a
+/// Put, the inner `MsgPut` E-flag; A8b). zenoh reads the value off the received reply `sample`
 /// (`process_event_retrieval` destructures `SampleFields { payload, encoding }`,
 /// aligner_reply.rs:367-369).
-fn retrieved_value(view: &dyn ReplyView) -> RetrievedValue {
+fn retrieved_value(view: &ReplyRef<'_>) -> RetrievedValue {
     RetrievedValue {
-        payload: view.payload().to_vec(),
-        encoding: view.put_encoding().map(|(packed_id, schema)| EncodingHint {
-            packed_id,
-            schema: schema.map(<[u8]>::to_vec),
-        }),
+        payload: view.payload.to_vec(),
+        // The record's encoding is the error's on an Err reply, which carries no value.
+        encoding: view.encoding.filter(|_| view.kind == ReplyKind::Put).map(
+            |(packed_id, schema)| EncodingHint {
+                packed_id,
+                schema: schema.map(<[u8]>::to_vec),
+            },
+        ),
     }
 }
 
 /// Decode one inbound aligner reply into the kernel's `(AlignmentReply, value)`
 /// input. The serialized [`AlignmentReply`] rides the reply attachment (A8b
-/// `ReplyView::attachment`); a reply with no attachment, or one that fails to
+/// `ReplyRef::attachment`); a reply with no attachment, or one that fails to
 /// decode, is skipped (zenoh `plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
 /// @ `Skipping reply without attachment`) — `None`, never fatal. Only a
 /// **Put** `Retrieval` carries a value (the stored payload + encoding); a
@@ -386,10 +389,10 @@ fn retrieved_value(view: &dyn ReplyView) -> RetrievedValue {
 /// (storage_state.rs answer engine) and an empty-payload Put otherwise. The
 /// value-presence is derived from the event [`Action`] discriminant (the single
 /// source the answer + kernel-consume sides also key on), not from the
-/// `Retrieval` variant alone. Pure over the [`ReplyView`] — the testable core
+/// `Retrieval` variant alone. Pure over the [`ReplyRef`] — the testable core
 /// of the on_reply callback.
-fn decode_reply(view: &dyn ReplyView) -> Option<DecodedReply> {
-    let attachment = view.attachment()?;
+fn decode_reply(view: &ReplyRef<'_>) -> Option<DecodedReply> {
+    let attachment = view.attachment?;
     let reply = decode_alignment_reply(attachment).ok()?;
     // The value rides the reply body for the two value-bearing retrieval
     // actions, mirroring zenohd's answer side (aligner_query.rs:276-332): a
@@ -474,7 +477,7 @@ where
             .with_attachment(query_bytes)
             .with_consolidation(consolidation)
             .with_timeout_ms(ALIGNER_QUERY_TIMEOUT_MS),
-        move |view: &dyn ReplyView| {
+        move |view: &ReplyRef<'_>| {
             if let Some(decoded) = decode_reply(view) {
                 replies_cb
                     .lock()
@@ -666,7 +669,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::reply_sink::{BorrowedReply, ReplyKind};
+    use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
     use wz_session_core::sample::TimestampHint;
     use wz_storage::storage_backend::MemoryStorage;
 
@@ -905,15 +908,11 @@ mod tests {
         payload: &'a [u8],
         attachment: Option<&'a [u8]>,
         put_encoding: PutEncoding<'a>,
-    ) -> BorrowedReply<'a> {
-        BorrowedReply {
-            rid: 1,
-            keyexpr,
-            kind: ReplyKind::Put,
-            payload,
-            err_encoding: None,
+    ) -> ReplyRef<'a> {
+        ReplyRef {
+            encoding: put_encoding,
             attachment,
-            put_encoding,
+            ..ReplyRef::new(1, keyexpr, ReplyKind::Put, payload)
         }
     }
 
@@ -978,7 +977,7 @@ mod tests {
     #[test]
     fn decode_reply_retrieval_carries_payload_and_encoding() {
         // A Retrieval reply: the value rides the reply body (payload +
-        // put_encoding), read off the ReplyView regardless of the EventMetadata.
+        // encoding), read off the reply record regardless of the EventMetadata.
         let config = cfg();
         let zid = vec![0x01];
         let now = wall_clock_ntp64();

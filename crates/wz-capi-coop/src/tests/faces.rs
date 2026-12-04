@@ -213,7 +213,7 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use wz_capi_port::{SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::WhatAmI;
     const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
     const FIRST_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
@@ -251,7 +251,7 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample");
                     }),
                 },

@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use wz_capi_port::column::{Column, Entry, Side};
 use wz_capi_port::{EntityRow, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine};
 use super::{CatchAll, Command};
@@ -74,7 +74,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")
@@ -244,7 +244,7 @@ static GET_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock
 #[cfg(feature = "query")]
 unsafe fn no_reply(
     _owner: *mut core::ffi::c_void,
-    _reply: &dyn wz_session_core::reply_sink::ReplyView,
+    _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
 ) {
 }
 
@@ -453,7 +453,7 @@ fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_t
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")

@@ -36,7 +36,7 @@ use core::ops::ControlFlow;
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::BoxedLinkDriver;
-use wz_session_core::reply_sink::{ReplyKind, ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::slot_observer::{ObserverCell, ObserverSinks, Requesters};
 
@@ -300,15 +300,15 @@ where
     }
 
     /// A reply arrived for a query in flight.
-    fn reply(&self, view: &dyn ReplyView) {
-        if view.kind() == ReplyKind::Err {
+    fn reply(&self, view: &ReplyRef<'_>) {
+        if view.kind == ReplyKind::Err {
             self.errors.set(self.errors.get().saturating_add(1));
         } else {
             self.replies.set(self.replies.get().saturating_add(1));
             self.payload_bytes.set(
                 self.payload_bytes
                     .get()
-                    .saturating_add(view.payload().len() as u64),
+                    .saturating_add(view.payload.len() as u64),
             );
         }
     }
@@ -422,7 +422,7 @@ impl<C, const SAMPLES: usize, const INFLIGHT: usize, const ROWS: usize> ReplySin
 where
     C: ClockSource + Default + 'static,
 {
-    fn on_reply(&mut self, reply: &dyn ReplyView) {
+    fn on_reply(&mut self, reply: &ReplyRef<'_>) {
         self.plan.reply(reply);
     }
 

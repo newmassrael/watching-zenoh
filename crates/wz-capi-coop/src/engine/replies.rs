@@ -29,17 +29,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         mut held: LiveCore<'_, L, C>,
         face: HeldFace,
-        reply: &dyn ReplyView,
+        reply: &ReplyRef<'_>,
     ) {
         // Named before the admission, which may hold the reply for its get's consolidation and
         // hand it out at the get's end, with what it held.
         #[cfg(feature = "link-peer")]
-        let linked = wz_session_core::link_peer::LinkedReply {
-            inner: reply,
+        let linked = ReplyRef {
             link_peer: link_peer_of(&held.0.session.faces, face),
+            ..*reply
         };
         #[cfg(feature = "link-peer")]
-        let reply: &dyn ReplyView = &linked;
+        let reply = &linked;
         let call = held.0.hand().admit_reply(face, reply);
         self.hand_admitted(held, call, reply);
     }
@@ -49,12 +49,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// reaching one get's row at most. Nothing for a reply its get held back or dropped.
     // Out of line: both kinds of reply a get is handed reach it through this one body.
     #[inline(never)]
-    fn hand_admitted(
-        &self,
-        held: LiveCore<'_, L, C>,
-        call: Option<GetCall>,
-        reply: &dyn ReplyView,
-    ) {
+    fn hand_admitted(&self, held: LiveCore<'_, L, C>, call: Option<GetCall>, reply: &ReplyRef<'_>) {
         drop(held);
         if let Some(call) = call {
             // A read a callback makes reads nothing, so no record is handed out inside the call.
@@ -78,15 +73,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     ) {
         let reply = token_reply(interest_id, keyexpr);
         #[cfg(feature = "link-peer")]
-        let linked = wz_session_core::link_peer::LinkedReply {
-            inner: &reply,
+        let reply = ReplyRef {
             link_peer: link_peer_of(&held.0.session.faces, face),
+            ..reply
         };
-        #[cfg(feature = "link-peer")]
-        let handed: &dyn ReplyView = &linked;
-        #[cfg(not(feature = "link-peer"))]
-        let handed: &dyn ReplyView = &reply;
-        let call = held.0.hand().admit_token(face, interest_id, handed);
-        self.hand_admitted(held, call, handed);
+        let call = held.0.hand().admit_token(face, interest_id, &reply);
+        self.hand_admitted(held, call, &reply);
     }
 }

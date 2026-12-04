@@ -1773,7 +1773,7 @@ fn install_session_handles(
             filter.clone(),
             SubscribeOptions::default(),
             move |sample| {
-                // R311gb-2b — the registry delivers `&dyn SampleView` (the
+                // R311gb-2b — the registry delivers `&SampleRef<'_>` (the
                 // sink seam accessor contract); read keyexpr / kind /
                 // payload through the accessor methods. R222 had already
                 // collapsed the prior `match push.keyexpr.body` tagged-union
@@ -1781,9 +1781,9 @@ fn install_session_handles(
                 log::info!(
                     "wz-ap-demo: SUBSCRIBER FIRED filter='{}' keyexpr='{}' kind={:?} payload_len={}",
                     key_for_callback,
-                    sample.keyexpr(),
-                    sample.kind(),
-                    sample.payload().len(),
+                    sample.keyexpr,
+                    sample.kind,
+                    sample.payload.len(),
                 );
             },
         );
@@ -4345,7 +4345,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
             let answered = answerer.guard().answer(view, out);
             log::info!(
                 "wz-ap-demo: session lifecycle query {} -> {answered:?}",
-                view.keyexpr()
+                view.keyexpr
             );
         };
         match register(&pattern, Box::new(handler)) {
@@ -5135,7 +5135,7 @@ async fn run_peer_until(
     // at the composition root (run_peer), which owns BOTH the shared WzConfig and
     // `&forwarder`. This keeps the forwarder decoupled from WzConfig — the whole
     // point of the R311y43 `InterceptorSink` seam — and the subscriber handler
-    // signature unchanged (`FnMut(&dyn SampleView)`, no interceptor-sink param a
+    // signature unchanged (`FnMut(&SampleRef<'_>)`, no interceptor-sink param a
     // plain data subscriber would never use).
     let pending_acl_deny: Arc<PlainMutex<Option<String>>> = Arc::new(PlainMutex::new(None));
 
@@ -5295,7 +5295,7 @@ async fn run_peer_until(
                 // so an operator who revoked reads saw nothing in the log.
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
             // R2684 — the peer's `linkstate/<region>` leg, the region of its own
@@ -5346,7 +5346,7 @@ async fn run_peer_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };
@@ -5429,7 +5429,7 @@ async fn run_peer_until(
             parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody,
             AdminConfigWriteOutcome, AdminConfigWriteSpace,
         };
-        use wz::runtime_tokio::sink::SampleView;
+        use wz::runtime_tokio::sink::SampleRef;
         use wz::runtime_tokio::zid_hex::zid_to_zenoh_hex;
         let zid_hex = zid_to_zenoh_hex(&params.zid);
         let whatami_str = params.whatami.to_str();
@@ -5459,19 +5459,19 @@ async fn run_peer_until(
             admin_write_permit(&write_cfg.guard().admin_permissions())
         );
         let pending = pending_acl_deny.clone();
-        let handler = move |sample: &dyn SampleView| {
+        let handler = move |sample: &SampleRef<'_>| {
             // Gate (permissions.write) + decode via the wz-session-core SSOT, the
             // write-side counterpart of answer_admin_query.
             let write_permitted = wz::runtime_tokio::admin_write_permitted(
-                sample.keyexpr(),
+                sample.keyexpr,
                 &write_cfg.guard().admin_permissions(),
             );
             match parse_admin_config_write(
                 &write_space,
-                sample.keyexpr(),
+                sample.keyexpr,
                 // R2646 — the sample's OWN kind, not an assumed Put. The
                 // forwarder began delivering Del samples this round; passing
-                // `sample.payload()` alone would have decoded every delete as a
+                // `sample.payload` alone would have decoded every delete as a
                 // write of the empty value.
                 AdminConfigWriteBody::of_sample(sample),
                 write_permitted,
@@ -5509,7 +5509,7 @@ async fn run_peer_until(
                     "wz-ap-demo peer: config-write DENIED \
                      (adminspace.permissions.write=false; grant with --config-write-permit); \
                      ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::Malformed => {
                     log::warn!("wz-ap-demo peer: config-write acl-deny with empty payload; ignored")
@@ -5539,7 +5539,7 @@ async fn run_peer_until(
                 // this blames the ENCODING, which is upstream's own split.
                 AdminConfigWriteOutcome::NotUtf8 => log::error!(
                     "wz-ap-demo peer: config-write payload is not utf8; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // R2661 — the write is aimed at THIS space but puts a `**` where
                 // the space's format writes a one-chunk slot, so which chunks are
@@ -5550,7 +5550,7 @@ async fn run_peer_until(
                     "wz-ap-demo peer: config-write key addresses a SET of config spaces \
                      (`**` in the zid or whatami chunk), so its config sub-key is not \
                      determined; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // The bare `.../config` GET key the `/**` subscriber also matches.
                 AdminConfigWriteOutcome::NotAWrite => {}
@@ -7424,7 +7424,7 @@ async fn run_router_hat_until(
             {
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
             // The ROUTER-tier legs, rendered LIVE per GET: one `linkstate/<region>`
@@ -7442,7 +7442,7 @@ async fn run_router_hat_until(
             if answer_router_admin_query(view, out, &rctx) == AdminAnswerOutcome::DeniedRead {
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
         };
@@ -7483,7 +7483,7 @@ async fn run_router_hat_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };
@@ -7521,7 +7521,7 @@ async fn run_router_hat_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };
@@ -7631,7 +7631,7 @@ async fn run_router_hat_until(
             parse_admin_config_write, AdminConfigWrite, AdminConfigWriteBody,
             AdminConfigWriteOutcome, AdminConfigWriteSpace,
         };
-        use wz::runtime_tokio::sink::SampleView;
+        use wz::runtime_tokio::sink::SampleRef;
         // Re-derived here rather than borrowed from the queryable block, which
         // is the whole point of the unnesting: both come from `params`, and the
         // config is the SAME `RefCell` through an `Rc` clone, so the read and
@@ -7660,18 +7660,18 @@ async fn run_router_hat_until(
         // the sinks and drains it.
         #[cfg(feature = "router-config-mutate")]
         let write_pending_config = Arc::clone(&pending_config_writes);
-        let write_handler = move |sample: &dyn SampleView| {
+        let write_handler = move |sample: &SampleRef<'_>| {
             // Re-read per PUT off the SAME live config the GET gate reads —
             // a permit captured at setup could not answer a permission changed
             // since, which is the frozen-permit divergence this tree has already
             // paid for twice.
             let write_permitted = wz::runtime_tokio::admin_write_permitted(
-                sample.keyexpr(),
+                sample.keyexpr,
                 &write_cfg.guard().admin_permissions(),
             );
             match parse_admin_config_write(
                 &write_space,
-                sample.keyexpr(),
+                sample.keyexpr,
                 AdminConfigWriteBody::of_sample(sample),
                 write_permitted,
                 &wz::runtime_tokio::admin_write_knows_config_key,
@@ -7791,7 +7791,7 @@ async fn run_router_hat_until(
                 AdminConfigWriteOutcome::Denied => log::error!(
                     "wz-ap-demo router-hat: config-write on {} DENIED \
                          (adminspace.permissions.write is false)",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::Malformed => {
                     log::warn!("wz-ap-demo router-hat: config-write malformed payload; ignored")
@@ -7809,14 +7809,14 @@ async fn run_router_hat_until(
                 // R2660 — the ENCODING is refused, not the value.
                 AdminConfigWriteOutcome::NotUtf8 => log::error!(
                     "wz-ap-demo router-hat: config-write payload is not utf8; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // R2661 — aimed at this space, but with a `**` where the format
                 // writes a one-chunk slot; reported rather than silently dropped.
                 AdminConfigWriteOutcome::AmbiguousSpaceAddress => log::error!(
                     "wz-ap-demo router-hat: config-write key addresses a SET of config \
                          spaces (`**` in the zid or whatami chunk); ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::NotAWrite => {}
             }

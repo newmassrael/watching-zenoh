@@ -1773,7 +1773,7 @@ impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, 
 
     /// Whether `reply` is one of this get's to hand its callback: an Err always, a Put or a Del
     /// on a key the gate intersects.
-    pub fn admits(&self, reply: &dyn crate::reply_sink::ReplyView) -> bool {
+    pub fn admits(&self, reply: &crate::reply_sink::ReplyRef<'_>) -> bool {
         crate::reply_acceptance::admits_reply(self.gate(), reply)
     }
 
@@ -5527,7 +5527,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &mut self,
         handle: PendingGetHandle,
         answers: GetKind,
-        reply: &dyn crate::reply_sink::ReplyView,
+        reply: &crate::reply_sink::ReplyRef<'_>,
     ) -> ReplyAdmitted<<F::Reply as RowCallback>::Call> {
         const {
             assert!(row_may_lie_in::<F::Reply, P>(), "a callback whose calls read its row in place, on another thread, needs its row out of every &mut of the tables: in the arena, on the lent policy");
@@ -5831,7 +5831,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn timeout_reply_of(
         &self,
         handle: PendingGetHandle,
-    ) -> Option<crate::reply_sink::BorrowedReply<'static>> {
+    ) -> Option<crate::reply_sink::ReplyRef<'static>> {
         let row = self.kept_pending_gets()?.get(handle)?;
         if row.end != GetEnd::TimedOut {
             return None;

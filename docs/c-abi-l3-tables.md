@@ -137,7 +137,7 @@ fn undeclare_write_filter(&mut self, h: WriteFilterHandle,
 fn begin_get(&mut self, accept: ReplyAcceptance<'_>, mode: ConsolidationMode, legs: u16,
     deadline: u64, cb: F::Reply) -> Result<GetBegun, Refused<F::Reply>>;
 fn add_leg(&mut self, h: PendingGetHandle) -> bool;
-fn admit_reply(&mut self, h: PendingGetHandle, reply: &dyn ReplyView)
+fn admit_reply(&mut self, h: PendingGetHandle, reply: &ReplyRef<'_>)
     -> ReplyAdmitted<<F::Reply as RowCallback>::Call>;
 fn end_leg(&mut self, h: PendingGetHandle) -> Option<LegEnded>;
 fn time_out_get(&mut self, h: PendingGetHandle) -> bool;

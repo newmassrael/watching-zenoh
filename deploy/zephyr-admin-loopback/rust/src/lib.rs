@@ -47,7 +47,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::locator_directory::DirectoryZid;
 use wz_session_core::policy::SessionPolicy;
-use wz_session_core::reply_sink::{ReplyKind, ReplySink, ReplyView};
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef, ReplySink};
 use wz_session_core::sample::QosLevel;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -466,13 +466,13 @@ struct AskSink {
 }
 
 impl ReplySink for AskSink {
-    fn on_reply(&mut self, reply: &dyn ReplyView) {
+    fn on_reply(&mut self, reply: &ReplyRef<'_>) {
         let answer = &ASKING.answers[self.index];
-        if reply.kind() == ReplyKind::Err {
+        if reply.kind == ReplyKind::Err {
             answer.failed.set(true);
             return;
         }
-        let payload = reply.payload();
+        let payload = reply.payload;
         for (cell, byte) in answer.text.iter().zip(payload) {
             cell.set(*byte);
         }

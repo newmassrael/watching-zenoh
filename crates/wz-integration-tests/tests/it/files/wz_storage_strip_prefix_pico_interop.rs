@@ -16,7 +16,7 @@
 //! `apply_sample` -> `stored_key_for` -> `storage_strip_prefix::strip_prefix`
 //! (gated `storage-mgr-strip-prefix`). The existing coverage is an IN-CRATE unit
 //! test that hand-builds the config and drives `apply_sample` on a synthesized
-//! `SampleView` (`storage_service.rs` tests). This leg closes the wire-to-strip
+//! `SampleRef` (`storage_service.rs` tests). This leg closes the wire-to-strip
 //! gap: a FOREIGN pico's DeclareKeyExpr + concrete Push crosses a real socket,
 //! wz's keyexpr resolver reconstructs `home/kitchen/temp`, and the capture strip
 //! maps it to the stored key `temp`.

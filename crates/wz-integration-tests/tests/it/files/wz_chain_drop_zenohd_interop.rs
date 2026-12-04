@@ -378,7 +378,7 @@ async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         let expected = value.clone().into_bytes();
         session
             .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |sample| {
-                if sample.payload().ends_with(&expected[..]) {
+                if sample.payload.ends_with(&expected[..]) {
                     delivered.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             })

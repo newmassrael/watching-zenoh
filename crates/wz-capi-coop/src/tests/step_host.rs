@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{open, CatchAll, Command, Engine, Router};
 
@@ -46,8 +46,8 @@ fn two_steps_at_once_hand_each_sample_out_once() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().extend_from_slice(sample.payload());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().extend_from_slice(sample.payload);
                 }),
             },
         )

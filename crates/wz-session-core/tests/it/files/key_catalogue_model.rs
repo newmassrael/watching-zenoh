@@ -88,14 +88,14 @@ fn a_selection_is_the_subscriber_tables_own_answer() {
     use wz_session_core::locality::Locality;
     use wz_session_core::pubsub::SubscriberTable;
     use wz_session_core::sample::Sample;
-    use wz_session_core::sink::{SampleSink, SampleView};
+    use wz_session_core::sink::{SampleRef, SampleSink};
 
     struct Tagged {
         tag: usize,
         fired: Rc<RefCell<Vec<usize>>>,
     }
     impl SampleSink for Tagged {
-        fn deliver(&mut self, _sample: &dyn SampleView) {
+        fn deliver(&mut self, _sample: &SampleRef<'_>) {
             self.fired.borrow_mut().push(self.tag);
         }
     }
@@ -184,7 +184,7 @@ struct Counted {
 
 #[cfg(feature = "alloc")]
 impl wz_session_core::sink::SampleSink for Counted {
-    fn deliver(&mut self, _sample: &dyn wz_session_core::sink::SampleView) {
+    fn deliver(&mut self, _sample: &wz_session_core::sink::SampleRef<'_>) {
         self.fired.borrow_mut().push(self.tag);
     }
 }

@@ -17,7 +17,7 @@
 //! and the same sinks the owned path uses. A subscriber's contract was already
 //! a view borrowed for the call ([`SampleDelivery::deliver`]), so no subscriber
 //! changes; one that keeps the sample copies it
-//! ([`Sample::from_view`](crate::sample::Sample::from_view)).
+//! ([`Sample::from_record`](crate::sample::Sample::from_record)).
 //!
 //! What it delivers is what
 //! [`SubscriberRegistry::dispatch_push`](crate::pubsub::SubscriberRegistry::dispatch_push)
@@ -364,7 +364,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let reached = match mark {
             Some(mark) => {
                 subs.deliver_from_peer_marked(sample.keyexpr, *class, *face, mark, |id, row| {
-                    cx.deliver_ref(id, row, &sample, turn);
+                    cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 })
             }
@@ -377,7 +377,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     ..PeerDelivery::default()
                 },
                 |id, row| {
-                    cx.deliver_ref(id, row, &sample, turn);
+                    cx.deliver(id, row, &sample, turn);
                     turn = FanOut::later();
                 },
             ),
@@ -445,9 +445,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         *source_info = body.source_info;
         let source_info: &'s Option<SourceInfo> = source_info;
         // Every field a range of the frame or a value read off it, valid for the delivery call. The
-        // hints own heap fields (a schema's bytes), so they are built only when a subscriber asks
-        // for them. The attachment and the payload are the link's, lent for the call: a subscriber
-        // that keeps them copies them, as it does a `BorrowedSample`.
+        // timestamp and the encoding are their parts: a keeper makes the owned hints of them. The
+        // attachment and the payload are the link's, lent for the call: a subscriber
+        // that keeps them copies them, as it does loose bytes.
         let sample = SampleRef {
             keyexpr,
             held,
@@ -473,14 +473,18 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // The session's tables do not know the face's peer: its engine states it.
             #[cfg(feature = "link-peer")]
             link_peer: None,
-            #[cfg(feature = "alloc")]
-            hints: Some(Default::default()),
             // The payload and the attachment are the link's, lent for the call: none is a shared
             // value a keeper could take a reference to.
             #[cfg(feature = "alloc")]
             payload_shared: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
+            #[cfg(feature = "alloc")]
+            frame: None,
+            #[cfg(feature = "alloc")]
+            key_unchanged: false,
+            #[cfg(feature = "alloc")]
+            plain: false,
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: None,
         };
@@ -525,7 +529,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
 }
 
 // The lent delivery against the owned one on the same record: every field a
-// subscriber can read through `SampleView` must be the same, the fallbacks must
+// subscriber can read off the `SampleRef` must be the same, the fallbacks must
 // deliver what the copying path delivers and be counted, and the self-echo rule
 // must hold on both. The allocation count of the path is the lwIP harness's
 // (`wz-session-lwip/tests/rx_frame_allocations.rs`), which runs it end to end.
@@ -538,7 +542,7 @@ mod tests {
     use crate::pubsub::InPlaceFallbacks;
     use crate::sample::{EncodingHint, TimestampHint};
     use crate::sink::BoxedSink;
-    use crate::sink::SampleView;
+    use crate::sink::SampleRef;
     use alloc::boxed::Box;
     use alloc::string::{String, ToString};
     use alloc::vec::Vec;
@@ -575,21 +579,21 @@ mod tests {
             .register_sink(
                 pattern,
                 Locality::Any,
-                BoxedSink::new(move |s: &dyn SampleView| {
+                BoxedSink::new(move |s: &SampleRef<'_>| {
                     into.lock().unwrap().push(Seen {
-                        keyexpr: s.keyexpr().to_string(),
-                        payload: s.payload().to_vec(),
-                        kind: s.kind(),
-                        reliability: s.reliability(),
-                        qos: s.qos(),
-                        attachment: s.attachment().map(<[u8]>::to_vec),
-                        timestamp: s.timestamp().cloned(),
-                        encoding: s.encoding().cloned(),
-                        source_info: s.source_info().cloned(),
+                        keyexpr: s.keyexpr.to_string(),
+                        payload: s.payload.to_vec(),
+                        kind: s.kind,
+                        reliability: s.reliability,
+                        qos: s.qos,
+                        attachment: s.attachment.map(<[u8]>::to_vec),
+                        timestamp: s.timestamp_hint(),
+                        encoding: s.encoding_hint(),
+                        source_info: s.source_info.cloned(),
                         #[cfg(feature = "pubsub-ts-stack")]
-                        ts_stack: s.ts_stack().cloned(),
+                        ts_stack: s.ts_stack.cloned(),
                         #[cfg(feature = "pubsub-ts-stack")]
-                        routed: s.routed(),
+                        routed: s.routed,
                     });
                 }),
             )
@@ -1420,10 +1424,10 @@ mod tests {
             &mut self,
             _id: crate::session_tables::SubscriberHandle,
             row: crate::sink::RowAccess<'_, u32>,
-            sample: &dyn SampleView,
+            sample: &SampleRef<'_>,
             _turn: FanOut,
         ) {
-            self.0.push((*row.row(), sample.keyexpr().to_string()));
+            self.0.push((*row.row(), sample.keyexpr.to_string()));
         }
     }
 

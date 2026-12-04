@@ -15,7 +15,7 @@ use wz_capi_port::{KeyAsk, KeyNotHeld, SessionEngine, SessionKeys, SubscriberSin
 use wz_session_core::key_arena::block_bytes;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::sim::{Sim, SimEngine, StandIn};
 use super::CatchAll;
@@ -128,8 +128,8 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let received = received.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        assert_eq!(sample.payload(), b"hello");
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        assert_eq!(sample.payload, b"hello");
                         received.fetch_add(1, Ordering::SeqCst);
                     })
                 },

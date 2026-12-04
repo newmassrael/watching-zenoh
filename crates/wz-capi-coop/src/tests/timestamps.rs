@@ -14,7 +14,7 @@ use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{EntityTimestampOptIn, SessionPolicy};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::{config, until, CatchAll, Command, Engine, Router, LOOPBACK};
 use crate::EngineHold;
@@ -63,12 +63,12 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
                     allowed_origin: Locality::Any,
                     sink: {
                         let into = into.clone();
-                        SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
                             // view holds it first, since a sample of the delivery lane carries its
                             // timestamp as parts and no hint.
                             let stamped =
-                                sample.timestamp_parts().is_some() || sample.timestamp().is_some();
+                                sample.timestamp.is_some() || sample.timestamp_hint().is_some();
                             into.lock().unwrap().push(stamped);
                         })
                     },
@@ -96,7 +96,7 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
 #[test]
 fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
     use wz_capi_port::ReplyCallback;
-    use wz_session_core::reply_sink::ReplyView;
+    use wz_session_core::reply_sink::ReplyRef;
 
     use super::get::remote_get;
     use super::settle;
@@ -113,11 +113,8 @@ fn a_get_sees_the_reply_timestamp_as_the_policy_says_unless_it_chooses() {
         ] {
             let seen = Arc::new(Mutex::new(Vec::<bool>::new()));
             let into = seen.clone();
-            let callback = ReplyCallback::shared(move |reply: &dyn ReplyView| {
-                // Read as the pico ABI reads it (`wz-capi-pico`'s `get.rs`): where the view holds
-                // it first, since a reply of the delivery lane carries its timestamp as parts and
-                // no hint.
-                let stamped = reply.timestamp_parts().is_some() || reply.timestamp().is_some();
+            let callback = ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
+                let stamped = reply.timestamp.is_some();
                 into.lock().unwrap().push(stamped);
             });
             let issued = engine.get(

@@ -180,7 +180,7 @@ async fn a_client_session_to_zenohd_and_a_multicast_peer_session_run_in_one_proc
         let group_samples = group_samples.clone();
         // Infallible on a multicast session: the declaration is local only.
         session_b.declare_subscriber(GROUP_KEY, SubscribeOptions::default(), move |sample| {
-            assert_eq!(sample.keyexpr(), GROUP_KEY);
+            assert_eq!(sample.keyexpr, GROUP_KEY);
             group_samples.fetch_add(1, Ordering::SeqCst);
         })
     };
@@ -254,7 +254,7 @@ async fn a_client_session_to_zenohd_and_a_multicast_peer_session_run_in_one_proc
                         ADMIN_SELECTOR,
                         QueryOptions::default(),
                         move |reply| {
-                            let key = reply.keyexpr();
+                            let key = reply.keyexpr;
                             assert!(
                                 key.starts_with("@/") && key.ends_with("/router"),
                                 "a reply from zenohd's admin space, got {key:?}"

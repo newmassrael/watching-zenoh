@@ -47,7 +47,7 @@ fn subscribed(
 ) -> (EngineHold<SimEngine>, Arc<Mutex<Rejoined>>) {
     use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
     use wz_session_core::locality::Locality;
-    use wz_session_core::sink::SampleView;
+    use wz_session_core::sink::SampleRef;
 
     let engine = sim.open(CoopConfig {
         limits,
@@ -80,8 +80,8 @@ fn subscribed(
                 allowed_origin: Locality::Any,
                 sink: {
                     let rejoined = rejoined.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        let payload = sample.payload();
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let payload = sample.payload;
                         let mut rejoined = rejoined.lock().unwrap();
                         match payload.first() {
                             Some(&byte)

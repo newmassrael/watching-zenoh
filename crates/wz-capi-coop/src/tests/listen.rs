@@ -24,9 +24,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::query_sink::QueryRef;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_init_params::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
@@ -143,7 +143,7 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
             },
@@ -206,8 +206,8 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -341,11 +341,11 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 of: wz_capi_port::GetOf::Query(&remote_get()),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
                 into.lock()
                     .unwrap()
-                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                    .push((view.keyexpr.to_owned(), view.payload.to_vec()));
             }),
         );
         assert_eq!(issued, Ok(2), "one leg for each face the listener holds");
@@ -1573,8 +1573,8 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.keyexpr().to_owned());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_owned());
                     }),
                 },
             )

@@ -121,7 +121,7 @@ pub(crate) struct PlacedGet {
 
 #[cfg(any(feature = "query", feature = "liveliness-get"))]
 impl crate::faces::LegCallback for PlacedGet {
-    fn hand(&self, reply: &dyn wz_session_core::reply_sink::ReplyView) {
+    fn hand(&self, reply: &wz_session_core::reply_sink::ReplyRef<'_>) {
         self.callback.call(reply);
     }
 }

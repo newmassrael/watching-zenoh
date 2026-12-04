@@ -30,8 +30,8 @@ use tokio::time::{interval, timeout, Duration};
 
 use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_session_core::sample::{EncodingHint, TimestampHint};
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sample::TimestampHint;
+use wz_session_core::sink::SampleRef;
 
 use crate::http::Response;
 use crate::{json, WRITE_TIMEOUT};
@@ -65,7 +65,7 @@ Cache-Control: no-cache\r\n\
 Access-Control-Allow-Origin: *\r\n\
 Connection: close\r\n\r\n";
 
-/// One received sample, copied out of the borrowed `&dyn SampleView` inside the
+/// One received sample, copied out of the borrowed `&SampleRef<'_>` inside the
 /// subscriber callback (the view does not outlive the call).
 struct SseSample {
     kind: SampleKind,
@@ -86,16 +86,14 @@ struct SseSample {
 impl SseSample {
     /// What an event is made of, copied out of `sample`.
     fn of(sample: &SampleRef<'_>) -> Self {
-        let hint = sample.encoding.map(EncodingHint::of);
+        let hint = sample.encoding_hint();
         Self {
             kind: sample.kind,
             key: sample.keyexpr.to_string(),
             payload: sample.payload.to_vec(),
             encoding: json::mime_or_default(hint.as_ref()),
             encoding_id: hint.as_ref().map(|e| (e.id(), e.schema.is_some())),
-            timestamp: sample
-                .timestamp
-                .and_then(|(time, zid)| TimestampHint::new(time, zid)),
+            timestamp: sample.timestamp_hint(),
         }
     }
 }
@@ -121,10 +119,10 @@ pub async fn stream<W: AsyncWriteExt + Unpin>(session: &TokioSession, keyexpr: S
         keyexpr,
         SubscribeOptions::default(),
         CHANNEL_CAP,
-        // Runs ON the drive loop, so it only copies: `SampleView` is a borrowed
-        // view and wz has no owned Sample, which is why the projection is the
-        // caller's rather than the seam's.
-        |view: &dyn SampleView| SseSample::of(&SampleRef::of(view)),
+        // Runs ON the drive loop, so it only copies: the record borrows the
+        // frame, which is why the projection is the caller's rather than the
+        // seam's.
+        SseSample::of,
     ) {
         Ok(pair) => pair,
         // R2423 (open-debt item 688) — same as the write path: the typed error
@@ -205,6 +203,7 @@ async fn write_all_timed<W: AsyncWriteExt + Unpin>(wr: &mut W, bytes: &[u8]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_session_core::sample::EncodingHint;
 
     /// An event is made of the sample's parts: the encoding and the timestamp it holds only where
     /// they lie, with no hint built over them, are in it.

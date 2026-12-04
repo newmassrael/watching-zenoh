@@ -679,11 +679,10 @@ pub use wz_session_core::ts_stack;
 #[cfg(feature = "attachment-bytes")]
 pub use wz_session_core::attachment;
 
-/// R311gb-2b — sample-delivery seam (`SampleView` accessor contract +
-/// `SampleSink` DIP trait + the `alloc` `BoxedSink` closure adapter).
-/// Re-exported so AP consumers name `crate::sink::SampleView` in the
-/// `declare_subscriber` closure (the registry now delivers
-/// `&dyn SampleView` rather than the owned `&Sample`).
+/// The sample-delivery seam: the `SampleRef` record, the `SampleSink` DIP trait and the
+/// `alloc` `BoxedSink` closure adapter. Re-exported so AP consumers name
+/// `crate::sink::SampleRef` in the `declare_subscriber` closure, which is handed a
+/// `&SampleRef<'_>`.
 pub use wz_session_core::sink;
 
 /// The query-dispatch seam: the `QueryRef` record a handler reads the query
@@ -725,11 +724,11 @@ pub fn lifecycle_reset_seed_from_os_entropy() -> Result<lifecycle_query::MapSeed
     Ok(lifecycle_query::MapSeed::new(bytes))
 }
 
-/// R311gb-3c — reply-delivery seam (`ReplyKind` + `ReplyView` accessor
-/// contract + `ReplySink` DIP trait + the `alloc` `BoxedReplySink`
+/// R311gb-3c — reply-delivery seam (`ReplyKind`, the `ReplyRef` record,
+/// the `ReplySink` DIP trait and the `alloc` `BoxedReplySink`
 /// closure adapter). Re-exported so AP consumers name
-/// `crate::reply_sink::ReplyView` in the z_get `on_reply` closure (the
-/// registry now hands the handler a `&dyn ReplyView` rather than the
+/// `crate::reply_sink::ReplyRef` in the z_get `on_reply` closure (the
+/// registry hands the handler a `&ReplyRef<'_>` rather than the
 /// owned `&InboundReply`).
 pub use wz_session_core::reply_sink;
 
