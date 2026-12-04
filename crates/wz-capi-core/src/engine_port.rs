@@ -628,7 +628,7 @@ impl SessionEngine for SharedSession {
         if self.is_closed() {
             return Ok(());
         }
-        SharedSession::admit_declared(self, keyexpr, kind).map_err(Refusal::KeyNotDeclared)
+        SharedSession::admit_declared(self, keyexpr, kind).map_err(Refusal::from)
     }
 
     fn acquire_keyexpr_on(

@@ -536,8 +536,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 
     /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
     /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
-    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
-    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// [`Refusal::KeyOutsideSet`] or [`Refusal::KeyRoleNotDeclared`] for a key a closed gate does
+    /// not admit in that role, counted by the gate. Every engine answers it, so none declares past a closed key set; one that holds no
     /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
     /// Asked only in a build with the closed key set compiled in
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.

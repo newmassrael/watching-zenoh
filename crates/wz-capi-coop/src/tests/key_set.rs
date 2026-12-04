@@ -92,20 +92,16 @@ fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
     assert_eq!(asked(&engine, "lab/ks/pub", EntityKind::Publisher), Ok(()));
     assert_eq!(
         asked(&engine, "lab/ks/out", EntityKind::Publisher),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
-            EntityKind::Publisher
-        ))),
+        Err(Refusal::KeyRoleNotDeclared),
         "a key of the set no entity is declared on"
     );
     assert_eq!(
         asked(&engine, "lab/ks/other", EntityKind::Subscriber),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+        Err(Refusal::KeyOutsideSet)
     );
     assert_eq!(
         asked(&engine, "lab/ks/pub", EntityKind::Subscriber),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
-            EntityKind::Subscriber
-        )))
+        Err(Refusal::KeyRoleNotDeclared)
     );
 }
 
@@ -118,9 +114,31 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     let closed = opened(&sim, KeySet::Closed, None);
     assert_eq!(
         asked(&closed, "lab/ks/pub", EntityKind::Publisher),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+        Err(Refusal::KeyOutsideSet)
     );
     let open = opened(&sim, KeySet::Open, Some(CATALOGUE));
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
     assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
+}
+
+/// A refusal crosses the port as one byte in a build with the closed key set as in one without it
+/// (`docs/c-abi-architecture.md`, P10): the gate's reasons for a local declaration are causes of
+/// that byte beside the statement a call makes, and a reason of a peer, of a key of the set, reads
+/// as the role. Turned red by a cause that carries the gate's reason as a field, which a second
+/// cause with a field beside `NotHonoured` holds in a byte of its own.
+#[test]
+fn a_refusal_is_one_byte_with_the_closed_key_set() {
+    assert_eq!(core::mem::size_of::<Refusal>(), 1);
+    assert_eq!(
+        Refusal::from(KeyRefusal::OutsideSet),
+        Refusal::KeyOutsideSet
+    );
+    assert_eq!(
+        Refusal::from(KeyRefusal::RoleNotDeclared(EntityKind::Querier)),
+        Refusal::KeyRoleNotDeclared
+    );
+    assert_eq!(
+        Refusal::from(KeyRefusal::PeerUnknown),
+        Refusal::KeyRoleNotDeclared
+    );
 }
