@@ -250,6 +250,89 @@ pub(crate) struct ReplyMarshal {
     /// which a router or a queryable stating its own source info makes another node's.
     #[cfg(feature = "unstable-api")]
     replier: crate::entity::z_entity_global_id_t,
+    /// The owned replies that hold a kept reply, each clone of it one more; none for the marshal a
+    /// callback is lent, which no owned reply holds.
+    holders: Holders,
+}
+
+/// How many owned replies hold one kept reply ([`ReplyMarshal::holders`]). A kept reply's parts
+/// are written once, where it is kept, and only read after, so its clones share it: every owned
+/// reply of it is the one object, given back at the last owner's drop, as zenoh-pico's reply
+/// clone counts its payload rather than copying it. A library of one thread
+/// (`single-thread`) counts with a plain word, as nothing else reads it: a marshal holds raw
+/// pointers, so it is neither `Send` nor `Sync` and no count of it crosses a thread in Rust.
+struct Holders(
+    #[cfg(not(feature = "single-thread"))] core::sync::atomic::AtomicU32,
+    #[cfg(feature = "single-thread")] core::cell::Cell<u32>,
+);
+
+impl Holders {
+    /// `held` owners: none for a lent marshal, one for a kept one.
+    const fn of(held: u32) -> Self {
+        #[cfg(not(feature = "single-thread"))]
+        return Self(core::sync::atomic::AtomicU32::new(held));
+        #[cfg(feature = "single-thread")]
+        return Self(core::cell::Cell::new(held));
+    }
+
+    /// One owner more of a kept reply: `false` for a lent marshal, which no owner holds, and
+    /// `Z_ERR_OVERFLOW` past the most owners the count holds.
+    fn hold_once_more(&self) -> Result<bool, ZResult> {
+        #[cfg(not(feature = "single-thread"))]
+        {
+            use core::sync::atomic::Ordering;
+            // A kept reply's count is at least the one of the owner whose loan this is, so a lent
+            // marshal, of none, is the only one read at zero.
+            if self.0.load(Ordering::Relaxed) == 0 {
+                return Ok(false);
+            }
+            self.0
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| {
+                    held.checked_add(1)
+                })
+                .map(|_| true)
+                .map_err(|_| crate::result::Z_ERR_OVERFLOW)
+        }
+        #[cfg(feature = "single-thread")]
+        {
+            let held = self.0.get();
+            if held == 0 {
+                return Ok(false);
+            }
+            let more = held.checked_add(1).ok_or(crate::result::Z_ERR_OVERFLOW)?;
+            self.0.set(more);
+            Ok(true)
+        }
+    }
+
+    /// One owner lets go: whether it was the last. What each owner did with the reply happens
+    /// before the last one's drop of it (release, then acquire before the reply is let go of).
+    fn let_go_once(&self) -> bool {
+        #[cfg(not(feature = "single-thread"))]
+        {
+            use core::sync::atomic::{fence, Ordering};
+            if self.0.fetch_sub(1, Ordering::Release) != 1 {
+                return false;
+            }
+            fence(Ordering::Acquire);
+            true
+        }
+        #[cfg(feature = "single-thread")]
+        {
+            let held = self.0.get().saturating_sub(1);
+            self.0.set(held);
+            held == 0
+        }
+    }
+
+    /// The owners now, for the tests.
+    #[cfg(test)]
+    fn held(&self) -> u32 {
+        #[cfg(not(feature = "single-thread"))]
+        return self.0.load(core::sync::atomic::Ordering::Acquire);
+        #[cfg(feature = "single-thread")]
+        return self.0.get();
+    }
 }
 
 impl ReplyMarshal {
@@ -316,6 +399,7 @@ impl ReplyMarshal {
             },
             #[cfg(feature = "unstable-api")]
             replier: replier_of(view.responder),
+            holders: Holders::of(0),
         }
     }
 
@@ -370,6 +454,7 @@ impl ReplyMarshal {
             });
             #[cfg(feature = "unstable-api")]
             core::ptr::addr_of_mut!((*at).replier).write(self.replier);
+            core::ptr::addr_of_mut!((*at).holders).write(Holders::of(1));
         }
         Ok(())
     }
@@ -396,33 +481,45 @@ fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global
 
 // --- the OWNED reply family -------------------------------------------------
 
-/// Release an owned [`ReplyMarshal`].
+/// Let go of one owned reply's hold of its marshal, the owned reply's and the owned error's alike,
+/// which hold the one marshal under two types.
 ///
 /// # Safety
-/// `handle` must be a live `ReplyMarshal` handle.
+/// `handle` must be a live kept `ReplyMarshal` handle, let go of once by each owner.
 unsafe fn free_reply_marshal(handle: *mut c_void) {
-    crate::object_slot::release(handle.cast::<ReplyMarshal>());
+    let_go_of_reply(handle);
 }
 
-/// Deep-copy the marshal behind a borrowed reply into a place of its own, bound at its final
-/// address. `Z_ERR_GENERIC` for a `src` that is no reply, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the
-/// pool of replies is full.
+/// [`free_reply_marshal`], answering whether the marshal's place was given back: the last owner's
+/// drop gives it back, and an owner's drop before then leaves it where it lies.
 ///
 /// # Safety
-/// `src` must be null or a pointer this crate handed to a reply callback.
+/// As [`free_reply_marshal`].
+unsafe fn let_go_of_reply(handle: *mut c_void) -> bool {
+    let marshal = handle.cast::<ReplyMarshal>();
+    if !(*marshal).holders.let_go_once() {
+        return false;
+    }
+    crate::object_slot::release(marshal);
+    true
+}
+
+/// The owned reply of the reply behind `src`: one owner more of a reply kept already, the same
+/// object, and of a reply lent to a callback a copy in a place of its own from the pool of
+/// replies, bound at its final address. Every door that keeps a reply past its callback makes it,
+/// the reply's and the error's alike, which lend the one marshal under two types. `Z_ERR_GENERIC`
+/// for a `src` that is no reply, `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is full or the copy's
+/// bytes find no room.
+///
+/// # Safety
+/// `src` must be null or a reply this crate lent to a callback or kept.
 unsafe fn clone_reply_marshal(src: *const z_loaned_reply_t) -> Result<*mut c_void, ZResult> {
     let Some(marshal) = reply_marshal(src) else {
         return Err(crate::result::Z_ERR_GENERIC);
     };
-    keep_reply_copy(marshal)
-}
-
-/// A copy of `marshal` in a place of its own from the pool of replies, bound at its final address:
-/// what every door that keeps a reply past its callback makes, the reply's and the error's alike,
-/// which lend the one marshal under two types. `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the pool is
-/// full or the copy's bytes find no room.
-#[inline(never)]
-fn keep_reply_copy(marshal: &ReplyMarshal) -> Result<*mut c_void, ZResult> {
+    if marshal.holders.hold_once_more()? {
+        return Ok(src.cast_mut().cast::<c_void>());
+    }
     let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Reply) else {
         return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
     };
@@ -2220,7 +2317,8 @@ pub unsafe extern "C" fn z_reply_err_encoding(
     })
 }
 
-/// Deep-copy an error reply into an owned one (pico `z_reply_err_clone`).
+/// An owned error reply of a loaned one (pico `z_reply_err_clone`): a copy of one lent to a
+/// callback, one owner more of one kept already ([`clone_reply_marshal`]).
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -2230,10 +2328,9 @@ pub unsafe extern "C" fn z_reply_err_clone(
     dst: *mut z_owned_reply_err_t,
     src: *const z_loaned_reply_err_t,
 ) -> ZResult {
-    // A copy of the WHOLE marshal, not just the error blob: the owned value answers
-    // `z_reply_err_payload` AND `z_reply_err_encoding` after the callback frame is gone, and both
-    // read the marshal.
-    // The reply and its error lend the one marshal, so the reply's copy keeps either.
+    // The WHOLE marshal, not just the error blob: the owned value answers `z_reply_err_payload`
+    // AND `z_reply_err_encoding` after the callback frame is gone, and both read the marshal.
+    // The reply and its error lend the one marshal, so the reply's keep keeps either.
     crate::abi::element_copy_into(
         dst.cast(),
         src.cast(),
@@ -2308,17 +2405,9 @@ pub unsafe extern "C" fn z_reply_err_take(
     crate::abi::obj_move(dst.cast(), src.cast(), <z_owned_reply_err_t>::facts());
 }
 
-/// Give an error reply's marshal back to the place it lies in.
-///
-/// # Safety
-/// `handle` is the handle of an owned reply error, given up by its owner.
-unsafe fn release_reply_err(handle: *mut c_void) {
-    crate::object_slot::release(handle as *mut ReplyMarshal);
-}
-
 crate::abi::impl_type_facts!(
     z_owned_reply_err_t,
-    Some(release_reply_err as unsafe fn(*mut c_void))
+    Some(free_reply_marshal as unsafe fn(*mut c_void))
 );
 
 /// Release an owned reply error (pico `z_reply_err_drop`).
@@ -2333,9 +2422,9 @@ pub unsafe extern "C" fn z_reply_err_drop(err: *mut z_moved_reply_err_t) {
 /// Escape a borrowed reply error into an owned one (pico
 /// `z_reply_err_take_from_loaned`).
 ///
-/// A DEEP COPY, as `z_sample_take_from_loaned` is and for the same reason: the
-/// loaned form is a dispatcher-owned marshal still borrowed by the frame around
-/// the callback.
+/// A copy of an error lent to a callback, as `z_sample_take_from_loaned` makes and for the same
+/// reason: the loaned form is a dispatcher-owned marshal still borrowed by the frame around the
+/// callback. Of an error kept already, one owner more of it, which leaves `src` as it was.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -2367,11 +2456,11 @@ pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_er
     crate::abi::obj_check(err.cast())
 }
 
-/// Deep-copy a reply into an owned one (pico `z_reply_clone`).
+/// An owned reply of a loaned one (pico `z_reply_clone`): a copy of one lent to a callback, one
+/// owner more of one kept already.
 ///
-/// Routed through the SAME `keep_reply_copy` `z_reply_take_from_loaned`
-/// uses, so the two cannot diverge; the only difference is that this leaves the
-/// source intact.
+/// Routed through the SAME [`clone_reply_marshal`] `z_reply_take_from_loaned` uses, so the two
+/// cannot diverge.
 ///
 /// # Safety
 /// `dst` must be valid and writable; `this_` must be null or a live loaned
@@ -2574,6 +2663,72 @@ mod tests {
                 err.handle.is_null(),
                 "a refused clone leaves its destination null"
             );
+        }
+    }
+
+    /// A kept reply cloned is the one object held once more: the clone takes no place of the pool
+    /// of replies, reads the reply after the first owner's drop, and the place goes back at the
+    /// last owner's drop alone. An owned error of the kept reply is one owner more of it too.
+    /// Turned red by a clone of a kept reply that copies it (another handle), or a drop that gives
+    /// the place back while an owner still holds it.
+    #[test]
+    fn a_kept_reply_cloned_is_one_object_given_back_at_its_last_owners_drop() {
+        let view = Stamped { time: Some(42) };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut lent = unsafe { ReplyMarshal::new(&view) };
+        lent.bind();
+        // SAFETY: a bound marshal, as a callback is lent it; the first clone is a kept reply of
+        // its own, each further owner holds it, and each owner lets it go once.
+        unsafe {
+            let kept = clone_reply_marshal(core::ptr::from_ref(&lent).cast()).expect("a copy");
+            drop(lent);
+            assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 1);
+            let again = clone_reply_marshal(kept.cast()).expect("one owner more");
+            assert_eq!(again, kept, "the one object, no place of its own");
+            let mut err = z_owned_reply_err_t {
+                handle: core::ptr::null_mut(),
+                _pad: [0u8; REPLY_ERR_BYTES - core::mem::size_of::<*mut c_void>()],
+            };
+            assert_eq!(z_reply_err_clone(&mut err, kept.cast()), Z_OK);
+            assert_eq!(
+                err.handle, kept,
+                "an owned error of it holds the same object"
+            );
+            assert_eq!((*kept.cast::<ReplyMarshal>()).holders.held(), 3);
+            assert!(!let_go_of_reply(kept), "two owners still hold it");
+            assert!(!let_go_of_reply(err.handle), "one owner still holds it");
+            let marshal = &*again.cast::<ReplyMarshal>();
+            let payload = crate::bytes::bytes_ref(crate::pubsub::z_sample_payload(
+                marshal.sample.as_loaned(),
+            ))
+            .expect("a payload");
+            assert_eq!(
+                payload.as_slice(),
+                view.payload(),
+                "read after the other owners let go"
+            );
+            assert!(let_go_of_reply(again), "the last owner gives it back");
+        }
+    }
+
+    /// A kept reply of one owner, never cloned, gives its place back at that owner's drop.
+    /// Turned red by a kept reply that counts no owner of its own (its drop would leave it held for
+    /// good).
+    #[test]
+    fn a_kept_reply_of_one_owner_is_given_back_at_its_drop() {
+        let view = Stamped { time: None };
+        // SAFETY: the marshal is dropped before `view`.
+        let mut lent = unsafe { ReplyMarshal::new(&view) };
+        lent.bind();
+        assert_eq!(lent.holders.held(), 0, "no owner holds a lent reply");
+        // SAFETY: a bound marshal, as a callback is lent it; its one kept copy is let go of once.
+        unsafe {
+            let kept = clone_reply_marshal(core::ptr::from_ref(&lent).cast()).expect("a copy");
+            assert_ne!(
+                kept.cast_const(),
+                core::ptr::from_ref(&lent).cast::<c_void>()
+            );
+            assert!(let_go_of_reply(kept), "its one owner gives it back");
         }
     }
 
