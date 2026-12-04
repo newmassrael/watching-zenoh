@@ -66,16 +66,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
-// The binder of `test_bind`: the constructor itself by default, and with
-// `static-link-storage` also on (the two selectors compose, and `--all-features`
-// turns both on) a socket claimed from a pool of one cell that the test leaks. Every
-// bind in this file is outside a counting window, so the leak is not read as a cost.
-#[cfg(not(feature = "static-link-storage"))]
-use wz_link_lwip::rx_sockets::bind_session_rx;
-#[cfg(feature = "static-link-storage")]
-use wz_link_lwip::test_bind::session_rx as bind_session_rx;
-use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
+use wz_link_lwip::rx_sockets::SESSION_RX_SLOT_SIZE;
+use wz_link_lwip::LwipLink;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::OwnedPump;
 use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
@@ -100,20 +92,14 @@ use wz_session_core::signing_key::SigningKey;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
 use wz_session_lwip::app_layer;
-use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
 #[cfg(feature = "session-slot")]
-use wz_session_lwip::LwipSessionLink;
+use wz_session_lwip::datagram::{LwipBody, LwipPump};
 
-/// The driver of one end over `socket`: a link to `peer` when the end dials it, an
-/// accepting link (bound by the first `InitSyn` it takes) when `peer` is `None`.
-#[cfg(feature = "session-slot")]
-fn driver_over(socket: SessionRxSocket, peer: Option<([u8; 4], u16)>) -> LwipUdpDriver {
-    let socket = share_socket(socket);
-    match peer {
-        Some((addr, port)) => LwipUdpDriver::new(socket, ipv4_addr_from_octets(addr), port),
-        None => LwipUdpDriver::accepting(socket),
-    }
-}
+// The binds of `lwip_link`: with `static-link-storage` also on (the two selectors compose,
+// and `--all-features` turns both on) each claims a socket from a pool the test leaks. Every
+// bind in this file is outside a counting window, so the leak is not read as a cost.
+#[path = "support/lwip_link.rs"]
+mod lwip_link;
 
 /// Counts the allocations of the measurement the allocating thread works for.
 struct CountingAllocator;
@@ -296,7 +282,7 @@ impl wz_session_core::entropy::EntropySource for Counting {
 /// The driver the runtime names: the slot profile holds the concrete one, in its slot, and the
 /// others take whichever driver at run time, through the trait object their seam is written for.
 #[cfg(feature = "session-slot")]
-type Driver = LwipUdpDriver;
+type Driver = LwipBody<placing::LinkHandle>;
 #[cfg(not(feature = "session-slot"))]
 type Driver = dyn wz_session_core::link::BoxedLinkDriver;
 
@@ -377,56 +363,53 @@ use placing_in_slot as placing;
 #[cfg(feature = "session-slot")]
 mod placing_in_slot {
     use super::*;
-    use wz_runtime_coop::session_drive::{PumpRef, PumpSlots};
+    use wz_runtime_coop::session_drive::{DriverPump, PumpRef, PumpSlots};
     use wz_runtime_coop::session_runtime::new_session_in_slot;
     use wz_runtime_coop::RuntimeCell;
     use wz_session_core::session_slot::SessionSlots;
+    use wz_session_lwip::datagram::LwipIpStack;
 
     pub type LinkHandle = &'static LwipLink;
-    pub type Pump = PumpRef<Clk, LwipSessionLink<LinkHandle>, LwipUdpDriver>;
-    pub type Slots = SessionSlots<Rt, CoopTime<Clk>, LwipUdpDriver, Counting, 3>;
+    pub type Pump = PumpRef<Clk, LwipPump<LinkHandle>, Driver>;
+    pub type Slots = SessionSlots<Rt, CoopTime<Clk>, Driver, Counting, 3>;
+    /// What an end's link is opened with, made before any window: the socket it is written over.
+    pub type End = lwip_link::End<LinkHandle>;
 
     /// The runtime of the whole image: a task table, a timer table.
     pub static RUNTIME: RuntimeCell<Clk, 6, 256, 4> = RuntimeCell::new();
     /// Three sessions' state (the third is the one the pump table refuses), and two
     /// pumps.
     pub static SESSIONS: Slots = SessionSlots::new();
-    pub static PUMPS: PumpSlots<Clk, LwipSessionLink<LinkHandle>, 2, LwipUdpDriver> =
-        PumpSlots::new();
+    pub static PUMPS: PumpSlots<Clk, LwipPump<LinkHandle>, 2, Driver> = PumpSlots::new();
 
     /// The link of the node, which an image keeps in a `static`.
     pub fn link_handle(link: LwipLink) -> LinkHandle {
         Box::leak(Box::new(link))
     }
 
-    /// Another handle on the node's link: a copy of a reference.
-    pub fn share(link: &LinkHandle) -> LinkHandle {
-        link
-    }
-
-    /// The link itself, as a socket is bound against it.
-    pub fn raw(link: &LinkHandle) -> &LwipLink {
-        link
+    /// The stack and the two ends of the pair: the acceptor's socket bound on `port`, the
+    /// initiator's on a port lwIP picks.
+    pub fn ends(link: &LinkHandle, port: u16) -> (LwipIpStack<LinkHandle>, End, End) {
+        let (acceptor, initiator) = lwip_link::pair(link, port);
+        (lwip_link::stack(link), acceptor, initiator)
     }
 
     pub fn runtime() -> Rt {
         RUNTIME.start(Clk).expect("the runtime is started once")
     }
 
-    /// One end's state, in a slot: the driver over its socket, the entropy source
-    /// and the bundle, and the link the loop reads.
+    /// One end's state, in a slot: the link the stack writes there over the end's socket, the
+    /// entropy source and the bundle, and the pump's hold on the link the loop reads.
     pub fn session(
-        link: LinkHandle,
+        stack: &LwipIpStack<LinkHandle>,
         runtime: &Rt,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
+        end: End,
         zid: u8,
-    ) -> (Handle, SessionEntropy, LwipSessionLink<LinkHandle>) {
-        let driver = driver_over(socket, peer);
-        let Ok(claim) = SESSIONS.claim(driver, Counting(zid)) else {
-            panic!("a session slot is free");
+    ) -> (Handle, SessionEntropy, LwipPump<LinkHandle>) {
+        let Ok(claim) = SESSIONS.claim_with(|out| end.body_in(stack, out), Counting(zid)) else {
+            panic!("a session slot is free and the frame table has a buffer");
         };
-        let pump_link = LwipSessionLink::new(link, claim.driver_handle());
+        let pump_link = DriverPump(claim.driver_handle(), None);
         let (actions, entropy) = new_session_in_slot(claim, || params(zid), CoopTime::new(runtime));
         (actions, entropy, pump_link)
     }
@@ -434,7 +417,7 @@ mod placing_in_slot {
     /// A pump in a cell of the pump table.
     pub fn pump(
         runtime: &Rt,
-        link: LwipSessionLink<LinkHandle>,
+        link: LwipPump<LinkHandle>,
         actions: &Handle,
         entropy: SessionEntropy,
         role: SessionRole,
@@ -493,27 +476,23 @@ use placing_on_the_heap as placing;
 #[cfg(not(feature = "session-slot"))]
 mod placing_on_the_heap {
     use super::*;
-    use core::mem::MaybeUninit;
-    use wz_runtime_coop::ip_link::owned_link;
-    use wz_session_lwip::owned_links::LwipOwnedLink;
     use wz_session_lwip::{session_actions, LwipLinkParts, LwipPump};
 
     pub type LinkHandle = Rc<LwipLink>;
     /// Each end's pump owns its link and lets it go after itself.
     pub type Pump = OwnedPump<Clk, Driver, Shared, LwipPump>;
+    /// What an end's session is opened over: its link, opened before any window, with its socket.
+    pub type End = lwip_link::Opened<LinkHandle>;
 
     pub fn link_handle(link: LwipLink) -> LinkHandle {
         Rc::new(link)
     }
 
-    /// Another handle on the node's link: a reference count taken.
-    pub fn share(link: &LinkHandle) -> LinkHandle {
-        link.clone()
-    }
-
-    /// The link itself, as a socket is bound against it.
-    pub fn raw(link: &LinkHandle) -> &LwipLink {
-        link
+    /// The two ends of the pair, opened: the acceptor's link on `port`, the initiator's dialled
+    /// to it. The heap profile has no stack apart from its links.
+    pub fn ends(link: &LinkHandle, port: u16) -> ((), End, End) {
+        let (acceptor, initiator) = lwip_link::pair(link, port);
+        ((), acceptor, initiator)
     }
 
     /// A runtime as every image makes one: an `Arc` of its pools.
@@ -521,39 +500,16 @@ mod placing_on_the_heap {
         CoopRuntime::try_new(Clk).expect("the heap has room")
     }
 
-    /// The driver of one end over `socket`, written in `place`, where its link keeps it: a link
-    /// to `peer` when the end dials it, an accepting link when `peer` is `None`.
-    fn driver_in(
-        place: &mut MaybeUninit<LwipUdpDriver>,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
-    ) -> &mut LwipUdpDriver {
-        let socket = share_socket(socket);
-        match peer {
-            Some((addr, port)) => {
-                LwipUdpDriver::new_in(place, socket, ipv4_addr_from_octets(addr), port)
-            }
-            None => LwipUdpDriver::accepting_in(place, socket),
-        }
-    }
-
-    /// One end's state: the link in a cell of the heap, the driver beside the lwIP link it
-    /// pumps, owned by the session's sink; the bundle in a cell with the gate it sends through;
-    /// the entropy source. Made outside any window.
+    /// One end's state: the bundle in a cell with the gate it sends through, over the link its
+    /// sink owns; the entropy source. Made outside any window.
     pub fn session(
-        link: LinkHandle,
+        _stack: &(),
         runtime: &Rt,
-        socket: SessionRxSocket,
-        peer: Option<([u8; 4], u16)>,
+        end: End,
         zid: u8,
     ) -> (Handle, SessionEntropy, LwipLinkParts<Clk>) {
-        let whole = LwipOwnedLink::made(link, |place| driver_in(place, socket, peer))
-            .expect("the heap has room");
-        let Ok(opened) = owned_link(whole) else {
-            panic!("a link made just now is its owner's alone");
-        };
-        let (_key, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
-            .expect("the heap has room");
+        let (_key, parts) =
+            session_actions(end, params(zid), CoopTime::new(runtime)).expect("the heap has room");
         (
             parts.actions().clone(),
             SessionEntropy::try_new(Counting(zid)).expect("the heap has room"),
@@ -697,8 +653,7 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
     NOW_US.store(0, Ordering::SeqCst);
 
     // The sockets are bound before any window: the socket's storage is step S7's.
-    let acceptor_socket = bind_session_rx(placing::raw(&link), port).expect("bind the acceptor");
-    let initiator_socket = bind_session_rx(placing::raw(&link), 0).expect("bind the initiator");
+    let (stack, acceptor_end, initiator_end) = placing::ends(&link, port);
 
     let m = Measurement::new();
     let mut costs = Costs::default();
@@ -717,26 +672,14 @@ fn a_pair_of_pumps_costs_the_heap_nothing_as_tasks_of_a_static_runtime() {
         (acceptor_actions, acceptor_entropy, acceptor_link),
         (initiator_actions, initiator_entropy, initiator_link),
     ) = (
-        placing::session(placing::share(&link), &runtime, acceptor_socket, None, 0xa1),
-        placing::session(
-            placing::share(&link),
-            &runtime,
-            initiator_socket,
-            Some(([127, 0, 0, 1], port)),
-            0xb1,
-        ),
+        placing::session(&stack, &runtime, acceptor_end, 0xa1),
+        placing::session(&stack, &runtime, initiator_end, 0xb1),
     );
     let (on_acceptor, acceptor_seen) = application(&acceptor_actions);
     let (on_initiator, initiator_seen) = application(&initiator_actions);
     // A third session, which the pump table (two cells) will refuse.
     #[cfg(feature = "session-slot")]
-    let spare = placing::session(
-        placing::share(&link),
-        &runtime,
-        bind_session_rx(placing::raw(&link), 0).expect("bind the spare"),
-        Some(([127, 0, 0, 1], port)),
-        0xc1,
-    );
+    let spare = placing::session(&stack, &runtime, lwip_link::dial(&link, port), 0xc1);
     #[cfg(feature = "session-slot")]
     assert_eq!(placing::sessions_in_use(), 3);
 
@@ -976,8 +919,8 @@ fn the_static_tables_report_their_size() {
     use wz_runtime_coop::RuntimeCell;
 
     type Cells = RuntimeCell<Clk, 6, 256, 4>;
-    type Pumps = PumpSlots<Clk, LwipSessionLink<placing::LinkHandle>, 2, LwipUdpDriver>;
-    type OnePump = SessionPump<Clk, LwipSessionLink<placing::LinkHandle>>;
+    type Pumps = PumpSlots<Clk, LwipPump<placing::LinkHandle>, 2, Driver>;
+    type OnePump = SessionPump<Clk, LwipPump<placing::LinkHandle>>;
     let (runtime, pumps, pump) = (
         Cells::size_bytes(),
         Pumps::size_bytes(),
