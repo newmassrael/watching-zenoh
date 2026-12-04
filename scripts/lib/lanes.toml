@@ -583,6 +583,12 @@ id = "Z8"
 fn = "layer_z8_upstream_suite"
 class = "E"
 reason = "it runs the upstream suite of the pinned zenoh checkout the machine provides, which the key does not hold"
+# z8_upstream_suite.py generates the suite's manifests and runs cargo over them from argv lists
+# its reader cannot follow: what they build of this tree is the drop-in family it patches in
+# (FAMILY there), with the wz crates the family depends on. The expectation tables are named here
+# too, so the key holds them however the gate's path to them is spelt.
+packages = ["crates:zenoh", "crates:zenoh-buffers", "crates:zenoh-codec", "crates:zenoh-collections", "crates:zenoh-config", "crates:zenoh-core", "crates:zenoh-keyexpr", "crates:zenoh-macros", "crates:zenoh-protocol", "crates:zenoh-result", "crates:zenoh-runtime", "crates:zenoh-shm", "crates:zenoh-sync", "crates:zenoh-task", "crates:zenoh-util"]
+decl = ["docs/z8-expected.tsv", "docs/z8-examples-expected.tsv"]
 
 [[lane]]
 id = "C1co"
