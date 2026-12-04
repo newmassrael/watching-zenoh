@@ -13081,6 +13081,23 @@
       "carry_forward_bullets": [
         "A C session opened as a node (router-node) watches through the router's tables (watch_on_node), not through this registry; whether a listener declared after a peer's push counts it there was not examined."
       ]
+    },
+    "Round 4921": {
+      "decision_summary": "Close lane D9. A relation between entity kinds in the session tables was measured step by step against main and every step was refused: no step leaves the client and api images smaller, and all steps at their bounds still grow the client by 2,645 bytes. The code stays as main has it; the contract tests and the readings land, and merging the per-kind begin and release pairs into one fan over today's one table goes to lane D1.2.",
+      "changes_bullets": [
+        "session-core: three contract tests of refused inserts and kind bounds",
+        "docs: D9 closed on its readings; D8 residue notes and census"
+      ],
+      "verification_bullets": [
+        "The three new contract tests ran by name and passed (ran 3); the residue census selftest ran on the merged tree. The crate code equals main, so the images do not move. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
