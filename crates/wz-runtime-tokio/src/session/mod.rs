@@ -4325,7 +4325,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Multicast> {
         // dispatch below. zenoh-pico answers an interest on a multicast transport whatever its
         // declarations switch, a JOIN first, which is what lets a member's write filter open on
         // this session's subscriber; the answer leaves right after that JOIN (the hook
-        // `Self::new_multicast` installs).
+        // `Self::new_multicast` installs). The `interest-answer` policy is not read here: every
+        // original answers its group's members, and only zenoh-pico's unicast session answers
+        // none (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`), so
+        // the policy governs a unicast face alone, as `deploy/wz-config.toml` declares it.
         #[cfg(all(
             feature = "codec-push",
             any(feature = "liveliness-token", feature = "declare-subscriber")
