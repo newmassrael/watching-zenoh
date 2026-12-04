@@ -1933,10 +1933,16 @@ def digest(root: Path, rev: str, lane_id: str, *, env_reader: EnvReader | None =
     return digest_of(record(root, rev, lane_id, env_reader=env_reader, decls_from=decls_from))
 
 
+#: The variable that names, to a copy of the tree with no checkout of its own, the checkout whose
+#: artifact directory holds the copy's build of its gates (scripts/wz-verify.sh).
+BUILD_CHECKOUT = "WZ_VERIFY_BUILD_CHECKOUT"
+
+
 @contextlib.contextmanager
 def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
     """A directory holding `tree`'s files: `root` itself when its HEAD is that tree and nothing
-    tracked is modified, else the tree unpacked into a temporary directory."""
+    tracked is modified, else the tree unpacked into a temporary directory, whose gates build in
+    `root`'s artifact directory (`BUILD_CHECKOUT`) while it is in use."""
     head = git(root, "rev-parse", "HEAD^{tree}").decode().strip()
     dirty = git(root, "status", "--porcelain", "--untracked-files=no").strip()
     if head == tree.tree and not dirty:
@@ -1947,7 +1953,15 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             kwargs = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
             tar.extractall(tmp, **kwargs)
-        yield Path(tmp)
+        before = os.environ.get(BUILD_CHECKOUT)
+        os.environ[BUILD_CHECKOUT] = str(Path(root).resolve())
+        try:
+            yield Path(tmp)
+        finally:
+            if before is None:
+                os.environ.pop(BUILD_CHECKOUT, None)
+            else:
+                os.environ[BUILD_CHECKOUT] = before
 
 
 def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None) -> list[dict]:

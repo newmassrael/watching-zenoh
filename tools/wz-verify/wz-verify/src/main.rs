@@ -14,7 +14,9 @@
 //! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
 //! once for all of them. `parity` runs a gate and its script on the same arguments and compares
 //! the bytes (`parity.rs`). `list` names every gate and the script it ports. The tree is the git
-//! top level of the current directory unless `--root` names one.
+//! top level of the current directory unless `--root` names one, which may be any directory: one
+//! that is no checkout's top level, such as an unpacked archive of a commit, is read from the disk
+//! (`Context::corpus`).
 
 mod decl;
 mod gate;
