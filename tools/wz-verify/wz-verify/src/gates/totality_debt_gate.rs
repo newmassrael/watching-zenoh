@@ -240,7 +240,11 @@ fn resolved(src: &str, rel: &str) -> String {
 
 /// A file's text with undecodable bytes replaced, or None when the corpus has no such file.
 fn text_replaced(corpus: &Corpus, path: &str) -> Option<String> {
-    corpus.read(path).ok().flatten().map(py::decode_replace)
+    corpus
+        .read(path)
+        .ok()
+        .flatten()
+        .map(|bytes| py::universal_newlines(&py::decode_replace(bytes)))
 }
 
 /// The register's rows; an error is the script's `InputError` text.
@@ -250,7 +254,8 @@ fn read_register(corpus: &Corpus, shown: &str) -> Result<Vec<Row>, String> {
         Ok(None) => return Err(format!("no register at {shown}")),
         Err(e) => return Err(e.to_string()),
     };
-    let lines = py::splitlines(text);
+    let text = py::universal_newlines(text);
+    let lines = py::splitlines(&text);
     let Some(start) = lines.iter().position(|line| *line == REGISTER_HEADING) else {
         return Err(format!("{shown} has no section '{REGISTER_HEADING}'"));
     };
@@ -620,7 +625,7 @@ fn grade(
             Ok(None) => return Err(format!("{name}: no crate root at {shown_src}/lib.rs")),
             Err(e) => return Err(e.to_string()),
         };
-        let stripped = strip_comments(lib, true);
+        let stripped = strip_comments(&py::universal_newlines(lib), true);
         let want: BTreeSet<String> = LINTS.iter().map(|n| format!("clippy::{n}")).collect();
         let denied = ROOT_ATTR
             .finditer(&stripped)
