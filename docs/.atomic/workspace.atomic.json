@@ -12751,6 +12751,23 @@
       "carry_forward_bullets": [
         "The package gate reads the baseline's major (package repository)."
       ]
+    },
+    "Round 4902": {
+      "decision_summary": "- wz's own documents are keyed under the public root zext/@/<zid>/<document>: a key peers read is an interface, and a shipped library names no internal name.",
+      "changes_bullets": [
+        "wz_root: the root is zext, DOCUMENT_SPACE derived once; every test and doc derives or names the zext root."
+      ],
+      "verification_bullets": [
+        "wz-session-core check, clippy, wz_root test; wz-admin and wz-capi-pico check and clippy.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine's link barrier key and the admin bridge's surface key still under the internal name."
+      ]
     }
   },
   "inventory_entries": {
