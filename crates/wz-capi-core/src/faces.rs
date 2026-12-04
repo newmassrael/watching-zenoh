@@ -2519,11 +2519,6 @@ fn port_decl_event(event: &DeclEvent) -> Option<DeclWatchEvent<'_>> {
     }
 }
 
-/// The key a new link's barrier asks about ([`SharedSession::face_up`]): no node holds a
-/// liveliness token on it, so the answer is the final alone.
-#[cfg(all(feature = "gossip", feature = "liveliness-get"))]
-const LINK_BARRIER_KEY: &str = "wz/link/barrier";
-
 /// How long a new link's declarations wait for the faces told of it to answer. A face that is
 /// slower is let go of, and the replay goes ahead as it did before the barrier.
 #[cfg(all(feature = "gossip", feature = "liveliness-get"))]
@@ -3981,8 +3976,9 @@ impl SharedSession {
     /// Wait until each of `told` has answered a question asked on its link after the
     /// announcement of a new link: the barrier of [`Self::face_up_after_links_told`].
     ///
-    /// The question is a liveliness get for a key nobody holds, which every node, `zenohd`
-    /// included, answers with its final alone; the final comes after the announcement because
+    /// The question is a liveliness get for a key nobody holds
+    /// ([`wz_session_core::wz_root::LINK_BARRIER_KEY`]), which every node, `zenohd` included,
+    /// answers with its final alone; the final comes after the announcement because
     /// the link is a FIFO. A face that does not answer within [`LINK_BARRIER_TIMEOUT_MS`] is
     /// not waited for, and neither is one that ends while it is asked: the replay goes ahead as
     /// it did before the barrier.
@@ -3998,7 +3994,7 @@ impl SharedSession {
         for (session, revised) in told {
             let answered = done.clone();
             let got = session.liveliness_get(
-                LINK_BARRIER_KEY,
+                wz_session_core::wz_root::LINK_BARRIER_KEY,
                 opts,
                 |_view: &dyn ReplyView| {},
                 move |_id| {
@@ -7734,11 +7730,15 @@ impl SharedSession {
             callback,
         );
         let count_remote = locality.allows_remote();
+        // Each face asked casts its peer's vote from what that peer declared already, which may
+        // flip the listener: the fire is staged while the lock is held and run on this thread once
+        // it is let go of, so the listener has heard the verdict when the call returns.
+        let staging = self.local.registration_staging();
         let mut guard = self.lock();
         let id = guard.next_match_id;
         guard.next_match_id = guard.next_match_id.wrapping_add(1);
         if let (true, Some(row)) = (count_remote, &row) {
-            // Asking a peer calls nothing, so it is made under the lock; a face that comes up
+            // Asking a peer calls no callback, so it is made under the lock; a face that comes up
             // later is asked by its replay.
             for face in guard.faces.values_mut() {
                 if let Ok(announced) = face.session.announce_matching_row(row) {
@@ -7752,6 +7752,8 @@ impl SharedSession {
             row,
             filter,
         });
+        drop(guard);
+        self.local.drain_registration_fires(staging);
         id
     }
 
@@ -15042,6 +15044,85 @@ mod face_match_tests {
             told(),
             [true, false],
             "the last subscribing peer's face went down with its vote"
+        );
+    }
+
+    /// zenoh-pico in peer mode answers no `Interest` on a unicast link
+    /// (`vendor/zenoh-pico/src/session/interest.c` @ `return _Z_RES_OK;  // Nothing to do on unicast`):
+    /// it pushes what it declared as it accepts the link instead, each declaration stamped with
+    /// interest id 0 and the push closed by the `DeclareFinal` of that id
+    /// (`_z_interest_push_declarations_to_peer`). A C matching listener counts what a face's peer
+    /// declared whether the listener was declared before the declaration arrived or after it, and
+    /// whether the declaration came as that push or on its own. Red when the face's peer casts no
+    /// vote on a watch registered after its declarations (`announce_matching_row` asking without
+    /// counting what the link holds): the two `after` cells are told nothing.
+    #[tokio::test]
+    async fn a_listener_counts_the_subscribers_a_pico_peer_pushes_on_accept() {
+        use wz_runtime_tokio_test_support::{establish_pair_with_responder_engine, hand_responder};
+        use wz_session_core::declare_build::{
+            build_declare_final_reply, build_declare_subscriber_reply_with_id,
+        };
+        use wz_session_core::network_message::NetworkMessage;
+        let mut verdicts = Vec::new();
+        for (listener_first, stamped) in
+            [(false, true), (true, true), (false, false), (true, false)]
+        {
+            let shared = SharedSession::new(
+                TokioTime::new(),
+                [0x11; 16].into(),
+                SessionPolicy::defaults(),
+            )
+            .expect("test host entropy");
+            let observed = Arc::new(StdMutex::new(Vec::new()));
+            let declare_listener = || {
+                let log = Arc::clone(&observed);
+                shared.declare_matching_listener(
+                    "demo/example/leg5".to_owned(),
+                    MatchingSink::shared(move |now| log.lock().unwrap().push(now)),
+                )
+            };
+            let face = LISTENER_FACE_STRIDE + 1;
+            let (pair, mut engine) = establish_pair_with_responder_engine(0x31, 0x32).await;
+            assert!(shared.face_up(face, &pair.resp_actions, false));
+            if listener_first {
+                declare_listener();
+            }
+            hand_responder(
+                &pair,
+                &mut engine,
+                |peer| {
+                    if !stamped {
+                        peer.with_outbound_key(0, Some("demo/example/**"), |key| {
+                            peer.send_declare_subscriber(1, key)
+                        })
+                        .expect("the peer declares its subscriber");
+                        return;
+                    }
+                    let pushed = [
+                        build_declare_subscriber_reply_with_id(0, 1, "demo/example/**")
+                            .expect("the pushed subscriber encodes"),
+                        build_declare_final_reply(0),
+                    ];
+                    for declare in pushed {
+                        peer.send_network_message(
+                            NetworkMessage::Declare(Box::new(declare)),
+                            true,
+                            false,
+                        )
+                        .expect("the peer pushes its declaration");
+                    }
+                },
+                &mut |event| shared.dispatch(face, event),
+            )
+            .await;
+            if !listener_first {
+                declare_listener();
+            }
+            verdicts.push((listener_first, stamped, observed.lock().unwrap().clone()));
+        }
+        assert!(
+            verdicts.iter().all(|(_, _, told)| told == &[true]),
+            "{verdicts:?}"
         );
     }
 }

@@ -344,11 +344,23 @@ impl fmt::Display for Base64<'_> {
 /// Where a program keeps its identity for as long as it runs: a `static` the image declares, made
 /// once and lent for the program, which is the borrow a [`crate::stream::TlsDial`] holds.
 pub struct IdentitySlot {
+    /// Turned on by the one fill that makes the identity, before it is made, so two fills at once
+    /// make one identity and the other is refused rather than lent the winner's; turned off again
+    /// when the make fails, which leaves the slot to a later fill.
+    claimed: AtomicBool,
+    /// Written once, by the fill that holds the claim, and read only by that fill.
     cell: OnceCell<Identity>,
 }
 
-// SAFETY: single-threaded by contract, as the library is; the identity is written once and only
-// read after.
+// SAFETY: single-threaded by contract, as the library is without `host-lock`: the slot and the
+// identity it lends are reached from one thread.
+#[cfg(not(feature = "host-lock"))]
+unsafe impl Sync for IdentitySlot {}
+// SAFETY: `cell` is reached only by the fill that won `claimed` (an atomic read-modify-write, so
+// one fill at a time holds it), which writes it once and reads it back; a later fill is refused at
+// the claim and never reaches it, and a claim given back after a failed make left it untouched.
+// What leaves the slot is a shared borrow of the identity, which is `Sync` under `host-lock`.
+#[cfg(feature = "host-lock")]
 unsafe impl Sync for IdentitySlot {}
 
 impl IdentitySlot {
@@ -356,6 +368,7 @@ impl IdentitySlot {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
+            claimed: AtomicBool::new(false),
             cell: OnceCell::new(),
         }
     }
@@ -363,12 +376,7 @@ impl IdentitySlot {
     /// Generate the program's identity ([`Identity::generate`]) into the slot and lend it. A
     /// second call is [`TlsError::State`]: a program has one identity.
     pub fn generate(&'static self, subject: &CStr) -> Result<&'static Identity, TlsError> {
-        if self.cell.get().is_some() {
-            return Err(TlsError::State);
-        }
-        let id = Identity::generate(subject)?;
-        let _ = self.cell.set(id);
-        self.cell.get().ok_or(TlsError::State)
+        self.fill(|| Identity::generate(subject))
     }
 
     /// Take the program's identity from what was provisioned to it ([`Identity::from_pem`]: the
@@ -380,11 +388,27 @@ impl IdentitySlot {
         chain: &CStr,
         key: &CStr,
     ) -> Result<&'static Identity, TlsError> {
-        if self.cell.get().is_some() {
+        self.fill(|| Identity::from_pem(chain, key))
+    }
+
+    /// Make the identity with `make` into the slot, unless a fill holds the claim or already made
+    /// it. A failed make gives the claim back.
+    fn fill(
+        &'static self,
+        make: impl FnOnce() -> Result<Identity, TlsError>,
+    ) -> Result<&'static Identity, TlsError> {
+        if self
+            .claimed
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
             return Err(TlsError::State);
         }
-        let id = Identity::from_pem(chain, key)?;
-        let _ = self.cell.set(id);
+        let made = make();
+        if made.is_err() {
+            self.claimed.store(false, Ordering::Release);
+        }
+        self.cell.set(made?).map_err(|_| TlsError::State)?;
         self.cell.get().ok_or(TlsError::State)
     }
 }

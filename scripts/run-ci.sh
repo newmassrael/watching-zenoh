@@ -3749,6 +3749,9 @@ layer_c0_test_discipline() {
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
     _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
+    # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
+    # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
+    _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
     _runci_leg pico_windows_package.selftest -- python3 scripts/lib/pico_windows_package.py --selftest
     # A shipped C library holds no path of its build and no internal name (scripts/lib/shipped_names.py,
     # over the ship rule of build_normalization.py), and a repository that pins wz builds the library
@@ -24408,7 +24411,7 @@ layer_z_zenohd_interop() {
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     else
         _z_unavailable "stats zenohd absent ($zenohd_stats; build it with \
-ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
+ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     fi
     # Restore the lane's OWN demo build: the `session-extshm` build above wrote over
     # the same `--bin` path (R311y269 — cargo uplifts every feature variant of one
@@ -25845,7 +25848,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
             "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     elif [[ -n "${WZ_Z_REQUIRE:-}" ]]; then
         echo "  Layer Z FAIL — required (WZ_Z_REQUIRE set) but unixpipe zenohd absent" >&2
-        echo "  ($zenohd_uxp; run: ZENOHD_UNIXPIPE=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" >&2
+        echo "  ($zenohd_uxp; run: ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh)" >&2
         return 1
     fi
     # R311y400 — wz VSOCK ACCEPTOR cross-impl (transport-link-vsock zenohd->wz): the
@@ -25865,7 +25868,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
     # vsock oracle is absent — even under WZ_Z_REQUIRE (this is the same kernel-gated
     # host-only treatment as vsock_e2e / the C1ab lane; the demo still COMPILES with
     # vsock on every CI run above). A vsock-capable host builds the oracle with
-    # `ZENOHD_VSOCK=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh` to run it.
+    # `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` to run it.
     # Count-guarded (`1 passed`) so a dropped `#[ignore]` (0 selected -> exit 0)
     # reddens instead of silently passing. Same --test-threads=1 per-zenohd isolation.
     # MUST precede the storage-replication leg below (whose plugin-absent skip returns
@@ -25887,7 +25890,7 @@ ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
         # regression — the same rule every other leg here follows, and the reason
         # transport-link-vsock could sit in `proven` with no hosted witness at all.
         _z_unavailable "vsock zenohd absent ($zenohd_vsock; build it with \
-ZENOHD_VSOCK=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh)" || return 1
+ZENOHD_VSOCK=1 scripts/build-zenohd.sh)" || return 1
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
     # the REST plugin cdylib, which only a SOURCE build produces (as for the

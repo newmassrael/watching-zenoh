@@ -368,6 +368,18 @@ impl InboundFrame {
     /// with no session ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)).
     pub fn ext_admission(
         &self,
+        // Read by the arm of every frame this build decodes; a build that decodes none has no
+        // chain to judge.
+        #[cfg_attr(
+            not(any(
+                feature = "alloc",
+                feature = "codec-init-body",
+                feature = "codec-open-body",
+                feature = "codec-close",
+                feature = "codec-keep-alive"
+            )),
+            allow(unused_variables)
+        )]
         rules: crate::ext_admit::ChainRules,
     ) -> crate::ext_admit::ExtAdmission {
         use crate::ext_admit::ExtAdmission;
@@ -1992,6 +2004,18 @@ mod frame_lane_tests {
 /// chain is not kept (a handshake chain past the bound, or a heap chain that does not decode).
 #[inline(never)]
 fn parse_unit_into(
+    // Read by the parse of every message this build decodes; a build that decodes none has no
+    // chain to judge.
+    #[cfg_attr(
+        not(any(
+            feature = "alloc",
+            feature = "codec-init-body",
+            feature = "codec-open-body",
+            feature = "codec-close",
+            feature = "codec-keep-alive"
+        )),
+        allow(unused_variables)
+    )]
     rules: crate::ext_admit::ChainRules,
     bytes: &[u8],
     #[cfg(feature = "alloc")] origin: Option<&RxBytes>,

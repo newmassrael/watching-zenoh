@@ -1242,4 +1242,66 @@ mod tests {
         // SAFETY: a local owned supervisor.
         assert!(!unsafe { zext_internal_stream_supervisor_check(&owned) });
     }
+
+    /// Every door of a supervisor's state answers a null supervisor and the gravestone as its
+    /// header says: `Z_ERR_NULL`, 0 for the node's count, `ZEXT_STREAM_NO_SUPERVISOR` and
+    /// `ZEXT_STREAM_NOTIFY_NO_SUPERVISOR` for the two codes, and writes nothing through its
+    /// out-parameter. Turned red by a door that reads past a handle there is none of, or that
+    /// answers another code for it.
+    #[test]
+    fn every_door_answers_a_null_supervisor_and_the_gravestone() {
+        unsafe {
+            let mut gravestone = zext_owned_stream_supervisor_t::null_value();
+            let mutable: [*mut zext_loaned_stream_supervisor_t; 2] = [
+                core::ptr::null_mut(),
+                zext_stream_supervisor_loan_mut(&mut gravestone),
+            ];
+            for this_ in mutable {
+                let mut stream = 7u32;
+                assert_eq!(
+                    zext_stream_supervisor_add(this_, 10, 2, 1, false, &mut stream),
+                    Z_ERR_NULL
+                );
+                assert_eq!(stream, 7, "a refused add writes no number");
+                assert_eq!(
+                    zext_stream_supervisor_set_condition(this_, true),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_stream_supervisor_set_sender_present(this_, 1, true),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_stream_supervisor_set_callback(this_, core::ptr::null_mut()),
+                    Z_ERR_NULL
+                );
+            }
+            let shared: [*const zext_loaned_stream_supervisor_t; 2] =
+                [core::ptr::null(), zext_stream_supervisor_loan(&gravestone)];
+            for this_ in shared {
+                assert_eq!(
+                    zext_stream_supervisor_received(this_, 0, core::ptr::null(), 0),
+                    Z_ERR_NULL
+                );
+                let mut told = 7usize;
+                assert_eq!(zext_stream_supervisor_poll(this_, &mut told), Z_ERR_NULL);
+                assert_eq!(told, 7, "a refused poll writes no count");
+                let mut errors = 7u8;
+                assert_eq!(
+                    zext_stream_supervisor_get_stream_errors(this_, 0, &mut errors),
+                    Z_ERR_NULL
+                );
+                assert_eq!(errors, 7, "a refused read writes no count");
+                assert_eq!(zext_stream_supervisor_get_node_errors(this_), 0);
+                assert_eq!(
+                    zext_stream_supervisor_get_phase(this_),
+                    ZEXT_STREAM_NO_SUPERVISOR
+                );
+                assert_eq!(
+                    zext_stream_supervisor_get_notify(this_),
+                    ZEXT_STREAM_NOTIFY_NO_SUPERVISOR
+                );
+            }
+        }
+    }
 }
