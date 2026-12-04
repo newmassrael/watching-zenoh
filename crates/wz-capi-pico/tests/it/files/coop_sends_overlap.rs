@@ -1,0 +1,732 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Sends of one session that overlap on its faces: a listening peer and [`DIALLERS`] peers that
+//! dial it over the loopback, each of the sessions shared by [`PUTTERS`] threads that put, by key
+//! and through publishers, with congestion control that blocks and that drops, and by a thread
+//! that gets, for [`RUN`]. On the listener every put fans out to every dialler's face while a get
+//! holds every face and a query's reply holds the face it came by; on a dialler the puts and the
+//! gets share its one face. With `shared-key-ids`, as the host library is built, a publisher's
+//! first put at a send epoch asks every face how it names the key under the take that decides the
+//! put, which holds no face's place and so may find one another thread holds. A panic of any
+//! thread ends the process across the C boundary. The run must show, besides finishing:
+//!
+//! - every put that blocks rather than drops reaches the peer once, in the order its thread made
+//!   them;
+//! - every get ends, and each session's gets are answered;
+//! - no call stops for good: a run in which no thread makes a call for [`STALL`] fails with what
+//!   each was doing.
+//!
+//! ```text
+//! cargo test -p wz-capi-pico --features object-pool,shared-key-ids --test it files::coop_sends_overlap::
+//! ```
+#![cfg(all(
+    feature = "os-host",
+    feature = "peer",
+    feature = "multi-thread",
+    feature = "query",
+    feature = "queryable"
+))]
+
+use std::ffi::{c_void, CStr, CString};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
+
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
+use wz_capi_pico::{
+    z_bytes_copy_from_buf, z_bytes_move, z_bytes_to_slice, z_close, z_closure_query,
+    z_closure_query_move, z_closure_reply, z_closure_reply_move, z_closure_sample,
+    z_closure_sample_move, z_config_default, z_config_loan_mut, z_config_move,
+    z_congestion_control_t, z_declare_publisher, z_declare_queryable, z_declare_subscriber, z_get,
+    z_get_options_default, z_get_options_t, z_loaned_bytes_t, z_loaned_query_t, z_loaned_reply_t,
+    z_loaned_sample_t, z_open, z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t,
+    z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
+    z_publisher_loan, z_publisher_move, z_publisher_options_default, z_publisher_options_t,
+    z_publisher_put, z_put, z_put_options_default, z_put_options_t, z_query_keyexpr, z_query_reply,
+    z_queryable_move, z_queryable_options_default, z_queryable_options_t, z_reply_is_ok,
+    z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
+    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_subscriber_move,
+    z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
+    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
+    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+};
+use wz_runtime_tokio_test_support::free_port;
+
+/// The peers that dial the listener.
+const DIALLERS: usize = 4;
+
+/// The sessions of the run: the listener, at index 0, and the diallers.
+const NODES: usize = DIALLERS + 1;
+
+/// The threads of each session that put.
+const PUTTERS: usize = 2;
+
+/// The threads of each session: its putters, then its getter.
+const THREADS_PER_NODE: usize = PUTTERS + 1;
+
+/// How long the threads call.
+const RUN: Duration = Duration::from_secs(4);
+
+/// The timeout of each get; one that is not answered ends at it.
+const GET_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a get is waited for to end, or a peer for what was sent to it.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+
+/// How long the run may go with no thread making a call before it is a stop and not a wait.
+const STALL: Duration = Duration::from_secs(30);
+
+/// pico's congestion controls: a put dropped where its link has no room, and one that waits for
+/// room.
+const CONGESTION_DROP: z_congestion_control_t = 0;
+const CONGESTION_BLOCK: z_congestion_control_t = 1;
+
+/// The keys of the run. Synthetic.
+const EVERY_PUT: &CStr = c"overlap/put/**";
+const EVERY_ASK: &CStr = c"overlap/ask/**";
+
+/// The calls a putter makes, in turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Call {
+    PutBlock = 1,
+    PutDrop = 2,
+    PublisherBlock = 3,
+    PublisherDrop = 4,
+}
+
+const PUTS: [Call; 4] = [
+    Call::PutBlock,
+    Call::PutDrop,
+    Call::PublisherBlock,
+    Call::PublisherDrop,
+];
+
+/// What a getter's beat reads while it waits for a get.
+const DOING_GET: u8 = 5;
+
+/// Write every panic's backtrace before the process ends: a panic of the library ends it across
+/// the C boundary, and the backtrace names the send that failed.
+fn report_panics() {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            eprintln!("{}", std::backtrace::Backtrace::force_capture());
+            previous(info);
+        }));
+    });
+}
+
+/// What one thread is doing, read by the watch of the run.
+#[derive(Default)]
+struct Beat {
+    /// Each call's start and end.
+    steps: AtomicU64,
+    /// The call under way, `0` between calls.
+    doing: AtomicU8,
+}
+
+impl Beat {
+    fn start(&self, doing: u8) {
+        self.doing.store(doing, Ordering::SeqCst);
+        self.steps.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn end(&self) {
+        self.doing.store(0, Ordering::SeqCst);
+        self.steps.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A put that blocks, as a subscriber heard it: the session and the thread that made it, and its
+/// place in that thread's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Put {
+    node: usize,
+    putter: usize,
+    seq: u64,
+}
+
+/// The puts that block a session's subscriber was handed, in the order it was handed them.
+#[derive(Default)]
+struct Heard {
+    puts: Mutex<Vec<Put>>,
+}
+
+impl Heard {
+    /// The sequence of the puts of `putter` of `node` this subscriber heard, in order.
+    fn of(&self, node: usize, putter: usize) -> Vec<u64> {
+        self.puts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|put| put.node == node && put.putter == putter)
+            .map(|put| put.seq)
+            .collect()
+    }
+}
+
+/// The bytes of `payload`; none for a payload that cannot be read. Asserts nothing, so a callback
+/// may call it.
+unsafe fn bytes_of(payload: *const z_loaned_bytes_t) -> Vec<u8> {
+    let mut slice: z_owned_slice_t = std::mem::zeroed();
+    if payload.is_null() || z_bytes_to_slice(payload, &mut slice) != Z_OK {
+        return Vec::new();
+    }
+    let loaned = z_slice_loan(&slice);
+    let data = z_slice_data(loaned);
+    let out = if data.is_null() {
+        Vec::new()
+    } else {
+        std::slice::from_raw_parts(data, z_slice_len(loaned)).to_vec()
+    };
+    z_slice_drop(z_slice_move(&mut slice));
+    out
+}
+
+/// A put's payload: `node:putter:b:seq` for one that blocks, `node:putter:d:seq` for one that
+/// drops.
+fn payload(node: usize, putter: usize, block: bool, seq: u64) -> Vec<u8> {
+    let kind = if block { 'b' } else { 'd' };
+    format!("{node}:{putter}:{kind}:{seq}").into_bytes()
+}
+
+/// The put that blocks `payload` names; `None` for one that drops or is not a put of the run.
+fn blocking_put(payload: &[u8]) -> Option<Put> {
+    let text = std::str::from_utf8(payload).ok()?;
+    let mut fields = text.split(':');
+    let node = fields.next()?.parse().ok()?;
+    let putter = fields.next()?.parse().ok()?;
+    if fields.next()? != "b" {
+        return None;
+    }
+    let seq = fields.next()?.parse().ok()?;
+    Some(Put { node, putter, seq })
+}
+
+unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    let heard = &*(context as *const Heard);
+    if let Some(put) = blocking_put(&bytes_of(z_sample_payload(sample))) {
+        if let Ok(mut puts) = heard.puts.lock() {
+            puts.push(put);
+        }
+    }
+}
+
+unsafe extern "C" fn heard_drop(context: *mut c_void) {
+    drop(Arc::from_raw(context as *const Heard));
+}
+
+/// Every get is answered with one reply on the key it asked.
+unsafe extern "C" fn answer(query: *const z_loaned_query_t, _context: *mut c_void) {
+    let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+    if z_bytes_copy_from_buf(&mut bytes, b"a".as_ptr(), 1) == Z_OK {
+        // A refused reply leaves its get with one answer less, which the run's count reads.
+        let _ = z_query_reply(
+            query,
+            z_query_keyexpr(query),
+            z_bytes_move(&mut bytes),
+            std::ptr::null(),
+        );
+    }
+}
+
+unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
+    let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_view_keyexpr_from_str(&mut ke, key.as_ptr()),
+        Z_OK,
+        "{key:?}"
+    );
+    ke
+}
+
+/// The key `putter` of `node` puts on.
+fn put_key(node: usize, putter: usize) -> CString {
+    CString::new(format!("overlap/put/n{node}/p{putter}")).unwrap()
+}
+
+unsafe fn open(endpoint_key: u8, endpoint: &str) -> z_owned_session_t {
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            Z_CONFIG_MODE_KEY,
+            c"peer".as_ptr()
+        ),
+        Z_OK
+    );
+    // A publisher for each congestion control of each putter; every session's get may be owed
+    // its answer at once.
+    let limits = CString::new(format!(
+        "MAX_PUBLISHERS={publishers},MAX_PENDING_FINALS={NODES},MAX_PENDING_REPLIES={NODES}",
+        publishers = 2 * PUTTERS
+    ))
+    .unwrap();
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            ZEXT_CONFIG_LIMITS_KEY,
+            limits.as_ptr()
+        ),
+        Z_OK,
+        "the build holds the limits {limits:?}"
+    );
+    let endpoint = CString::new(endpoint).unwrap();
+    assert_eq!(
+        zp_config_insert(z_config_loan_mut(&mut cfg), endpoint_key, endpoint.as_ptr()),
+        Z_OK
+    );
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK,
+        "the session opens on {endpoint:?}"
+    );
+    session
+}
+
+/// One session of the run and what it declared.
+struct Node {
+    session: z_owned_session_t,
+    /// Each putter's publishers: the one that blocks, then the one that drops.
+    publishers: Vec<[z_owned_publisher_t; 2]>,
+    subscriber: z_owned_subscriber_t,
+    queryable: z_owned_queryable_t,
+    heard: Arc<Heard>,
+}
+
+// SAFETY: the ABI's handles may be used from any thread at once in a multi-threaded build, as
+// zenoh-pico's are; each is let go of once, after every thread of the run has ended.
+unsafe impl Send for Node {}
+// SAFETY: as `Send`.
+unsafe impl Sync for Node {}
+
+unsafe fn publisher(
+    session: &z_owned_session_t,
+    key: &CStr,
+    congestion: z_congestion_control_t,
+) -> z_owned_publisher_t {
+    let ke = view(key);
+    let mut opts: z_publisher_options_t = std::mem::zeroed();
+    z_publisher_options_default(&mut opts);
+    opts.congestion_control = congestion;
+    let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_publisher(
+            z_session_loan(session),
+            &mut publisher,
+            z_view_keyexpr_loan(&ke),
+            &opts,
+        ),
+        Z_OK,
+        "the publisher on {key:?}"
+    );
+    publisher
+}
+
+/// The session at index `node`, which listens on `port` of the loopback (the first) or dials it,
+/// with its subscriber of every put, its queryable of every get and its putters' publishers.
+unsafe fn node(node: usize, port: u16) -> Node {
+    let endpoint = format!("tcp/127.0.0.1:{port}");
+    let key = if node == 0 {
+        Z_CONFIG_LISTEN_KEY
+    } else {
+        Z_CONFIG_CONNECT_KEY
+    };
+    let session = open(key, &endpoint);
+    let heard = Arc::new(Heard::default());
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_sample(
+            &mut closure,
+            Some(heard_sample),
+            Some(heard_drop),
+            Arc::into_raw(Arc::clone(&heard)) as *mut c_void,
+        ),
+        Z_OK
+    );
+    let ke = view(EVERY_PUT);
+    let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_subscriber(
+            z_session_loan(&session),
+            &mut subscriber,
+            z_view_keyexpr_loan(&ke),
+            z_closure_sample_move(&mut closure),
+            std::ptr::null(),
+        ),
+        Z_OK
+    );
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_query(&mut closure, Some(answer), None, std::ptr::null_mut()),
+        Z_OK
+    );
+    let ask = CString::new(format!("overlap/ask/n{node}")).unwrap();
+    let ke = view(&ask);
+    let mut opts: z_queryable_options_t = std::mem::zeroed();
+    z_queryable_options_default(&mut opts);
+    let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_queryable(
+            z_session_loan(&session),
+            &mut queryable,
+            z_view_keyexpr_loan(&ke),
+            z_closure_query_move(&mut closure),
+            &opts,
+        ),
+        Z_OK
+    );
+    let publishers = (0..PUTTERS)
+        .map(|putter| {
+            let key = put_key(node, putter);
+            [
+                publisher(&session, &key, CONGESTION_BLOCK),
+                publisher(&session, &key, CONGESTION_DROP),
+            ]
+        })
+        .collect();
+    Node {
+        session,
+        publishers,
+        subscriber,
+        queryable,
+        heard,
+    }
+}
+
+/// A put of `payload` by its key `key`.
+unsafe fn put(
+    session: &z_owned_session_t,
+    key: &CStr,
+    congestion: z_congestion_control_t,
+    payload: &[u8],
+) -> ZResult {
+    let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        z_bytes_copy_from_buf(&mut bytes, payload.as_ptr(), payload.len()),
+        Z_OK
+    );
+    let ke = view(key);
+    let mut opts: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut opts);
+    opts.congestion_control = congestion;
+    z_put(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&ke),
+        z_bytes_move(&mut bytes),
+        &opts,
+    )
+}
+
+/// A put of `payload` through `publisher`.
+unsafe fn publish(publisher: &z_owned_publisher_t, payload: &[u8]) -> ZResult {
+    let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+    assert_eq!(
+        z_bytes_copy_from_buf(&mut bytes, payload.as_ptr(), payload.len()),
+        Z_OK
+    );
+    z_publisher_put(
+        z_publisher_loan(publisher),
+        z_bytes_move(&mut bytes),
+        std::ptr::null(),
+    )
+}
+
+/// The answers to one get, and whether it has ended: its closure's drop is the library's word
+/// that it has.
+#[derive(Default)]
+struct Replies {
+    answers: AtomicUsize,
+    ended: AtomicBool,
+}
+
+unsafe extern "C" fn reply_heard(reply: *mut z_loaned_reply_t, context: *mut c_void) {
+    let replies = &*(context as *const Replies);
+    if z_reply_is_ok(reply) {
+        replies.answers.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+unsafe extern "C" fn replies_end(context: *mut c_void) {
+    let replies = Arc::from_raw(context as *const Replies);
+    replies.ended.store(true, Ordering::SeqCst);
+}
+
+/// A get of every session's queryable: how many answered, once it ended within
+/// [`ANSWER_WITHIN`]; `None` for a get still pending then.
+unsafe fn get(session: &z_owned_session_t) -> Option<usize> {
+    let replies = Arc::new(Replies::default());
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_reply(
+            &mut closure,
+            Some(reply_heard),
+            Some(replies_end),
+            Arc::into_raw(Arc::clone(&replies)) as *mut c_void,
+        ),
+        Z_OK
+    );
+    let ke = view(EVERY_ASK);
+    let mut opts: z_get_options_t = std::mem::zeroed();
+    z_get_options_default(&mut opts);
+    opts.timeout_ms = u64::try_from(GET_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
+    assert_eq!(
+        z_get(
+            z_session_loan(session),
+            z_view_keyexpr_loan(&ke),
+            std::ptr::null(),
+            z_closure_reply_move(&mut closure),
+            &mut opts,
+        ),
+        Z_OK,
+        "the get is sent"
+    );
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    while Instant::now() < deadline {
+        if replies.ended.load(Ordering::SeqCst) {
+            return Some(replies.answers.load(Ordering::SeqCst));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    None
+}
+
+/// What the threads share.
+struct Run {
+    nodes: Vec<Node>,
+    /// Each node's threads' beats, its putters' then its getter's, node after node.
+    beats: Vec<Beat>,
+    /// The threads that have ended, by return or by panic.
+    ended: AtomicUsize,
+    started: Instant,
+}
+
+/// Counts a thread's end however it ends, its unwinding included.
+struct Ended<'a>(&'a AtomicUsize);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// How many puts that block `putter` of `node` made, each answered `Z_OK`.
+fn putter(run: &Run, node: usize, putter: usize) -> u64 {
+    let _ended = Ended(&run.ended);
+    let beat = &run.beats[node * THREADS_PER_NODE + putter];
+    let at = &run.nodes[node];
+    let key = put_key(node, putter);
+    let (mut blocked, mut dropped) = (0u64, 0u64);
+    for call in PUTS.iter().copied().cycle() {
+        if run.started.elapsed() >= RUN {
+            break;
+        }
+        beat.start(call as u8);
+        let block = matches!(call, Call::PutBlock | Call::PublisherBlock);
+        let sent = payload(node, putter, block, if block { blocked } else { dropped });
+        // SAFETY: the session and its publishers are open until every thread has ended.
+        let rc = unsafe {
+            match call {
+                Call::PutBlock => put(&at.session, &key, CONGESTION_BLOCK, &sent),
+                Call::PutDrop => put(&at.session, &key, CONGESTION_DROP, &sent),
+                Call::PublisherBlock => publish(&at.publishers[putter][0], &sent),
+                Call::PublisherDrop => publish(&at.publishers[putter][1], &sent),
+            }
+        };
+        if block {
+            assert_eq!(
+                rc, Z_OK,
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?})"
+            );
+            blocked += 1;
+        } else {
+            // A put that drops may be refused where its link has no room; no peer counts it.
+            dropped += 1;
+        }
+        beat.end();
+    }
+    blocked
+}
+
+/// How many answers `node`'s gets were given, every get having ended.
+fn getter(run: &Run, node: usize) -> usize {
+    let _ended = Ended(&run.ended);
+    let beat = &run.beats[node * THREADS_PER_NODE + PUTTERS];
+    let mut answers = 0;
+    let mut gets = 0;
+    while run.started.elapsed() < RUN {
+        beat.start(DOING_GET);
+        // SAFETY: the session is open until every thread has ended.
+        let answered = unsafe { get(&run.nodes[node].session) };
+        assert!(
+            answered.is_some(),
+            "node {node}: the get {gets} ends within {ANSWER_WITHIN:?}"
+        );
+        answers += answered.unwrap_or(0);
+        gets += 1;
+        beat.end();
+    }
+    answers
+}
+
+/// Wait while the threads run; a run in which none makes a call for [`STALL`] fails with what
+/// each was doing.
+fn watch(run: &Run) {
+    let steps = || -> u64 {
+        run.beats
+            .iter()
+            .map(|beat| beat.steps.load(Ordering::SeqCst))
+            .sum()
+    };
+    let mut seen = steps();
+    let mut moved = Instant::now();
+    while run.ended.load(Ordering::SeqCst) < run.beats.len() {
+        std::thread::sleep(Duration::from_millis(20));
+        let now = steps();
+        if now != seen {
+            seen = now;
+            moved = Instant::now();
+            continue;
+        }
+        let doing: Vec<u8> = run
+            .beats
+            .iter()
+            .map(|beat| beat.doing.load(Ordering::SeqCst))
+            .collect();
+        assert!(
+            moved.elapsed() < STALL,
+            "no thread made a call for {STALL:?}; the call each was in, node after node, its putters then its getter (0 between calls): {doing:?}"
+        );
+    }
+}
+
+/// Put from `from`, the session at index `from_index`, until `to` hears it: each then knows the
+/// other's subscriber. The probe is numbered as a putter no thread of the run is.
+unsafe fn converge(from: &Node, from_index: usize, to: &Node) {
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let key = put_key(from_index, 0);
+    let mut seq = 0;
+    while to.heard.of(from_index, PUTTERS).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "node {from_index} never reached its peer's subscriber"
+        );
+        assert_eq!(
+            put(
+                &from.session,
+                &key,
+                CONGESTION_BLOCK,
+                &payload(from_index, PUTTERS, true, seq)
+            ),
+            Z_OK
+        );
+        seq += 1;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
+    let _program = crate::programs::admit();
+    report_panics();
+    let port = free_port();
+    // SAFETY: every handle is made here and let go of once at the end, after every thread ended.
+    let nodes: Vec<Node> = (0..NODES).map(|at| unsafe { node(at, port) }).collect();
+    // The listener hears every dialler, and every dialler hears the listener.
+    let pairs: Vec<(usize, usize)> = (1..NODES)
+        .map(|dialler| (dialler, 0))
+        .chain((1..NODES).map(|dialler| (0, dialler)))
+        .collect();
+    for &(from, to) in &pairs {
+        // SAFETY: both sessions are open.
+        unsafe { converge(&nodes[from], from, &nodes[to]) };
+    }
+
+    let run = Arc::new(Run {
+        nodes,
+        beats: (0..NODES * THREADS_PER_NODE)
+            .map(|_| Beat::default())
+            .collect(),
+        ended: AtomicUsize::new(0),
+        started: Instant::now(),
+    });
+    let mut putters = Vec::new();
+    let mut getters = Vec::new();
+    for node in 0..NODES {
+        for at in 0..PUTTERS {
+            let run = Arc::clone(&run);
+            let thread = std::thread::Builder::new()
+                .name(format!("overlap-n{node}-put{at}"))
+                .spawn(move || putter(&run, node, at))
+                .expect("a putter's thread");
+            putters.push((node, at, thread));
+        }
+        let run = Arc::clone(&run);
+        let thread = std::thread::Builder::new()
+            .name(format!("overlap-n{node}-get"))
+            .spawn(move || getter(&run, node))
+            .expect("a getter's thread");
+        getters.push((node, thread));
+    }
+    watch(&run);
+    let mut blocked = [[0u64; PUTTERS]; NODES];
+    for (node, at, thread) in putters {
+        blocked[node][at] = match thread.join() {
+            Ok(made) => made,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+    }
+    for (node, thread) in getters {
+        let answers = match thread.join() {
+            Ok(answers) => answers,
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
+        assert!(answers > 0, "node {node}: its gets are answered");
+    }
+
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    for &(from, to) in &pairs {
+        for (at, &made) in blocked[from].iter().enumerate() {
+            let made: Vec<u64> = (0..made).collect();
+            let heard = &run.nodes[to].heard;
+            while heard.of(from, at).len() < made.len() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                heard.of(from, at),
+                made,
+                "node {to} hears each put that blocks of node {from}'s putter {at} once, in the order it was made"
+            );
+        }
+    }
+
+    let Ok(run) = Arc::try_unwrap(run) else {
+        panic!("every thread has ended, and holds the run no more");
+    };
+    // The diallers first, then the listener.
+    for mut node in run.nodes.into_iter().rev() {
+        // SAFETY: each handle is live and let go of once, here.
+        unsafe {
+            for pair in &mut node.publishers {
+                for publisher in pair {
+                    assert_eq!(z_undeclare_publisher(z_publisher_move(publisher)), Z_OK);
+                }
+            }
+            assert_eq!(
+                z_undeclare_subscriber(z_subscriber_move(&mut node.subscriber)),
+                Z_OK
+            );
+            assert_eq!(
+                z_undeclare_queryable(z_queryable_move(&mut node.queryable)),
+                Z_OK
+            );
+            let _ = z_close(z_session_loan_mut(&mut node.session), std::ptr::null());
+            z_session_drop(z_session_move(&mut node.session));
+        }
+    }
+}

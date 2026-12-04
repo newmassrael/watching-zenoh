@@ -660,7 +660,7 @@ fn heartbeat_beacon_emits_last_sn_on_adv_ke() {
 /// heartbeat-recovering subscriber is a LATE JOINER that genuinely missed
 /// them live (last_delivered = None — a faithful in-loopback model of loss).
 /// The producer's beacon (last sn = 2) fires the consumer's heartbeat sub ->
-/// a bounded `_sn=0..2` GET -> the cache refills the whole stream. Co-compiles
+/// a bounded `_sn=..2` GET -> the cache refills the whole stream. Co-compiles
 /// the producer (sample-miss-detection) + consumer (advanced-recovery) atoms.
 #[cfg(all(
     feature = "ext-pubsub-sample-miss-detection",
@@ -723,7 +723,7 @@ fn composed_producer_beacon_drives_late_joiner_recovery() {
     .expect("late-joiner heartbeat-recovering subscriber declares");
 
     // The producer's heartbeat beacon (last sn = 2) -> the consumer's
-    // heartbeat sub -> bounded _sn=0..2 GET (last_delivered None) -> refill.
+    // heartbeat sub -> bounded _sn=..2 GET (last_delivered None) -> refill.
     assert!(publisher.emit_heartbeat_once(), "producer beacon emitted");
 
     assert_eq!(

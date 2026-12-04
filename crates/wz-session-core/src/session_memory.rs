@@ -441,13 +441,14 @@ mod tests {
     }
 
     /// A growable table whose quota states no bound has rows with no count, and the report no
-    /// total; the other rows still sum to the bounded bytes. A fixed table refuses that quota.
+    /// total; the other rows still sum to the bounded bytes. A table the build holds to a count
+    /// (a fixed table, or one an engine lends at the open) refuses that quota.
     #[test]
     fn a_quota_of_no_bound_leaves_the_report_without_a_total() {
         let mut limits = stated(3);
         let unbounded = limits.select_max_subscriptions(Quota::UNBOUNDED);
-        if ENFORCES_CAPACITY {
-            assert!(unbounded.is_err(), "a fixed table has a capacity");
+        if MaxSubscriptions::CAPACITY.is_some() {
+            assert!(unbounded.is_err(), "the table has a capacity");
             assert!(session_tables(&limits, &Captures::default())
                 .total()
                 .is_some());

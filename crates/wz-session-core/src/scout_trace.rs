@@ -8,14 +8,12 @@
 //! — it sits on the runtime-agnostic side alongside [`crate::qos`] /
 //! [`crate::close_reason`]. The struct records how many times each native
 //! scouting script action fired; integration + unit tests read these
-//! counters via `ScoutingActions::trace_snapshot` to verify the
-//! SCXML-driven dispatch reached this side.
+//! counters via `ScoutWindow::trace` to verify the SCXML-driven dispatch
+//! reached this side.
 //!
-//! Only the trace state lives here. The live trace slot
-//! (`ScoutingActions::trace: R::Mutex<ScoutTrace>`) and the snapshot
-//! accessor are runtime-bound and stay in `wz-runtime-tokio`. That
-//! accessor calls [`ScoutTrace::clone_via_copy`] across the crate
-//! boundary, so the helper is `pub` here.
+//! Only the trace state lives here. The live counts are the window's
+//! actions' (`crate::scouting_host::window::ScoutWindow`), which hand out a
+//! copy ([`ScoutTrace::clone_via_copy`]).
 //!
 //! Kept deliberately separate from `ActionTrace` rather than folded into
 //! it: scouting is a pre-session, untrusted-link subsystem with its own
@@ -43,10 +41,8 @@ pub struct ScoutTrace {
 }
 
 impl ScoutTrace {
-    /// Field-by-field `Copy` snapshot. Used by
-    /// `ScoutingActions::trace_snapshot` to lift a value out from under
-    /// the runtime mutex; `pub` because that accessor lives in the tokio
-    /// crate while this type lives here.
+    /// Field-by-field `Copy` snapshot: what `ScoutWindow::trace` hands
+    /// out of the window's actions.
     pub fn clone_via_copy(&self) -> Self {
         Self {
             scout_emit: self.scout_emit,

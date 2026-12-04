@@ -107,7 +107,8 @@ use crate::session_glue::{
     IterationEvent, RecordIntake, SendHostStage, SessionInitParams, SessionLinkActions,
     SessionTimeouts,
 };
-use wz_session_core::driver_loop::{Admission, EventSink};
+use wz_session_core::driver_loop::Admission;
+use wz_session_core::face_read::RecordHand;
 use wz_session_core::judged::JudgedFacts;
 // R311y296 — the plain (no-extra-deadline) drive is reached only by this module's
 // own tests: every drive of the node runs through the type-erased loop. `drive_face`
@@ -1128,15 +1129,15 @@ pub trait FaceForwarder {
         Admission::Deliver
     }
 
-    /// One read of face `id`'s link: `read` is handed, once, the sink every event of the unit goes
-    /// to. The default is `host`, the drive's own (the face's hooks joined with its intake); a
-    /// forwarder whose routing keeps state over a frame's records (the router's one run of the
-    /// tables for a frame) hands a sink of its own around `host`, made for the read.
+    /// One read of face `id`'s link: `read` is handed, once, the hand every record and event of
+    /// the unit goes to. The default is `host`, the drive's own (the face's hooks joined with its
+    /// intake); a forwarder whose routing keeps state over a frame's records (the router's one run
+    /// of the tables for a frame) hands a hand of its own around `host`, made for the read.
     fn read_unit(
         &self,
         _id: FaceId,
-        host: &mut dyn EventSink,
-        read: &mut dyn FnMut(&mut dyn EventSink),
+        host: &mut dyn RecordHand,
+        read: &mut dyn FnMut(&mut dyn RecordHand),
     ) {
         read(host);
     }
@@ -2129,7 +2130,7 @@ impl<F: FaceForwarder + ?Sized> RecordIntake for FaceIntake<'_, F> {
     fn read_unit(
         &mut self,
         on_event: &mut dyn FnMut(IterationEvent<'_, '_>),
-        read: &mut dyn FnMut(&mut dyn EventSink),
+        read: &mut dyn FnMut(&mut dyn RecordHand),
     ) {
         let (forwarder, id) = (self.forwarder, self.id);
         forwarder.read_unit(id, &mut HostSink::new(on_event, self), read);

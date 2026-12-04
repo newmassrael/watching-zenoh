@@ -68,7 +68,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceSnapshot;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
 use wz_session_core::WhatAmI;
 
@@ -102,7 +102,7 @@ pub(crate) struct AdminSpaceSlot {
 struct Running {
     /// pico's own documents, at `@/<zid>/pico/**`.
     pico: PlainQueryable,
-    /// wz's resource snapshot, at `wz/@/<zid>/snapshot`: under the wz-owned root and not inside
+    /// wz's resource snapshot, at `zext/@/<zid>/snapshot`: under the extension root and not inside
     /// pico's tree, as the hosted admin space serves its own, so a query for pico's documents
     /// meets exactly the documents pico has.
     #[cfg(feature = "resource-snapshot")]
@@ -178,11 +178,18 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             identity,
         });
         let sink = QueryableSink::shared(
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
                 answerer.answer(query, out)
             },
         );
-        let pico = match PlainQueryable::declare(PicoSession::of(handle), &key, None, false, sink) {
+        let pico = match PlainQueryable::declare(
+            PicoSession::of(handle),
+            &key,
+            None,
+            false,
+            sink,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        ) {
             Ok(queryable) => queryable,
             Err(code) => return code,
         };
@@ -205,7 +212,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
     })
 }
 
-/// Declare the queryable that serves the resource snapshot at `wz/@/<zid>/snapshot`
+/// Declare the queryable that serves the resource snapshot at `zext/@/<zid>/snapshot`
 /// (`wz_session_core::wz_root::snapshot_key`), answering the latest snapshot the program has
 /// taken (`zext_snapshot_poll`) and nothing before the first. There is no read permission in a
 /// pico node's admin space, so every query that reaches the key is allowed to read it.
@@ -214,18 +221,25 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let key = wz_session_core::wz_root::snapshot_key(zid);
     let declared = key.clone();
     let sink = QueryableSink::shared(
-        move |_query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             // The queryable is declared on this one key, so every query it is handed reaches it.
             if let Some(body) = crate::snapshot::latest_json() {
-                let _ = out.reply_keyed_encoded(
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                     &key,
                     body.as_bytes(),
-                    Some(&EncodingHint::APPLICATION_JSON),
-                );
+                    Some((&EncodingHint::APPLICATION_JSON).into()),
+                ));
             }
         },
     );
-    PlainQueryable::declare(PicoSession::of(handle), &declared, None, false, sink)
+    PlainQueryable::declare(
+        PicoSession::of(handle),
+        &declared,
+        None,
+        false,
+        sink,
+        wz_session_core::link_restriction::LinkRestriction::Any,
+    )
 }
 
 /// Stop the session's admin space (pico `zp_stop_admin_space`): its queryable
@@ -290,7 +304,7 @@ struct Answerer {
 }
 
 impl Answerer {
-    fn answer(&self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         // A session that is gone answers nothing, as pico drops the query of a
         // closed session.
         let Some(engine) = self.session.upgrade() else {
@@ -302,14 +316,14 @@ impl Answerer {
             .into_iter()
             .filter(|face| !face.is_multicast)
             .collect();
-        for (key, body) in replies(&self.identity, &faces, query.keyexpr()) {
+        for (key, body) in replies(&self.identity, &faces, query.keyexpr) {
             // Every key intersects the query, so a refusal is a full reply
             // stage, which pico logs and moves past to the next reply.
-            let _ = out.reply_keyed_encoded(
+            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                 &key,
                 body.as_bytes(),
-                Some(&EncodingHint::APPLICATION_JSON),
-            );
+                Some((&EncodingHint::APPLICATION_JSON).into()),
+            ));
         }
     }
 }

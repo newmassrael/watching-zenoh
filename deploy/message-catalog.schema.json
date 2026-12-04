@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Written by hand, and the one statement of a message catalog's shape. The reader (crates/wz-app-frame/src/message_catalog.rs) is held to its object members and refusal words by a unit test; the generator (scripts/lib/message_catalog.py) interprets it. The x-wz-* keywords are the rules JSON Schema has no word for: an unsigned integer written as a number or a string (x-wz-range, whose bound may be a build limit, with x-wz-refusal-below and -above naming the refusal of each end; value_out_of_range when unnamed), a list bounded by a build limit (x-wz-limit-items, x-wz-refusal-items), a literal key expression (x-wz-key-expr), the values of an instance-key field (x-wz-key-values), a document another reader judges (x-wz-document, naming its refusal), and the refusal of a pattern (x-wz-refusal).",
-  "title": "wz message catalog",
+  "$comment": "Written by hand, and the one statement of a message catalog's shape. The library's catalog reader is held to its object members and refusal words by a unit test, and the catalog generator interprets it. The keywords prefixed `x-zext-` are the rules JSON Schema has no word for: an unsigned integer written as a number or a string (`x-zext-range`, whose bound may be a build limit, with `x-zext-refusal-below` and `-above` naming the refusal of each end; `value_out_of_range` when unnamed), a list bounded by a build limit (`x-zext-limit-items`, `x-zext-refusal-items`), a literal key expression (`x-zext-key-expr`), the values of an instance-key field (`x-zext-key-values`), a document another reader judges (`x-zext-document`, naming its refusal), and the refusal of a pattern (`x-zext-refusal`).",
+  "title": "Message catalog",
   "description": "The messages of one deployment, as data: for each, its key expression, its id, the nodes that publish and subscribe to it, its period, its protection, its senders, its instance key, its replay depth, its supervision and its segment profile. JSON5: comments, unquoted keys, single-quoted strings and trailing commas are read.",
   "$ref": "#/$defs/catalog",
   "$defs": {
@@ -16,7 +16,7 @@
       "description": "A name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes.",
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]{1,64}$",
-      "x-wz-refusal": "invalid_name"
+      "x-zext-refusal": "invalid_name"
     },
     "catalog": {
       "type": "object",
@@ -31,26 +31,26 @@
           "items": {"$ref": "#/$defs/node"}
         },
         "e2e_profiles": {
-          "description": "The end-to-end protection profiles, by name. Each is judged by the profile reader (wz_app_frame::e2e_profile::Profile::parse).",
+          "description": "The end-to-end protection profiles, by name. Each is judged by the library's end-to-end protection profile reader.",
           "type": "object",
           "maxProperties": 65535,
           "propertyNames": {"$ref": "#/$defs/name"},
-          "additionalProperties": {"type": "object", "x-wz-document": "e2e_profile_invalid"}
+          "additionalProperties": {"type": "object", "x-zext-document": "e2e_profile_invalid"}
         },
         "segment_profiles": {
-          "description": "The segment profiles, by name. Each is judged by the segment profile reader (wz_app_frame::segment_profile::SegmentProfile::parse).",
+          "description": "The segment profiles, by name. Each is judged by the library's segment profile reader.",
           "type": "object",
           "maxProperties": 65535,
           "propertyNames": {"$ref": "#/$defs/name"},
-          "additionalProperties": {"type": "object", "x-wz-document": "segment_profile_invalid"}
+          "additionalProperties": {"type": "object", "x-zext-document": "segment_profile_invalid"}
         },
         "supervision": {"$ref": "#/$defs/catalog_supervision"},
         "messages": {
           "description": "The messages, at most MESSAGE_CATALOG_ENTRIES.",
           "type": "array",
           "items": {"$ref": "#/$defs/message"},
-          "x-wz-limit-items": "MESSAGE_CATALOG_ENTRIES",
-          "x-wz-refusal-items": "too_many_messages"
+          "x-zext-limit-items": "MESSAGE_CATALOG_ENTRIES",
+          "x-zext-refusal-items": "too_many_messages"
         }
       }
     },
@@ -63,7 +63,7 @@
         "address": {
           "description": "The node's address, from which the profile's derived fields of its frames are computed, unless the values state `@address`.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [0, 18446744073709551615]
+          "x-zext-range": [0, 18446744073709551615]
         }
       }
     },
@@ -75,7 +75,7 @@
         "start_delay_ms": {
           "description": "How long after the first poll that has a clock a supervisor judges nothing. 0 when the catalog states no supervision.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [0, 2147483647]
+          "x-zext-range": [0, 2147483647]
         }
       }
     },
@@ -87,9 +87,9 @@
         "key_expr": {
           "description": "The key expression the message is put on: a literal key, no wildcard.",
           "type": "string",
-          "x-wz-key-expr": true
+          "x-zext-key-expr": true
         },
-        "id": {"$ref": "#/$defs/uint", "x-wz-range": [0, 4294967295]},
+        "id": {"$ref": "#/$defs/uint", "x-zext-range": [0, 4294967295]},
         "publishers": {
           "description": "The nodes that publish it, by name, each once.",
           "type": "array",
@@ -104,8 +104,8 @@
         "period_ms": {
           "description": "Its period. A message that states none is sent on an event.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [1, 4294967295],
-          "x-wz-refusal-below": "period_zero"
+          "x-zext-range": [1, 4294967295],
+          "x-zext-refusal-below": "period_zero"
         },
         "protection": {"$ref": "#/$defs/protection"},
         "senders": {
@@ -113,23 +113,23 @@
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "#/$defs/sender"},
-          "x-wz-limit-items": "E2E_SENDER_SLOTS",
-          "x-wz-refusal-items": "too_many_senders"
+          "x-zext-limit-items": "E2E_SENDER_SLOTS",
+          "x-zext-refusal-items": "too_many_senders"
         },
         "instance_key": {
           "description": "The payload fields that tell the message's instances apart, and the values each may take: at most INSTANCE_KEY_FIELDS fields, whose lists of values make at most INSTANCES_PER_MESSAGE instances. Exclusive with senders.",
           "type": "array",
           "minItems": 1,
           "items": {"$ref": "#/$defs/key_field"},
-          "x-wz-limit-items": "INSTANCE_KEY_FIELDS",
-          "x-wz-refusal-items": "too_many_key_fields"
+          "x-zext-limit-items": "INSTANCE_KEY_FIELDS",
+          "x-zext-refusal-items": "too_many_key_fields"
         },
         "replay_depth": {
           "description": "How many of its last frames a publisher keeps for a subscriber that arrives later, 1 to REPLAY_DEPTH_MAX.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [1, "REPLAY_DEPTH_MAX"],
-          "x-wz-refusal-below": "replay_depth_out_of_range",
-          "x-wz-refusal-above": "replay_depth_out_of_range"
+          "x-zext-range": [1, "REPLAY_DEPTH_MAX"],
+          "x-zext-refusal-below": "replay_depth_out_of_range",
+          "x-zext-refusal-above": "replay_depth_out_of_range"
         },
         "supervision": {"$ref": "#/$defs/message_supervision"},
         "segment_profile": {
@@ -147,7 +147,7 @@
         "values": {
           "description": "The header values: every field but the CRC, the length and the counter, as a sender's values text states them. Judged against the profile for every publisher and subscriber.",
           "type": "object",
-          "x-wz-document": "values_invalid"
+          "x-zext-document": "values_invalid"
         }
       }
     },
@@ -160,7 +160,7 @@
         "id": {
           "description": "The sender identity its frames' header carries.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [0, 18446744073709551615]
+          "x-zext-range": [0, 18446744073709551615]
         }
       }
     },
@@ -175,7 +175,7 @@
           "type": "array",
           "minItems": 1,
           "items": {"oneOf": [{"$ref": "#/$defs/uint"}, {"type": "string"}]},
-          "x-wz-key-values": true
+          "x-zext-key-values": true
         }
       }
     },
@@ -187,7 +187,7 @@
         "factor": {
           "description": "How many periods a stream may miss: its deadline is the period times this, at most 2147483646 ms.",
           "$ref": "#/$defs/uint",
-          "x-wz-range": [1, 65535]
+          "x-zext-range": [1, 65535]
         },
         "awaited": {
           "description": "Whether a stream can be lost before its first reception. True when not stated.",
@@ -196,7 +196,7 @@
       }
     }
   },
-  "x-wz-refusals": {
+  "x-zext-refusals": {
     "syntax": "The text is not JSON5, or nests deeper than the reader reads.",
     "unknown_field": "An object member the catalog does not have.",
     "duplicate_field": "An object member stated twice.",
@@ -230,7 +230,7 @@
     "values_invalid": "Header values the profile refuses for a node that publishes or subscribes to the message.",
     "senders_unsupported_by_profile": "Senders under a profile whose message cell names no sender, or an identity its sender part cannot hold."
   },
-  "x-wz-reader-only": [
+  "x-zext-reader-only": [
     "e2e_profile_invalid",
     "segment_profile_invalid",
     "values_invalid",

@@ -165,9 +165,9 @@ mod kernel {
     use core::cell::UnsafeCell;
     use core::ffi::{c_int, c_void};
     use core::mem::{ManuallyDrop, MaybeUninit};
-    use core::ops::{Deref, DerefMut};
     use core::ptr::{addr_of_mut, NonNull};
     use core::sync::atomic::{AtomicBool, Ordering};
+    use wz_host_sync::RawMutex;
 
     /// The words a kernel's mutex and condition variable are placed in, at an alignment of 8
     /// bytes: what the image's `wz_os_mutex_init` and `wz_os_condvar_init` state their objects
@@ -276,118 +276,89 @@ mod kernel {
         }
     }
 
-    /// The kernel's blocking mutex around a value, placed in its owner's memory: the kernel's
-    /// object may point at itself, so it is made where it stays ([`super::mutex_in`],
-    /// [`StaticMutex`]) and never moves after.
-    pub struct Mutex<T> {
+    /// The kernel's blocking mutex, the raw lock of an image's typed lock ([`Mutex`]): the image's
+    /// `wz_os_mutex_*`, a `k_mutex` on Zephyr, which raises its holder to the priority of the
+    /// highest thread waiting for it. The kernel's object may point at itself, so it is made only
+    /// where it stays ([`RawMutex::init_at`], through [`super::mutex_in`] and
+    /// [`super::mutex_place_in`], or [`StaticMutex`] at its first reach) and is not moved after;
+    /// no make of one by value leaves this module.
+    pub struct KernelLock {
         raw: RawPlace<MUTEX_WORDS>,
-        value: UnsafeCell<T>,
     }
 
-    // SAFETY: the value is reached only through a guard, and the kernel's mutex lets one thread
-    // hold a guard at a time; the raw mutex is the kernel's and may be used from any thread.
-    unsafe impl<T: Send> Send for Mutex<T> {}
-    unsafe impl<T: Send> Sync for Mutex<T> {}
+    // SAFETY: the kernel's mutex may be taken and let go from any thread.
+    unsafe impl Send for KernelLock {}
+    unsafe impl Sync for KernelLock {}
 
-    impl<T> Mutex<T> {
-        /// A mutex made in `place` around the value `make` writes in the place it is handed and
-        /// lends back. A maker that lends back anything but the place it was handed has not
-        /// written it there, and is refused with a panic.
-        ///
-        /// # Safety
-        /// `place` is valid for writes of a `Self` and aligned for it, and what it held is
-        /// overwritten without being dropped. The mutex is not moved from `place` until it is
-        /// dropped there.
-        pub(super) unsafe fn init_at(
-            place: NonNull<Self>,
-            make: impl FnOnce(&mut MaybeUninit<T>) -> &mut T,
-        ) {
-            // SAFETY: the caller's contract is `init_lock_at`'s, and the value's place it hands
-            // back is written by `make` before anything reads it.
-            unsafe {
-                let field = Self::init_lock_at(place);
-                let made: *const T = make(&mut *field.as_ptr().cast::<MaybeUninit<T>>());
-                assert!(
-                    core::ptr::eq(made, field.as_ptr()),
-                    "the value is written in the place it was handed"
-                );
+    impl KernelLock {
+        /// The place of a kernel's mutex not made yet, which a `static` makes the first time it is
+        /// reached ([`StaticMutex`]).
+        const fn unmade() -> Self {
+            Self {
+                raw: RawPlace::uninit(),
             }
         }
 
-        /// A mutex made in `place` in two steps: the kernel's mutex, in the place it stays, now,
-        /// and the place of its value handed back for the caller to write there.
+        /// Make the kernel's mutex where this lies.
         ///
         /// # Safety
-        /// As for [`Self::init_at`]; and the caller writes a whole `T` at the place handed back
-        /// before the mutex is taken, dropped, or reached by another thread.
-        pub(super) unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
-            let at = place.as_ptr();
-            // SAFETY: `at` is valid for writes of a `Self` (the caller's contract): the kernel
-            // writes its mutex in the place it stays, and the value's place lies inside `at`
-            // (`UnsafeCell<T>` has the layout of `T`), so it is not null.
-            unsafe {
-                wz_os_mutex_init(addr_of_mut!((*at).raw).cast());
-                NonNull::new_unchecked(addr_of_mut!((*at).value).cast::<T>())
-            }
+        /// No mutex made here is alive, no thread reaches this until the call returns, and this is
+        /// not moved until it is dropped.
+        unsafe fn make(&self) {
+            // SAFETY: the caller's contract; the kernel writes its object in the bytes `RawPlace`
+            // holds in an `UnsafeCell`, where it stays.
+            unsafe { wz_os_mutex_init(self.raw.as_ptr()) }
+        }
+    }
+
+    // SAFETY: the kernel's mutex lets one thread hold it at a time, and its release orders the
+    // holder's writes before the next holder's reads. It is made in its place alone (`init_at`,
+    // `make`), and it is not a `ConstRawMutex`, so no typed lock makes or moves one by value.
+    unsafe impl RawMutex for KernelLock {
+        unsafe fn init_at(place: NonNull<Self>) {
+            // SAFETY: `place` is valid for writes of a `Self` and stays there (the trait's
+            // contract): the kernel writes its object in the place, which lies inside `place`.
+            unsafe { wz_os_mutex_init(addr_of_mut!((*place.as_ptr()).raw).cast()) }
         }
 
-        /// Wait until the mutex is this thread's.
-        pub fn lock(&self) -> MutexGuard<'_, T> {
-            // SAFETY: `raw` is this mutex's, made in place and alive until it drops.
-            unsafe { wz_os_mutex_lock(self.raw.as_ptr()) };
-            MutexGuard { mutex: self }
-        }
-
-        /// [`Self::lock`], as a host's lock answers a take its caller makes at many sites off
-        /// the receive's path: the kernel's take and release are calls already.
-        pub fn lock_called(&self) -> CalledGuard<'_, T> {
-            self.lock()
-        }
-
-        /// The mutex as `take` takes it, made out of line, as the host's lock answers it
-        /// (`wz_host_sync::in_place::Mutex::lock_by`): the guard the call hands back is let go of
-        /// without a release and made again here, where the mutex lies.
-        ///
-        /// # Safety
-        /// `take` hands back a guard of this mutex.
         #[inline]
-        pub unsafe fn lock_by<'a>(
-            &'a self,
-            take: impl FnOnce() -> MutexGuard<'a, T>,
-        ) -> MutexGuard<'a, T> {
-            let held = ManuallyDrop::new(take());
-            debug_assert!(
-                core::ptr::eq(held.mutex, self),
-                "the guard handed back is of this mutex"
-            );
-            MutexGuard { mutex: self }
+        fn lock(&self) {
+            // SAFETY: made in its place and alive until it drops.
+            unsafe { wz_os_mutex_lock(self.raw.as_ptr()) }
         }
 
-        /// The mutex, when the kernel gives it at once: `None` without waiting when another
-        /// thread holds it.
-        pub fn try_lock(&self) -> Option<MutexGuard<'_, T>> {
-            // SAFETY: `raw` is this mutex's, alive until it drops; a 0 answer is the mutex taken,
-            // which the guard gives back.
-            if unsafe { wz_os_mutex_try_lock(self.raw.as_ptr()) } == 0 {
-                Some(MutexGuard { mutex: self })
-            } else {
-                None
-            }
+        #[inline]
+        fn try_lock(&self) -> bool {
+            // SAFETY: as for `lock`; a 0 answer is the mutex taken.
+            unsafe { wz_os_mutex_try_lock(self.raw.as_ptr()) == 0 }
         }
 
-        /// The value, through the only reference there is.
-        pub fn get_mut(&mut self) -> &mut T {
-            self.value.get_mut()
+        #[inline]
+        unsafe fn unlock(&self) {
+            // SAFETY: made in its place, and the calling thread holds it (the trait's contract).
+            unsafe { wz_os_mutex_unlock(self.raw.as_ptr()) }
         }
     }
 
-    impl<T> Drop for Mutex<T> {
+    impl Drop for KernelLock {
         fn drop(&mut self) {
-            // SAFETY: no guard outlives the mutex, so it is unlocked, and it is ended once, in
-            // the place it was made.
+            // SAFETY: a lock dropped was made (an unmade one lies in a `StaticMutex`, which drops
+            // only its value then) and no thread holds it, since a guard borrows its mutex; it is
+            // ended once, in its place.
             unsafe { wz_os_mutex_destroy(self.raw.as_ptr()) }
         }
     }
+
+    /// The kernel's blocking mutex around a value: the typed lock over [`KernelLock`], made where it
+    /// stays ([`super::mutex_in`], [`StaticMutex`]) and never moved after.
+    pub type Mutex<T> = wz_host_sync::in_place::Mutex<T, KernelLock>;
+
+    /// What a take of a [`Mutex`] hands back; the mutex is released when it is dropped.
+    pub type MutexGuard<'a, T> = wz_host_sync::in_place::MutexGuard<'a, T, KernelLock>;
+
+    /// What a [`Mutex`]'s `lock_called` hands back: the guard of every take, whose take and
+    /// release are the image's functions.
+    pub type CalledGuard<'a, T> = wz_host_sync::in_place::CalledGuard<'a, T, KernelLock>;
 
     /// A mutex in a `static`, made in place the first time it is reached: a `static` does not
     /// move, so its kernel object can be made there, and making it needs nothing that can run
@@ -402,10 +373,7 @@ mod kernel {
         pub const fn new(value: T) -> Self {
             Self {
                 made: AtomicBool::new(false),
-                inner: ManuallyDrop::new(Mutex {
-                    raw: RawPlace::uninit(),
-                    value: UnsafeCell::new(value),
-                }),
+                inner: ManuallyDrop::new(Mutex::const_new(KernelLock::unmade(), value)),
             }
         }
 
@@ -416,8 +384,8 @@ mod kernel {
                     if !self.made.load(Ordering::Relaxed) {
                         // SAFETY: `self` is borrowed for the rest of the program, so the place
                         // never moves, and the critical section makes this caller the one that
-                        // makes the mutex there, once.
-                        unsafe { wz_os_mutex_init(self.inner.raw.as_ptr()) };
+                        // makes the mutex there, once, before any thread takes it.
+                        unsafe { self.inner.raw().make() };
                         self.made.store(true, Ordering::Release);
                     }
                 });
@@ -433,40 +401,16 @@ mod kernel {
                 unsafe { ManuallyDrop::drop(&mut self.inner) }
             } else {
                 // SAFETY: no kernel object was made, so only the value is dropped, once.
-                unsafe { core::ptr::drop_in_place(self.inner.value.get()) }
+                unsafe { core::ptr::drop_in_place(self.inner.get_mut()) }
             }
         }
     }
 
-    /// What [`Mutex::lock_called`] hands back: the kernel's guard, whose take and release are
-    /// the image's functions.
-    pub type CalledGuard<'a, T> = MutexGuard<'a, T>;
-
-    /// What [`Mutex::lock`] hands back; the mutex is released when it is dropped.
-    pub struct MutexGuard<'a, T> {
-        mutex: &'a Mutex<T>,
-    }
-
-    impl<T> Deref for MutexGuard<'_, T> {
-        type Target = T;
-        fn deref(&self) -> &T {
-            // SAFETY: the guard holds the mutex, so no other reference to the value is live.
-            unsafe { &*self.mutex.value.get() }
-        }
-    }
-
-    impl<T> DerefMut for MutexGuard<'_, T> {
-        fn deref_mut(&mut self) -> &mut T {
-            // SAFETY: as for `deref`, and `&mut self` makes this the only one.
-            unsafe { &mut *self.mutex.value.get() }
-        }
-    }
-
-    impl<T> Drop for MutexGuard<'_, T> {
-        fn drop(&mut self) {
-            // SAFETY: this guard holds the mutex it unlocks.
-            unsafe { wz_os_mutex_unlock(self.mutex.raw.as_ptr()) }
-        }
+    /// The kernel's object a guard's mutex is: what a wait on a condition variable lets go and
+    /// takes again.
+    fn held_place<T>(guard: &MutexGuard<'_, T>) -> *mut c_void {
+        // SAFETY: the raw lock is read for its place alone; the guard keeps holding it.
+        unsafe { MutexGuard::mutex(guard).raw() }.raw.as_ptr()
     }
 
     /// The kernel's condition variable, waited on with a [`Mutex`]'s guard, placed as a
@@ -484,7 +428,7 @@ mod kernel {
         /// A condition variable no thread waits on, made in `place`.
         ///
         /// # Safety
-        /// As for [`Mutex::init_at`].
+        /// As for [`super::mutex_in`], of a condition variable.
         pub(super) unsafe fn init_in(place: NonNull<Self>) {
             // SAFETY: `place` is valid for writes of a `Self` and stays (the caller's
             // contract); the kernel writes its object there.
@@ -496,7 +440,7 @@ mod kernel {
         pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
             // SAFETY: the guard holds its mutex, which the kernel releases while this thread
             // sleeps and holds again before the call returns, so the guard still holds it after.
-            unsafe { wz_os_condvar_wait(self.raw.as_ptr(), guard.mutex.raw.as_ptr()) };
+            unsafe { wz_os_condvar_wait(self.raw.as_ptr(), held_place(&guard)) };
             guard
         }
 
@@ -510,8 +454,7 @@ mod kernel {
         ) -> (MutexGuard<'a, T>, bool) {
             let ms = u32::try_from(ms).unwrap_or(u32::MAX);
             // SAFETY: as for `wait`.
-            let woken =
-                unsafe { wz_os_condvar_wait_ms(self.raw.as_ptr(), guard.mutex.raw.as_ptr(), ms) };
+            let woken = unsafe { wz_os_condvar_wait_ms(self.raw.as_ptr(), held_place(&guard), ms) };
             (guard, woken != 0)
         }
 

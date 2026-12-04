@@ -318,7 +318,7 @@ pub fn host_admin_queryable(
     let config_key = alloc::format!("{root_key}/config");
     let answer = BoxedQuerySink::new(move |query, out| {
         // The GET's keyexpr is looked at once for the three keys this closure asks about.
-        let asked = wz_admin::adminspace::PreparedQuery::new(query.keyexpr());
+        let asked = wz_admin::adminspace::PreparedQuery::new(query.keyexpr);
         let wants_root = asked.intersects(&root_key);
         let wants_config = asked.intersects(&config_key);
         let (read, sessions) = if wants_root {
@@ -349,11 +349,11 @@ pub fn host_admin_queryable(
                     // A reply that cannot be sent is what upstream logs and
                     // moves past; this crate has no log channel, and there is
                     // nothing else to do with it, so it is dropped here.
-                    let _ = out.reply_keyed_encoded(
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                         &status_key,
                         body.as_bytes(),
-                        Some(&wz_session_core::sample::EncodingHint::APPLICATION_JSON),
-                    );
+                        Some((&wz_session_core::sample::EncodingHint::APPLICATION_JSON).into()),
+                    ));
                 }
             }
         }
@@ -544,6 +544,7 @@ mod tests {
                 limits: wz_session_core::limits::SessionLimits::BUILD,
                 cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
                 region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
             },
             clock,
         )
@@ -689,6 +690,7 @@ mod tests {
                 limits: wz_session_core::limits::SessionLimits::BUILD,
                 cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
                 region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
             },
             clock,
         )

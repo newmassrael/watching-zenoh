@@ -53,15 +53,13 @@ fn a_push_read_in_place_reaches_the_subscriber() {
 }
 
 /// A Push naming the router's alias of a key with no suffix is handed its key where the session's
-/// key arena keeps the alias. The router undeclares the alias in the same frame, after the Push,
-/// so the alias is gone before the callback runs: the callback still reads the key, and the arena
-/// holds as much as it did with the alias declared, the round holding the alias's block. The
-/// round lets go of the block at the session's next step, and the arena is back to what it held
-/// before the alias. The CONTROL is the Push after the undeclaration, which the session can no
-/// longer resolve and drops: one sample reaches the callback. Turned red by a round that copies
-/// the key (the arena smaller while the callback runs) or never lets go of the block. A round of
-/// a session whose tables take their memory on use is told no key arena to read in, and copies
-/// every key: its callback runs with the arena back to what it held before the alias.
+/// key arena keeps the alias. The router undeclares the alias in the same frame, after the Push;
+/// the read hands each record out where it lies, so the callback runs before the undeclaration is
+/// applied and reads the key with the arena holding the alias's block, and once the undeclaration
+/// is applied the arena is back to what it held before the alias. The CONTROL is the Push after
+/// the undeclaration, which the session can no longer resolve and drops: one sample reaches the
+/// callback. Turned red by a read that applies the undeclaration before the Push's callback, or
+/// one that never lets go of the alias's block.
 #[test]
 fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it() {
     let router = Router::start(CatchAll::None);
@@ -109,14 +107,9 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
     until(&engine, "the alias's block back", || {
         engine.key_counts().used == before
     });
-    let while_called = if cfg!(all(wz_round, wz_on_use)) {
-        before
-    } else {
-        declared
-    };
     assert_eq!(
         *got.lock().unwrap(),
-        [("demo/alias".to_owned(), b"v".to_vec(), Some(while_called))],
+        [("demo/alias".to_owned(), b"v".to_vec(), Some(declared))],
         "the key read where the alias kept it, after the alias was undeclared"
     );
 }

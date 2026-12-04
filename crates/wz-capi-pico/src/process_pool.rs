@@ -30,9 +30,12 @@
 //!
 //! # Reserving
 //!
-//! The pools are one region, laid out by one plan and reserved once, in one allocation
+//! The pools are one region, laid out by one plan and reserved once, in one block
 //! ([`Reserved::region`]): by a program's first object (`z_config_default`), from the build's
-//! counts, unless the program reserved its own before it through the doors. Nothing is reserved
+//! counts, unless the program reserved its own before it through the doors. On the cooperative
+//! engine the block is the memory a session's arena is reserved from (`crate::session`'s
+//! `PRESET_MEMORY`): a host's fresh pages, so a host library takes none of it from the program's
+//! `malloc` and a page no object reaches is never resident, and an image's heap. Nothing is reserved
 //! after it, so a program that made its first object makes no allocation for the pools while it
 //! runs, as its sessions make none after their open. An open reserves nothing and is judged
 //! against the region ([`admit_open`]): one whose config states more of a held value than the
@@ -79,6 +82,8 @@
 use core::alloc::Layout;
 use core::ptr::NonNull;
 
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
 use wz_session_core::limit_binding::Quota;
@@ -837,10 +842,15 @@ const fn ascending(pools: [(usize, usize); PAYLOAD_CLASSES]) -> [(usize, usize);
 }
 
 /// Where the memory of the pools came from, and so what giving them up does with it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 enum Origin {
     /// The heap's, one allocation of this layout, freed when the pools are given up.
+    #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
     Heap(Layout),
+    /// A session arena's memory, one block of this layout, given back to it when the pools are
+    /// given up.
+    #[cfg(not(feature = "engine-tokio"))]
+    Memory(&'static dyn ArenaMemory, Layout),
     /// The program's, handed back untouched when the pools are given up.
     #[cfg(any(test, feature = "object-pool-region"))]
     Program,
@@ -853,7 +863,10 @@ impl Origin {
     /// `base` is the memory this origin describes, and nothing uses it after.
     unsafe fn free(self, base: NonNull<u8>) {
         match self {
+            #[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
             Origin::Heap(layout) => alloc::alloc::dealloc(base.as_ptr(), layout),
+            #[cfg(not(feature = "engine-tokio"))]
+            Origin::Memory(memory, layout) => memory.release(base, layout),
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
         }
@@ -955,6 +968,10 @@ pub(crate) struct Pools {
     ends: [usize; POOLS],
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
+    /// What each pool has done, the same counts as [`Self::counts`] kept pool by pool, so a
+    /// report names the kind that holds or was refused a slot and not only its class.
+    #[cfg(any(test, feature = "object-pool"))]
+    by_pool: [ClassCount; POOLS],
 }
 
 impl Pools {
@@ -969,6 +986,8 @@ impl Pools {
             ends: [0; POOLS],
             #[cfg(any(test, feature = "object-pool"))]
             counts: [ClassCount::default(); CLASSES + 1],
+            #[cfg(any(test, feature = "object-pool"))]
+            by_pool: [ClassCount::default(); POOLS],
         }
     }
 
@@ -1020,7 +1039,7 @@ impl Pools {
         let size = pool.size;
         // SAFETY: the pool was laid over the memory at `base`.
         let slot = unsafe { pool.take(base) };
-        self.counted(size, slot)
+        self.counted(Some(kind as usize), size, slot)
     }
 
     /// A block of at least `bytes` bytes from the pools of payload blocks, and the bytes it has:
@@ -1029,41 +1048,58 @@ impl Pools {
     /// the bytes' own class when no pool's blocks hold them.
     fn take_payload(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
         let base = self.base;
+        // The smallest pool whose blocks hold the bytes, by its place among the pools and its
+        // blocks' size: where a refusal is counted.
         let mut home = None;
         let mut taken = None;
-        for pool in self.pools.iter_mut().skip(KINDS) {
+        for (at, pool) in self.pools.iter_mut().enumerate().skip(KINDS) {
             if pool.size < bytes {
                 continue;
             }
-            home = home.or(Some(pool.size));
+            home = home.or(Some((at, pool.size)));
             // SAFETY: the pool was laid over the memory at `base`.
             if let Some(block) = unsafe { pool.take(base) } {
-                taken = Some((block, pool.size));
+                taken = Some((at, block, pool.size));
                 break;
             }
         }
         match taken {
-            Some((block, size)) => self.counted(size, Some(block)).map(|block| (block, size)),
+            Some((at, block, size)) => self
+                .counted(Some(at), size, Some(block))
+                .map(|block| (block, size)),
             None => {
-                self.counted(home.unwrap_or(bytes), None);
+                self.counted(
+                    home.map(|(at, _)| at),
+                    home.map_or(bytes, |(_, size)| size),
+                    None,
+                );
                 None
             }
         }
     }
 
-    /// Count a take from a pool of slots of `size` bytes in its class: one more in use, or one
-    /// more refused for a `slot` of none. Out of line: an object's take and a payload's both end
-    /// here.
+    /// Count a take from `pool`, of slots of `size` bytes, in that pool and in its class: one
+    /// more in use, or one more refused for a `slot` of none. A refusal no pool's slots would
+    /// have held names no pool and is counted in the class of its bytes alone. Out of line: an
+    /// object's take and a payload's both end here.
     #[cfg(any(test, feature = "object-pool"))]
     #[inline(never)]
-    fn counted(&mut self, size: usize, slot: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
-        let count = self.counts.get_mut(count_of(size))?;
-        match slot {
-            Some(_) => {
-                count.in_use = count.in_use.saturating_add(1);
-                count.high_water = count.high_water.max(count.in_use);
+    fn counted(
+        &mut self,
+        pool: Option<usize>,
+        size: usize,
+        slot: Option<NonNull<u8>>,
+    ) -> Option<NonNull<u8>> {
+        let by_pool = pool.and_then(|pool| self.by_pool.get_mut(pool));
+        let by_class = self.counts.get_mut(count_of(size));
+        for count in [by_pool, by_class].into_iter().flatten() {
+            match slot {
+                Some(_) => {
+                    count.in_use = count.in_use.saturating_add(1);
+                    count.high_water = count.high_water.max(count.in_use);
+                }
+                None => count.refused = count.refused.saturating_add(1),
             }
-            None => count.refused = count.refused.saturating_add(1),
         }
         slot
     }
@@ -1072,7 +1108,12 @@ impl Pools {
     /// refusal write nothing more than the pool's own list.
     #[cfg(not(any(test, feature = "object-pool")))]
     #[inline(always)]
-    fn counted(&mut self, _size: usize, slot: Option<NonNull<u8>>) -> Option<NonNull<u8>> {
+    fn counted(
+        &mut self,
+        _pool: Option<usize>,
+        _size: usize,
+        slot: Option<NonNull<u8>>,
+    ) -> Option<NonNull<u8>> {
         slot
     }
 
@@ -1118,8 +1159,13 @@ impl Pools {
         };
         pool.free = Some(place);
         #[cfg(any(test, feature = "object-pool"))]
-        if let Some(count) = self.counts.get_mut(count_of(pool.size)) {
-            count.in_use = count.in_use.saturating_sub(1);
+        {
+            let size = pool.size;
+            let by_pool = self.by_pool.get_mut(kind);
+            let by_class = self.counts.get_mut(count_of(size));
+            for count in [by_pool, by_class].into_iter().flatten() {
+                count.in_use = count.in_use.saturating_sub(1);
+            }
         }
         true
     }
@@ -1133,12 +1179,12 @@ impl Pools {
             self.pools
                 .get(row.pool)
                 .filter(|pool| count > pool.slots)
-                .map(|pool| pool.size)
+                .map(|pool| (row.pool, pool.size))
         });
-        let Some(size) = short else {
+        let Some((pool, size)) = short else {
             return Ok(());
         };
-        self.counted(size, None);
+        self.counted(Some(pool), size, None);
         Err(OpenRefusal::PastCounts)
     }
 
@@ -1149,6 +1195,25 @@ impl Pools {
             .iter()
             .map(|count| count.in_use)
             .fold(0, usize::saturating_add)
+    }
+
+    /// The pool at `pool` among the pools (a kind's number, or a pool of payload blocks after
+    /// the kinds) alone: its slots' size, its slots and their bytes, and its own counts.
+    #[cfg(any(test, feature = "object-pool"))]
+    fn pool_report(&self, pool: usize) -> ClassReport {
+        let count = self.by_pool.get(pool).copied().unwrap_or_default();
+        let (slots, size) = self
+            .pools
+            .get(pool)
+            .map_or((0, 0), |pool| (pool.slots, pool.size));
+        ClassReport {
+            slot_bytes: size,
+            slots,
+            bytes: slots.saturating_mul(size),
+            in_use: count.in_use,
+            high_water: count.high_water,
+            refused: count.refused,
+        }
     }
 
     /// The pools of size class `class` together.
@@ -1190,17 +1255,27 @@ impl Reserved {
     /// None reserved.
     const NONE: Self = Self { pools: None };
 
-    /// The region, reserved here from [`first_plan`] in one allocation when none is; `None` when
-    /// the heap has not the memory, and the next asking asks again. One body for every caller: an
-    /// object's take, a payload block's and an open's judgement.
+    /// The region, reserved here from [`first_plan`] in one block of the build's memory
+    /// ([`build_memory`]) when none is; `None` when that memory has none to give, and the next
+    /// asking asks again. One body for every caller: an object's take, a payload block's and an
+    /// open's judgement.
     #[inline(never)]
     fn region(&mut self) -> Option<&mut Pools> {
+        self.region_from(build_memory)
+    }
+
+    /// [`Self::region`], reserved when none is from `memory`, which gives a block of the bytes it
+    /// is asked, aligned to a slot, and the origin that lets it go, or `None` when it has none.
+    fn region_from(
+        &mut self,
+        memory: impl FnOnce(usize) -> Option<(NonNull<u8>, Origin)>,
+    ) -> Option<&mut Pools> {
         if self.pools.is_none() {
             let plan = first_plan()?;
-            let (base, layout) = plan.bytes().ok().and_then(heap_memory)?;
-            // SAFETY: no region is held; the allocation is this layout's, of the plan's bytes,
-            // aligned to the slot, and no one else's.
-            unsafe { self.lay(base, plan, Origin::Heap(layout)) };
+            let (base, origin) = plan.bytes().ok().and_then(memory)?;
+            // SAFETY: no region is held; the block is the origin's, of the plan's bytes, aligned
+            // to the slot, and no one else's.
+            unsafe { self.lay(base, plan, origin) };
         }
         self.pools.as_mut()
     }
@@ -1217,14 +1292,20 @@ impl Reserved {
     /// Admit an open whose config states `held` against the region, reserved here when none is
     /// ([`Self::region`]): nothing is reserved for the open itself.
     fn admit_open(&mut self, held: &Held) -> Result<(), OpenRefusal> {
-        self.region().ok_or(OpenRefusal::NoMemory)?.admit(held)
+        Self::admitted(self.region(), held)
+    }
+
+    /// An open whose config states `held` judged against `region`: refused for want of memory
+    /// when no region could be reserved.
+    fn admitted(region: Option<&mut Pools>, held: &Held) -> Result<(), OpenRefusal> {
+        region.ok_or(OpenRefusal::NoMemory)?.admit(held)
     }
 }
 
 /// Why the process pools refuse an open, which `z_open` answers with [`Self::code`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenRefusal {
-    /// No region is reserved and the heap has not the memory for one.
+    /// No region is reserved and the build's memory has none to give for one.
     NoMemory,
     /// The config states more of a held value than the region holds ([`Pools::admit`]).
     PastCounts,
@@ -1448,15 +1529,47 @@ const fn each<const CEILING: usize>(value: Quota) -> Option<usize> {
     }
 }
 
+/// The layout of pools of `bytes` bytes, aligned to a slot; `None` when no layout admits the
+/// bytes or they are none.
+fn region_layout(bytes: usize) -> Option<Layout> {
+    Layout::from_size_align(bytes, SLOT_ALIGN)
+        .ok()
+        .filter(|layout| layout.size() != 0)
+}
+
 /// The memory of pools of `bytes` bytes from the heap, in one allocation, and its layout; `None`
 /// when the heap has not the memory, or no layout admits the bytes or they are none.
+#[cfg(any(test, feature = "object-pool", feature = "engine-tokio"))]
 fn heap_memory(bytes: usize) -> Option<(NonNull<u8>, Layout)> {
-    let layout = Layout::from_size_align(bytes, SLOT_ALIGN)
-        .ok()
-        .filter(|layout| layout.size() != 0)?;
+    let layout = region_layout(bytes)?;
     // SAFETY: the layout is not of zero bytes.
     let base = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?;
     Some((base, layout))
+}
+
+/// The memory of pools of `bytes` bytes from `memory`, in one block, and the origin that gives it
+/// back; `None` when `memory` has none to give, or no layout admits the bytes or they are none.
+#[cfg(not(feature = "engine-tokio"))]
+fn arena_memory(memory: &'static dyn ArenaMemory, bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    let layout = region_layout(bytes)?;
+    let base = memory.reserve(layout)?;
+    Some((base, Origin::Memory(memory, layout)))
+}
+
+/// The memory the library reserves the build's region from itself ([`Reserved::region`]): on the
+/// cooperative engine the memory its sessions' arenas are reserved from, which on a host is the
+/// system's fresh pages, never the program's `malloc`, so a program that let go of everything it
+/// made has nothing left on its heap.
+#[cfg(not(feature = "engine-tokio"))]
+fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    arena_memory(crate::session::PRESET_MEMORY, bytes)
+}
+
+/// The memory the library reserves the build's region from itself on the tokio engine: its heap,
+/// as its sessions allocate.
+#[cfg(feature = "engine-tokio")]
+fn build_memory(bytes: usize) -> Option<(NonNull<u8>, Origin)> {
+    heap_memory(bytes).map(|(base, layout)| (base, Origin::Heap(layout)))
 }
 
 /// The pools of `plan` from the heap in one allocation, or `None` when the heap has not the
@@ -1735,6 +1848,168 @@ pub(crate) fn report(class: usize) -> ClassReport {
             ..Default::default()
         },
     })
+}
+
+/// Why a number names no pool `zext_object_pool_get_kind` reports.
+#[cfg(any(test, feature = "object-pool"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KindNotReported {
+    /// No kind has the number: past the last, or a kind whose objects take no slot any longer.
+    NoSuchKind,
+    /// A kind this build keeps no pool of.
+    NotKept,
+}
+
+/// How many numbers the kinds and the pools of payload blocks take, the kinds' first: the numbers
+/// `zext.h` names them by, which [`pool_of_kind`] spells out.
+#[cfg(any(test, feature = "object-pool"))]
+pub(crate) const KIND_NUMBERS: usize = KINDS + PAYLOAD_CLASSES;
+
+#[cfg(any(test, feature = "object-pool"))]
+const _: () = assert!(
+    KINDS == 23 && PAYLOAD_CLASSES == 3,
+    "the header numbers the pools of payload blocks 23, 24 and 25"
+);
+
+/// A pool as the index of the pools, where this build lays it out: `None` for [`POOLS`], the
+/// index of a kind the build has none of, and for a kind whose objects lie elsewhere, which the
+/// build's plans give no slot bytes (an entity of the cooperative engine lies in its session's
+/// arena).
+#[cfg(any(test, feature = "object-pool"))]
+fn kept(pool: usize) -> Option<usize> {
+    Plan::SIZES
+        .get(pool)
+        .is_some_and(|&bytes| bytes > 0)
+        .then_some(pool)
+}
+
+/// The pool of the tokio engine's sessions, or none on the cooperative engine, whose sessions lie
+/// in their own arenas.
+#[cfg(any(test, feature = "object-pool"))]
+const SESSION_POOL: usize = {
+    #[cfg(feature = "engine-tokio")]
+    let pool = Kind::Session as usize;
+    #[cfg(not(feature = "engine-tokio"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of queriers, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const QUERIER_POOL: usize = {
+    #[cfg(feature = "query")]
+    let pool = Kind::Querier as usize;
+    #[cfg(not(feature = "query"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of gets, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const GET_POOL: usize = {
+    #[cfg(feature = "query")]
+    let pool = Kind::Get as usize;
+    #[cfg(not(feature = "query"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of liveliness gets, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const LIVELINESS_GET_POOL: usize = {
+    #[cfg(feature = "liveliness-get")]
+    let pool = Kind::LivelinessGet as usize;
+    #[cfg(not(feature = "liveliness-get"))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pool of declaration watches, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const DECL_WATCH_POOL: usize = {
+    #[cfg(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    ))]
+    let pool = Kind::DeclWatch as usize;
+    #[cfg(not(any(
+        feature = "remote-declaration-watch",
+        feature = "declarations-synced-event"
+    )))]
+    let pool = POOLS;
+    pool
+};
+
+/// The pools of transport and of link events listeners, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const EVENTS_LISTENER_POOLS: [usize; 2] = {
+    #[cfg(feature = "connectivity")]
+    let pools = [
+        Kind::TransportEventsListener as usize,
+        Kind::LinkEventsListener as usize,
+    ];
+    #[cfg(not(feature = "connectivity"))]
+    let pools = [POOLS; 2];
+    pools
+};
+
+/// The pools of advanced publishers and subscribers, or none in a build without them.
+#[cfg(any(test, feature = "object-pool"))]
+const ADVANCED_POOLS: [usize; 2] = {
+    #[cfg(feature = "advanced")]
+    let pools = [
+        Kind::AdvancedPublisher as usize,
+        Kind::AdvancedSubscriber as usize,
+    ];
+    #[cfg(not(feature = "advanced"))]
+    let pools = [POOLS; 2];
+    pools
+};
+
+/// The pool the door's number of a kind names, the numbers being the kinds' own
+/// (`crate::object_slot::Kind`) and after them the pools of payload blocks, small, middle and
+/// largest: `Ok` with its index among the pools; [`KindNotReported::NoSuchKind`] for a number no
+/// kind has; [`KindNotReported::NotKept`] for a kind this build keeps no pool of.
+#[cfg(any(test, feature = "object-pool"))]
+pub(crate) fn pool_of_kind(number: usize) -> Result<usize, KindNotReported> {
+    let pool = match number {
+        0 => SESSION_POOL,
+        6 => Kind::Sample as usize,
+        7 => REPLY_POOL,
+        8 => QUERY_POOL,
+        10 => Kind::Config as usize,
+        11 => HELLO_POOL,
+        12 => QUERIER_POOL,
+        13 => Kind::Keyexpr as usize,
+        14 => Kind::Encoding as usize,
+        15 => GET_POOL,
+        16 => LIVELINESS_GET_POOL,
+        18 => DECL_WATCH_POOL,
+        19 => EVENTS_LISTENER_POOLS[0],
+        20 => ADVANCED_POOLS[0],
+        21 => ADVANCED_POOLS[1],
+        22 => EVENTS_LISTENER_POOLS[1],
+        // The pools of payload blocks follow the kinds, by the class their counts are stated in.
+        23 => payload_pool(0),
+        24 => payload_pool(1),
+        25 => payload_pool(2),
+        _ => return Err(KindNotReported::NoSuchKind),
+    };
+    kept(pool).ok_or(KindNotReported::NotKept)
+}
+
+/// The pool of the kind `number` names ([`pool_of_kind`]) alone; with none reserved, the size of
+/// its slots alone.
+#[cfg(feature = "object-pool")]
+pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported> {
+    let pool = pool_of_kind(number)?;
+    Ok(RESERVED.with(|reserved| match &reserved.pools {
+        Some(pools) => pools.pool_report(pool),
+        None => ClassReport {
+            slot_bytes: Plan::SIZES.get(pool).copied().unwrap_or(0),
+            ..Default::default()
+        },
+    }))
 }
 
 /// Give the pools up, and on the cooperative engine the count of sessions they were reserved with,
@@ -2726,34 +3001,93 @@ mod tests {
         assert_eq!(pools.held(), 0);
     }
 
-    /// The limits a session opens under are read where they bound an entity.
+    /// The bound an entity takes of `value`, the limit a session opens under, where `build` is
+    /// the build's value of it: the build's value for a limit left open, the limit for one closed
+    /// at or under the build's value, and none for one over it or a build that states no bound.
+    fn bound_within(value: Quota, build: usize) -> Option<usize> {
+        let build = Quota::at_most(build).most();
+        match (value.most(), build) {
+            (_, None) => None,
+            (None, Some(build)) => Some(build),
+            (Some(value), Some(build)) => (value <= build).then_some(value),
+        }
+    }
+
+    /// The limits a session opens under are read where they bound an entity, each within the
+    /// build's value of it: an open limit takes the build's value, a closed one itself, and one
+    /// over the build's value none. Turned red by a bound read off the limit alone, which leaves an
+    /// open limit unbounded, or by one that takes the build's value over a closed limit.
     #[test]
     fn the_bounds_are_the_limits_of_the_session() {
+        assert_eq!(
+            each::<16>(Quota::UNBOUNDED),
+            Some(16),
+            "open: the build's value"
+        );
+        assert_eq!(each::<16>(Quota::at_most(3)), Some(3), "closed: the limit");
+        assert_eq!(
+            each::<16>(Quota::at_most(16)),
+            Some(16),
+            "closed at the build's value"
+        );
+        assert_eq!(
+            each::<16>(Quota::at_most(17)),
+            None,
+            "over the build's value"
+        );
+
         let limits = session_limits();
         let bounds = Bounds::of(&limits);
-        assert_eq!(bounds.queriers, limits.max_queriers().most());
-        assert_eq!(bounds.keyexprs, limits.max_declared_keyexprs().most());
-        assert_eq!(bounds.gets, limits.max_pending_queries().most());
+        assert_eq!(
+            bounds.queriers,
+            bound_within(limits.max_queriers(), caps::MAX_QUERIERS)
+        );
+        assert_eq!(
+            bounds.keyexprs,
+            bound_within(limits.max_declared_keyexprs(), caps::MAX_DECLARED_KEYEXPRS)
+        );
+        assert_eq!(
+            bounds.gets,
+            bound_within(limits.max_pending_queries(), caps::MAX_PENDING_QUERIES)
+        );
         assert_eq!(
             bounds.liveliness_gets,
-            limits.max_pending_liveliness_gets().most()
+            bound_within(
+                limits.max_pending_liveliness_gets(),
+                caps::MAX_PENDING_LIVELINESS_GETS
+            )
         );
-        assert_eq!(bounds.decl_watches, limits.max_decl_watches().most());
+        assert_eq!(
+            bounds.decl_watches,
+            bound_within(limits.max_decl_watches(), caps::MAX_DECL_WATCHES)
+        );
         assert_eq!(
             bounds.transport_events_listeners,
-            limits.max_transport_events_listeners().most()
+            bound_within(
+                limits.max_transport_events_listeners(),
+                caps::MAX_TRANSPORT_EVENTS_LISTENERS
+            )
         );
         assert_eq!(
             bounds.advanced_publishers,
-            limits.max_advanced_publishers().most()
+            bound_within(
+                limits.max_advanced_publishers(),
+                caps::MAX_ADVANCED_PUBLISHERS
+            )
         );
         assert_eq!(
             bounds.advanced_subscribers,
-            limits.max_advanced_subscribers().most()
+            bound_within(
+                limits.max_advanced_subscribers(),
+                caps::MAX_ADVANCED_SUBSCRIBERS
+            )
         );
         assert_eq!(
             bounds.link_events_listeners,
-            limits.max_link_events_listeners().most()
+            bound_within(
+                limits.max_link_events_listeners(),
+                caps::MAX_LINK_EVENTS_LISTENERS
+            )
         );
     }
 
@@ -2971,15 +3305,15 @@ mod tests {
         assert_eq!(reserved.admit_open(&as_many), Ok(()), "as much again opens");
     }
 
-    /// With no region reserved an open reserves it and is judged against it; when the heap has not
-    /// the memory, the open is refused by name with zenoh-pico's code, nothing is held, and the
+    /// With no region reserved an open reserves it and is judged against it; when the memory has
+    /// none to give, the open is refused by name with zenoh-pico's code, nothing is held, and the
     /// next asking reserves it. Turned red by an open admitted with no region, or a region held
     /// that was never laid.
     #[test]
     fn an_open_with_no_region_reserves_it_or_is_refused_for_want_of_memory() {
         let mut reserved = Reserved::NONE;
         assert_eq!(
-            crate::test_heap::refused(|| reserved.admit_open(&Held::BUILD)),
+            Reserved::admitted(reserved.region_from(|_| None), &Held::BUILD),
             Err(OpenRefusal::NoMemory)
         );
         assert_eq!(OpenRefusal::NoMemory.code(), Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -3106,6 +3440,12 @@ mod tests {
     fn no_memory_is_asked_for_no_byte_or_past_a_layout() {
         assert!(heap_memory(0).is_none());
         assert!(heap_memory(usize::MAX).is_none());
+        #[cfg(not(feature = "engine-tokio"))]
+        {
+            let memory = &wz_capi_coop::arena::AllocatorMemory;
+            assert!(arena_memory(memory, 0).is_none());
+            assert!(arena_memory(memory, usize::MAX).is_none());
+        }
         let (base, layout) = heap_memory(SLOT_ALIGN).expect("the test's heap has the memory");
         assert_eq!(
             (layout.size(), base.as_ptr() as usize % SLOT_ALIGN),
@@ -3134,6 +3474,76 @@ mod tests {
         }
     }
 
+    /// The build's region on a host is reserved from the memory a session's arena is, the system's
+    /// fresh pages: with every allocation of the global allocator refused it is still reserved,
+    /// of the plan's bytes, from a memory said zero, so a program that let go of everything it
+    /// made has no block of it left on its heap. Turned red by a region taken from the heap
+    /// (`heap_memory` in `build_memory`), which the refusal refuses.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn the_builds_region_on_a_host_takes_nothing_from_the_heap() {
+        let plan = first_plan().expect("the test binary's counts make pools");
+        let mut reserved = Reserved::NONE;
+        let origin = crate::test_heap::refused(|| reserved.region().map(|pools| pools.origin));
+        let Some(Origin::Memory(memory, layout)) = origin else {
+            panic!("the region is reserved from the arena's memory, not the heap");
+        };
+        assert!(memory.reserves_zeroed(), "the system's fresh pages");
+        assert_eq!(Ok(layout.size()), plan.bytes());
+    }
+
+    /// A region reserved from a memory is given back to it, whole and once, when its pools are let
+    /// go, as `release` and a refused `install` let them go. Turned red by an origin that gives
+    /// nothing back, or gives back another size than it reserved.
+    #[cfg(not(feature = "engine-tokio"))]
+    #[test]
+    fn a_region_is_given_back_to_the_memory_it_came_from() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// The allocator's memory, counting the bytes reserved and given back.
+        struct Counted {
+            reserved: AtomicUsize,
+            released: AtomicUsize,
+        }
+
+        impl ArenaMemory for Counted {
+            fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+                self.reserved.fetch_add(layout.size(), Ordering::SeqCst);
+                wz_capi_coop::arena::AllocatorMemory.reserve(layout)
+            }
+
+            unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+                self.released.fetch_add(layout.size(), Ordering::SeqCst);
+                // SAFETY: the caller's: `reserve` gave `base` for `layout`, given back once.
+                unsafe { wz_capi_coop::arena::AllocatorMemory.release(base, layout) }
+            }
+        }
+
+        static COUNTED: Counted = Counted {
+            reserved: AtomicUsize::new(0),
+            released: AtomicUsize::new(0),
+        };
+        let mut reserved = Reserved::NONE;
+        let bytes = reserved
+            .region_from(|bytes| arena_memory(&COUNTED, bytes))
+            .expect("the test's heap has the memory")
+            .bytes;
+        assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
+        assert_eq!(
+            COUNTED.released.load(Ordering::SeqCst),
+            0,
+            "held while laid"
+        );
+        assert!(reserved.region().is_some(), "and found again, not reserved");
+        assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
+        drop(reserved);
+        assert_eq!(
+            COUNTED.released.load(Ordering::SeqCst),
+            bytes,
+            "given back whole"
+        );
+    }
+
     /// The held values are the capacities the declaration classes as counts the first open
     /// states, each once and no other: the configs' count, made before any open, is not among
     /// them. Turned red by an id dropped from either list, or added to one alone.
@@ -3150,5 +3560,136 @@ mod tests {
             let found = ids.iter().filter(|&&held| held == *id).count();
             assert_eq!(found, 1, "{id} among the held values");
         }
+    }
+
+    /// Each pool counts its own takes, give-backs and refusals, apart from a pool of another kind
+    /// whose slots are of the same size and so of the same class. Turned red by a count kept by
+    /// class alone, or a give-back uncounted in the pool the place lies in.
+    #[test]
+    fn each_pool_counts_its_own_objects_apart_from_a_kind_of_the_same_size() {
+        let mut memory = Memory([0; 512]);
+        let plan = plan_of(&[(Kind::Sample, 1, 16), (Kind::Config, 2, 16)]);
+        let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
+        // SAFETY: the memory is aligned, long enough and used by nothing else.
+        let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
+        let sample = pools.take(Kind::Sample, 16).expect("the one sample slot");
+        assert_eq!(
+            pools.take(Kind::Sample, 16),
+            None,
+            "the sample pool is full"
+        );
+        let config = pools.take(Kind::Config, 16).expect("a config slot");
+        let samples = pools.pool_report(Kind::Sample as usize);
+        let configs = pools.pool_report(Kind::Config as usize);
+        assert_eq!(
+            (
+                samples.slots,
+                samples.in_use,
+                samples.high_water,
+                samples.refused
+            ),
+            (1, 1, 1, 1)
+        );
+        assert_eq!(
+            (
+                configs.slots,
+                configs.in_use,
+                configs.high_water,
+                configs.refused
+            ),
+            (2, 1, 1, 0)
+        );
+        assert_eq!((samples.slot_bytes, samples.bytes), (16, 16));
+        assert_eq!((configs.slot_bytes, configs.bytes), (16, 32));
+        let class = pools.report(0);
+        assert_eq!(
+            (class.in_use, class.refused),
+            (2, 1),
+            "CONTROL: the class sums both kinds"
+        );
+        assert!(pools.give_back(config));
+        assert_eq!(pools.pool_report(Kind::Config as usize).in_use, 0);
+        assert_eq!(
+            pools.pool_report(Kind::Sample as usize).in_use,
+            1,
+            "a give-back of a config leaves the sample counted"
+        );
+        assert!(pools.give_back(sample));
+        assert_eq!(pools.pool_report(Kind::Sample as usize).in_use, 0);
+        assert_eq!(pools.pool_report(Kind::Config as usize).high_water, 1);
+    }
+
+    /// An open that states more of a held value than its pool holds is a refusal of that pool.
+    /// Turned red by a refusal counted in the class alone.
+    #[test]
+    fn an_open_past_a_held_value_is_a_refusal_of_its_pool() {
+        let mut pools = Pools::unlaid(NonNull::dangling(), Origin::Program);
+        let (at, row) = HELD_ROWS
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.pool < POOLS)
+            .expect("the build keeps a pool of some held value");
+        let mut one = Held([0; HELD]);
+        one.0[at] = 1;
+        assert_eq!(pools.admit(&one), Err(OpenRefusal::PastCounts));
+        assert_eq!(pools.pool_report(row.pool).refused, 1, "{}", row.id);
+        let others: usize = (0..POOLS)
+            .filter(|&pool| pool != row.pool)
+            .map(|pool| pools.pool_report(pool).refused)
+            .sum();
+        assert_eq!(others, 0, "no other pool counts it");
+    }
+
+    /// A payload no free block takes is a refusal of the smallest pool whose blocks hold it, and
+    /// one no pool's blocks hold is a refusal of none. Turned red by a refusal counted in the pool
+    /// the search ended at, or in a pool whose blocks are too small.
+    #[test]
+    fn a_payload_refused_is_counted_in_the_smallest_pool_that_holds_it() {
+        let mut memory = Memory([0; 512]);
+        let mut pools = payload_pools(&mut memory, &[], [(32, 1), (64, 1), (128, 0)]);
+        let (small, _) = pools.take_payload(32).expect("the small block");
+        let (middle, _) = pools.take_payload(32).expect("the middle block");
+        assert_eq!(pools.pool_report(KINDS).in_use, 1);
+        assert_eq!(pools.pool_report(KINDS + 1).in_use, 1);
+        assert_eq!(pools.take_payload(16), None);
+        assert_eq!(pools.pool_report(KINDS).refused, 1);
+        assert_eq!(pools.pool_report(KINDS + 1).refused, 0);
+        assert_eq!(pools.take_payload(100), None);
+        assert_eq!(pools.pool_report(KINDS + 2).refused, 1);
+        assert_eq!(pools.take_payload(129), None, "no pool's blocks hold it");
+        let refused: usize = (0..POOLS).map(|pool| pools.pool_report(pool).refused).sum();
+        assert_eq!(refused, 2, "the third refusal is no pool's");
+        assert!(pools.give_back(small) && pools.give_back(middle));
+        assert_eq!(pools.pool_report(KINDS).in_use, 0);
+        assert_eq!(pools.pool_report(KINDS + 1).in_use, 0);
+    }
+
+    /// The door's numbers name the kinds' own pools and, after them, the pools of payload blocks
+    /// by the class their counts are stated in; a gap and a number past the last name none. Turned
+    /// red by a number moved off its kind, or a gap read as a kind.
+    #[test]
+    fn the_doors_numbers_name_each_kinds_own_pool() {
+        assert_eq!(pool_of_kind(6), Ok(Kind::Sample as usize));
+        assert_eq!(pool_of_kind(10), Ok(Kind::Config as usize));
+        assert_eq!(pool_of_kind(13), Ok(Kind::Keyexpr as usize));
+        assert_eq!(pool_of_kind(14), Ok(Kind::Encoding as usize));
+        for class in 0..PAYLOAD_CLASSES {
+            assert_eq!(pool_of_kind(KINDS + class), Ok(payload_pool(class)));
+        }
+        for gap in [1, 2, 3, 4, 5, 9, 17, KIND_NUMBERS, usize::MAX] {
+            assert_eq!(pool_of_kind(gap), Err(KindNotReported::NoSuchKind), "{gap}");
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        assert_eq!(pool_of_kind(0), Err(KindNotReported::NotKept));
+        #[cfg(feature = "engine-tokio")]
+        assert_eq!(pool_of_kind(0), Ok(Kind::Session as usize));
+        // A querier lies in a pool on the tokio engine only; on the cooperative engine it lies in
+        // its session's arena, and a build without queries has none.
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        assert_eq!(pool_of_kind(12), Ok(Kind::Querier as usize));
+        #[cfg(not(all(feature = "engine-tokio", feature = "query")))]
+        assert_eq!(pool_of_kind(12), Err(KindNotReported::NotKept));
+        #[cfg(feature = "query")]
+        assert_eq!(pool_of_kind(7), Ok(Kind::Reply as usize));
     }
 }

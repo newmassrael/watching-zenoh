@@ -25,6 +25,15 @@ The program-transport cell and the udp cells are measured on builds of their own
 is off adds nothing to a build, so the preset's build is the one the other transports are measured on; wz
 measures what it carries beyond the preset on the preset with that capability alone.
 
+**A library of the single-threaded arm.** The same program is built against a library of zenoh-pico's
+single-threaded arm (`Z_FEATURE_MULTI_THREAD 0`: the release's single-threaded library on Windows, and
+zenoh-pico built in that arm as its arm P, which `windows-plan` derives from the package's features). Such a
+library starts no task of its own, so the program steps its session with `zp_spin_once`, as zenoh-pico's
+single-threaded examples do, and every callback runs inside that call: each wait of a role steps the session
+where the multi-threaded build sleeps, ping steps it while it waits for its answer, and pub, which reads
+nothing, steps it once a second of its loop to read its peer's keep-alives (`perf_probe.c`, `step_session`,
+`idle_ms`, `pub_step`). The roles print the same lines, so a reading of that arm is read as any other.
+
 **The preset.** Arm W carries the capabilities zenoh-pico's own default build has, no more:
 `configs/zenoh-pico_defconfig`, generated from the declaration's `upstream_on` and `upstream_off`
 (`deploy/wz-config.toml`), resolved as the parity matrix resolves its arm W
@@ -35,7 +44,7 @@ unstable API); a ratio read from them charges wz for code pico leaves out. `refe
 the original as `wz_preset`.
 
 **The engine.** Arm W is built on the engine the package for a host ships on, which its profile
-`configs/profiles/host-peer-ext.conf` chooses on the global axis `engine`, unless `PICO_CMP_ENGINE`
+`configs/profiles/host-peer-ext-admin.conf` chooses on the global axis `engine`, unless `PICO_CMP_ENGINE`
 (`tokio` or `coop`) names the other to compare them. `wz_config.py --bench-engine` is the one place a
 bench learns it, and `--bench-cargo-args` and `--bench-config-h` give the build and its header on it: on
 the tokio engine the crate's default build, on the cooperative one that build with what selects the
@@ -594,7 +603,7 @@ zenoh-pico --arch x64`: x64, the single library without `std`, the form a releas
 `docs/c-abi-engine-and-memory.md` E7, of configs/zenoh-pico_defconfig alone). Its manifest states `preset`
 `zenoh-pico`, and `windows-plan` refuses it unless its features and its build statement's digest are the
 preset's, so a plan of it says `wz_preset` `zenoh-pico` and the run's rows are judged against the table. The
-release package (`package-windows`, the profile `host-peer-ext`) runs the same matrix, but its plan states no
+release package (`package-windows`, the profile `host-peer-ext-admin`) runs the same matrix, but its plan states no
 preset, the runner says so, and the gate judges no row of it against this table. The preset package runs none of
 the examples in its test (they call wz's own doors, which the preset is built without) and no release carries it.
 Arm W's udp cells run on a second package of the same commit, the preset with `udp-listen`

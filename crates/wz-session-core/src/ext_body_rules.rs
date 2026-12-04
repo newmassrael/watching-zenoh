@@ -167,7 +167,8 @@ mod tests {
         assert_the_length_is_the_extent, network_carriers, unit, zbuf, Entry,
     };
     use crate::ext_admit::{
-        declared_identities, judge_ext_chain, judge_ext_entries, DeclarationKind, ZenohBody,
+        declared_identities, judge_ext_chain, judge_ext_entries, ChainRules, DeclarationKind,
+        ZenohBody,
     };
     use crate::ext_header::{ext_eid, EXT_FLAG_M};
     use wz_codecs::wire_const;
@@ -211,7 +212,7 @@ mod tests {
                 for m in [0u8, EXT_FLAG_M] {
                     let eid = id | m | EXT_ENC_MASK;
                     for z in [0u8, crate::ext_header::EXT_FLAG_Z] {
-                        let verdict = judge_ext_chain(carrier, [eid | z]);
+                        let verdict = judge_ext_chain(ChainRules::Body, carrier, [eid | z]);
                         assert_eq!(
                             verdict,
                             ExtAdmission::ReservedEncoding { eid },
@@ -225,6 +226,7 @@ mod tests {
         // Behind an admissible entry it is still the one reported.
         assert_eq!(
             judge_ext_chain(
+                ChainRules::Body,
                 ExtCarrier::Transport(wire_const::T_MID_INIT),
                 [0x81u8, 0x6F]
             ),
@@ -234,6 +236,7 @@ mod tests {
         for enc in [0x00u8, 0x20, 0x40] {
             assert_eq!(
                 judge_ext_chain(
+                    ChainRules::Body,
                     ExtCarrier::Transport(wire_const::T_MID_KEEP_ALIVE),
                     [0x0F | enc]
                 ),
@@ -242,7 +245,7 @@ mod tests {
         }
         // A carrier this build cannot name is still unjudged.
         assert_eq!(
-            judge_ext_chain(ExtCarrier::Transport(0x1F), [0x6F]),
+            judge_ext_chain(ChainRules::Body, ExtCarrier::Transport(0x1F), [0x6F]),
             ExtAdmission::Unjudged
         );
     }
@@ -327,7 +330,7 @@ mod tests {
                 (false, false) => ExtAdmission::MalformedExt { eid },
             };
             assert_eq!(
-                judge_ext_entries(carrier, [entry]),
+                judge_ext_entries(ChainRules::Body, carrier, [entry]),
                 want,
                 "{carrier:?}: {eid:#04x}"
             );

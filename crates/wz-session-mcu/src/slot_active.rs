@@ -69,7 +69,9 @@ fn put<C: ClockSource + 'static, D: BoxedLinkDriver + ?Sized + 'static>(
 ) -> Outcome {
     match handle.send_push_literal(key, body, true) {
         Ok(()) => Outcome::Sent,
-        Err(SendWireError::TransportUnavailable) => Outcome::Retry,
+        // Between transports, or its link took nothing within the deadline and the session was
+        // kept: the session cannot take it now.
+        Err(SendWireError::TransportUnavailable | SendWireError::Expired) => Outcome::Retry,
         Err(_) => Outcome::Refused,
     }
 }
@@ -164,9 +166,12 @@ impl<
                         state.record_asked(at);
                         Outcome::Sent
                     }
-                    // No free pending row now, or the session is between transports: both pass.
+                    // No free pending row now, the session is between transports, or its link
+                    // took nothing within the deadline: each passes.
                     Err(GetError::Register(RegisterError::TableFull))
-                    | Err(GetError::Send(SendWireError::TransportUnavailable)) => Outcome::Retry,
+                    | Err(GetError::Send(
+                        SendWireError::TransportUnavailable | SendWireError::Expired,
+                    )) => Outcome::Retry,
                     Err(_) => {
                         state.record_refused(at);
                         Outcome::Refused

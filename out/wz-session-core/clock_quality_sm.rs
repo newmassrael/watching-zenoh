@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 29974b7c8bdf760c4b9e7152ddb7232be7079ebd65b32a3007ee62cade89bd87
+// source-hash: 667aea4428619a040cc4e8a76275a5ef9932d5ab1b11c61807d7d2cce0e2c236
 // source: clock_quality.scxml
 
 
@@ -1247,6 +1247,10 @@ compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this bu
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
 compile_error!("feature `link-admission` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "alloc")))]
+compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
+compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -1337,8 +1341,6 @@ compile_error!("feature `session-extshm` requires `transport-shm`, which this bu
 compile_error!("feature `session-matching` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-matching", not(feature = "keyexpr-includes")))]
 compile_error!("feature `session-matching` requires `keyexpr-includes`, which this build leaves out (feature model `wz-session-core`)");
-#[cfg(all(feature = "session-multicast", not(feature = "interest-answer")))]
-compile_error!("feature `session-multicast` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-multicast", not(feature = "rx-control")))]
 compile_error!("feature `session-multicast` requires `rx-control`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-multicast", not(feature = "rx-push")))]

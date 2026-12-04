@@ -8,7 +8,7 @@ the two engines and in each of zenoh-pico's two threading arms. The example that
 `crates/wz-capi-pico/examples/c/periodic.c`, beside the read task; a session opened without it
 and stepped by the program, on a time base the program moves one period per cycle, is
 `crates/wz-capi-pico/examples/c/periodic_step.c`. The same order is written as a comment section
-of `crates/wz-capi-core/include/zext.h` ("the periodic run API").
+of `crates/wz-capi-core/include/zext/session.h` ("the periodic run API").
 
 ## The two arms are two builds
 
@@ -75,9 +75,8 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
 | `zp_send_keep_alive` (single-threaded) | `Z_OK` for a live session; the engine keeps the lease on its own schedule | sends a keep-alive on every link that is up |
 | `zp_send_join` (single-threaded) | `Z_OK` for a live session; a session that joined a group sends its Join now | `Z_OK` for a live session; nothing to send (no group) |
 | `zp_spin_once` (single-threaded) | `true` while the session is open | one step, as `zp_read`; `false` once the session is closed |
-| `zext_session_step` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED`: the engine steps the session on a thread of its own | one step on the caller's thread, waiting for input no longer than its bound; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
-| `zext_session_step_report` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED` | the step of `zext_session_step`, its report written: the next due, the links up, the datagrams and writes not sent |
-| `zext_config_drive` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED` for the application's drive | the session the config opens is driven by the application on the opening thread |
+| `zext_session_step` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED`: the engine steps the session on a thread of its own | one step on the caller's thread, waiting for input no longer than its bound, and, given a report, the report written: the next due, the links up, the datagrams and writes not sent; `ZEXT_ERR_READ_TASK_RUNS` while the read task runs; `_Z_ERR_SESSION_CLOSED` once the session is closed |
+| `zext_config_set_drive` (multi-threaded) | `ZEXT_ERR_UNSUPPORTED` for the application's drive | the session the config opens is driven by the application on the opening thread |
 | `zp_batch_start`, `_flush`, `_stop` | opens, flushes or closes the window on every face of the session | the same on the session's link |
 | `zp_read`, `zp_send_keep_alive`, `zp_send_join` on a closed or NULL session | `_Z_ERR_SESSION_CLOSED` | the same |
 | the batch calls on a NULL session | `_Z_ERR_SESSION_CLOSED` | the same |
@@ -93,13 +92,28 @@ one library serves one arm. The wz library follows: the `multi-thread` feature o
   example does. The cooperative engine keeps the promise; it is the engine of the C library on
   every host, Windows included (the release DLL, `configs/profiles/host-peer-ext.conf`).
 - **zenoh-pico's multi-threaded arm has no call that steps the session on the program's
-  thread.** wz's cooperative engine has `zext_session_step` and `zext_session_step_report`,
-  which also says when the session is next due, so a program sleeps until then and steps again.
-- **A session the application drives** (`zext_config_drive` with `ZEXT_DRIVE_APPLICATION`) goes
+  thread.** wz's cooperative engine has `zext_session_step`, whose report
+  also says when the session is next due, so a program sleeps until then and steps again.
+- **A session the application drives** (`zext_config_set_drive` with `ZEXT_DRIVE_APPLICATION`) goes
   further: no thread of the library runs for it, every call into the program's transport is made
   on the thread that opened it, inside a call of the program's, and no call waits for a transport
-  event. Its open only begins the dial, a write made before the link is up is refused
-  (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
+  event. Its open only begins the dial, the listeners and the group joins whose open the program
+  reports later. A listener or a group, both listen locators to zenoh-pico, that the program
+  refuses at the open or after it is opened again at the pace of the open's listen persistence
+  (`Z_CONFIG_LISTEN_TIMEOUT_KEY`), counted from its first refusal; once that time is over, or at
+  once where it tries nothing again, the open fails, or the step that hears it ends the session,
+  where the open requires its listen locators (`Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY`, on by
+  default) or nothing else is left to listen on, dial or join; otherwise it is passed over and
+  never opened again. A dial that never came up and that the program refuses, at the open or
+  after it, is judged by the same rule read for the connect locators: it is dialled again at the
+  pace of the open's connect persistence (`Z_CONFIG_CONNECT_TIMEOUT_KEY`), counted from the open;
+  once that time is over, or at once where it tries nothing again, the open fails, or the step
+  that hears it ends the session, where the open requires its connect locators
+  (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`, on by default for a client) or nothing else is left to
+  listen on or join; otherwise it is passed over and never dialled again. A group reported
+  `CLOSED` while the open is under way fails the open as a group whose link did not open. A write
+  made before the session holds a transport (a link up, a listener that listens or a group joined)
+  is refused (`Z_ERR_TRANSPORT_NOT_AVAILABLE`) and counted in the step report, and a step or a close made on
   another thread is refused. `docs/design/app-driven-session.md` states the whole contract.
 - **The period is the program's.** Nothing in the library paces the cycle. In the
   multi-threaded arm, and on the tokio engine in either arm, the library keeps the session's

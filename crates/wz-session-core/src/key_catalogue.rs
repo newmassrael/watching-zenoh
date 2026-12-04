@@ -37,8 +37,10 @@
 /// How many [`EntityKind`]s there are: the width of a key's row of the selection table.
 pub const KINDS: usize = 5;
 
-/// What an entity is.
+/// What an entity is. One byte, its index ([`Self::index`]), so a table a program lays out in C
+/// is read in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
 pub enum EntityKind {
     /// Puts samples on a key.
     Publisher,
@@ -62,6 +64,19 @@ impl EntityKind {
         EntityKind::LivelinessToken,
     ];
 
+    /// The kind at `index` of [`Self::ALL`], `None` past the last: how a byte a program wrote is
+    /// judged before it is read as a kind.
+    pub const fn of_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(EntityKind::Publisher),
+            1 => Some(EntityKind::Subscriber),
+            2 => Some(EntityKind::Queryable),
+            3 => Some(EntityKind::Querier),
+            4 => Some(EntityKind::LivelinessToken),
+            _ => None,
+        }
+    }
+
     /// The kind's place in [`Self::ALL`], which is its column in the selection table.
     pub const fn index(self) -> usize {
         match self {
@@ -74,8 +89,9 @@ impl EntityKind {
     }
 }
 
-/// A key of the set: its place in the sorted key table.
+/// A key of the set: its place in the sorted key table. Laid out as a `u16`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
 pub struct KeyId(u16);
 
 impl KeyId {
@@ -91,8 +107,9 @@ impl KeyId {
     }
 }
 
-/// An entity of the image: its row in the entity table.
+/// An entity of the image: its row in the entity table. Laid out as a `u16`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(transparent)]
 pub struct EntityId(u16);
 
 impl EntityId {
@@ -107,8 +124,11 @@ impl EntityId {
     }
 }
 
-/// One row of the entity table: what an entity is and the key it is declared on.
+/// One row of the entity table: what an entity is and the key it is declared on. Laid out as C
+/// lays out a struct of a `uint8_t` and a `uint16_t`, so a table a program lays out in C is read in
+/// place once its kinds are judged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub struct EntityRow {
     /// What the entity is.
     pub kind: EntityKind,
@@ -521,6 +541,26 @@ pub(crate) mod tests {
         members: &[EntityId],
     ) -> Result<usize, TableError> {
         KeyCatalogue::try_new(text, ends, offsets, members, &ENTITIES).map(|t| t.key_count())
+    }
+
+    /// Each kind is read back from its index and nothing past the last is a kind, and a row is
+    /// laid out as C lays out a `uint8_t` then a `uint16_t`. Turned red by an index that names
+    /// another kind, a byte past 4 read as one, or a row laid out by Rust's own rule.
+    #[test]
+    fn a_kind_is_read_off_its_index_and_a_row_is_laid_out_as_c_lays_it() {
+        for kind in EntityKind::ALL {
+            let index = u8::try_from(kind.index()).expect("five kinds");
+            assert_eq!(EntityKind::of_index(index), Some(kind));
+            assert_eq!(kind as u8, index);
+        }
+        assert_eq!(EntityKind::of_index(5), None);
+        assert_eq!(EntityKind::of_index(u8::MAX), None);
+        assert_eq!(core::mem::size_of::<EntityRow>(), 4);
+        assert_eq!(core::mem::align_of::<EntityRow>(), 2);
+        assert_eq!(core::mem::offset_of!(EntityRow, kind), 0);
+        assert_eq!(core::mem::offset_of!(EntityRow, key), 2);
+        assert_eq!(core::mem::size_of::<EntityId>(), 2);
+        assert_eq!(core::mem::size_of::<KeyId>(), 2);
     }
 
     #[test]

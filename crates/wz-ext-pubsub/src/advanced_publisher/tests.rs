@@ -274,11 +274,20 @@ fn with_the_policy_off_every_sample_carries_the_node_clocks_time() {
 }
 
 /// The one put body carries the time word its host's session orders, and a sample refused for
-/// want of a time sends nothing and takes no number, as zenoh-pico refuses the put whose
-/// `z_timestamp_new` failed. Turned red by a number taken before the time, or the proposal sent in
-/// place of the ordered word.
+/// want of a time sends nothing, as zenoh-pico refuses the put whose `z_timestamp_new` failed;
+/// taking the number after the time it takes none, before the time, as zenoh-pico does, it spends
+/// one. Turned red by `publish_sample` taking the number at the other place than `order` says, or
+/// the proposal sent in place of the ordered word.
 #[test]
-fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
+fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_a_number_as_ordered() {
+    for (order, after_refusal) in [(NumberOrder::AfterTime, 1), (NumberOrder::BeforeTime, 2)] {
+        refused_time_and_numbers(order, after_refusal);
+    }
+}
+
+/// Three puts numbered in `order`, the second refused its time: the third's number is
+/// `after_refusal`.
+fn refused_time_and_numbers(order: NumberOrder, after_refusal: u32) {
     let counter = AtomicU32::new(0);
     let sent = Sent::default();
     let put = |time: Result<u64, PublishError>| {
@@ -293,6 +302,7 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
+                order,
             },
             None::<&CacheStore>,
             || time,
@@ -311,7 +321,8 @@ fn the_put_body_carries_the_hosts_time_and_a_refused_time_takes_no_number() {
             .iter()
             .map(|sample| (sample.2, sample.3))
             .collect::<Vec<_>>(),
-        [(Some(42), Some(0)), (Some(43), Some(1))]
+        [(Some(42), Some(0)), (Some(43), Some(after_refusal))],
+        "{order:?}"
     );
 }
 
@@ -332,6 +343,90 @@ fn a_sample_the_host_could_not_send_is_not_kept() {
     );
     assert_eq!(refused, Err(PublishError::HeldConduit));
     assert_eq!(block.cache().map(CacheStore::len), Some(0));
+}
+
+/// A cache in lent bytes that refuses a new sample refuses the put past its depth before it is
+/// sent or numbered, and a put admitted and then refused by the send or the clock gives its room
+/// back, so the next put is admitted. Turned red by a put body that does not withdraw an admitted
+/// sample it did not keep (the third put is refused), or a cache that lets its oldest go.
+#[test]
+fn a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_its_room_back() {
+    let mut words = vec![0u64; 1024 / 8];
+    let span = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+    let span = core::ptr::NonNull::slice_from_raw_parts(span, 1024);
+    // SAFETY: `words` outlives the store, which is let go of below, and nothing else touches it.
+    let lent = unsafe {
+        crate::advanced_cache::LentCache::over(
+            CacheConfig {
+                max_samples: 2,
+                ..CacheConfig::default()
+            },
+            crate::advanced_cache::Overflow::RefuseNew,
+            span,
+        )
+    }
+    .expect("the span holds records");
+    let store = CacheStore::lent(CacheConfig::default(), lent);
+    let counter = AtomicU32::new(0);
+    let sent = Sent::default();
+    let put = |payload: &'static [u8], time: Result<u64, PublishError>, send_ok: bool| {
+        publish_sample(
+            &OnePut {
+                keyexpr: "demo/lent",
+                payload: SamplePayload::Bytes(payload),
+                options: AdvancedPutOptions::default(),
+                kind: SampleKind::Put,
+            },
+            SampleStamps {
+                zid: &[0x01],
+                eid: 7,
+                counter: Some(&counter),
+                order: NumberOrder::AfterTime,
+            },
+            Some(&store),
+            || time,
+            PublishOptions::put(),
+            |options| {
+                if send_ok {
+                    sent.send(payload, options.clone())
+                } else {
+                    Err(PublishError::HeldConduit)
+                }
+            },
+        )
+    };
+    assert_eq!(put(b"a", Ok(10), true), Ok(1));
+    assert_eq!(
+        put(b"b", Ok(11), false),
+        Err(PublishError::HeldConduit),
+        "the send refused it"
+    );
+    assert_eq!(
+        put(b"b", Err(PublishError::ClockUntrusted), true),
+        Err(PublishError::ClockUntrusted),
+        "the clock refused it"
+    );
+    assert_eq!(
+        put(b"b", Ok(12), true),
+        Ok(1),
+        "the refusals gave their room back"
+    );
+    assert_eq!(
+        put(b"c", Ok(13), true),
+        Err(PublishError::ExceedsCacheRoom),
+        "the cache is full and keeps what it holds"
+    );
+    assert_eq!(store.len(), 2);
+    assert_eq!(
+        sent.all()
+            .iter()
+            .map(|sample| (sample.2, sample.3))
+            .collect::<Vec<_>>(),
+        [(Some(10), Some(0)), (Some(12), Some(2))],
+        "the refused put past the depth sent nothing and took no number"
+    );
+    store.let_go();
+    assert_eq!(store.len(), 0);
 }
 
 /// What a keep was handed, sample by sample: its time word and its number.
@@ -376,6 +471,7 @@ fn a_puts_kept_record_carries_the_stamps_the_wire_carried() {
                 zid: &[0x01],
                 eid: 7,
                 counter: Some(&counter),
+                order: NumberOrder::AfterTime,
             },
             Some(&keep),
             || Ok(42),
@@ -702,17 +798,50 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
     }
 }
 
-/// One run's beacon: periodic every run once a sample was published, sporadic only when the
-/// counter moved past the last beacon. Turned red by the sporadic test read the other way, or a
-/// beacon before the first sample.
+/// One run's beacon under zenoh's rule: periodic every run once a sample was published, sporadic
+/// only when the counter moved past the last beacon. Turned red by the sporadic test read the
+/// other way, or a beacon before the first sample.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
 #[test]
 fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
-    assert_eq!(heartbeat_due(false, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(true, 0, 0), None, "nothing published");
-    assert_eq!(heartbeat_due(false, 3, 3), Some(2u32.to_le_bytes()));
-    assert_eq!(heartbeat_due(true, 3, 0), Some(2u32.to_le_bytes()));
-    assert_eq!(heartbeat_due(true, 3, 3), None, "the counter did not move");
+    use crate::advanced_contract::AdvancedContract::Zenoh;
+    assert_eq!(heartbeat_due(Zenoh, false, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(Zenoh, true, 0, 0), None, "nothing published");
+    assert_eq!(heartbeat_due(Zenoh, false, 3, 3), Some(2u32.to_le_bytes()));
+    assert_eq!(heartbeat_due(Zenoh, true, 3, 0), Some(2u32.to_le_bytes()));
+    assert_eq!(
+        heartbeat_due(Zenoh, true, 3, 3),
+        None,
+        "the counter did not move"
+    );
+}
+
+/// One run's beacon under zenoh-pico's rule: a periodic beacon every run, before the first sample
+/// too, with the number before the counter's, wrapping; a sporadic one as zenoh's. Turned red by
+/// the zenoh-pico arm taking zenoh's payload (no beacon before the first sample).
+#[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[test]
+fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number() {
+    use crate::advanced_contract::AdvancedContract::ZenohPico;
+    assert_eq!(
+        heartbeat_due(ZenohPico, false, 0, 0),
+        Some(u32::MAX.to_le_bytes()),
+        "nothing published: the number before 0"
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, false, 3, 3),
+        Some(2u32.to_le_bytes())
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, true, 0, 0),
+        None,
+        "nothing published"
+    );
+    assert_eq!(
+        heartbeat_due(ZenohPico, true, 3, 0),
+        Some(2u32.to_le_bytes())
+    );
+    assert_eq!(heartbeat_due(ZenohPico, true, 3, 3), None);
 }
 
 /// A node with no clock proposes the wall clock's time for a sample. Turned red by a proposal

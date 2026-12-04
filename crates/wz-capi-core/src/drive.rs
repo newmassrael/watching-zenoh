@@ -46,8 +46,8 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{
     drive_session_dyn_send, DriveClosures, EntropyUnavailable, IterationEvent, KeepAliveConf,
-    LinkRxConf, OsEntropy, RecordIntake, SendHostStage, SessionInitParams, SessionTimeouts,
-    SessionZid, SigningKey, TxQueueConf, WhatAmI,
+    LinkRxConf, OsEntropy, OutboundKeyGate, RecordIntake, SendHostStage, SessionInitParams,
+    SessionTimeouts, SessionZid, SigningKey, TxQueueConf, WhatAmI,
 };
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_open::{bind_endpoint_with_config, AcceptConfig, BoundListener};
@@ -1522,6 +1522,9 @@ pub struct LinkConf {
     /// The session limits of the session the links belong to: see
     /// [`OpenStance::session_limits`]. Carried here for the reason [`Self::policy`] is.
     pub limits: SessionLimits,
+    /// What the session holds a key it declares to: see [`OpenStance::key_gate`]. Carried here
+    /// for the reason [`Self::policy`] is.
+    pub key_gate: OutboundKeyGate,
 }
 
 /// The batch size a session advertises when its config states none: zenoh's own default
@@ -1562,6 +1565,7 @@ pub(crate) fn init_params(
         limits: link_conf.limits,
         cookie_signing_key: SigningKey::from_entropy(&mut OsEntropy)?.into(),
         region: None,
+        key_gate: link_conf.key_gate,
     })
 }
 
@@ -1647,13 +1651,13 @@ struct DialSetup {
 fn prepare_dial(
     ctx: &DriveContext,
     endpoints: &[String],
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     phase: &DialPhase,
     whatami: WhatAmI,
 ) -> Option<DialSetup> {
     let mut dial_cfgs: Vec<(String, DialConfig)> = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        match dial_config(tls, endpoint) {
+        match dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint) {
             Ok(config) => dial_cfgs.push((endpoint.clone(), dial_over(config, &ctx.app))),
             Err(error) => {
                 log_open_failure("dial configuration of a connect endpoint", &error);
@@ -1682,7 +1686,7 @@ fn prepare_dial(
         offer: ctx.offer,
         clock: ctx.clock,
         #[cfg(feature = "scout")]
-        tls: tls.clone(),
+        tls: tls.session.clone(),
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
         namespace: ctx.shared.node_namespace().cloned(),
@@ -1721,7 +1725,7 @@ fn client_scouting(
 async fn drive_dial(
     endpoints: Vec<String>,
     whatami: WhatAmI,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
@@ -1771,7 +1775,7 @@ async fn drive_dial(
     endpoints: Vec<String>,
     listen: Vec<String>,
     whatami: WhatAmI,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
@@ -3255,7 +3259,7 @@ impl FaceLeg {
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes: the port's value,
 /// because the cooperative engine takes the same one. Re-exported here at the path this crate has
 /// always had.
-pub use wz_platform::tls_material::CapiTlsConfig;
+pub use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 
 /// The mTLS client-auth pair of `tls`, in the type the tokio runtime's dial takes: `Some` only
 /// when BOTH halves are present ([`CapiTlsConfig::client_auth_pair`]).
@@ -3504,7 +3508,7 @@ struct BoundListeners {
 #[cfg(feature = "peer")]
 struct LateBinds {
     pending: Vec<PendingBind>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     app: AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3715,7 +3719,7 @@ fn refuse_a_refused_clock(node_hlc: &NodeHlc) -> Result<(), OpenError> {
 #[cfg(feature = "peer")]
 async fn bind_one(
     endpoint: &str,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3751,7 +3755,7 @@ async fn bind_one(
 async fn bind_listeners(
     endpoints: &[String],
     phase: ListenPhase,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3820,7 +3824,7 @@ async fn bind_listeners(
 #[cfg(feature = "peer")]
 async fn bind_listener(
     endpoint: &str,
-    tls: &CapiTlsConfig,
+    tls: &SessionTls,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3836,10 +3840,11 @@ async fn bind_listener(
     // cert-absence reject). Each backend's slot is filled only when its feature
     // is compiled in; without it that scheme surfaces `Unsupported` at bind
     // regardless -- see `listen_accept_config`.
-    let accept_cfg = listen_accept_config(tls).map_err(|e| {
-        log_open_failure("listen configuration", &e);
-        OpenError::DriveFailed
-    })?;
+    let accept_cfg =
+        listen_accept_config(tls.for_link(TlsRole::Listen, endpoint)).map_err(|e| {
+            log_open_failure("listen configuration", &e);
+            OpenError::DriveFailed
+        })?;
     let accept_cfg = accept_over(accept_cfg, app);
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
@@ -4003,7 +4008,7 @@ async fn accept_faces(
 #[cfg(feature = "peer")]
 async fn drive_listen(
     endpoints: Vec<String>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     whatami: WhatAmI,
     ctx: DriveContext,
 ) {
@@ -4737,6 +4742,12 @@ pub struct OpenStance {
     /// or forwarding peer open runs reads its limits here, the directory of the locators it dials
     /// from among them.
     pub runtime_limits: wz_session_core::limits::RuntimeLimits,
+    /// What every session of the node holds a key it declares to before a face is told it, its
+    /// local plane's and each face's alike: the calling ABI states it. zenoh-c's ABI and the Rust
+    /// API state [`OutboundKeyGate::Canon`], as zenoh refuses a key not in canon form where it is
+    /// made; zenoh-pico's ABI states its session's `outbound-key-canon` policy
+    /// ([`OutboundKeyGate::of_policy`]), off as zenoh-pico sends the text its key holds.
+    pub key_gate: OutboundKeyGate,
     /// The transport the program supplies, which carries every link the session dials or listens
     /// on in place of the system's sockets; `None` opens on the sockets the locators name. A
     /// locator the transport does not carry fails the open as a scheme this build does not know.
@@ -4936,7 +4947,7 @@ const RX_BUSY_POLL_BUILD_US: u64 = 50;
 pub fn open_blocking(
     connect: Vec<String>,
     listen: Vec<String>,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     dial_whatami: WhatAmI,
     dial_phase: DialPhase,
     stance: OpenStance,
@@ -4973,6 +4984,7 @@ pub fn open_blocking(
         session_policy,
         session_limits,
         runtime_limits,
+        key_gate,
         #[cfg(feature = "app-transport")]
         app_transport,
         ..
@@ -5042,6 +5054,7 @@ pub fn open_blocking(
         accept,
         policy: session_policy,
         limits: session_limits,
+        key_gate,
     };
     // The session's clock, which every face, its drive loop and its lease read: the program's time
     // base when the defaults name one, held by the session's state for as long as it runs, and the
@@ -5144,6 +5157,7 @@ pub fn open_blocking(
                 aggregation: session_defaults.aggregation.clone(),
                 session_policy,
                 session_limits,
+                key_gate,
                 #[cfg(feature = "shared-key-ids")]
                 key_ids,
             },
@@ -5388,7 +5402,9 @@ mod tests {
     }
 
     /// Both halves of what the links are told reach the parameters every role mints, the
-    /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed.
+    /// receive half included: it was `LinkRxConf::default()` there whatever the ABI passed. So
+    /// does the outbound key gate the calling ABI states, here zenoh-pico's `AsHeld` and not
+    /// zenoh's `Canon`.
     #[test]
     fn the_parameters_a_session_is_given_carry_both_halves_of_its_link() {
         let stated = LinkConf {
@@ -5410,6 +5426,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: SessionPolicy::defaults(),
             limits: SessionLimits::BUILD,
+            key_gate: OutboundKeyGate::AsHeld,
         };
         let params = init_params(WhatAmI::Client, [0xC1; 4].into(), stated).expect("entropy");
         assert_eq!(params.seq_num_res, SnResolution::Bits8);
@@ -5417,6 +5434,7 @@ mod tests {
         assert_eq!(params.lease_ms, 4000);
         assert_eq!(params.keep_alive, KeepAliveConf::ZENOH);
         assert_eq!(params.link_rx, stated.rx);
+        assert_eq!(params.key_gate, OutboundKeyGate::AsHeld);
         // Control: the defaults are other values, so the equalities above are the stated ones
         // reaching the parameters and not defaults both sides share.
         assert_ne!(stated.rx, LinkRxConf::default());
@@ -5453,6 +5471,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: handed,
             limits: SessionLimits::BUILD,
+            key_gate: OutboundKeyGate::Canon,
         };
         let params = init_params(WhatAmI::Peer, [0xC2; 4].into(), link_conf).expect("entropy");
         assert_eq!(params.policy, handed);
@@ -5489,6 +5508,7 @@ mod tests {
             accept: AcceptBounds::default(),
             policy: SessionPolicy::defaults(),
             limits: handed,
+            key_gate: OutboundKeyGate::Canon,
         };
         let params = init_params(WhatAmI::Peer, [0xC3; 4].into(), link_conf).expect("entropy");
         assert_eq!(params.limits, handed);
@@ -5871,6 +5891,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -5945,12 +5966,32 @@ mod tests {
         fn release(&self, _token: u64) {}
     }
 
-    /// The same answer for a link the OTHER end refused: the node it dialled holds, or prefers,
-    /// another link to it and closes this one with `MAX_LINKS` where the OpenAck should come
-    /// (the accepting side of the same two links that cross).
+    /// An admission that admits every link, as a node's does that holds no other link to the node
+    /// on the other end.
     #[cfg(feature = "peer")]
-    #[test]
-    fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
+    struct AdmitsEveryLink;
+
+    #[cfg(feature = "peer")]
+    impl wz_session_core::link_admission::LinkAdmission for AdmitsEveryLink {
+        fn open(&self, _dialled: bool) -> u64 {
+            1
+        }
+        fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+            true
+        }
+        fn confirm(&self, _token: u64) -> bool {
+            true
+        }
+        fn release(&self, _token: u64) {}
+    }
+
+    /// A dial whose far end answers the InitAck and then closes the link with `MAX_LINKS` where
+    /// the OpenAck should come, opened as the first walk of a node's connect endpoints opens it
+    /// with `admission` installed on its link: whether it is held by another link (`Ok(false)`).
+    #[cfg(feature = "peer")]
+    fn a_dial_the_peer_refuses_with_max_links(
+        admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
+    ) -> Result<bool, OpenError> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_session_wire_fixtures::craft_initack_wire_with_caps;
 
@@ -5959,7 +6000,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("a runtime");
-        let held = rt.block_on(async {
+        rt.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
@@ -6014,6 +6055,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -6026,7 +6068,7 @@ mod tests {
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
                 namespace: None,
-                admission: None,
+                admission,
             };
             let held = dialer
                 .open_or_held(&endpoint)
@@ -6034,11 +6076,25 @@ mod tests {
                 .map(|opened| opened.is_some());
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), far_end).await;
             held
-        });
+        })
+    }
+
+    /// The same answer for a link the OTHER end refused: the node it dialled holds, or prefers,
+    /// another link to it and closes this one with `MAX_LINKS` where the OpenAck should come
+    /// (the accepting side of the same two links that cross). Only a link its node admits reads
+    /// it so: one with no admission, a client's, takes the Close as any, a connect that failed,
+    /// as upstream's open does. Turned red by the refusal read without the node's admission.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
         assert_eq!(
-            held,
+            a_dial_the_peer_refuses_with_max_links(Some(Arc::new(AdmitsEveryLink))),
             Ok(false),
             "a link the peer closed with MAX_LINKS is held by another, not failed"
+        );
+        assert!(
+            a_dial_the_peer_refuses_with_max_links(None).is_err(),
+            "a link no admission holds takes the peer's MAX_LINKS as a connect that failed"
         );
     }
 
@@ -6100,6 +6156,7 @@ mod tests {
                         accept: AcceptBounds::default(),
                         policy: SessionPolicy::defaults(),
                         limits: SessionLimits::BUILD,
+                        key_gate: OutboundKeyGate::Canon,
                     },
                 )
                 .expect("entropy"),
@@ -6698,6 +6755,7 @@ mod tests {
             session_policy: SessionPolicy::defaults(),
             session_limits: wz_session_core::limits::SessionLimits::defaults(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::defaults(),
+            key_gate: OutboundKeyGate::of_policy(&SessionPolicy::defaults()),
             #[cfg(feature = "app-transport")]
             app_transport: None,
         }
@@ -6721,7 +6779,7 @@ mod tests {
         let state = open_blocking(
             Vec::new(),
             Vec::new(),
-            CapiTlsConfig::default(),
+            SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
             OpenStance {
@@ -6733,6 +6791,30 @@ mod tests {
         assert_eq!(*state.shared.session_policy(), handed);
         assert_ne!(*state.shared.session_policy(), SessionPolicy::defaults());
         state.close();
+    }
+
+    /// The registry an open makes holds the keys its local plane declares to the gate its stance
+    /// states, zenoh's `Canon` and zenoh-pico's `AsHeld` alike, and not one of its own. Turned red
+    /// by a plane that states `Canon` whatever the calling ABI said.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn the_registry_an_open_makes_holds_the_key_gate_of_its_stance() {
+        for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+            let state = open_blocking(
+                Vec::new(),
+                Vec::new(),
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    key_gate: gate,
+                    ..peer_stance()
+                },
+            )
+            .expect("a peer with nothing to dial or bind opens alone");
+            assert_eq!(state.shared.local_session().actions().params.key_gate, gate);
+            state.close();
+        }
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
@@ -6755,7 +6837,7 @@ mod tests {
             let state = open_blocking(
                 Vec::new(),
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 OpenStance {
@@ -6846,7 +6928,7 @@ mod tests {
             let opened = open_blocking(
                 Vec::new(),
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 OpenStance {
@@ -6922,7 +7004,7 @@ mod tests {
             let _ = open_blocking(
                 vec![format!("tcp/127.0.0.1:{port}")],
                 Vec::new(),
-                CapiTlsConfig::default(),
+                SessionTls::default(),
                 WhatAmI::Peer,
                 DialPhase::ONCE,
                 stance,
@@ -6983,7 +7065,7 @@ mod tests {
         open_blocking(
             connect,
             listen,
-            CapiTlsConfig::default(),
+            SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
             peer_stance(),
@@ -7118,7 +7200,7 @@ mod multicast_face_tests {
     use wz_runtime_tokio::locality::Locality;
     use wz_runtime_tokio::multicast_glue::MulticastParams;
     #[cfg(feature = "queryable")]
-    use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
+    use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
     #[cfg(feature = "queryable")]
     use wz_runtime_tokio::reply_sink::ReplyView;
     use wz_runtime_tokio::runtime_impl::TokioTime;
@@ -7422,9 +7504,13 @@ mod multicast_face_tests {
     #[cfg(feature = "queryable")]
     fn answering_queryable() -> wz_capi_port::QueryableSink {
         wz_capi_port::QueryableSink::shared(
-            |_query: &dyn QueryView,
+            |_query: &QueryRef<'_>,
              out: &mut dyn ReplyOut,
-             _holder: &dyn wz_capi_port::QueryHolder| { out.reply(b"pong") },
+             _holder: &dyn wz_capi_port::QueryHolder| {
+                {
+                    let _ = out.send(wz_runtime_tokio::query_sink::AnswerParts::put(b"pong"));
+                }
+            },
         )
     }
 
@@ -7505,6 +7591,7 @@ mod multicast_face_tests {
                     crate::faces::WireKey::literal(),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: true,
                         allowed_origin: Locality::Any,
                         sink: answering_queryable(),

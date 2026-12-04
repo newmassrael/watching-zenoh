@@ -651,6 +651,11 @@ struct Link {
     /// Why the program said the link failed ([`AppLinkTable::state_cause`]), unstated until it
     /// says: what the session tells of the link's end when the link ends.
     cause: crate::link::LinkCause,
+    /// Why the link ended, decided once by the event that ended it ([`end_of`]): `None` while
+    /// it carries, and for a link the session closed itself. Every reach of the session that
+    /// meets the end reads it here ([`AppLinkTable::end_cause`]), so the cause told does not
+    /// depend on whether a read or a send met the end first.
+    ended: Option<crate::link::LostCause>,
 }
 
 impl Link {
@@ -679,6 +684,7 @@ impl Link {
             drained_due: false,
             wake_due: Wakes::default(),
             cause: crate::link::LinkCause::UNSTATED,
+            ended: None,
         }
     }
 
@@ -709,6 +715,7 @@ impl Link {
         self.remainder.clear();
         self.queue = queue;
         self.cause = crate::link::LinkCause::UNSTATED;
+        self.ended = None;
     }
 
     /// Whether the link takes what would leave `count` bytes queued in one direction. A quota of
@@ -774,9 +781,14 @@ impl Link {
         }
     }
 
-    /// Run `event` and keep what it asked of the host as due.
+    /// Run `event` and keep what it asked of the host as due. The event that ends a link that
+    /// carried decides why it ended.
     fn drive(&mut self, event: AppLinkEvent) -> Effects {
+        let carried = !self.is_gone();
         self.machine.process_event(event);
+        if carried && self.is_gone() {
+            self.ended = end_of(event);
+        }
         let duties = self.machine.policy().actions().duties.take();
         let mut effects = Effects::default();
         if duties.has(LinkDuties::WAKE) {
@@ -789,6 +801,18 @@ impl Link {
             effects.due = true;
         }
         effects
+    }
+}
+
+/// Why `event`, which ended a link, ended it: the program's close, and a send it answered closed,
+/// as the peer's close; a send it failed, or answered with more than it was offered, as a failure
+/// with no number. The session's own close names none: the session knows why it closed.
+fn end_of(event: AppLinkEvent) -> Option<crate::link::LostCause> {
+    use crate::link::LostCause;
+    match event {
+        AppLinkEvent::LinkClosed | AppLinkEvent::SendClosed => Some(LostCause::PeerClosed),
+        AppLinkEvent::SendFailed => Some(LostCause::OsError(0)),
+        _ => None,
     }
 }
 
@@ -1170,13 +1194,30 @@ impl AppLinkTable {
         Ok(())
     }
 
-    /// Why the program said `handle` failed, `None` while it said nothing (or for a handle the
-    /// table does not hold): what a link over the transport ends with in place of the peer's close
-    /// or a failure with no number.
-    pub fn stated_cause(&self, handle: LinkHandle) -> Option<crate::link::LinkCause> {
-        self.link(handle)
-            .map(|link| link.cause)
-            .filter(|cause| cause.is_stated())
+    /// The program says `handle` failed for `cause`: the cause is stated and the link closed in
+    /// one step, so no reach of the session finds the link ended without the cause. Refused, with
+    /// nothing stated and the link as it was, as [`Self::state_cause`] refuses.
+    pub fn fail(
+        &mut self,
+        handle: LinkHandle,
+        cause: crate::link::LinkCause,
+    ) -> Result<Effects, InboundRefusal> {
+        self.state_cause(handle, cause)?;
+        self.event(handle, ProgramEvent::Closed)
+    }
+
+    /// Why `handle`'s link ended, as its session tells it: the cause the program stated
+    /// ([`Self::state_cause`]) when it stated one, else the one the event that ended the link
+    /// decided. `None` while the link carries and nothing was stated, for a link the session
+    /// closed itself, and for a handle the table does not hold. Every reach that meets the end (a
+    /// read, a send, a wait) reads this one answer.
+    pub fn end_cause(&self, handle: LinkHandle) -> Option<crate::link::LostCause> {
+        let link = self.link(handle)?;
+        if link.cause.is_stated() {
+            Some(crate::link::LostCause::Stated(link.cause))
+        } else {
+            link.ended
+        }
     }
 
     /// The program says `event` happened to `handle`.
@@ -2053,10 +2094,10 @@ mod tests {
     /// drops, or one a new link of the same row keeps.
     #[test]
     fn a_stated_cause_is_kept_for_the_links_end() {
-        use crate::link::{LinkCause, LinkCauseKind};
+        use crate::link::{LinkCause, LinkCauseKind, LostCause};
         let mut table = AppLinkTable::new();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
-        assert_eq!(table.stated_cause(handle), None, "CONTROL: nothing said");
+        assert_eq!(table.end_cause(handle), None, "CONTROL: nothing said");
         let _ = table.opened(handle, ProgramOpen::Up);
         let refused = LinkCause::new(LinkCauseKind::Refused, 111);
         let reset = LinkCause::new(LinkCauseKind::Reset, -104);
@@ -2064,8 +2105,8 @@ mod tests {
         assert_eq!(table.state_cause(handle, reset), Ok(()));
         let _ = table.event(handle, ProgramEvent::Closed);
         assert_eq!(
-            table.stated_cause(handle),
-            Some(reset),
+            table.end_cause(handle),
+            Some(LostCause::Stated(reset)),
             "the last said, kept past the close"
         );
         assert_eq!(
@@ -2073,7 +2114,7 @@ mod tests {
             Err(InboundRefusal::Closed),
             "said of a closed link: refused"
         );
-        assert_eq!(table.stated_cause(handle), Some(reset));
+        assert_eq!(table.end_cause(handle), Some(LostCause::Stated(reset)));
         assert_eq!(
             table.state_cause(0, refused),
             Err(InboundRefusal::NoSuchLink)
@@ -2081,10 +2122,69 @@ mod tests {
         let _ = table.release(handle);
         let _ = table.close_done(handle);
         let next = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        assert_eq!(table.end_cause(next), None, "a new link says nothing yet");
+    }
+
+    /// A link's end is told as the event that ended it, to every reach that asks: the program's
+    /// close and a send it answered closed as the peer's close, a send it failed or answered with
+    /// more than it was offered as a failure with no number, and a cause the program stated over
+    /// each. A send the program answers after it closed the link from its own thread leaves the
+    /// end as the close. A link that carries, one the session closed itself and a handle the
+    /// table does not hold tell none. Turned red by an end left undecided (`end_of`), or decided
+    /// again by an event that came after it (`Link::drive` writing `ended` of a gone link).
+    #[test]
+    fn a_links_end_is_told_as_the_event_that_ended_it() {
+        use crate::link::{LinkCause, LinkCauseKind, LostCause};
+        fn ticket(table: &mut AppLinkTable, link: LinkHandle) -> SendTicket {
+            match table.begin_send(link, None) {
+                SendGate::Go(ticket) => ticket,
+                other => panic!("an open link sends, not {other:?}"),
+            }
+        }
+        let mut table = AppLinkTable::new();
+        for (answer, end) in [
+            (ProgramSend::Closed, LostCause::PeerClosed),
+            (ProgramSend::Failed, LostCause::OsError(0)),
+            (ProgramSend::Wrote(5), LostCause::OsError(0)),
+        ] {
+            let link = open_stream(&mut table);
+            assert_eq!(table.end_cause(link), None, "CONTROL: a link that carries");
+            let sent = ticket(&mut table, link);
+            let _ = table.send_answered(sent, 4, answer);
+            assert_eq!(table.end_cause(link), Some(end), "{answer:?}");
+        }
+        let closed = open_stream(&mut table);
+        let out = ticket(&mut table, closed);
+        let _ = table.event(closed, ProgramEvent::Closed).expect("open");
+        assert_eq!(table.end_cause(closed), Some(LostCause::PeerClosed));
+        let _ = table.send_answered(out, 4, ProgramSend::Failed);
         assert_eq!(
-            table.stated_cause(next),
+            table.end_cause(closed),
+            Some(LostCause::PeerClosed),
+            "a send answered after the close does not end the link again"
+        );
+        let reset = LinkCause::new(LinkCauseKind::Reset, 104);
+        let failed = open_stream(&mut table);
+        assert!(table.fail(failed, reset).is_ok());
+        assert_eq!(table.state(failed), Some(AppLinkState::Closed));
+        assert_eq!(table.end_cause(failed), Some(LostCause::Stated(reset)));
+        let refused = LinkCause::new(LinkCauseKind::Refused, 111);
+        assert_eq!(
+            table.fail(failed, refused).err(),
+            Some(InboundRefusal::Closed),
+            "a closed link takes no cause"
+        );
+        assert_eq!(table.end_cause(failed), Some(LostCause::Stated(reset)));
+        assert_eq!(table.fail(0, reset).err(), Some(InboundRefusal::NoSuchLink));
+        let own = open_stream(&mut table);
+        let _ = table.release(own);
+        assert_eq!(table.state(own), Some(AppLinkState::Closing));
+        assert_eq!(table.end_cause(own), None, "the session's own close");
+        let _ = table.event(own, ProgramEvent::Closed).expect("closing");
+        assert_eq!(
+            table.end_cause(own),
             None,
-            "a new link says nothing yet"
+            "a close the program reports of a link the session was closing"
         );
     }
 

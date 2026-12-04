@@ -34,7 +34,7 @@ use wz_session_core::group_view::{
 };
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sink::SampleView;
 
@@ -203,10 +203,12 @@ impl NodeGroup {
         let record_key = member_keyexpr(&gid, &member.mid);
         let served = record_key.clone();
         let answer: QueryableSink = QueryableSink::shared(
-            move |_view: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+            move |_view: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                 // Declared on the very key it answers under, so every query that reaches it
                 // intersects it and the reply cannot be refused.
-                let _ = out.reply_keyed(&served, &record);
+                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                    &served, &record,
+                ));
             },
         );
         let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(
@@ -214,6 +216,7 @@ impl NodeGroup {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: true,
                 allowed_origin: Locality::Any,
                 sink: answer,

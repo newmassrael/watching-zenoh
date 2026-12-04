@@ -165,6 +165,36 @@ the merged G0 point; the plan's A row (-47,300) was priced from `1a462b7ffa`, be
 one fragment stage, TR1, TR2 and the lane tip's rows landed, so main's reading at G0 says how much of
 A is left for G1 to G6.
 
+**G6's acceptance, fixed before its code (2026-12-03).** What is one: the head of a `Frame` or a
+`Fragment`, a link's or a member's, is judged by one body, `PeerRx::admit_head` over one value of
+what the gate reads (`RxHead`: the priority, the channel, the wire SN), on the row's gates and the
+row's ring. A link reaches it from `admit_head_in_place` through the session's door; a member
+through one door of the dispatcher for a frame and a fragment alike, which answers the gate's whole
+verdict (`RxAdmit`) with the member's row and ring, and replaces `ingest_frame_by_src`,
+`ingest_fragment_by_src`, their `_qos` twins, `FrameIngest` and `FragmentIngest`. What stays each
+transport's, and why:
+
+- where the receipt is stamped: a link's on the link's own stamps (a session that aggregates links
+  keeps a lease per link), a member's on its row (`PeerRx::heard`); both before the gate, as
+  zenoh-pico marks the peer received before its SN check
+  (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `entry->common._received = true;`);
+- what a verdict does: a link ends on a priority its session did not negotiate and, under
+  `reliable-gap-reconnect`, on a reliable gap; a member's stale head is dropped, its fragment's
+  chain aborted, and a gap passes, as zenoh-pico's `_z_multicast_handle_frame` does. No member is
+  reconnected, so the member arm takes neither of the link's reactions.
+
+Tests, each with what turns it red:
+
+- `a_link_and_a_member_judge_one_sn_sequence_alike` (wz-session-core): a link seeded by its
+  admitted Open and a member by its JOIN, on the seven-bit ring with the same next numbers, judge
+  one table of heads (the next, a duplicate, a step back, a gap, the edge of half the ring, a step
+  past it, a step across the ring's seam, the other channel) with the same verdict at every step;
+  red if either arm judges a stale, a gap or a wrap otherwise.
+- the member's frame and fragment tests of `multicast_dispatch`, moved onto the one door with
+  each verdict named (`frame_sn_half_window_rule` names the gap it admitted); red if a stale head
+  stops refreshing the member's lease, or a fragment's verdict leaves the frame's ring.
+- the link's `rx_sn_gate` tests through the session's door, their verdicts unchanged.
+
 ### 5.1 U5: the group to its end state
 
 What the feature keeps after G6 (`twin-sessions.md` section 5): the link at U3's form, the JOIN (its
@@ -229,6 +259,133 @@ A Group row then holds the row part from its marking, and "the group is seated" 
 own state, as "the link is placed" is the link column's. A union keyed by the marks with two
 presence bits beside it, before that split, would be a step G5 writes again; G4 leaves the two
 columns as they are and G5 makes the one.
+
+### 5.4 G1 read against main `027519cb22`, and what it still owes
+
+Read 2026-12-03 on main `027519cb22` (lane `g1-1203`). What G1's row names, and where each stands:
+
+| G1 names | state on main | held by |
+|---|---|---|
+| the row's kind column | built: `FaceKind::Group` in the face table's kind column, written by `FaceTable::take` at the join (`crates/wz-session-core/src/face_table.rs` @ `pub enum FaceKind {`); the read's published word `RowKind::Group` (`face_read.rs`) | U1 K3, `006a5e9458` |
+| `TransportState::groups`, the `GroupRows` index, `TransportFaces::Groups` | gone | `b4f45d29b0` |
+| `DirectFace::holds_group` | gone | U1 S1a |
+| the record's handle column | built as a stored key: `Face::group: Option<GroupKey>` in every face's record | `b4f45d29b0` |
+| `Face::group_in`'s idle link and idle life | still there: a group's place holds a link record made with `Link::Idle` and the key, read as a link that never came up | **G1 below** |
+| the walks ask the kind | no: `TransportFaces::is_group` reads the record's key (`holds_transport`, `face_step`); `faces_full` counts the group's record as a face; the work form's `links_settle` asks the table of groups' joins | **G1 below** |
+| `group_at`, `group_at_mut` | the one lookup of a group by its face's place, through the record's key | kept, body changed below |
+
+`ArenaPart::GroupRows` in `arena.rs` is the memory of the table of groups, which 3.3 keeps; it is not the
+second index G1's row deletes, and it stays.
+
+What G1 still does, each held by the test named:
+
+1. **The kind column is the one owner of "this place is a group".** `TransportFaces::is_group` and its
+   engine impl go. `FacePlaces` (`wz-runtime-coop/src/faces.rs`) reads a place's kind off the face
+   table (`FacePlaces::kind`), and `TransportState::holds_transport` asks it. `face_step`'s group arm
+   goes: a group's place holds no record (2), so the work form's `poll_face` stops at it before any
+   input is read. The work form's `links_settle` asks the kind, not `GroupTable::joins`, so a group
+   whose join was let go of and waits to be joined again keeps the links unsettled. A session whose
+   transport is a group holds a transport (`a_session_that_joins_a_group_holds_a_transport`, red if
+   `holds_transport` reads records alone).
+2. **A group's place holds no link record.** `Face::group_in` and `Face::group` go; the place's record
+   column stays free (`TablePlace::free`), so no walk of the faces (`faces`, `placed`) reaches a group
+   and none gives it a link's input or counts it among `max_faces`. `FacePlaces::vacant` refuses a
+   group's place, so no face is put where a group lies
+   (`a_groups_place_is_read_as_a_group_and_lent_to_no_face` in `faces.rs`, red if `vacant` reads no
+   kind). A member that listens beside its group takes `max_faces` faces beside the dial role's,
+   the group not among them (`a_group_is_not_counted_among_max_faces`, red on main, where the group's
+   record fills the one face `max_faces` of one admits; CONTROL: `max_faces` of none is full).
+3. **The handle is the place.** The table of groups is the face table's subtype table (3.3), and a
+   subtype row shares its supertype row's key: the group in row `k` of the config's groups lies at
+   face place `FIRST_GROUP_PLACE + k` (`FIRST_GROUP_PLACE` is 1, the place after the dial role's),
+   taken at the open before any other face, and its row of the table of groups is found from the
+   place (`GroupTable::key_at`). No record holds a key, so a key and a place cannot disagree; a join
+   whose place is held is refused before the stack is asked. The carrier form of D2
+   (`d2-multicast-one-transport.md` 2.1, its `GROUP_PLACE` of 1 and its one-row table) is this rule
+   with one group. `group_at` and `group_at_mut` stay the one lookup: the place's kind `Group`,
+   then the row its place names; they read no record.
+   (`a_joined_group_is_the_face_row_at_its_place_and_holds_no_link`, now red if the place holds a
+   record, lies elsewhere than `1 + k`, or its kind is not `Group`.)
+4. **The group row's life** (`FaceRow::life`, the session core's column) is written idle at the join
+   and given no input by any walk. It is not deleted here: G4 makes it the rejoin's life ("the
+   rejoin the row's life"), so its deletion as idle moves to G4, where it gains its use.
+
+Out of G1, unchanged: the read's marks word and its writers (U1 r2 makes `FaceTable` their one
+writer), the group's read slot (G5), its send state (G2).
+
+### 5.5 G2 and G4 read against the integration tip `d15e3b5137`, and what G4 still owes
+
+Read 2026-12-03 on `g1d2-1203` at `d15e3b5137` (G1 with D2 `4a73e701be` merged into it). G2 needs
+no code: each item of its row is in the tree, held by the test named.
+
+| G2 names | state | held by |
+|---|---|---|
+| a publish's group leg through the row's send place, the session let go of first | `put_on_group_rows` holds each group row's place and sends through the send part it holds (`group_leg`, `group_leg_held`); the carrier form reads the row at `GROUP_PLACE` with no walk | `a_put_on_a_group_is_written_with_the_session_free`, `a_put_on_a_group_holds_the_group_rows_send_place` |
+| `put_on_groups`, `publish_to_groups`, `GROUPS_LEG` and its holder mark | gone; the work form's batch keeps `batch_groups` (3.2) | grep |
+| an operation's hold keeps the group row's place | `Held::Every` over `FacesMark` reaches the group row | `an_operation_tells_the_group_through_the_group_rows_send_place` |
+| a reply or a beacon owed while another thread holds the place leaves once it lets go | `drain_group_replies` and the step's sends wait for the place | `a_final_owed_while_the_groups_place_is_held_leaves_once_it_is_let_go`, `a_beacon_due_while_the_groups_place_is_held_leaves_once_it_is_let_go` |
+| one past the quota dropped and counted once | `ReplySlots::keep` | `a_reply_past_the_slots_is_dropped_and_counted_once` |
+| the batch window through each row's place | `batch_group_rows` | `a_batch_step_on_a_group_holds_the_group_rows_send_place` |
+| counters as words of the runtime's kind | `GroupTxCounts<R>` holds `R::Count` and `R::Flag` (`wz-session-mcu/src/group_drive/tx_state.rs`) | the counters' readers in `tests::group_congested` |
+| the `Rc` pace | gone: `PaceRef`, a handle counting nothing on the session's one pace | `a_join_waits_with_the_sessions_one_pace` |
+
+G4's row, item by item:
+
+| G4 names | state | |
+|---|---|---|
+| `KeptWaits` (U4's one reader) | gone with U4's seat (`5428ba6b90`); the read's kept wait is one `KeptWait` of the reader's own | done |
+| `poll_groups` outside the work form, `Core::dues`' group arm | compiled in the work form alone (`wz_round`); the direct form reads a group's due off its row with every face's | done |
+| the rejoin's time the group row's due | the row's due word holds the join again's time (`face.read.due.set_pump_us(GroupFace::due_us)`) | `a_lost_group_is_joined_again_at_its_rows_due`, no longer ignored, green |
+| `turn_rows`' group branch, `group_turn` as a second turn body, `upkeep_group` entered twice by it | gone: one turn body over the row's kind, below | `every_row_a_read_walks_is_turned_by_the_one_row_turn` |
+| `read_awaited`'s own lend (`AwaitedReads`, `AwaitedGroup`) | still there | kept, below |
+| the rejoin the row's life (`FaceRow::life`) | the group row's life is written idle at the join and read by no one | moved to TR6, below |
+
+What G4 does: **one turn body over the row's kind.** A read's walk (`turn_rows`) turns every
+row through `face_pass` and `row_turn`, with no branch of its own for a group. `row_turn` is the one
+turn: a look, a step, and a second look where the step moved the row, each phase choosing its arm by
+the row's kind (`RowKind` in the row's marks):
+
+- the look: a face's is `life_turn` (the life told what the link brings, the session's bookkeeping);
+  a group's is the group's upkeep under the session's lock (the end of its last session read, a
+  join again whose time came made, the join's session seated in the row with the row's send place
+  taken first where the seat changes the send half), then the row's due written (`group_look`). A
+  look after a step also asks the members' keyexprs once the join's first JOIN has left, and the
+  liveliness tokens a join again owes, so no ask leaves ahead of the JOIN. A look after a step that
+  ran on skips the upkeep: `upkeep_group` runs at the first look and after a step that ended the
+  session, where an end or a join's time gives it work. A look that finds the session closed leaves the group through its row's place and
+  ends the read as a face's look ends it (`SessionClosed`);
+- the step: a face's is `pump_turn`; a group's is `step_group`, or the reads in the group's receive
+  where the read's wait was left to the group (`read_awaited`), then the replies owed drained
+  (`group_step`); where the session ended, the second look closes its link under the row's place
+  and lets its pump go before it reads the end;
+- the second look: a face's where its step moved it (its life due, its session established); a
+  group's after every step, as the turn before G4 took the session after every step: it reads the
+  end of the session the step ended and writes the row's due.
+
+`group_turn` goes, its parts becoming the group's arms of the look and the step; the open's turn of
+each group row (`first_group_steps`, which sends the first JOIN before the open returns) turns the
+row through `row_turn`. The quiet pass (`look_due`) is a face's alone: a group row is turned whole,
+so a pass that turned one is not steady and keeps no wait, as before. Nothing a member's datagram
+does changes; the group suites hold it (`tests::group` in both forms, with and without
+`multicast-beside-unicast`, and `host_group`). New test:
+`every_row_a_read_walks_is_turned_by_the_one_row_turn` (`tests/group.rs`): a read of a member that
+dials nothing turns the dial row and the group row through `row_turn`, one turn each, counted by
+kind (`Takes::face_turns`, `Takes::group_row_turns`); red if the group row is turned by a body of
+its own.
+
+Kept, and why:
+
+- `read_awaited` over `AwaitedReads` is the rule of the reads in a group's receive (a datagram a step,
+  the read's turn owed ending them) written apart from the engine, so its scripted tests
+  (`group.rs`: the deadline, the owed turn, the end, the empty wait) judge the rule with no socket.
+  `AwaitedGroup` is its one adapter onto the row's pump; the group's step arm calls it.
+- The rejoin as the row's life: the life column is `unicast_link`'s machine (`link_life.rs`), whose
+  lost link is dialled again at once and whose taken face goes with its link; a group's end is joined
+  again `redial_ms` later and the row stays. Bending that chart to a group would put a group's states
+  in every link's machine. The owner's TR6 ruling (`transport-l2.md` 6.10: one chart, an instance per
+  transport row, the lease rule one state above) gives the group row its own instance of the one
+  transport chart, and U5c compiles it; until that pin the rejoin's time is the row's due (above),
+  and the group row's life stays written idle and read by no one.
 
 ## 6. What main measures at each tip
 

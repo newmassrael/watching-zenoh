@@ -96,6 +96,7 @@ fn init_params(whatami: WhatAmI, zid: &[u8], lease_ms: u64) -> SessionInitParams
         policy: crate::policy::SessionPolicy::defaults(),
         limits: crate::limits::SessionLimits::BUILD,
         region: None,
+        key_gate: crate::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -169,8 +170,16 @@ macro_rules! read_whole {
 fn assert_chain_read_alike<C: ChainHeaders + ?Sized>(mid: u8, chain: &C, view_headers: &[u8]) {
     use crate::ext_admit::{judge_ext_chain, ExtCarrier};
     assert_eq!(
-        judge_ext_chain(ExtCarrier::Transport(mid), chain.chain_headers()),
-        judge_ext_chain(ExtCarrier::Transport(mid), view_headers.iter().copied()),
+        judge_ext_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            ExtCarrier::Transport(mid),
+            chain.chain_headers()
+        ),
+        judge_ext_chain(
+            crate::ext_admit::ChainRules::BUILD,
+            ExtCarrier::Transport(mid),
+            view_headers.iter().copied()
+        ),
         "the two readers judge the chain alike"
     );
     #[cfg(not(feature = "session-slot"))]
@@ -551,14 +560,17 @@ fn a_refused_entry_past_eight_others_is_judged() {
     assert_keep_alive_read_alike(&wire);
     let frame = parse_inbound(&wire).expect("the chain is read");
     assert_eq!(
-        frame.ext_admission(),
+        frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
         ExtAdmission::UnknownMandatory { eid: 0x1C }
     );
 
     // CONTROL: without the mandatory bit the same chain is admissible.
     *wire.last_mut().expect("a chain") = 0x0C;
     let frame = parse_inbound(&wire).expect("the chain is read");
-    assert_eq!(frame.ext_admission(), ExtAdmission::Admissible);
+    assert_eq!(
+        frame.ext_admission(crate::ext_admit::ChainRules::BUILD),
+        ExtAdmission::Admissible
+    );
 }
 
 /// A chain that carries the patch level, or the remote bound, twice (two entries

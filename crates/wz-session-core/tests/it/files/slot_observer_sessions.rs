@@ -88,6 +88,7 @@ fn dispatch(
         })
         .collect();
     lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         &batch,
         true,
         0,

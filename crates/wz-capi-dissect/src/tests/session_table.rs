@@ -153,6 +153,7 @@ pub(super) fn documents() -> Vec<String> {
     ]
     .into_iter()
     .map(|r| r.expect("a document, whatever the bytes"))
+    .chain(since_documents())
     .collect()
 }
 
@@ -165,7 +166,7 @@ fn a_session_crosses_the_boundary_with_every_cell_stated() {
     let b = wz_session_core::zid_hex::zid_to_zenoh_hex(&ZID_B);
     assert!(
         doc.starts_with(&format!(
-            "{{\"document\":{{\"name\":\"session_table\",\"revision\":17}},\"ok\":true,\
+            "{{\"document\":{{\"name\":\"session_table\",\"revision\":18}},\"ok\":true,\
              \"sessions\":[{{\"initiator\":\"{a}\",\"acceptor\":\"{b}\",\"link\":\"udp\",\
              \"phase\":\"init_complete\",\"encrypted\":\"clear\","
         )),
@@ -453,7 +454,7 @@ fn a_bad_container_is_a_refusal_and_a_callers_bug_is_a_code() {
         let doc = call_pcap(bytes, WZ_DISSECT_LIMITS_NONE).expect("a refusal is answered");
         assert!(
             doc.starts_with(&format!(
-                "{{\"document\":{{\"name\":\"session_table\",\"revision\":17}},\"ok\":false,\
+                "{{\"document\":{{\"name\":\"session_table\",\"revision\":18}},\"ok\":false,\
                  \"refusal\":\"{word}\",\"message\":"
             )),
             "{doc}"
@@ -539,5 +540,179 @@ fn the_container_doors_are_in_the_doors_walk_and_the_keyed_one_is_current() {
         catalogue
             .contains("{\"name\":\"wz_dissect_pcap_session_table_keyed\",\"subsumed_by\":null}"),
         "{catalogue}"
+    );
+}
+
+/// Drive the since door the way C does.
+fn call_since(handle: *mut live::LiveDissection, after_seq: u64) -> Result<String, c_int> {
+    let mut out: *mut c_char = core::ptr::null_mut();
+    let rc = unsafe { wz_dissect_live_session_table_since(handle, after_seq, &mut out) };
+    if rc != WZ_DISSECT_OK {
+        assert!(out.is_null(), "an error must not hand back a string");
+        return Err(rc);
+    }
+    assert!(!out.is_null(), "OK must come with a string");
+    let s = unsafe { std::ffi::CStr::from_ptr(out) }
+        .to_str()
+        .expect("utf8")
+        .to_string();
+    unsafe { wz_dissect_string_free(out) };
+    Ok(s)
+}
+
+/// Push the `i`th message of a UDP session on port 43210, as
+/// `a_handle_fed_by_push_agrees_with_the_container` does.
+fn push_message(handle: *mut live::LiveDissection, i: usize, from_dialer: bool, wire: &[u8]) {
+    let packet = if from_dialer {
+        udp_packet([10, 0, 0, 1], 43210, [10, 0, 0, 2], 7447, wire)
+    } else {
+        udp_packet([10, 0, 0, 2], 7447, [10, 0, 0, 1], 43210, wire)
+    };
+    let ts_ns = u64::from(EPOCH_S) * 1_000_000_000 + (i as u64 + 1) * 1_000_000;
+    assert_eq!(
+        unsafe {
+            wz_dissect_live_push(
+                handle,
+                LINKTYPE_ETHERNET,
+                ts_ns,
+                packet.as_ptr(),
+                packet.len(),
+            )
+        },
+        WZ_DISSECT_OK
+    );
+}
+
+/// The number after `"through_seq":` in a since document.
+fn through_of(doc: &str) -> u64 {
+    let at = doc.find("\"through_seq\":").expect("a window") + "\"through_seq\":".len();
+    doc[at..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("a number")
+}
+
+/// The since document's rows with their `row_id` and `change_seq` taken off,
+/// and its `window` and `gone`: what the full door writes for the same table.
+fn without_since_keys(doc: &str) -> String {
+    let start = doc.find("\"window\":{").expect("a window");
+    let end = start + doc[start..].find("},").expect("the window ends") + 2;
+    let mut out = format!("{}{}", &doc[..start], &doc[end..]).replacen("\"gone\":[],", "", 1);
+    while let Some(at) = out.find("{\"row_id\":") {
+        let seq = at
+            + out[at..]
+                .find("\"change_seq\":")
+                .expect("a change sequence");
+        let comma = seq + out[seq..].find(',').expect("the row goes on");
+        out.replace_range(at + 1..comma + 1, "");
+    }
+    out
+}
+
+/// One since document of each shape: the whole table from 0, the rows that
+/// moved after a cursor, and a row that went as its flow joined a session.
+pub(super) fn since_documents() -> Vec<String> {
+    let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
+    assert_eq!(
+        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        WZ_DISSECT_OK
+    );
+    push_message(handle, 0, true, &init(&ZID_A, false));
+    let first = call_since(handle, 0).expect("answers");
+    push_message(handle, 1, false, &init(&ZID_B, true));
+    push_message(handle, 2, true, &keepalive());
+    let moved = call_since(handle, through_of(&first)).expect("answers");
+    unsafe { wz_dissect_live_close(handle) };
+    vec![first, moved]
+}
+
+/// AT A CURSOR OF 0 THE SINCE DOOR WRITES THE FULL DOOR'S ROWS, in its order,
+/// each behind a `row_id` and a `change_seq`, and the boundary adds nothing
+/// to the library call; from the cursor it hands back, with nothing pushed in
+/// between, it writes no row.
+#[test]
+fn at_cursor_zero_the_since_door_writes_the_full_doors_rows() {
+    for file in [session(5), midstream(3), anomalous_tcp()] {
+        for limits in [WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_LIMITS_LIVE_TAP] {
+            let handle = replay(&file, limits).expect("the capture reads");
+            let full = call_live(handle).expect("answers");
+            let since = call_since(handle, 0).expect("answers");
+            assert!(since.contains("\"whole\":true},"), "{since}");
+            assert_eq!(without_since_keys(&since), full, "limits {limits}");
+            let quiet = call_since(handle, through_of(&since)).expect("answers");
+            unsafe { wz_dissect_live_close(handle) };
+            assert!(
+                quiet.contains("\"whole\":false},\"sessions\":[],\"gone\":[],"),
+                "limits {limits}: nothing moved: {quiet}"
+            );
+        }
+    }
+    let file = session(2);
+    let dissection =
+        Dissection::from_capture_bounded(&file, wz_capture::DissectionLimits::default())
+            .expect("reads");
+    let handle = replay(&file, WZ_DISSECT_LIMITS_NONE).expect("the capture reads");
+    let since = call_since(handle, 0).expect("answers");
+    unsafe { wz_dissect_live_close(handle) };
+    assert_eq!(
+        since,
+        wz_capture::session_table_json::session_table_since_json(
+            &dissection,
+            &mut wz_capture::session_table_json::SessionTableMemory::new(),
+            0,
+        )
+    );
+}
+
+/// A ROW THAT MOVED IS WRITTEN AGAIN under its `row_id`, and a row that left
+/// the table (here a flow's own row, once its session is known) is listed
+/// under `gone`.
+#[test]
+fn the_since_door_writes_what_moved_and_what_went() {
+    let docs = since_documents();
+    let (first, moved) = (&docs[0], &docs[1]);
+    assert!(
+        first.contains("\"sessions\":[{\"row_id\":1,\"change_seq\":1,\"initiator\":"),
+        "{first}"
+    );
+    assert!(first.contains("\"gone\":[],"), "{first}");
+    let after = through_of(first);
+    assert!(
+        moved.contains(&format!(
+            "\"window\":{{\"after_seq\":{after},\"through_seq\":"
+        )),
+        "{moved}"
+    );
+    assert!(moved.contains("\"whole\":false},"), "{moved}");
+    assert!(
+        moved.contains("\"gone\":[{\"row_id\":1,\"change_seq\":"),
+        "the flow's own row went: {moved}"
+    );
+    assert!(
+        moved.contains("\"sessions\":[{\"row_id\":2,"),
+        "the session's row is new: {moved}"
+    );
+}
+
+/// A CALLER'S BUG IS A CODE and no string.
+#[test]
+fn the_since_door_refuses_a_null_argument() {
+    assert_eq!(
+        call_since(core::ptr::null_mut(), 0),
+        Err(WZ_DISSECT_ERR_INVALID_ARG)
+    );
+    let mut handle: *mut live::LiveDissection = core::ptr::null_mut();
+    assert_eq!(
+        unsafe { wz_dissect_live_open(WZ_DISSECT_LIMITS_NONE, &mut handle) },
+        WZ_DISSECT_OK
+    );
+    let refused = unsafe { wz_dissect_live_session_table_since(handle, 0, core::ptr::null_mut()) };
+    let empty = call_since(handle, 0).expect("an empty handle answers");
+    unsafe { wz_dissect_live_close(handle) };
+    assert_eq!(refused, WZ_DISSECT_ERR_INVALID_ARG);
+    assert!(
+        empty.contains("\"through_seq\":0,\"whole\":true},\"sessions\":[],\"gone\":[],"),
+        "{empty}"
     );
 }

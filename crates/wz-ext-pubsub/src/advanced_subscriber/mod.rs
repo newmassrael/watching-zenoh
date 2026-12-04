@@ -37,11 +37,11 @@ pub use host::{
 
 #[cfg(feature = "advanced-history")]
 pub use options::HistoryConfig;
-#[cfg(feature = "advanced-recovery")]
-pub use options::RecoveryConfig;
 pub use options::{
     AdvancedSubscriberOptions, DeclarationForms, EntityForm, FormsHandle, SubscriberDetection,
 };
+#[cfg(feature = "advanced-recovery")]
+pub use options::{PeriodicJobs, RecoveryConfig};
 #[cfg(feature = "advanced-history")]
 pub use plans::history_selector;
 #[cfg(feature = "advanced-recovery")]
@@ -51,9 +51,11 @@ pub use plans::{
     parse_heartbeat_source, recovered_sample_from_reply, recovery_query_timeout_ms,
     AdvPublisherSource, PendingGets, RecoveredView,
 };
+#[cfg(feature = "engine-host")]
+pub use state::{hold_back_bytes, HoldBack, HOLD_BACK_ALIGN};
 pub use state::{
     lock_state, owned_samples, Delivery, Miss, MissHandlers, OnSample, SampleMissListener, State,
     StateCell, StateLock,
 };
 #[cfg(feature = "advanced-recovery")]
-pub use state::{RecoveryRequest, SourceTag};
+pub use state::{PeriodicList, RecoveryRequest, SourceTag};

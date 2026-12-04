@@ -18,16 +18,18 @@ use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, KeyView, OwnKey, Sessio
 use wz_session_core::keyexpr_canon::{
     canonize_parts_as, CanonKey, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
+use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
+use wz_session_core::session_init_params::OutboundKeyGate;
 use wz_session_core::WhatAmI;
 
 use crate::abi::{
     c_str_len, view_bytes, z_loaned_keyexpr_t, z_loaned_string_t, z_moved_keyexpr_t,
     z_owned_keyexpr_t, z_view_keyexpr_t, z_view_string_t,
 };
+use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
-    Z_ERR_NULL, Z_OK,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION, Z_ERR_NULL, Z_OK,
 };
 use crate::session::{engine_held, engine_ref, session_handle, z_loaned_session_t, Engine};
 
@@ -76,23 +78,25 @@ pub(crate) unsafe fn keyexpr_str<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
     Some(unsafe { core::str::from_utf8_unchecked(bytes) })
 }
 
-/// The key a declaration or a get names, read where the caller holds it: `Z_ERR_INVALID` when it
+/// The key a declaration or a get names, read where the caller holds it: `Z_EINVAL` when it
 /// is null or not UTF-8, and otherwise refused as [`outbound_key`] refuses it, unless the
 /// constructor that made it proved both of what that judges ([`PROVEN`]), which is read and not
-/// judged again. A build without the outbound key gate reads every key as it is held. Judged here, before
-/// anything is declared or asked, because a session declares and asks per face at its best, and
-/// would swallow a refusal of one face. One body every such door calls, so the gate and its codes
-/// are not copied into each.
+/// judged again. A session whose `gate` judges no key (its `outbound-key-canon` policy off, or a
+/// build without the gate) reads every key as it is held. Judged here, before anything is declared
+/// or asked, because a session declares and asks per face at its best, and would swallow a refusal
+/// of one face. One body every such door calls, so the gate and its codes are not copied into
+/// each.
 ///
 /// # Safety
 /// As [`keyexpr_str`].
 #[inline(never)]
 pub(crate) unsafe fn outbound_keyexpr<'a>(
     ke: *const z_loaned_keyexpr_t,
+    gate: OutboundKeyGate,
 ) -> Result<&'a str, ZResult> {
-    let key = keyexpr_str(ke).ok_or(Z_ERR_INVALID)?;
+    let key = keyexpr_str(ke).ok_or(Z_EINVAL)?;
     if proof_of(ke) != PROVEN {
-        outbound_key(key)?;
+        outbound_key(key, gate)?;
     }
     Ok(key)
 }
@@ -102,7 +106,8 @@ pub(crate) unsafe fn outbound_keyexpr<'a>(
 const PROVEN_CANON: usize = 0b01;
 
 /// The bit slot 2 of a key's loan carries besides when the outbound gate for a zenoh-pico peer
-/// admitted the text too ([`pico_safe_key`]), so [`outbound_key`] would admit it whole.
+/// admitted the text too ([`pico_safe_key`] under [`OutboundKeyGate::Canon`]), so
+/// [`outbound_key`] would admit it whole under either gate.
 const PROVEN_PICO_SAFE: usize = 0b10;
 
 /// Both marks: a key the checked constructors proved all that [`outbound_key`] judges.
@@ -116,8 +121,10 @@ const _: () =
 /// What a checked constructor proves of `text`, a text the canon judgement admitted
 /// ([`judge_canon`]) or the canonizer wrote, as slot 2 of the key's loan keeps it: nothing for a
 /// text past the build's bound, which [`canon_key`] refuses; [`PROVEN_CANON`] otherwise, with
-/// [`PROVEN_PICO_SAFE`] when the pico-safe gate admits it, as a build without the gate admits
-/// every text. Judged where the key is made, as
+/// [`PROVEN_PICO_SAFE`] when the canon gate admits it, as a build without the gate admits
+/// every text. What is proved is the canon gate's judgement whatever gate a session holds keys
+/// to: a session that holds them to none admits a key the canon gate admits. Judged where the
+/// key is made, as
 /// zenoh-pico judges its checked view once where it is made, so an operation on the key does not
 /// walk it again. Out of line: the constructors' body ([`key_from`]) and the canonizing store
 /// ([`store_canonized`]) mark through it.
@@ -126,7 +133,7 @@ fn proof_of_canon(text: &str) -> usize {
     if !fits(text) {
         return 0;
     }
-    match pico_safe_key(text) {
+    match pico_safe_key(text, OutboundKeyGate::Canon) {
         Ok(()) => PROVEN,
         Err(_) => PROVEN_CANON,
     }
@@ -145,31 +152,31 @@ unsafe fn proof_of(ke: *const z_loaned_keyexpr_t) -> usize {
     }
 }
 
-/// The judgement of a key a declaration or a get names, the outbound key gate wz's own session
-/// applies per face: refused as [`written_key`] refuses it, and then as [`pico_safe_key`] does.
-pub(crate) fn outbound_key(key: &str) -> Result<(), ZResult> {
-    written_key(key)?;
-    pico_safe_key(key)
+/// The judgement of a key a declaration or a get names under the session's `gate`, the one its
+/// own session applies per face: refused as [`written_key`] refuses it, and then as
+/// [`pico_safe_key`] does.
+pub(crate) fn outbound_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    written_key(key, gate)?;
+    pico_safe_key(key, gate)
 }
 
-/// The judgement of a key a put or a delete names, the canon half of the outbound key gate, the
-/// session judging no push's key: refused as [`canon_key`] refuses it. A build without the gate
-/// (`wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE`, the one switch of the doors and the
-/// session) admits every key, as zenoh-pico sends the text its key holds.
-pub(crate) fn written_key(key: &str) -> Result<(), ZResult> {
-    if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+/// The judgement of a key a put or a delete names, the canon half of the session's `gate`, the
+/// session judging no push's key: refused as [`canon_key`] refuses it where the gate judges keys
+/// ([`OutboundKeyGate::judges`]). A session whose gate judges none admits every key, as
+/// zenoh-pico sends the text its key holds.
+pub(crate) fn written_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    if !gate.judges() {
         return Ok(());
     }
     canon_key(key).map(|_| ())
 }
 
-/// The other half of the outbound key gate: `Z_ERR_INVALID` for a key in canon form that a
-/// zenoh-pico peer's canonizer aborts on. A build without the gate admits every key. The
-/// judgement and its switch are the session core's (`keyexpr_canon::outbound_key_gate`), which
-/// the extension doors read where it is too, so this maps its refusal to the ABI's code and
-/// decides nothing of its own.
-pub(crate) fn pico_safe_key(key: &str) -> Result<(), ZResult> {
-    wz_session_core::keyexpr_canon::outbound_key_gate(key).map_err(|_| Z_ERR_INVALID)
+/// The other half of the session's `gate`: `Z_EINVAL` for a key in canon form that a
+/// zenoh-pico peer's canonizer aborts on, where the gate judges keys. The judgement is the session
+/// core's (`OutboundKeyGate::judge`), the one its session applies per face, so this maps its
+/// refusal to the ABI's code and decides nothing of its own.
+pub(crate) fn pico_safe_key(key: &str, gate: OutboundKeyGate) -> Result<(), ZResult> {
+    gate.judge(key).map_err(|_| Z_EINVAL)
 }
 
 /// The one judgement of a caller's key text that every door making, declaring or sending a key
@@ -427,24 +434,41 @@ pub(crate) unsafe fn declared_of<'a>(ke: *const z_loaned_keyexpr_t) -> Option<&'
 /// key is named by its length, read against the key's text that goes with it
 /// ([`WireKey::names_in`]).
 ///
+/// # Safety
+/// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
+#[inline]
+pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
+    // SAFETY: the caller's.
+    unsafe { wire_key_on(ke, shared, RowLinks::ANY) }
+}
+
+/// [`wire_key_of`] for a key that goes to the links of `links` alone (an entity announced on the
+/// caller's key, declared on a set): named by a declaration told to every link of the set, as
+/// well as by one on no set.
+///
 /// Out of line: a put or a delete, a get and a subscriber's announce each name the caller's key
 /// here, and each copy inlined carried the read of every kind of loan.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
 #[inline(never)]
-pub(crate) unsafe fn wire_key_of(ke: *const z_loaned_keyexpr_t, shared: &Engine) -> WireKey {
+pub(crate) unsafe fn wire_key_on(
+    ke: *const z_loaned_keyexpr_t,
+    shared: &Engine,
+    links: RowLinks,
+) -> WireKey {
     match lent_of(ke).covering {
-        Some(covering) => covering.wire((*ke)._len, shared),
+        Some(covering) => covering.wire((*ke)._len, shared, links),
         None => WireKey::literal(),
     }
 }
 
 /// How `joined`, a key made of the key `ke` lends and a suffix (pico `z_keyexpr_join`), goes on
-/// `shared`'s wire: the declaration `ke`'s key begins with and the rest of `joined`, while `joined`
-/// still begins with the bytes that declaration covers, as a key made of a loan keeps it
-/// (`DeclaredKeyexpr::kept_with`); the literal otherwise. It holds nothing, as [`wire_key_of`]'s
-/// key holds nothing: the session's record of the entity announced on it holds the declaration.
+/// `shared`'s wire to the links of `links` ([`wire_key_on`]): the declaration `ke`'s key begins
+/// with and the rest of `joined`, while `joined` still begins with the bytes that declaration
+/// covers, as a key made of a loan keeps it (`DeclaredKeyexpr::kept_with`); the literal otherwise.
+/// It holds nothing, as [`wire_key_of`]'s key holds nothing: the session's record of the entity
+/// announced on it holds the declaration.
 ///
 /// # Safety
 /// `ke` must be a live `z_loaned_keyexpr_t` pointer (or null).
@@ -453,6 +477,7 @@ pub(crate) unsafe fn joined_wire_key_of(
     ke: *const z_loaned_keyexpr_t,
     joined: &str,
     shared: &Engine,
+    links: RowLinks,
 ) -> WireKey {
     // SAFETY: the caller's.
     let lent = unsafe { lent_of(ke) };
@@ -463,7 +488,7 @@ pub(crate) unsafe fn joined_wire_key_of(
                 .get(..covering.prefix_len)
                 .is_some_and(|head| Some(head) == lent.named.get(..covering.prefix_len)) =>
         {
-            covering.wire(joined.len(), shared)
+            covering.wire(joined.len(), shared, links)
         }
         _ => WireKey::literal(),
     }
@@ -480,7 +505,7 @@ pub(crate) fn record_wire(
     shared: &Engine,
 ) -> WireKey {
     match own {
-        Some(own) => Covering::record(session, own).wire(len, shared),
+        Some(own) => Covering::record(session, own).wire(len, shared, RowLinks::ANY),
         None => WireKey::literal(),
     }
 }
@@ -513,6 +538,9 @@ pub(crate) struct WireDeclaration {
     hold: KeyHold,
     /// How many bytes of the key the declaration covers — pico's `_prefix_len`.
     prefix_len: usize,
+    /// The links the declaration was told to ([`DeclaredKeyexpr::declare_on`]), every link for
+    /// one on no set; no byte in a build that keeps no set.
+    links: RowLinks,
 }
 
 impl WireDeclaration {
@@ -521,7 +549,7 @@ impl WireDeclaration {
     /// as it can.
     fn lent(shared: &crate::session::EngineHold, own: OwnKey) -> Result<Self, ZResult> {
         let named = own.named_hold();
-        let held = Self::held(shared, &named, own.prefix_len);
+        let held = Self::held(shared, &named, own.prefix_len, RowLinks::ANY);
         // The record's own hold: it gives it back itself, so naming it gives nothing back.
         named.outlived_its_session();
         held
@@ -538,15 +566,22 @@ impl WireDeclaration {
         shared: &crate::session::EngineHold,
         hold: &KeyHold,
         prefix_len: usize,
+        links: RowLinks,
     ) -> Result<Self, ZResult> {
         let hold = hold
             .share(crate::session::EngineHold::as_ref(shared))
             .ok_or(crate::result::Z_ERR_OVERFLOW)?;
-        Ok(Self::taken(shared, hold, prefix_len))
+        Ok(Self::taken(shared, hold, prefix_len, links))
     }
 
-    /// The hold the caller took of `shared`, covering `prefix_len` bytes of the key.
-    fn taken(shared: &crate::session::EngineHold, hold: KeyHold, prefix_len: usize) -> Self {
+    /// The hold the caller took of `shared`, covering `prefix_len` bytes of the key, of a
+    /// declaration told to `links`.
+    fn taken(
+        shared: &crate::session::EngineHold,
+        hold: KeyHold,
+        prefix_len: usize,
+        links: RowLinks,
+    ) -> Self {
         // The cooperative engine's declaration is handed its key's engine, and keeps none.
         #[cfg(not(feature = "engine-tokio"))]
         let _ = shared;
@@ -555,6 +590,7 @@ impl WireDeclaration {
             session: crate::session::EngineHold::downgrade(shared),
             hold,
             prefix_len,
+            links,
         }
     }
 
@@ -616,7 +652,7 @@ impl WireDeclaration {
     /// last counted holder's going retracts.
     fn share(&self, engine: Option<&crate::session::EngineHold>) -> Result<Self, ZResult> {
         self.with_engine(engine, |engine| {
-            Self::held(engine, &self.hold, self.prefix_len)
+            Self::held(engine, &self.hold, self.prefix_len, self.links)
         })
         // A session that is gone counts nothing: the copy gives nothing back either.
         .unwrap_or_else(|| {
@@ -625,6 +661,7 @@ impl WireDeclaration {
                 session: self.session.clone(),
                 hold: self.hold.unheld(),
                 prefix_len: self.prefix_len,
+                links: self.links,
             })
         })
     }
@@ -663,6 +700,8 @@ struct Covering<'a> {
     row: Option<wz_session_core::session_tables::KeyexprHandle>,
     /// How many bytes of the key the declaration covers.
     prefix_len: usize,
+    /// The links the declaration was told to.
+    links: RowLinks,
     /// Who holds it.
     held: HeldBy<'a>,
 }
@@ -687,17 +726,20 @@ impl<'a> Covering<'a> {
             mapping: declaration.mapping_id(),
             row: declaration.hold.row(),
             prefix_len: declaration.prefix_len,
+            links: declaration.links,
             held: HeldBy::Kept(declaration, engine),
         }
     }
 
-    /// `own`, the declaration the session's record of an entity on `session` holds.
+    /// `own`, the declaration the session's record of an entity on `session` holds: one on no set,
+    /// as an engine lends no declaration it told a set alone.
     fn record(session: &'a crate::session::EngineHold, own: OwnKey) -> Self {
         Self {
             on: crate::session::EngineHold::as_ref(session) as *const Engine,
             mapping: own.mapping,
             row: Some(own.row),
             prefix_len: own.prefix_len,
+            links: RowLinks::ANY,
             held: HeldBy::Record(session, own),
         }
     }
@@ -705,17 +747,17 @@ impl<'a> Covering<'a> {
     /// pico `_z_declared_keyexpr_alias_to_wire`: the declaration's id and the remainder of a key
     /// of `len` bytes that begins with it, when the declaration is `shared`'s, by ADDRESS (on the
     /// tokio engine both are fat pointers to one engine, whose vtable halves are not guaranteed to
-    /// be one copy); the literal otherwise.
+    /// be one copy), and was told to every link `links`, the links the key goes to, admits; the
+    /// literal otherwise, as a peer the declaration was never told knows no id of it.
     ///
     /// It holds nothing, and reads no row, takes no lock of the session and reads the text for no
     /// boundary: the id and the length are the declaration's own, which no retraction changes, and
     /// the remainder is named by its length, read against the key's text that goes with it
     /// ([`WireKey::names_in`]).
-    fn wire(&self, len: usize, shared: &Engine) -> WireKey {
-        match len
-            .checked_sub(self.prefix_len)
-            .filter(|_| core::ptr::addr_eq(self.on, shared as *const Engine))
-        {
+    fn wire(&self, len: usize, shared: &Engine, links: RowLinks) -> WireKey {
+        match len.checked_sub(self.prefix_len).filter(|_| {
+            core::ptr::addr_eq(self.on, shared as *const Engine) && self.links.covers(links)
+        }) {
             Some(rest) => WireKey::aliased_tail(self.mapping, rest).at_row(self.row),
             None => WireKey::literal(),
         }
@@ -1000,6 +1042,16 @@ impl DeclaredKeyexpr {
         Self::kept_with(self.lent(), self.literal())
     }
 
+    /// The set of links the key's declaration was told to ([`Self::declare_on`]), every link for
+    /// one on no set; `None` for a key that holds no declaration. The set is kept wherever
+    /// `switch-doors` is built: each engine it selects keeps sets in the session core's rows (the
+    /// cooperative engine's `link-sets`, the tokio engine's shared application half). Read by the
+    /// door of `keyexpr-on-links` alone.
+    #[cfg(feature = "keyexpr-on-links")]
+    pub(crate) fn link_set(&self) -> Option<LinkRestriction> {
+        self.declaration.as_ref().map(|d| d.links.restriction())
+    }
+
     fn declared_on(&self, shared: &Engine) -> Option<&WireDeclaration> {
         self.declaration
             .as_ref()
@@ -1008,13 +1060,17 @@ impl DeclaredKeyexpr {
 
     /// This key's declaration on `engine` as a declaring request names the caller's
     /// ([`wz_capi_port::DeclareRequest::held`]): its id, its row and how many bytes of the key it
-    /// covers; `None` when the key is not declared on that session. The key holds it through the
-    /// call, so the engine takes no hold of it for the request.
+    /// covers; `None` when the key is not declared on that session, or was told to a set that
+    /// leaves out a link of `links`, the links the entity is told to, whose peer would meet an id
+    /// it was never told. The key holds it through the call, so the engine takes no hold of it for
+    /// the request.
     pub(crate) fn held_on(
         &self,
         engine: &crate::session::EngineHold,
+        links: RowLinks,
     ) -> Option<wz_capi_port::HeldDeclaration> {
         self.declared_on(crate::session::EngineHold::as_ref(engine))
+            .filter(|d| d.links.covers(links))
             .map(|d| wz_capi_port::HeldDeclaration {
                 declaration: wz_session_core::session_tables::KeyexprRef {
                     id: d.mapping_id(),
@@ -1029,30 +1085,51 @@ impl DeclaredKeyexpr {
     #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn wire(&self, shared: &Engine) -> WireKey {
         match &self.declaration {
-            Some(d) => Covering::kept(d, self.literal.engine()).wire(self.literal().len(), shared),
+            Some(d) => Covering::kept(d, self.literal.engine()).wire(
+                self.literal().len(),
+                shared,
+                RowLinks::ANY,
+            ),
             None => WireKey::literal(),
         }
     }
 
     /// pico `_z_declared_keyexpr_declare`: a key whose declaration covers ALL
-    /// of it on `shared`, sharing the caller's when it already does.
+    /// of it on `shared`, sharing the caller's when it already does: [`Self::declare_on`] for no
+    /// set, which the tests declare by: those of the tokio engine and the arena's of a peer.
+    #[cfg(all(test, any(feature = "engine-tokio", feature = "peer")))]
     pub(crate) fn declare(
         shared: &crate::session::EngineHold,
         literal: &str,
         existing: Option<&DeclaredKeyexpr>,
     ) -> Result<Self, ZResult> {
-        Self::declare_up_to(shared, literal, existing, literal)
+        Self::declare_on(shared, literal, existing, LinkRestriction::Any)
+    }
+
+    /// [`Self::declare`] told to the links of `links` alone: a declaration apart from one of the
+    /// same key on other links or on none, which the caller's is shared for only when it was told
+    /// to the same set.
+    pub(crate) fn declare_on(
+        shared: &crate::session::EngineHold,
+        literal: &str,
+        existing: Option<&DeclaredKeyexpr>,
+        links: LinkRestriction,
+    ) -> Result<Self, ZResult> {
+        Self::declare_up_to(shared, literal, existing, literal, links)
     }
 
     /// `literal` declared on `shared` up to `prefix`, a prefix of it (the whole key or its
-    /// non-wild prefix), named as text so that no length is cut out of the key by index.
+    /// non-wild prefix), named as text so that no length is cut out of the key by index, told to
+    /// the links of `links`.
     fn declare_up_to(
         shared: &crate::session::EngineHold,
         literal: &str,
         existing: Option<&DeclaredKeyexpr>,
         prefix: &str,
+        links: LinkRestriction,
     ) -> Result<Self, ZResult> {
         let prefix_len = prefix.len();
+        let kept = RowLinks::keeping(links);
         // A key the session's tables cannot hold is refused before anything is declared.
         if !fits(literal) {
             return Err(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -1063,7 +1140,7 @@ impl DeclaredKeyexpr {
         if let Some(existing) = existing {
             if existing
                 .declared_on(crate::session::EngineHold::as_ref(shared))
-                .is_some_and(|d| d.prefix_len == prefix_len)
+                .is_some_and(|d| d.prefix_len == prefix_len && d.links == kept)
             {
                 return existing.share();
             }
@@ -1078,10 +1155,12 @@ impl DeclaredKeyexpr {
         let declaration = match prefix_len {
             0 => None,
             _ => {
-                let hold = shared.acquire_keyexpr(prefix).map_err(|refused| {
-                    crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
-                })?;
-                Some(WireDeclaration::taken(shared, hold, prefix_len))
+                let hold = shared
+                    .acquire_keyexpr_on(prefix, links)
+                    .map_err(|refused| {
+                        crate::refusal::refusal_code(refused, crate::refusal::Door::Keyexpr)
+                    })?;
+                Some(WireDeclaration::taken(shared, hold, prefix_len, kept))
             }
         };
         Ok(Self {
@@ -1136,7 +1215,7 @@ mod how {
 /// canonizing store ([`store_canonized`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
-/// key cannot read; `Z_ERR_INVALID` for a text that is not UTF-8, and for a text not in canon
+/// key cannot read; `Z_EINVAL` for a text that is not UTF-8, and for a text not in canon
 /// form where no object is made (`z_keyexpr_is_canon`); `Z_EINVAL` for an object of a text not in
 /// canon form; `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for an owned key past the bound ([`fits`]); the
 /// canonizer's status for a text no canonizing makes a key of. A key made checked or canonized
@@ -1182,7 +1261,7 @@ unsafe fn key_from(
         return if has(how::OWNED) {
             Z_ERR_NULL
         } else {
-            Z_ERR_INVALID
+            Z_EINVAL
         };
     };
     let form = if !has(how::CANONIZE) {
@@ -1224,7 +1303,7 @@ unsafe fn key_from(
         }
         match crate::abi::text_of(core::slice::from_raw_parts(text.cast::<u8>(), written)) {
             Some(form) => form,
-            None => return Z_ERR_INVALID,
+            None => return Z_EINVAL,
         }
     };
     // An owned key is held to the bound the build stores; a view and a judgement alone are not.
@@ -1237,7 +1316,7 @@ unsafe fn key_from(
             Ok(judged) if has(how::VIEW | how::OWNED) => proof_of_canon(judged.as_str()),
             Ok(_) => 0,
             Err(code) if has(how::VIEW | how::OWNED) => return code,
-            Err(_) => return Z_ERR_INVALID,
+            Err(_) => return Z_EINVAL,
         }
     };
     if has(how::OWNED) {
@@ -1446,39 +1525,57 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
 ) -> ZResult {
-    guarded(|| {
-        if declared.is_null() {
-            return Z_ERR_NULL;
+    // SAFETY: the caller's.
+    guarded(|| unsafe { declare_keyexpr_on(zs, declared, keyexpr, DoorLinks::NONE) })
+}
+
+/// [`z_declare_keyexpr`]'s body, the declaration told to the links of `links`, which a
+/// zext door's `links` admitted (`DoorLinks::NONE` for every link): its refusal answered after a
+/// null `declared` and before anything else, and nothing declared or written on any refusal.
+///
+/// # Safety
+/// As [`z_declare_keyexpr`].
+pub(crate) unsafe fn declare_keyexpr_on(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    links: DoorLinks,
+) -> ZResult {
+    if declared.is_null() {
+        return Z_ERR_NULL;
+    }
+    let links = match links.admitted() {
+        Ok(links) => links,
+        Err(code) => return code,
+    };
+    let (state, literal) = match crate::session::declaration_prologue(
+        zs,
+        keyexpr,
+        crate::session::OnClosed::Declare,
+    ) {
+        Ok(read) => read,
+        Err(code) => return code,
+    };
+    // The key's place is taken before it is declared, so a full pool refuses the key and
+    // nothing is declared.
+    let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Keyexpr) else {
+        return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+    };
+    match DeclaredKeyexpr::declare_on(engine_held(state), literal, declared_of(keyexpr), links) {
+        Ok(key) => {
+            // The literal passed the whole outbound gate above.
+            owned_keyexpr_at(declared, slot.fill(key), PROVEN);
+            Z_OK
         }
-        let (state, literal) = match crate::session::declaration_prologue(
-            zs,
-            keyexpr,
-            crate::session::OnClosed::Declare,
-        ) {
-            Ok(read) => read,
-            Err(code) => return code,
-        };
-        // The key's place is taken before it is declared, so a full pool refuses the key and
-        // nothing is declared.
-        let Some(slot) = crate::object_slot::Slot::take(crate::object_slot::Kind::Keyexpr) else {
-            return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
-        match DeclaredKeyexpr::declare(engine_held(state), literal, declared_of(keyexpr)) {
-            Ok(key) => {
-                // The literal passed the whole outbound gate above.
-                owned_keyexpr_at(declared, slot.fill(key), PROVEN);
-                Z_OK
-            }
-            Err(rc) => rc,
-        }
-    })
+        Err(rc) => rc,
+    }
 }
 
 /// Retract a keyexpr declaration (pico `z_undeclare_keyexpr`). Consumes the
 /// moved value on every path, including the error paths — pico's `z_move`
 /// contract.
 ///
-/// Upstream's three answers, in its order: `Z_ERR_INVALID` for a key that
+/// Upstream's three answers, in its order: `Z_EINVAL` for a key that
 /// carries no declaration, `Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION` for one
 /// another session made, and otherwise the retraction — which happens only when
 /// this key is the LAST holder (`strong_count == 1`), because an entity
@@ -1499,17 +1596,17 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
         let handle = (*keyexpr)._this._state;
         (*keyexpr)._this = z_owned_keyexpr_t::null_value();
         if handle.is_null() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         // Its place goes back as `key` drops, wherever it lies.
         let Some(key) = crate::object_slot::Placed::from_raw(handle as *mut DeclaredKeyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         let Some(state) = session_handle(zs) else {
             return Z_ERR_NULL;
         };
         if key.declaration.is_none() {
-            Z_ERR_INVALID
+            Z_EINVAL
         } else if key.declared_on(engine_ref(state)).is_none() {
             Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION
         } else {
@@ -1864,7 +1961,7 @@ pub unsafe extern "C" fn z_keyexpr_concat(
 /// bytes of text appended as given, and a `*` meeting a `*` at the seam is refused with
 /// `Z_EINVAL`; under [`PartsForm::Canonized`] it is a loaned keyexpr joined after a `/` and the
 /// whole canonized. Stored by [`store_canonized`], which keeps `left`'s declaration. `Z_ERR_NULL`
-/// for no object, and for a key on either side that cannot be read; `Z_ERR_INVALID` for appended
+/// for no object, and for a key on either side that cannot be read; `Z_EINVAL` for appended
 /// bytes that are not UTF-8. `out` is null before anything is read, so a refusal leaves it so.
 ///
 /// # Safety
@@ -1897,7 +1994,7 @@ unsafe fn key_compose(
         match crate::abi::text_of(core::slice::from_raw_parts(right.cast::<u8>(), len)) {
             Some(tail) if head.ends_with('*') && tail.starts_with('*') => return Z_EINVAL,
             Some(tail) => (b"".as_slice(), tail),
-            None => return Z_ERR_INVALID,
+            None => return Z_EINVAL,
         }
     };
     store_canonized(out, left, &[head.as_bytes(), seam, tail.as_bytes()], form)
@@ -1955,7 +2052,7 @@ unsafe fn store_canonized(
                 crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY
             }
             (PartsRefusal::Canon(err), PartsForm::Canonized) => pico_canon_status(&err),
-            (PartsRefusal::NotText, _) => Z_ERR_INVALID,
+            (PartsRefusal::NotText, _) => Z_EINVAL,
             _ => Z_EINVAL,
         },
     )?;
@@ -2095,11 +2192,21 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
     )
 }
 
+// zenoh-pico's key expression canon statuses that a refused key is answered with, by its public
+// names (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). The library's own codes keep out of -8 to -1
+// for them (`zext/errors.h`).
+const Z_KEYEXPR_CANON_EMPTY_CHUNK: ZResult = -4;
+const Z_KEYEXPR_CANON_STARS_IN_CHUNK: ZResult = -5;
+const Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR: ZResult = -6;
+const Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK: ZResult = -7;
+const Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR: ZResult = -8;
+
 /// wz's typed canon error as pico's `zp_keyexpr_canon_status_t`
 /// (`api/constants.h:90-100`).
 ///
-/// R311y564 — this export used to flatten every failure onto `Z_ERR_INVALID`
-/// (-1), which is not a member of that enum at all: -1 is
+/// R311y564 — this export used to flatten every failure onto the library's
+/// former invalid-argument code (-1), which is not a member of that enum at all: -1 is
 /// `Z_KEYEXPR_CANON_LONE_DOLLAR_STAR`, a SUCCESS-shaped status describing a
 /// keyexpr that merely needs rewriting. So a C program checking why its keyexpr
 /// was refused was told "it contains a `$*` chunk" for an empty chunk, a stray
@@ -2113,11 +2220,11 @@ pub unsafe extern "C" fn z_keyexpr_is_canon(start: *const c_char, len: usize) ->
 fn pico_canon_status(err: &wz_session_core::keyexpr_canon::KeyexprCanonError) -> ZResult {
     use wz_session_core::keyexpr_canon::KeyexprCanonError as E;
     match err {
-        E::EmptyChunk => -4,
-        E::StarsInChunk => -5,
-        E::DollarAfterDollarOrStar => -6,
-        E::ContainsSharpOrQmark => -7,
-        E::ContainsUnboundDollar => -8,
+        E::EmptyChunk => Z_KEYEXPR_CANON_EMPTY_CHUNK,
+        E::StarsInChunk => Z_KEYEXPR_CANON_STARS_IN_CHUNK,
+        E::DollarAfterDollarOrStar => Z_KEYEXPR_CANON_DOLLAR_AFTER_DOLLAR_OR_STAR,
+        E::ContainsSharpOrQmark => Z_KEYEXPR_CANON_CONTAINS_SHARP_OR_QMARK,
+        E::ContainsUnboundDollar => Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR,
         // A form past a buffer it is written into, which pico, bounding no key, has no status
         // for: a generic failure is the honest answer rather than one it defines. The in-place
         // canonizer, which bounds nothing, never answers it.
@@ -2227,23 +2334,28 @@ mod door_reading_tests {
         view
     }
 
-    /// What the outbound key gate answers of a key it refuses with `code`, in a build with the
-    /// gate; a build without it reads `text` as the key holds it.
-    fn gated(code: ZResult, text: &str) -> Result<&str, ZResult> {
-        if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+    /// What a session's `gate` answers of a key it refuses with `code` where it judges keys; a
+    /// gate that judges none (`AsHeld`, or any gate of a build without the gate) reads `text` as
+    /// the key holds it.
+    fn gated(gate: OutboundKeyGate, code: ZResult, text: &str) -> Result<&str, ZResult> {
+        if gate.judges() {
             Err(code)
         } else {
             Ok(text)
         }
     }
 
+    /// The two gates a session holds its keys to, each judged in turn.
+    const GATES: [OutboundKeyGate; 2] = [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld];
+
     /// The key a declaration or a get names is read through one gate: a canon key is read where
     /// it lies; a key not in canon form is `Z_EINVAL`, whether no canonizing makes a key of it
     /// (an empty chunk) or canonizing would rewrite it (a lone `$*` chunk, a `*` after `**`); a
-    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_ERR_INVALID`. A build
-    /// without the gate reads each key as it is held, and no key is `Z_ERR_INVALID` all the same.
+    /// canon key a pico peer's canonizer aborts on, and no key, are `Z_EINVAL`. That is
+    /// under the canon gate; a session that holds its keys to none, and every session of a build
+    /// without the gate, reads each key as it is held, and no key is `Z_EINVAL` all the same.
     /// Turned red by [`outbound_key`] without [`canon_key`], which passes the keys canonizing
-    /// would rewrite, or by a door judging a key in a build without the gate.
+    /// would rewrite, or by a door judging a key the session's gate leaves unjudged.
     #[test]
     fn the_outbound_gate_reads_a_canon_key_and_refuses_the_rest() {
         let canon = unchecked(c"demo/a/**");
@@ -2251,27 +2363,36 @@ mod door_reading_tests {
         let lone_dollar_star = unchecked(c"demo/$*");
         let star_after_double = unchecked(c"demo/**/*");
         let pico_aborts = unchecked(c"**/c/*");
-        // SAFETY: views of this frame, and a null pointer.
-        unsafe {
-            let read = outbound_keyexpr(z_view_keyexpr_loan(&canon)).expect("a canon key");
-            assert_eq!(read, "demo/a/**");
-            assert_eq!(read.as_ptr(), canon._start, "read where the view holds it");
-            for (refused, text) in [
-                (&empty_chunk, "demo//a"),
-                (&lone_dollar_star, "demo/$*"),
-                (&star_after_double, "demo/**/*"),
-            ] {
+        for gate in GATES {
+            // SAFETY: views of this frame, and a null pointer.
+            unsafe {
+                let read =
+                    outbound_keyexpr(z_view_keyexpr_loan(&canon), gate).expect("a canon key");
+                assert_eq!(read, "demo/a/**");
+                assert_eq!(read.as_ptr(), canon._start, "read where the view holds it");
+                for (refused, text) in [
+                    (&empty_chunk, "demo//a"),
+                    (&lone_dollar_star, "demo/$*"),
+                    (&star_after_double, "demo/**/*"),
+                ] {
+                    assert_eq!(
+                        outbound_keyexpr(z_view_keyexpr_loan(refused), gate),
+                        gated(gate, Z_EINVAL, text),
+                        "{gate:?}"
+                    );
+                }
                 assert_eq!(
-                    outbound_keyexpr(z_view_keyexpr_loan(refused)),
-                    gated(Z_EINVAL, text)
+                    outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts), gate),
+                    gated(gate, Z_EINVAL, "**/c/*"),
+                    "{gate:?}"
                 );
+                assert_eq!(outbound_keyexpr(core::ptr::null(), gate), Err(Z_EINVAL));
             }
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&pico_aborts)),
-                gated(Z_ERR_INVALID, "**/c/*")
-            );
-            assert_eq!(outbound_keyexpr(core::ptr::null()), Err(Z_ERR_INVALID));
         }
+        assert!(
+            !OutboundKeyGate::AsHeld.judges(),
+            "no session of AsHeld judges"
+        );
     }
 
     /// The owned constructors refuse a text not in canon form with `Z_EINVAL`, the code the
@@ -2351,10 +2472,11 @@ mod door_reading_tests {
 
     /// The outbound gate reads a key a checked constructor marked as it lies, and judges every
     /// other key as before: a view of a text not in canon form made unchecked is `Z_EINVAL`, and
-    /// a canon key the pico-safe gate refuses is `Z_ERR_INVALID` though its view was made checked.
+    /// a canon key the pico-safe gate refuses is `Z_EINVAL` though its view was made checked.
     /// The mark is what is read: a view marked by hand over a text not in canon form is not walked.
-    /// A build without the gate reads every key as it is held. Turned red by [`outbound_keyexpr`]
-    /// trusting a key with no mark or with the canon mark alone, or judging a marked one again.
+    /// A session whose gate judges no key reads every key as it is held. Turned red by
+    /// [`outbound_keyexpr`] trusting a key with no mark or with the canon mark alone, or judging a
+    /// marked one again.
     #[test]
     fn the_outbound_gate_reads_a_marked_key_and_judges_the_rest() {
         let mut marked = unchecked(c"x");
@@ -2368,26 +2490,31 @@ mod door_reading_tests {
                 z_view_keyexpr_from_str(&mut marked, c"demo/a/**".as_ptr()),
                 Z_OK
             );
-            let read = outbound_keyexpr(z_view_keyexpr_loan(&marked)).expect("a marked key");
-            assert_eq!(read, "demo/a/**");
-            assert_eq!(read.as_ptr(), marked._start, "read where the view holds it");
             assert_eq!(
                 z_view_keyexpr_from_str(&mut canon_only, c"**/c/*".as_ptr()),
                 Z_OK
             );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&canon_only)),
-                gated(Z_ERR_INVALID, "**/c/*")
-            );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&off_canon)),
-                gated(Z_EINVAL, "demo//a")
-            );
-            assert_eq!(
-                outbound_keyexpr(z_view_keyexpr_loan(&forged)),
-                Ok("demo//a"),
-                "a marked key is read, not judged"
-            );
+            for gate in GATES {
+                let read =
+                    outbound_keyexpr(z_view_keyexpr_loan(&marked), gate).expect("a marked key");
+                assert_eq!(read, "demo/a/**");
+                assert_eq!(read.as_ptr(), marked._start, "read where the view holds it");
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&canon_only), gate),
+                    gated(gate, Z_EINVAL, "**/c/*"),
+                    "{gate:?}"
+                );
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&off_canon), gate),
+                    gated(gate, Z_EINVAL, "demo//a"),
+                    "{gate:?}"
+                );
+                assert_eq!(
+                    outbound_keyexpr(z_view_keyexpr_loan(&forged), gate),
+                    Ok("demo//a"),
+                    "{gate:?}: a marked key is read, not judged"
+                );
+            }
         }
     }
 
@@ -2413,7 +2540,7 @@ mod door_reading_tests {
             assert_eq!(z_view_keyexpr_from_str(&mut view, c"**/c/*".as_ptr()), Z_OK);
             assert_eq!(
                 proof_of(z_view_keyexpr_loan(&view)),
-                if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
+                if OutboundKeyGate::Canon.judges() {
                     PROVEN_CANON
                 } else {
                     PROVEN
@@ -2711,7 +2838,6 @@ mod key_from_tests {
     fn every_key_door_answers_as_it_answered_before() {
         const OK: Option<ZResult> = Some(Z_OK);
         const EINVAL: Option<ZResult> = Some(Z_EINVAL);
-        const INVALID: Option<ZResult> = Some(Z_ERR_INVALID);
         const NULL: Option<ZResult> = Some(Z_ERR_NULL);
         const EMPTY_CHUNK: Option<ZResult> = Some(-4);
         type Row = [(Option<ZResult>, Option<&'static str>, usize, usize); 5];
@@ -2719,7 +2845,7 @@ mod key_from_tests {
             (OK, Some("a/b"), 3, PROVEN),
             (EINVAL, Some("x"), 9, 0),
             (EINVAL, Some("x"), 10, 0),
-            (INVALID, Some("x"), 3, 0),
+            (EINVAL, Some("x"), 3, 0),
             (NULL, Some("x"), 0, 0),
         ];
         let unchecked_view: Row = [
@@ -2751,8 +2877,8 @@ mod key_from_tests {
             (Door::ViewSubstr, refused_view),
             (Door::ViewStrUnchecked, unchecked_view),
             (Door::ViewSubstrUnchecked, unchecked_view),
-            (Door::ViewStrAuto, canonized([3, 9], INVALID, PROVEN)),
-            (Door::ViewSubstrAuto, canonized([3, 8], INVALID, PROVEN)),
+            (Door::ViewStrAuto, canonized([3, 9], EINVAL, PROVEN)),
+            (Door::ViewSubstrAuto, canonized([3, 8], EINVAL, PROVEN)),
             (Door::OwnedStr, refused_owned),
             (Door::OwnedSubstr, refused_owned),
             (Door::OwnedStrAuto, canonized([3, 9], NULL, PROVEN)),
@@ -2761,14 +2887,14 @@ mod key_from_tests {
                 Door::IsCanon,
                 [
                     (OK, None, 3, 0),
-                    (INVALID, None, 9, 0),
-                    (INVALID, None, 10, 0),
-                    (INVALID, None, 3, 0),
+                    (EINVAL, None, 9, 0),
+                    (EINVAL, None, 10, 0),
+                    (EINVAL, None, 3, 0),
                     (NULL, None, 0, 0),
                 ],
             ),
-            (Door::Canonize, canonized([3, 8], INVALID, 0)),
-            (Door::CanonizeNul, canonized([3, 9], INVALID, 0)),
+            (Door::Canonize, canonized([3, 8], EINVAL, 0)),
+            (Door::CanonizeNul, canonized([3, 9], EINVAL, 0)),
         ];
         for (door, row) in table {
             for (text, (code, holds, len, mark)) in TEXTS.into_iter().zip(row) {
@@ -3139,9 +3265,14 @@ mod tests {
         // SAFETY: `key` is a live owned key, loaned for the calls; a null loan is a view.
         let (named, elsewhere, viewed) = unsafe {
             (
-                joined_wire_key_of(z_keyexpr_loan(&key), joined, on),
-                joined_wire_key_of(z_keyexpr_loan(&key), "demo/kd/other/@adv/pub/**", on),
-                joined_wire_key_of(core::ptr::null(), joined, on),
+                joined_wire_key_of(z_keyexpr_loan(&key), joined, on, RowLinks::ANY),
+                joined_wire_key_of(
+                    z_keyexpr_loan(&key),
+                    "demo/kd/other/@adv/pub/**",
+                    on,
+                    RowLinks::ANY,
+                ),
+                joined_wire_key_of(core::ptr::null(), joined, on, RowLinks::ANY),
             )
         };
         assert_eq!(named.names_in(joined), (id, Some("/@adv/pub/**")));
@@ -3221,13 +3352,15 @@ mod tests {
         let shared = session();
         let engine = shared.as_engine();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("declared");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         let declarations = shared.keyexpr_declarations();
         assert_eq!(held.declaration.id, declarations[0].0);
         assert_eq!(held.prefix_len, "demo/kd/held".len());
         let other = session().as_engine();
         assert!(
-            program.held_on(&other).is_none(),
+            program.held_on(&other, RowLinks::ANY).is_none(),
             "another session's declaration is not ours"
         );
         assert!(retraction_names_key(WhatAmI::Peer));
@@ -3446,7 +3579,7 @@ mod bound_tests {
 
     /// A concatenation and a join, one body, refuse what they cannot read as each refused it
     /// alone: no object, and a key on either side that cannot be read, `Z_ERR_NULL`; appended
-    /// bytes that are not UTF-8, `Z_ERR_INVALID`; each leaving the destination null. Turned red by
+    /// bytes that are not UTF-8, `Z_EINVAL`; each leaving the destination null. Turned red by
     /// a join that reads its right key as appended bytes (a null right key would then be an empty
     /// tail, and the join made), or by the forms of the two doors swapped.
     #[test]
@@ -3490,7 +3623,7 @@ mod bound_tests {
                     not_text.as_ptr() as *const c_char,
                     not_text.len()
                 ),
-                Z_ERR_INVALID
+                Z_EINVAL
             );
             assert!(!z_internal_keyexpr_check(&out), "nothing is left behind");
             assert_eq!(
@@ -3538,11 +3671,11 @@ mod bound_tests {
 
     /// The bound is the owned key's, not the view's: a key past it is out of memory for the
     /// owned constructor, while a view of it and the judgement alone answer what the canon walk
-    /// answers of it on this profile; the view carries no mark, so the outbound gate, in a build
-    /// that has it, still refuses it, and a build without it reads the key as the view holds it,
-    /// as zenoh-pico sends a view's text. Turned red by the view or the judgement held to the bound
-    /// of a stored key, which answers them out of memory, by a view past the bound marked as
-    /// proved, and by the gate's answer in a build without the gate.
+    /// answers of it on this profile; the view carries no mark, so a session's canon gate, in a
+    /// build that has it, still refuses it, and a session that holds its keys to none reads the
+    /// key as the view holds it, as zenoh-pico sends a view's text. Turned red by the view or the
+    /// judgement held to the bound of a stored key, which answers them out of memory, by a view
+    /// past the bound marked as proved, and by a gate that judges where it judges no key.
     #[test]
     fn a_key_past_the_bound_is_refused_only_where_it_is_stored() {
         let past = key_of(MAX_KEYEXPR_BYTES + 1);
@@ -3566,18 +3699,21 @@ mod bound_tests {
                 "no mark past the bound"
             );
             if walked {
-                assert_eq!(
-                    outbound_keyexpr(z_view_keyexpr_loan(&view)),
-                    if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-                        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
-                    } else {
-                        Ok(past.as_str())
-                    }
-                );
+                for gate in [OutboundKeyGate::Canon, OutboundKeyGate::AsHeld] {
+                    assert_eq!(
+                        outbound_keyexpr(z_view_keyexpr_loan(&view), gate),
+                        if gate.judges() {
+                            Err(Z_ERR_SYSTEM_OUT_OF_MEMORY)
+                        } else {
+                            Ok(past.as_str())
+                        },
+                        "{gate:?}"
+                    );
+                }
             }
             assert_eq!(
                 z_keyexpr_is_canon(past.as_ptr().cast(), past.len()),
-                if walked { Z_OK } else { Z_ERR_INVALID }
+                if walked { Z_OK } else { Z_EINVAL }
             );
             let (code, key) = owned(&past);
             assert_eq!(code, Z_ERR_SYSTEM_OUT_OF_MEMORY);
@@ -4485,6 +4621,7 @@ mod arena_key_tests {
             count_local: false,
             schema: None,
             links: wz_session_core::link_restriction::LinkRestriction::Any,
+            node: None,
         };
         let declared = engine.declare_filtered(request(None)).expect("declared");
         let own = declared
@@ -4508,7 +4645,9 @@ mod arena_key_tests {
         again.release(crate::session::EngineHold::as_ref(&engine));
 
         let program = DeclaredKeyexpr::declare(&engine, "demo/hand/pub", None).expect("room");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         // SAFETY: the declaration's row stands while `program` holds it, to the end of the test.
         let count = unsafe { &*(program.row_address() as *const KeyexprCount) };
         let holds = count.holds();
@@ -4541,7 +4680,9 @@ mod arena_key_tests {
     fn a_declared_key_names_its_declaration_and_its_cover_to_a_request() {
         let (session, engine) = listening();
         let program = DeclaredKeyexpr::declare(&engine, "demo/kd/held", None).expect("room");
-        let held = program.held_on(&engine).expect("declared on this session");
+        let held = program
+            .held_on(&engine, RowLinks::ANY)
+            .expect("declared on this session");
         assert_eq!(
             held.declaration.id,
             program

@@ -281,11 +281,6 @@
           "why": "a key's text copied in one body (788dbf4eb7)"
         },
         {
-          "helper": "wz_capi_coop::engine::group::wire_key_of",
-          "count": 1,
-          "why": "a group's told key formed in one body (c4e15bee94)"
-        },
-        {
           "helper": "<wz_session_mcu::group_drive::stage::GroupLink as wz_runtime_coop::group_transport::GroupTransport>::close",
           "count": 1,
           "why": "a group link closed in one body (f95878d539)"
@@ -301,9 +296,9 @@
           "why": "a departed member's declarations taken out in one cold body, the empty check in line (6572e0b9c0)"
         },
         {
-          "helper": "wz_capi_coop::engine::replay::tell_group",
+          "helper": "<wz_capi_coop::engine::Core>::tell_groups",
           "count": 1,
-          "why": "a declaration told to a group in one body (c8a602109b)"
+          "why": "every change told to the groups by one walk, in the groups' own words (the declaration lane's GroupFace::tell)"
         },
         {
           "helper": "<wz_capi_coop::engine::deliveries::Active as core::ops::drop::Drop>::drop",

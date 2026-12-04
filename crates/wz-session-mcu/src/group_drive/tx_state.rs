@@ -304,6 +304,13 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
         }
     }
 
+    /// Start every conduit of the group at `initial_sn`, the origin stated for the group's link,
+    /// so its first JOIN states it (`GroupTx::start_at`). Called before the group's first beacon
+    /// and its first send.
+    pub fn start_at(&self, initial_sn: u64) {
+        self.tx.start_at(initial_sn);
+    }
+
     /// What the state counts and tells of itself, which a holder that sends nothing reads.
     pub fn counts(&self) -> &GroupTxCounts<R> {
         &self.counts

@@ -11,8 +11,17 @@
 //! take, so its traffic is remote only; this crate says `Remote` for that arm. With the
 //! switch, each struct's field is read through one method named as the field
 //! (`locality_option_field`), so a caller is the same in both arms.
+//!
+//! With `locality-check` the two predicates zenoh-pico keeps inside its library are doors of
+//! `zext.h` (`zext_locality_allows_local`, `zext_locality_allows_remote`), read by the same
+//! mapping its option fields are read by.
 
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable", test))]
+#[cfg(any(
+    feature = "local-subscriber",
+    feature = "local-queryable",
+    feature = "locality-check",
+    test
+))]
 use wz_session_core::locality::Locality;
 
 /// pico `z_locality_t`, as wide as the target's C ABI makes it (`crate::c_enum`).
@@ -31,7 +40,12 @@ pub const Z_LOCALITY_REMOTE: z_locality_t = 2;
 /// `static inline bool _z_locality_allows_local(z_locality_t locality) {`, whose `default`
 /// arm is the ANY arm), which is [`Locality::Any`]. Only an arm with a locality field
 /// has a value to read.
-#[cfg(any(feature = "local-subscriber", feature = "local-queryable", test))]
+#[cfg(any(
+    feature = "local-subscriber",
+    feature = "local-queryable",
+    feature = "locality-check",
+    test
+))]
 pub(crate) fn locality_from_pico(value: z_locality_t) -> Locality {
     match value {
         Z_LOCALITY_SESSION_LOCAL => Locality::SessionLocal,
@@ -76,6 +90,26 @@ macro_rules! locality_option_field {
 
 pub(crate) use {default_locality, locality_option_field};
 
+/// Whether `locality` admits the session's own traffic: zenoh-pico's predicate
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/locality.h` @
+/// `static inline bool _z_locality_allows_local(z_locality_t locality) {`), which its library keeps
+/// to itself. A value zenoh-pico does not name admits it, as that predicate's `default` arm does.
+#[cfg(feature = "locality-check")]
+#[no_mangle]
+pub extern "C" fn zext_locality_allows_local(locality: z_locality_t) -> bool {
+    locality_from_pico(locality).allows_local()
+}
+
+/// Whether `locality` admits the traffic of other sessions: zenoh-pico's predicate
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/locality.h` @
+/// `static inline bool _z_locality_allows_remote(z_locality_t locality) {`), which its library keeps
+/// to itself. A value zenoh-pico does not name admits it, as that predicate's `default` arm does.
+#[cfg(feature = "locality-check")]
+#[no_mangle]
+pub extern "C" fn zext_locality_allows_remote(locality: z_locality_t) -> bool {
+    locality_from_pico(locality).allows_remote()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +126,23 @@ mod tests {
         assert_eq!(locality_from_pico(Z_LOCALITY_REMOTE), Locality::Remote);
         assert_eq!(locality_from_pico(7), Locality::Any);
         assert_eq!(locality_from_pico(-1), Locality::Any);
+    }
+
+    /// The two doors answer zenoh-pico's two predicates value for value, a value it does not name
+    /// admitting both. Turned red by a door that reads an unnamed value as remote only, or that
+    /// swaps the two answers of the session-local or the remote locality.
+    #[cfg(feature = "locality-check")]
+    #[test]
+    fn the_exported_predicates_answer_picos_table() {
+        for (locality, local, remote) in [
+            (Z_LOCALITY_ANY, true, true),
+            (Z_LOCALITY_SESSION_LOCAL, true, false),
+            (Z_LOCALITY_REMOTE, false, true),
+            (7, true, true),
+            (-1, true, true),
+        ] {
+            assert_eq!(zext_locality_allows_local(locality), local, "{locality}");
+            assert_eq!(zext_locality_allows_remote(locality), remote, "{locality}");
+        }
     }
 }

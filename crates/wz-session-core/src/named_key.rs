@@ -158,19 +158,25 @@ impl<'a> NamedKey<'a> {
         self.proven
     }
 
-    /// The wire's pre-emit gate on the text
-    /// ([`crate::keyexpr_canon::check_outbound_keyexpr_pico_safe`]), judged again only for a key
-    /// not proven where it was kept: every send of a declaration reads it, so a key the tables
-    /// judged when they kept it is not walked again at each link it is announced or replayed on.
-    /// A build without the gate (`outbound-key-canon`) admits every key, as zenoh-pico sends the
-    /// key its program holds.
+    /// The wire's pre-emit gate on the text under the session's `gate`
+    /// ([`OutboundKeyGate::judge`]), judged again only for a key not proven where it was kept:
+    /// every send of a declaration reads it, so a key the tables judged when they kept it is not
+    /// walked again at each link it is announced or replayed on. A session that sends keys as they
+    /// are held ([`OutboundKeyGate::AsHeld`]), and a build without the gate
+    /// (`outbound-key-canon`), admit every key, as zenoh-pico sends the key its program holds.
+    ///
+    /// [`OutboundKeyGate::judge`]: crate::session_init_params::OutboundKeyGate::judge
+    /// [`OutboundKeyGate::AsHeld`]: crate::session_init_params::OutboundKeyGate::AsHeld
     #[cfg(feature = "storage-profile")]
-    pub fn check_outbound(self) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
+    pub fn check_outbound(
+        self,
+        gate: crate::session_init_params::OutboundKeyGate,
+    ) -> Result<(), crate::keyexpr_canon::OutboundKeyexprError> {
         #[cfg(feature = "outbound-key-canon")]
-        if !self.proven {
-            return crate::keyexpr_canon::check_outbound_keyexpr_pico_safe(self.text());
+        if self.proven {
+            return Ok(());
         }
-        Ok(())
+        gate.judge(self.text())
     }
 }
 
@@ -283,30 +289,36 @@ mod tests {
     #[cfg(all(feature = "outbound-key-canon", feature = "storage-profile"))]
     #[test]
     fn only_a_key_the_tables_proved_skips_the_wire_gate() {
+        use crate::session_init_params::OutboundKeyGate::Canon;
         let refused = NamedKey::literal("**/c/*").unwrap();
         assert!(!refused.is_proven());
-        assert!(refused.check_outbound().is_err());
+        assert!(refused.check_outbound(Canon).is_err());
         let plain = NamedKey::literal("home/temp").unwrap();
         assert!(!plain.is_proven());
-        assert!(plain.check_outbound().is_ok());
+        assert!(plain.check_outbound(Canon).is_ok());
         let proven = plain.proven();
         assert!(proven.is_proven());
-        assert!(proven.check_outbound().is_ok());
+        assert!(proven.check_outbound(Canon).is_ok());
         assert_eq!(
             proven, plain,
             "what is known of the text is not part of the key"
         );
     }
 
-    /// Without the outbound key gate every key passes as it is held: the family a zenoh-pico
-    /// peer's canonizer aborts on, and a text not in canon form, as well as a plain key. Turned red
-    /// by `check_outbound` judging a key in a build without the gate.
-    #[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
+    /// A session that sends keys as they are held, and every session of a build without the
+    /// outbound key gate, passes every key: the family a zenoh-pico peer's canonizer aborts on, and
+    /// a text not in canon form, as well as a plain key. A session held to canon form refuses the
+    /// first two exactly where the build has the gate. Turned red by `check_outbound` judging a key
+    /// by the build alone, or under `AsHeld`.
+    #[cfg(feature = "storage-profile")]
     #[test]
-    fn without_the_outbound_gate_every_key_passes() {
+    fn a_key_is_judged_only_under_a_canon_gate_of_a_build_with_it() {
+        use crate::session_init_params::OutboundKeyGate::{AsHeld, Canon};
         for text in ["**/c/*", "demo//a", "home/temp"] {
             let key = NamedKey::literal(text).unwrap();
-            assert_eq!(key.check_outbound(), Ok(()), "{text}");
+            assert_eq!(key.check_outbound(AsHeld), Ok(()), "{text}");
+            let refused = cfg!(feature = "outbound-key-canon") && text != "home/temp";
+            assert_eq!(key.check_outbound(Canon).is_err(), refused, "{text}");
         }
     }
 }

@@ -17,7 +17,7 @@ and resolves the set when the lane runs:
 
 | source | the set | why |
 |---|---|---|
-| `library` | the pico C library's profile (`configs/profiles/host-peer-ext.conf`, resolved by the pinned Kconfig interpreter, as the release package builds it), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
+| `library` | the pico C library's profile (`configs/profiles/host-peer-ext-admin.conf`, resolved by the pinned Kconfig interpreter, as the release package builds it), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
 | `kit:<image>` | the features cargo enables for the crate in a kit image's build (`deploy/zephyr-admin-node/rust` as the fixed-memory client that asks, `deploy/zephyr-capi-pico/rust` with zenoh-pico's multi-threaded arm), from the image's lock file | the kit images are what a board runs |
 | `args` | a set written in the plan | a path a lane exists to look at (the cooperative engine's read task with `multi-thread`, the host lock), or a unit the interpreter can run |
 

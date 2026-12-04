@@ -30,8 +30,6 @@ use super::{client_config, CatchAll, Command};
 #[cfg(not(wz_on_use))]
 use crate::arena::SessionArena;
 use crate::arena::{AllocatorMemory, ArenaLimit, ArenaMemory, ArenaPlan, ArenaRefused};
-#[cfg(wz_round)]
-use crate::round::RoundRowCounts;
 use crate::{ClockSource, CoopConfig, CoopEngine, CoopLinks, EngineHold, OpenError};
 
 /// An address on the world's network nobody is bound at: an open that dialled it is told by the
@@ -242,23 +240,16 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
 ) -> Result<ArenaPlan, ArenaRefused> {
     let mut plan = ArenaPlan::vacant();
     plan.count(config, &config.limits)?;
-    #[cfg(all(wz_round, not(wz_on_use)))]
-    let tables = crate::engine::RuntimeTables::of::<C>(config);
-    #[cfg(all(not(wz_round), not(wz_on_use)))]
-    let tables = crate::engine::RuntimeTables::of(config);
+    #[cfg(not(wz_on_use))]
+    let tables = crate::engine::RuntimeTables;
     #[cfg(not(wz_on_use))]
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     crate::engine::lay_out_open(
         &mut plan,
         &crate::engine::OpenHolds {
-            #[cfg(all(not(wz_on_use), wz_round))]
-            cells: crate::engine::cells_of::<C, crate::engine::SinkOf<L>>(
+            #[cfg(not(wz_on_use))]
+            cells:
                 <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-            ),
-            #[cfg(all(not(wz_on_use), not(wz_round)))]
-            cells: crate::engine::cells_of(
-                <L as wz_runtime_coop::session_drive::SessionLinks<crate::LinkCount>>::LINK_CELL_BYTES,
-            ),
             #[cfg(not(wz_on_use))]
             rooms: crate::engine::link_rooms_bytes::<L>(),
             held,
@@ -267,11 +258,11 @@ pub(super) fn plan_over<L: CoopLinks + 'static, C: ClockSource + Clone + 'static
             engine: wz_runtime_coop::kept::Shared::<CoopEngine<L, C>>::layout().size(),
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
             admission: core::mem::size_of::<crate::engine::Admission<C>>(),
-            #[cfg(all(not(wz_round), not(wz_on_use)))]
+            #[cfg(not(wz_on_use))]
             direct_face: CoopEngine::<L, C>::DIRECT_FACE_BYTES,
             #[cfg(all(feature = "group", not(wz_on_use)))]
             group_row: CoopEngine::<L, C>::GROUP_ROW_BYTES,
-            #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+            #[cfg(all(feature = "group", not(wz_on_use)))]
             group_reply: CoopEngine::<L, C>::GROUP_REPLY_BYTES,
             #[cfg(wz_face_spans)]
             face_row: CoopEngine::<L, C>::FACE_ROW_BYTES,
@@ -494,7 +485,8 @@ fn a_snapshot_batch_over_the_builds_refuses_the_plan() {
 
 /// The plan counts the faces a config can open with and no more, all within the sets the arena
 /// lends (`MAX_FACE_SETS`): as many as the build admits besides the dial role's, and in a build
-/// that joins groups one for each group the task cells hold. A config told to join more groups than
+/// that joins groups one for each group it counts (`GROUP_FACES`), with no face beside a group
+/// where the session's transport is one. A config told to join more groups than
 /// that, whose open is refused at the join past them, still lays out, so it is refused there as it
 /// was; a build without `group` counts no group, as it refuses any by name.
 #[test]
@@ -519,11 +511,7 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         declarations: GroupDeclarations::Entities,
     };
     let most = admitted_faces(&SessionLimits::defaults()).expect("the build's limits");
-    let groups = if cfg!(feature = "group") {
-        caps::MAX_TASKS
-    } else {
-        0
-    };
+    let groups = crate::arena::GROUP_FACES;
     for asked in [groups, groups + 2] {
         // A session that dials as well as joining, so its dial role's face is counted whatever
         // the groups it joins.
@@ -537,9 +525,11 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
             &SessionLimits::defaults(),
         )
         .expect("lays an arena out");
+        // A session whose transport is a group holds no face beside it, the dial role's aside,
+        // which a config refused at its open still counts here.
         assert_eq!(
             plan.peers().tables,
-            1 + most + groups,
+            1 + crate::arena::faces_beside(most, asked) + groups,
             "{asked} groups asked"
         );
         assert!(plan.peers().tables <= MAX_FACE_SETS);
@@ -822,12 +812,12 @@ const PORT_PARTS: [&str; 4] = [
 /// A session that joins groups is lent a receive buffer for each group it may join, of the largest
 /// batch a group it names sends, under the build's multicast batch, after the links' tables: the
 /// stack claims one when a group is joined. Turned red by a buffer for each group asked past the
-/// task cells, or one shorter than the largest group's batch.
+/// groups the plan counts (`GROUP_FACES`), or one shorter than the largest group's batch.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = ArenaPlan::of(
         &CoopConfig {
             groups,
@@ -867,14 +857,15 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
 
 /// The rows of the groups a session joins lie in its arena, laid out with the open's holds after
 /// the rows its limits size: a row of the engine's group row for each group its config states, up
-/// to the task cells, and none for a config that states none. Turned red by a plan that lays no
+/// to the groups the plan counts (`GROUP_FACES`), and none for a config that states none. Turned
+/// red by a plan that lays no
 /// table of groups out (`lay_out_open`), counts other than the config's groups
 /// (`ArenaPlan::lay_group_rows`), or sizes a row other than the engine's.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = sim_plan(&CoopConfig {
         groups,
         ..client_config()
@@ -893,6 +884,68 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
     );
 }
 
+/// Where a session's transport is one group, as zenoh-pico's is, its plan lays out the group's one
+/// row and receive buffer and no link: no face beside the group's, whatever `max_faces` the config
+/// states, since the open refuses a link beside the group. Turned red by a plan that counts the
+/// config's `max_faces` beside a group (`crate::arena::faces_beside`), lays a link's place, buffer
+/// or slot out for one, or lays a row for each group the config names
+/// (`crate::arena::group_rows`).
+#[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
+#[test]
+fn a_group_session_lays_one_group_and_no_link_rows() {
+    let alone = CoopConfig {
+        groups: vec![group_join(1_024)],
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&alone, &SessionLimits::defaults()).expect("lays an arena out");
+    assert_eq!(plan.links(), 0, "no link beside the group");
+    assert_eq!(crate::arena::links_of(&alone), Some(0));
+    assert_eq!(plan.peers().tables, 1, "the group's face alone");
+    // The group's row is laid out with the open's holds.
+    #[cfg(not(wz_on_use))]
+    {
+        let opened = sim_plan(&alone).expect("lays an arena out");
+        assert_eq!(row(&opened, "group rows").count, 1);
+        assert_eq!(row(&opened, "link group receive buffers").count, 1);
+    }
+    const LINK_PARTS: [&str; 6] = [
+        "link receive flags",
+        "link receive buffers",
+        "link receive heads",
+        "link transmit flags",
+        "link transmit slots",
+        "link places",
+    ];
+    assert!(
+        plan.rows()
+            .filter(|laid| LINK_PARTS.contains(&laid.part()))
+            .all(|laid| laid.count == 0),
+        "no link's buffer, slot or place is laid out: {plan:?}"
+    );
+    // CONTROL: the same config with no group counts its faces.
+    let linked = CoopConfig {
+        groups: Vec::new(),
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&linked, &SessionLimits::defaults()).expect("lays an arena out");
+    assert!(plan.links() > 0, "a session with no group holds its links");
+    // A config that names two groups counts the one the open makes a place for.
+    let two = CoopConfig {
+        groups: vec![group_join(1_024), group_join(2_048)],
+        max_faces: 4,
+        ..client_config()
+    };
+    let plan = ArenaPlan::of(&two, &SessionLimits::defaults()).expect("lays an arena out");
+    assert_eq!(plan.peers().tables, 1);
+    #[cfg(not(wz_on_use))]
+    assert_eq!(
+        row(&sim_plan(&two).expect("lays an arena out"), "group rows").count,
+        1
+    );
+}
+
 /// The rows of the face table's peers, the groups' members, are a row of the plan apart from the
 /// table: one for each member (`MAX_GROUP_MEMBERS`) of each group the config joins, of the bytes of
 /// the table's row, and none for a config that joins no group. Turned red by member rows the plan
@@ -902,7 +955,7 @@ fn an_open_lays_out_a_row_for_each_group_its_config_joins() {
 #[test]
 fn a_plan_lays_out_a_row_of_the_face_tables_peers_for_each_member_of_each_group() {
     let groups = vec![group_join(1_024), group_join(2_048)];
-    let asked = groups.len().min(caps::MAX_TASKS);
+    let asked = crate::arena::group_rows(groups.len());
     let plan = ArenaPlan::of(
         &CoopConfig {
             groups,
@@ -978,61 +1031,6 @@ fn an_on_use_session_sizes_its_groups_buffers_and_lays_out_none() {
         HeapGroups::default(),
         "a config that names no group sizes none"
     );
-}
-
-/// The round's tables are as many rows as the session's `DELIVERY_LANE_EVENTS` and
-/// `DELIVERY_LANE_CALLBACKS` state and its longest key, two of it for a round of threads and one for
-/// a round of one thread, each lowered with its limit, and are laid out right after the lane's area,
-/// the order the open lends them in. A round of one thread keeps its records in itself and is laid
-/// out no row of them. Turned red by a round of one thread lent two keys, or a row of records laid
-/// out where the arena lends none.
-#[cfg(wz_round)]
-#[test]
-fn the_plan_lays_out_the_rounds_tables_the_limits_state() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    assert_eq!(
-        built.round(),
-        RoundRowCounts {
-            records: caps::DELIVERY_LANE_EVENTS,
-            callbacks: caps::DELIVERY_LANE_CALLBACKS,
-            longest_key: caps::MAX_KEYEXPR_BYTES,
-        }
-    );
-    let lowered = lowered(|l| {
-        l.select_delivery_lane_events(Quota::at_most(4))?;
-        l.select_max_keyexpr_bytes(Quota::at_most(32))
-    });
-    let plan = ArenaPlan::of(&client_config(), &lowered).expect("lays an arena out");
-    assert_eq!(plan.round().records, 4);
-    assert_eq!(plan.round().longest_key, 32);
-    // A build of the region's form keeps the round's tables in its region over these counts
-    // (`StatePlaces::round`): its arena lays out no row of them.
-    assert!(plan
-        .rows()
-        .chain(built.rows())
-        .all(|laid| !laid.part().starts_with("delivery")));
-}
-
-/// The plan lays out no delivery area: every record is read where it lies, so the plan has no lane
-/// and no flag of one, and the round's tables are laid out next to each other, the round itself
-/// after them, one of it where the open places the round in the arena; none of them where the build
-/// fixes the session's shape and the round and its tables lie in its region (`StatePlaces`).
-/// Turned red by a plan that reserves the area again, that lays out no place for the round the open
-/// places in the arena (`lend_session`), or a row of the round the region holds.
-#[cfg(wz_round)]
-#[test]
-fn the_plan_lays_out_no_delivery_lane() {
-    let built =
-        ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
-    let parts: Vec<&str> = built.rows().map(|row| row.part()).collect();
-    assert!(!parts.contains(&"delivery lane"));
-    assert!(!parts.contains(&"delivery lane flag"));
-    // A round of one thread keeps its records in itself, and is laid out no row of them; a round
-    // the region holds is laid out no place either.
-    // A build of the region's form keeps the round and its tables in its region
-    // (`StatePlaces::round`), and its arena lays out none of them.
-    assert!(parts.iter().all(|part| !part.starts_with("delivery")));
 }
 
 /// The faces' rooms lie in the arena: their places, a place for each set of face tables, are rows
@@ -1377,7 +1375,7 @@ fn a_pool_past_what_a_u16_names_refuses_the_open_by_its_limit() {
 /// faces: `HANDED_LEG_BYTES` cut into places of its links' batch, with their flags, under the
 /// build's `held-faces` value of `held-publish-drop`, and none under `every-face`. Turned red
 /// by places sized by anything but the links' batch, or reserved when the policy keeps none.
-#[cfg(all(feature = "listen", wz_round, not(wz_on_use)))]
+#[cfg(all(feature = "listen", wz_one_lock, not(wz_on_use)))]
 #[test]
 fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
     use wz_session_core::policy::HeldPublishDrop;
@@ -1402,7 +1400,7 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
 /// it keeps, and its table keeps as many as the lent form reserves places for, each a links' batch
 /// long, and none past them. Turned red by a plan that still lays the handed rows out on use, or a
 /// table counted or sized to anything but the lent form's places.
-#[cfg(all(feature = "listen", wz_round, wz_on_use))]
+#[cfg(all(feature = "listen", wz_one_lock, wz_on_use))]
 #[test]
 fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
     use crate::arena::DroppedOn;
@@ -1453,7 +1451,8 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
 /// handed publish, whatever `held-publish-drop` says: a leg dropped is dropped on its own face,
 /// and no other face is owed it. The CONTROL is the links' receive buffers, which it reserves.
 /// Turned red by the handed legs' rows laid out in a build that reads its faces where they lie.
-#[cfg(all(feature = "listen", not(wz_round)))]
+/// The one-lock form (`wz_one_lock`) sends every face under the session's lock and keeps them.
+#[cfg(all(feature = "listen", not(wz_one_lock)))]
 #[test]
 fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
     let config = CoopConfig {
@@ -1998,56 +1997,12 @@ fn the_receive_rows_are_the_buffers_and_their_heads_and_take_what_the_cells_take
     }
 }
 
-/// A link's actions and the two halves they hold (the link's own state and the session's kernel)
-/// lie in the link's one cell of the session's table of actions: the dial role's link holds one,
-/// and the link dialled again after the first is lost holds one, the lost link's given back first
-/// with its halves, so a link made after the open takes no memory of the heap for them. The arena
-/// holds one link, so a lost link whose cell is not given back leaves the next dial no cell.
-/// Turned red by actions held on the heap, which take no cell of the table, or by a cell too small
-/// for the halves beside the actions, which refuses the link.
-/// A session whose tables take their memory on use lends its links no table (`tests::on_use`), and
-/// one whose read steps each face's link itself holds the actions in the face's row (the test
-/// below).
-#[cfg(all(wz_round, not(wz_on_use)))]
-#[test]
-fn a_links_actions_and_halves_lie_in_its_cell_across_a_redial() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            redial_ms: Some(50),
-            open_timeout_ms: 300,
-            max_faces: 0,
-            ..sim.config()
-        });
-        sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
-        assert_eq!(
-            engine.link_actions_in_use(),
-            Some(1),
-            "the dial role's link holds its actions and their halves in one cell"
-        );
-        router.send(Command::Close);
-        drop(router);
-        sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
-        let _router = sim.stand_in(CatchAll::None);
-        // The lost link's task may let go of its actions a step after the link dialled again is
-        // up.
-        sim.steps_with_time(
-            &engine,
-            10,
-            "the lost link's cell to go back and the link dialled again to hold one",
-            || engine.faces_up() == 1 && engine.link_actions_in_use() == Some(1),
-        );
-    });
-}
-
 /// Where the read steps each face's link itself, a link's actions and their two halves lie in the
 /// face's row, written there at its placing and dropped with the parts that held its wire: the
-/// plan lays out no table of actions, the dial role's link comes up holding none, and the link
-/// dialled again after the first is lost comes up in the same row, the lost link's actions gone
-/// first. Turned red by a placing that takes a cell of a table for the actions, or one that finds
-/// the row's room still holding the lost link's (a debug build asserts it).
-#[cfg(all(not(wz_round), not(wz_on_use)))]
+/// link dialled again after the first is lost comes up in the same row, the lost link's actions
+/// gone first. Turned red by a placing that finds the row's room still holding the lost link's (a
+/// debug build asserts it), or a redial that never comes up.
+#[cfg(not(wz_on_use))]
 #[test]
 fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
     each_seed(|seed| {
@@ -2060,11 +2015,6 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
             ..sim.config()
         });
         sim.reads_until(&engine, "the first link", || engine.faces_up() == 1);
-        assert_eq!(
-            engine.link_actions_in_use(),
-            None,
-            "no table of actions is laid out: the row holds them"
-        );
         router.send(Command::Close);
         drop(router);
         sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
@@ -2075,34 +2025,6 @@ fn a_links_actions_lie_in_its_faces_row_across_a_redial() {
         sim.steps_with_time(&engine, 10, "the link dialled again up", || {
             engine.faces_up() == 1
         });
-        assert_eq!(engine.link_actions_in_use(), None);
-    });
-}
-
-/// A link nothing holds back (a read that hands each record out as it is read, no `wz_round`) is
-/// its own gate: every call on it goes through its driver's table, and it takes no cell of the
-/// gates' table. Where the round holds its links back, the dial role's link holds its gates in one
-/// cell of that table. Turned red by a direct read whose gate is placed in a cell
-/// (`LinkMaking::gate` through `CellRc::in_cells_of`), which puts a second table in front of
-/// every call on the link.
-#[test]
-fn a_link_nothing_holds_back_takes_no_cell_of_the_gates() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(CoopConfig {
-            max_faces: 0,
-            ..sim.config()
-        });
-        sim.reads_until(&engine, "the dial role's link", || engine.faces_up() == 1);
-        let gates = engine.link_gates_in_use();
-        #[cfg(not(wz_round))]
-        assert_eq!(gates.unwrap_or(0), 0, "the link is its own gate");
-        #[cfg(wz_round)]
-        assert!(
-            matches!(gates, None | Some(1)),
-            "the dial role's link holds its gates in one cell: {gates:?}"
-        );
     });
 }
 
@@ -2932,12 +2854,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         &SessionLimits::defaults(),
     )
     .expect("the build's limits lay an arena out");
-    plan.holding_cells(crate::arena::LinkCells {
-        driver: 64,
-        gate: 64,
-        actions: 64,
-    })
-    .expect("the build's limits lay the cells out");
+    plan.holding_cells(64)
+        .expect("the build's limits lay the cells out");
     plan.holding_rooms(64)
         .expect("the build's limits lay the rooms out");
     plan.holding(&held)
@@ -2949,11 +2867,11 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         .expect("the build's limits lay the engine's place out");
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     plan.lay_admission(64);
-    #[cfg(all(not(wz_round), not(wz_on_use)))]
+    #[cfg(not(wz_on_use))]
     plan.lay_direct_faces(64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
-    #[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+    #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_replies(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(64);
@@ -2967,11 +2885,12 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
 }
 
 /// The replies each group's session queues while another holder has its row's send place are laid
-/// out exactly as the plan counts them: for each of the config's groups, as many heads and as many
-/// bodies of the groups' batch as the session's `MAX_MULTICAST_REPLIES`. Turned red by a plan that
-/// lays them out for one group whatever the config states, sizes a body other than the groups'
+/// out exactly as the plan counts them: for each of the config's groups the plan counts
+/// (`crate::arena::group_rows`), as many heads and as many bodies of the groups' batch as the
+/// session's `MAX_MULTICAST_REPLIES`. Turned red by a plan that lays them out for one group
+/// whatever the groups it counts, sizes a body other than the groups'
 /// batch, or counts other than the session's limit (`ArenaPlan::lay_group_replies`).
-#[cfg(all(feature = "group", not(wz_round), not(wz_on_use)))]
+#[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn the_groups_reply_slots_are_laid_out_as_the_plan_counts_them() {
     use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
@@ -3014,8 +2933,10 @@ fn the_groups_reply_slots_are_laid_out_as_the_plan_counts_them() {
             .find(|row| row.part() == part)
             .and_then(|row| row.bytes())
     };
-    assert_eq!(row("group reply heads"), Some(2 * count * 64));
-    assert_eq!(row("group reply bodies"), Some(2 * count * bytes));
+    // The groups the plan counts of the two named: one where the session's transport is one.
+    let groups = crate::arena::group_rows(2);
+    assert_eq!(row("group reply heads"), Some(groups * count * 64));
+    assert_eq!(row("group reply bodies"), Some(groups * count * bytes));
 }
 
 /// The allocator, counting what it gives and what it is given back. Each value of it is reserved
@@ -3957,7 +3878,7 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
     });
 }
 
-/// Where each face is read where it lies (no `wz_round`), each face's Router stages its chains in
+/// Each face is read where it lies, and each face's Router stages its chains in
 /// the session's one pool, which holds the session's `REASSEMBLY_CHAINS` however many faces are
 /// read where they lie, and the faces are laid out a row each, of one face's read slot and send
 /// place, the dial role's among them. The table of read slots is lent wherever the face table has
@@ -3968,7 +3889,6 @@ fn a_session_a_lost_link_ended_reads_closed_through_its_handle() {
 /// each place (`ArenaPlan::lay_direct_faces`). A session whose tables take their memory on use
 /// lays out no such row, each face being made at its place's first face, and no pool: turned red
 /// there by a row laid out for them (`DIRECT_FACE_ROWS`).
-#[cfg(not(wz_round))]
 #[test]
 fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
     let config = CoopConfig {
@@ -4013,8 +3933,7 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
 
 /// Where the arena lends the tables, the session's table of faces is lent a place for each place of
 /// the table, the dial role's among them, each of the bytes of the engine's place: the face's row,
-/// its told column and the engine's record of the face beside them. Where the links are tasks of
-/// the session (`wz_round`) no table of read slots is laid out beside it. Turned red by a plan
+/// its told column and the engine's record of the face beside them. Turned red by a plan
 /// that lays out no such row (`lay_out_open` without `ArenaPlan::lay_face_rows`), or one of
 /// another count than the places or of other bytes than the engine's place.
 #[cfg(wz_face_spans)]
@@ -4030,11 +3949,6 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");
     assert_eq!(places.entry_bytes, span(SimEngine::FACE_ROW_BYTES));
-    #[cfg(wz_round)]
-    assert!(
-        plan.rows().all(|laid| laid.part() != "direct faces"),
-        "no table of read slots where the links are tasks"
-    );
 }
 
 /// An open's plan lays out what a listed plan of the same session lays out, every sum and every

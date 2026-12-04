@@ -39,15 +39,9 @@ pub const Z_ERR_OVERFLOW: ZResult = -74;
 /// (`utils/result.h:100`).
 pub const Z_ERR_NULL: ZResult = -127;
 
-/// An argument was non-NULL but otherwise invalid (bad UTF-8, malformed
-/// endpoint string, etc.). Round 1 collapses the pico fine-grained error
-/// taxonomy onto this single "invalid argument" code; exact per-call code
-/// parity is a follow-up refinement.
-pub const Z_ERR_INVALID: ZResult = -1;
-
 /// A reply keyexpr is not covered by the query it answers. Matches pico
 /// `_Z_ERR_KEYEXPR_NOT_MATCH` (`utils/result.h:63`) EXACTLY, rather than
-/// collapsing onto [`Z_ERR_INVALID`]: this is the one code a queryable is
+/// collapsing onto [`Z_EINVAL`]: this is the one code a queryable is
 /// expected to branch on (`z_query_reply` is the only place pico raises it,
 /// `src/net/primitives.c:439`), so a C program that checks for it must see it.
 pub const Z_ERR_KEYEXPR_NOT_MATCH: ZResult = -108;
@@ -79,14 +73,15 @@ pub const Z_ERR_TIMESTAMP_GENERATION_FAILED: ZResult = -68;
 /// The session this call names is closed, or is not a session at all. Matches
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`) EXACTLY: a caller declaring a
 /// listener branches on it to learn the declaration was refused for want of a
-/// live session, which [`Z_ERR_INVALID`]'s collapsed `-1` cannot say.
+/// live session, which [`Z_EINVAL`] cannot say.
 pub const Z_ERR_SESSION_CLOSED: ZResult = -73;
 
-/// An argument was handed over in a state the call cannot use — a moved
-/// transport that holds no transport, for one. Matches pico `_Z_ERR_INVALID` /
-/// `Z_EINVAL` (`utils/result.h`) EXACTLY, where [`Z_ERR_INVALID`] is the
-/// collapsed `-1` every older export here answers with. The connectivity plane
-/// uses this one because its refusals are the ones a program branches on.
+/// An argument the call cannot use: a value out of its range, text it cannot read, an identifier
+/// that names nothing the library gave or declares, an object in a state the call cannot take.
+/// Matches pico `Z_EINVAL`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_INVALID = -75,`) EXACTLY,
+/// the one code for it: every door of this library answers it for an argument it cannot use, as
+/// zenoh-pico's own doors do (rule E2 of `docs/design/zext-conventions.md`).
 pub const Z_EINVAL: ZResult = -75;
 
 /// A `z_open` whose config names no locator scouted and nobody answered. Matches
@@ -102,6 +97,25 @@ pub const Z_ERR_SCOUT_NO_RESULTS: ZResult = -87;
 /// multicast transport, a scheme no link serves (MEASURED on the real library: `nope/...` and,
 /// in a build without its raweth transport, `reth/...`).
 pub const Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN: ZResult = -92;
+
+/// A `z_open` whose config states more than one locator to listen on, which pico's open refuses
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `_Z_ERROR("Multiple listen locators are not supported in zenoh-pico");`), or whose every
+/// connect locator is one pico's reading of a locator refuses
+/// (`vendor/zenoh-pico/src/link/link.c` @ `ret = _Z_ERR_CONFIG_LOCATOR_INVALID;`). Matches
+/// pico `_Z_ERR_CONFIG_LOCATOR_INVALID`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_CONFIG_LOCATOR_INVALID = -91,`).
+pub const Z_ERR_CONFIG_LOCATOR_INVALID: ZResult = -91;
+
+/// A `z_open` of a peer told to fail when it cannot reach every locator it connects to
+/// (`Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY`) whose session opened, but one of those locators did
+/// not answer by the connect timeout. Matches pico `_Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @
+/// `_Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY = -104,`), which its peer open answers then
+/// (`vendor/zenoh-pico/src/net/session.c` @
+/// `return _Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY;`).
+pub const Z_ERR_TRANSPORT_OPEN_PARTIAL_CONNECTIVITY: ZResult = -104;
 
 /// A `z_open` whose config's mode is neither `client` nor `peer` (`router` among them: pico has
 /// no router role). Matches pico `_Z_ERR_CONFIG_INVALID_MODE` (`utils/result.h`), which its
@@ -151,149 +165,522 @@ pub const Z_ERR_CONFIG_INVALID_VALUE: ZResult = -89;
 /// a new key past the config's rows or a value past its text.
 pub const Z_ERR_CONFIG_FAILED_INSERT: ZResult = -95;
 
+/// A periodic job the declaration needs was not started. Matches pico `_Z_ERR_FAILED_TO_SPAWN_TASK`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_FAILED_TO_SPAWN_TASK = -121,`),
+/// which an advanced publisher whose heartbeat's task is refused answers
+/// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `return _Z_ERR_FAILED_TO_SPAWN_TASK;`).
+pub const Z_ERR_FAILED_TO_SPAWN_TASK: ZResult = -121;
+
+/// The entity a call acts on is no longer declared: its declaration was retracted, or its
+/// session let it go. Matches pico `_Z_ERR_ENTITY_UNKNOWN`
+/// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_ENTITY_UNKNOWN = -110,`),
+/// which its undeclaration of a subscriber answers for one it no longer holds
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `z_result_t _z_undeclare_subscriber(_z_subscriber_t *sub) {`).
+pub const Z_ERR_ENTITY_UNKNOWN: ZResult = -110;
+
+// The library's own codes. They lie in -64 to -9: zenoh-pico's result codes run from -128 to -65
+// (`vendor/zenoh-pico/include/zenoh-pico/utils/result.h` @ `_Z_ERR_NOT_READY = -65,`), and -8 to
+// -1 are its key expression canon statuses, which `z_keyexpr_is_canon` and the canonizing doors
+// answer as a `z_result_t`
+// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+// `Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR = -8`). Each domain holds a band of eight, and a new
+// code takes the next free value of its domain's band; `zext/errors.h` states the bands (rule E3
+// of `docs/design/zext-conventions.md`), and `tests::every_code_has_a_public_name` holds the two
+// in step.
+
+// -9 to -16: what any door answers.
+
 /// A wz door (`zext.h`) was asked for something this build's policy does not
-/// allow: a get addressed to one node (`zext_get_to_peer`) while the
+/// allow: a get addressed to one node (`zext_get`'s destination) while the
 /// `targeted-query` policy is off. Nothing was sent. Not `Z_EINVAL`, which says
 /// the value is wrong: the same call is right in a build whose policy is on.
-/// wz's own code, outside pico's (which run from -128 to -65, beside the
-/// collapsed [`Z_ERR_INVALID`]), so a later pico code cannot take it.
-pub const ZEXT_ERR_POLICY_OFF: ZResult = -2;
+pub const ZEXT_ERR_POLICY_OFF: ZResult = -9;
 
 /// The engine the session runs on does not do what a wz door asked: the
-/// cooperative engine watches no peer's declarations and addresses no get to one
-/// node, and a build without a plane hears no declaration of it. Nothing was
-/// declared or sent. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_UNSUPPORTED: ZResult = -3;
+/// cooperative engine watches no peer's declarations, and a build without a plane
+/// hears no declaration of it. Nothing was declared or sent.
+pub const ZEXT_ERR_UNSUPPORTED: ZResult = -10;
 
-/// A call of the program's into its transport (`zext_transport_*`) named a link the transport
-/// does not hold: it never did, or the session has let it go. wz's own code, for the reason
-/// [`ZEXT_ERR_POLICY_OFF`] is, as are the three after it.
-pub const ZEXT_ERR_LINK_UNKNOWN: ZResult = -4;
+/// A look-up found nothing: no message of the catalog is put on the key, has the id or no node
+/// has the name the call gives, a message carries no node of the link it came over, a publisher
+/// was declared with no encoding. Nothing was written. Not `Z_EINVAL`: the argument is one the
+/// door takes, and "none" is an answer a program branches on.
+pub const ZEXT_ERR_NOT_FOUND: ZResult = -11;
 
-/// A call of the program's into its transport named a link that is not up yet: bytes or an accept
-/// before the program said the link is connected.
-pub const ZEXT_ERR_LINK_NOT_OPEN: ZResult = -5;
-
-/// A call of the program's into its transport named a link that is closing or closed: the bytes
-/// were not taken.
-pub const ZEXT_ERR_LINK_CLOSED: ZResult = -6;
-
-/// A call of the program's into its transport does not apply to the link's kind: bytes handed to a
-/// listener, an accept on a link that is not one.
-pub const ZEXT_ERR_LINK_KIND: ZResult = -7;
-
-/// A call of the program's into its transport handed bytes to a link that already queues its
-/// bound (`APP_LINK_QUEUE_BYTES`) of bytes the session has not read: nothing was taken. The
-/// program hands the same bytes in again after its `drained` call for the link.
-pub const ZEXT_ERR_LINK_FULL: ZResult = -8;
-
-/// A message payload's door (`zext_message_payload_*`) was given a field path that names no field
-/// it addresses: not a path, a name the message has not, an index on a field that is not repeated,
-/// a repeated field where an element is named or the other way round, a map or a group. Nothing
-/// changed. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is, as are the four after it.
-pub const ZEXT_ERR_PAYLOAD_PATH: ZResult = -20;
-
-/// The value given to a field is not of its type, or the field's value was asked for as another.
-pub const ZEXT_ERR_PAYLOAD_TYPE: ZResult = -21;
-
-/// The value does not fit its field (or what it was asked for as), or an index is past the end of
-/// its list.
-pub const ZEXT_ERR_PAYLOAD_RANGE: ZResult = -22;
-
-/// The field is not set: one with presence, a field of a message that is not there, or a required
-/// field of an encoding.
-pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = -23;
-
-/// The bytes handed to the decoding door are not a message of the schema; the payload is as it
-/// was.
-pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -24;
+// -17 to -24: a session's open, its scout, its drive and its step.
 
 /// A scout (`z_scout`, or the lookup of a `z_open` whose config names no locator) was asked on a
 /// thread whose own scouting window is still delivering: from inside a scout's callback. The
 /// cooperative engine has one table of Hellos, which that window holds until its callbacks return,
-/// so the scout is refused at once rather than wait on itself. wz's own code, for the reason
-/// [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -25;
+/// so the scout is refused at once rather than wait on itself.
+pub const ZEXT_ERR_SCOUT_REENTERED: ZResult = -17;
 
 /// A step of a session the program runs on its own cycle (`zext_session_step`) was asked while
-/// the session's read task runs, which steps the session itself: nothing was read. wz's own code,
-/// for the reason [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = -26;
+/// the session's read task runs, which steps the session itself: nothing was read.
+pub const ZEXT_ERR_READ_TASK_RUNS: ZResult = -18;
 
 /// A start of the read task (`zp_start_read_task`) was asked of a session the application drives
-/// (`zext_config_drive`), which no thread of the library drives: nothing was started. wz's own
-/// code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_APP_DRIVEN: ZResult = -27;
+/// (`zext_config_set_drive`), which no thread of the library drives: nothing was started.
+pub const ZEXT_ERR_APP_DRIVEN: ZResult = -19;
 
 /// A call whose work is the drive's own (a step, the close) was made on a thread other than the
 /// drive thread of a session the application drives, or a session was opened over a transport
-/// another thread's session holds bound: nothing was done. wz's own code, for the reason
-/// [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -28;
+/// another thread's session holds bound: nothing was done.
+pub const ZEXT_ERR_NOT_DRIVE_THREAD: ZResult = -20;
 
 /// A step of a session the application drives was asked from inside a step of it or a call into
-/// its transport: nothing was done. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_STEP_REENTERED: ZResult = -29;
+/// its transport: nothing was done.
+pub const ZEXT_ERR_STEP_REENTERED: ZResult = -21;
 
 /// `z_open` was to derive the session's zid from the node's own address (`zid-derivation` =
 /// `address-ports`, as the `fixed-keys` profile states it) and the config gives it none: no
 /// `zext/owned-address`, no listener that binds an address of the node's and no stated zid.
-/// Nothing was dialled or bound. wz's own code, for the reason [`ZEXT_ERR_POLICY_OFF`] is.
-pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -30;
+/// Nothing was dialled or bound.
+pub const ZEXT_ERR_NO_OWNED_ADDRESS: ZResult = -22;
+
+// -25 to -32: the program's own transport.
+
+/// A call of the program's into its transport (`zext_transport_*`) named a link the transport
+/// does not hold: it never did, or the session has let it go.
+pub const ZEXT_ERR_LINK_UNKNOWN: ZResult = -25;
+
+/// A call of the program's into its transport named a link that is not up yet: bytes or an accept
+/// before the program said the link is connected.
+pub const ZEXT_ERR_LINK_NOT_OPEN: ZResult = -26;
+
+/// A call of the program's into its transport named a link that is closing or closed: the bytes
+/// were not taken.
+pub const ZEXT_ERR_LINK_CLOSED: ZResult = -27;
+
+/// A call of the program's into its transport does not apply to the link's kind: bytes handed to a
+/// listener, an accept on a link that is not one.
+pub const ZEXT_ERR_LINK_KIND: ZResult = -28;
+
+/// A call of the program's into its transport handed bytes to a link that already queues its
+/// bound (`APP_LINK_QUEUE_BYTES`) of bytes the session has not read: nothing was taken. The
+/// program hands the same bytes in again after its `drained` call for the link.
+pub const ZEXT_ERR_LINK_FULL: ZResult = -29;
+
+// -33 to -40: declarations a closed key set refuses.
+
+/// A declaration the session's closed key set refused: the key is not one of the image's set.
+/// Nothing was declared or told.
+pub const ZEXT_ERR_KEY_OUTSIDE_SET: ZResult = -33;
+
+/// A declaration the session's closed key set refused: the key is one of the set, and the image
+/// declares no entity of this kind on it. Nothing was declared or told.
+pub const ZEXT_ERR_KEY_ROLE_UNDECLARED: ZResult = -34;
+
+// -41 to -48: a catalog message's payload.
+
+/// A message payload's door (`zext_message_payload_*`) was given a field path that names no field
+/// it addresses: not a path, a name the message has not, an index on a field that is not repeated,
+/// a repeated field where an element is named or the other way round, a map or a group. Nothing
+/// changed.
+pub const ZEXT_ERR_PAYLOAD_PATH: ZResult = -41;
+
+/// The value given to a field is not of its type, or the field's value was asked for as another.
+pub const ZEXT_ERR_PAYLOAD_TYPE: ZResult = -42;
+
+/// The value does not fit its field (or what it was asked for as), or an index is past the end of
+/// its list.
+pub const ZEXT_ERR_PAYLOAD_RANGE: ZResult = -43;
+
+/// The field is not set: one with presence, a field of a message that is not there, or a required
+/// field of an encoding.
+pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = -44;
+
+/// The bytes handed to the decoding door are not a message of the schema; the payload is as it
+/// was.
+pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
+
+// -49 to -64: not given out yet; the next domain takes -49 to -56.
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
 
-    /// The wz codes are errors to a caller's `< 0` test, differ from each other and from every
-    /// code this file transcribes from pico.
-    #[test]
-    fn the_wz_codes_are_errors_of_their_own() {
-        let pico = [
-            Z_ERR_GENERIC,
-            Z_ERR_OVERFLOW,
-            Z_ERR_NULL,
-            Z_ERR_INVALID,
-            Z_ERR_KEYEXPR_NOT_MATCH,
-            Z_ERR_KEYEXPR_DECLARED_ON_ANOTHER_SESSION,
-            Z_ERR_CANCELLED,
-            Z_ERR_TIMESTAMP_GENERATION_FAILED,
-            Z_ERR_SESSION_CLOSED,
-            Z_EINVAL,
-            Z_ERR_SCOUT_NO_RESULTS,
-            Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
-            Z_ERR_CONFIG_INVALID_MODE,
-            Z_ERR_TRANSPORT_NOT_AVAILABLE,
-            Z_ERR_TRANSPORT_OPEN_FAILED,
-            Z_ERR_TRANSPORT_TX_FAILED,
-            Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            Z_ERR_CONFIG_INVALID_VALUE,
-            Z_ERR_CONFIG_FAILED_INSERT,
-        ];
-        let wz = [
-            ZEXT_ERR_POLICY_OFF,
-            ZEXT_ERR_UNSUPPORTED,
-            ZEXT_ERR_LINK_UNKNOWN,
-            ZEXT_ERR_LINK_NOT_OPEN,
-            ZEXT_ERR_LINK_CLOSED,
-            ZEXT_ERR_LINK_KIND,
-            ZEXT_ERR_LINK_FULL,
-            ZEXT_ERR_PAYLOAD_PATH,
-            ZEXT_ERR_PAYLOAD_TYPE,
-            ZEXT_ERR_PAYLOAD_RANGE,
-            ZEXT_ERR_PAYLOAD_ABSENT,
-            ZEXT_ERR_PAYLOAD_WIRE,
-            ZEXT_ERR_SCOUT_REENTERED,
-            ZEXT_ERR_READ_TASK_RUNS,
-            ZEXT_ERR_APP_DRIVEN,
-            ZEXT_ERR_NOT_DRIVE_THREAD,
-            ZEXT_ERR_STEP_REENTERED,
-            ZEXT_ERR_NO_OWNED_ADDRESS,
-        ];
-        for (at, code) in wz.iter().enumerate() {
-            assert!(*code < 0, "{code} must read as a failure");
-            assert!(!pico.contains(code), "{code} is a pico code");
-            assert!(!wz[..at].contains(code), "{code} is given twice");
+    fn crate_dir() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    fn read(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    fn zext_include() -> PathBuf {
+        crate_dir().join("../wz-capi-core/include")
+    }
+
+    fn pico_include() -> PathBuf {
+        crate_dir().join("../../vendor/zenoh-pico/include/zenoh-pico")
+    }
+
+    /// The identifier tokens of `text`, each with its byte offset.
+    fn tokens(text: &str) -> Vec<(usize, &str)> {
+        let mut out = Vec::new();
+        let mut start = None;
+        for (at, c) in text
+            .char_indices()
+            .chain(core::iter::once((text.len(), ' ')))
+        {
+            let word = c.is_ascii_alphanumeric() || c == '_';
+            match (word, start) {
+                (true, None) => start = Some(at),
+                (false, Some(from)) => {
+                    out.push((from, &text[from..at]));
+                    start = None;
+                }
+                _ => {}
+            }
         }
+        out
+    }
+
+    /// A C integer the way the headers write a code: `-75`, `(-75)`, `4`.
+    fn int_of(text: &str) -> Option<i32> {
+        text.trim()
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// The enumerators of the `typedef enum { ... } name;` of a zenoh-pico header, each with the
+    /// value it writes out.
+    fn enumerators(header: &str, name: &str) -> BTreeMap<String, i32> {
+        let mut out = BTreeMap::new();
+        let mut rest = header;
+        while let Some(at) = rest.find("typedef enum {") {
+            let body = &rest[at + "typedef enum {".len()..];
+            let end = body.find('}').expect("an enum's body ends");
+            rest = &body[end..];
+            if !rest[1..].trim_start().starts_with(&std::format!("{name};")) {
+                continue;
+            }
+            for row in body[..end].split(',') {
+                let row = row
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with("//"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if let Some((name, value)) = row.split_once('=') {
+                    if let Some(value) = int_of(value) {
+                        out.insert(name.trim().to_string(), value);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// zenoh-pico's result codes and key expression canon statuses, by name.
+    fn pico_codes() -> BTreeMap<String, i32> {
+        let mut out = enumerators(&read(&pico_include().join("utils/result.h")), "_z_res_t");
+        out.extend(enumerators(
+            &read(&pico_include().join("api/constants.h")),
+            "zp_keyexpr_canon_status_t",
+        ));
+        assert!(
+            out.get("Z_EINVAL") == Some(&-75),
+            "zenoh-pico's result header was read"
+        );
+        assert!(
+            out.get("Z_KEYEXPR_CANON_CONTAINS_UNBOUND_DOLLAR") == Some(&-8),
+            "zenoh-pico's canon statuses were read"
+        );
+        out
+    }
+
+    /// The names a program may compare against: zenoh-pico's enumerators that are not reserved
+    /// (a leading `_`), and every `ZEXT_ERR_*` of `zext/errors.h`.
+    fn public_codes(
+        pico: &BTreeMap<String, i32>,
+        errors: &BTreeMap<String, i32>,
+    ) -> BTreeMap<String, i32> {
+        let mut out: BTreeMap<String, i32> = pico
+            .iter()
+            .filter(|(name, _)| !name.starts_with('_'))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        out.extend(errors.iter().map(|(name, value)| (name.clone(), *value)));
+        out
+    }
+
+    /// `zext/errors.h`'s table: every `#define ZEXT_ERR_<NAME> (<value>)`.
+    fn errors_table(header: &str) -> BTreeMap<String, i32> {
+        let mut out = BTreeMap::new();
+        for line in header.lines() {
+            let Some(define) = line.trim_start().strip_prefix("#define ZEXT_ERR_") else {
+                continue;
+            };
+            let name = define.split_whitespace().next().unwrap();
+            let value = define[name.len()..].split("/*").next().unwrap();
+            let value = int_of(value).unwrap_or_else(|| panic!("ZEXT_ERR_{name}: {value}"));
+            assert!(
+                out.insert(std::format!("ZEXT_ERR_{name}"), value).is_none(),
+                "ZEXT_ERR_{name} is defined twice"
+            );
+        }
+        out
+    }
+
+    /// Every `.rs` file under `dir`.
+    fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// The text of a source file before its test module: what the library is built from.
+    fn library_part(source: &str) -> &str {
+        source
+            .find("#[cfg(test)]\nmod ")
+            .map_or(source, |at| &source[..at])
+    }
+
+    /// Every code the library's sources define, `const NAME: ZResult = <integer>;`, with the file.
+    fn crate_codes() -> Vec<(String, String, i32)> {
+        let mut files = Vec::new();
+        rust_files(&crate_dir().join("src"), &mut files);
+        let mut out = Vec::new();
+        for path in files {
+            let source = read(&path);
+            for line in library_part(&source).lines() {
+                let line = line
+                    .trim_start()
+                    .trim_start_matches("pub(crate) ")
+                    .trim_start_matches("pub ");
+                let Some(rest) = line.strip_prefix("const ") else {
+                    continue;
+                };
+                let Some((name, rest)) = rest.split_once(": ZResult = ") else {
+                    continue;
+                };
+                let Some(value) = rest.strip_suffix(';').and_then(int_of) else {
+                    continue;
+                };
+                out.push((path.display().to_string(), name.to_string(), value));
+            }
+        }
+        out
+    }
+
+    /// E1: every code the library defines has a name a program can spell, of the same value: its
+    /// own in `zext/errors.h`, zenoh-pico's public one, or, for a code zenoh-pico names only as a
+    /// reserved enumerator, a `ZEXT_ERR_*` alias in `zext/errors.h` of zenoh-pico's value. Turned
+    /// red by a code constant added to the library without its name in `zext/errors.h`.
+    #[test]
+    fn every_code_has_a_public_name() {
+        let pico = pico_codes();
+        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let public = public_codes(&pico, &errors);
+        let codes = crate_codes();
+        assert!(
+            codes.len() > 40,
+            "the sources' codes were read: {}",
+            codes.len()
+        );
+        for (file, name, value) in &codes {
+            if let Some(own) = name.strip_prefix("ZEXT_ERR_") {
+                assert_eq!(errors.get(name), Some(value), "{file}: ZEXT_ERR_{own}");
+                continue;
+            }
+            let pico_value = pico
+                .get(name)
+                .or_else(|| pico.get(&std::format!("_{name}")));
+            assert_eq!(
+                pico_value,
+                Some(value),
+                "{file}: {name} transcribes zenoh-pico"
+            );
+            if !pico.contains_key(name) {
+                let alias = name
+                    .trim_start_matches("Z_ERR_")
+                    .trim_start_matches("Z_RES_");
+                let named = errors.get(&std::format!("ZEXT_ERR_{alias}")) == Some(value)
+                    || public
+                        .iter()
+                        .any(|(n, v)| v == value && !n.starts_with("ZEXT_"));
+                assert!(named, "{file}: {name} ({value}) has no public name");
+            }
+            assert!(
+                public.values().any(|v| v == value),
+                "{file}: {name} ({value})"
+            );
+        }
+        for (name, value) in &errors {
+            if *value < -64 {
+                let reserved = std::format!("_Z_{}", name.trim_start_matches("ZEXT_"));
+                assert_eq!(
+                    pico.get(&reserved),
+                    Some(value),
+                    "{name} aliases {reserved}"
+                );
+            }
+        }
+    }
+
+    /// E1: no door answers a number it has no name for. A negative integer written where a
+    /// function that answers a code returns is refused; the library names it instead. Turned red
+    /// by a `return -1;` in a door.
+    #[test]
+    fn no_door_answers_a_bare_number() {
+        let mut files = Vec::new();
+        rust_files(&crate_dir().join("src"), &mut files);
+        let mut bare = Vec::new();
+        for path in files {
+            let source = read(&path);
+            let library = library_part(&source);
+            let found = tokens(library);
+            for (i, (at, word)) in found.iter().enumerate() {
+                if !word.bytes().all(|b| b.is_ascii_digit()) || !library[..*at].ends_with('-') {
+                    continue;
+                }
+                let before = library[..*at - 1].trim_end();
+                let answered = ["return", "=>", "Err(", "Some(", "ok_or("]
+                    .iter()
+                    .any(|lead| before.ends_with(lead));
+                if !answered {
+                    continue;
+                }
+                // The signature of the function the number is in.
+                let Some(fn_at) = found[..i].iter().rposition(|(_, w)| *w == "fn") else {
+                    continue;
+                };
+                let signature_start = found[fn_at].0;
+                let signature_end = library[signature_start..]
+                    .find('{')
+                    .map_or(library.len(), |e| signature_start + e);
+                let signature = &library[signature_start..signature_end];
+                if signature.contains("ZResult") || signature.contains("z_result_t") {
+                    let line = library[..*at].lines().count();
+                    bare.push(std::format!("{}:{line}", path.display()));
+                }
+            }
+        }
+        assert!(bare.is_empty(), "a code with no name: {bare:?}");
+    }
+
+    /// E3: one table, under no condition, in bands. `zext/errors.h` has no `#if` but its include
+    /// guard; each own code (above zenoh-pico's -65) lies in -64 to -9, below its section's band
+    /// header and inside that band, and no two codes share a value. Turned red by a code guarded by
+    /// a feature, or written in another domain's band.
+    #[test]
+    fn the_table_is_one_and_its_bands_hold() {
+        let header = read(&zext_include().join("zext/errors.h"));
+        let conditions: Vec<&str> = header
+            .lines()
+            .map(str::trim_start)
+            .filter(|l| l.starts_with("#if") || l.starts_with("#elif"))
+            .collect();
+        assert_eq!(conditions, ["#ifndef INCLUDE_ZEXT_ERRORS_H"]);
+        let mut band: Option<(i32, i32)> = None;
+        let mut bands = Vec::new();
+        let mut values = BTreeMap::new();
+        for line in header.lines() {
+            if let Some(title) = line.strip_prefix("/* ---- ") {
+                band = title.split_once(':').and_then(|(range, _)| {
+                    let (high, low) = range.split_once(" to ")?;
+                    Some((int_of(low)?, int_of(high)?))
+                });
+                if let Some((low, high)) = band {
+                    assert!(-64 <= low && low <= high && high <= -9, "{line}");
+                    assert!(
+                        bands.iter().all(|(l, h)| high < *l || low > *h),
+                        "{line} overlaps a band"
+                    );
+                    bands.push((low, high));
+                }
+                continue;
+            }
+            let Some(define) = line.trim_start().strip_prefix("#define ZEXT_ERR_") else {
+                continue;
+            };
+            let name = define.split_whitespace().next().unwrap();
+            let value = int_of(define[name.len()..].split("/*").next().unwrap()).unwrap();
+            if let Some(other) = values.insert(value, name.to_string()) {
+                panic!("ZEXT_ERR_{name} and ZEXT_ERR_{other} are both {value}");
+            }
+            if value >= -64 {
+                let (low, high) = band.unwrap_or_else(|| panic!("ZEXT_ERR_{name} is in no band"));
+                assert!(
+                    low <= value && value <= high,
+                    "ZEXT_ERR_{name} ({value}) is out of its band"
+                );
+            }
+        }
+        assert!(bands.len() >= 5, "the bands were read: {bands:?}");
+        for own in [
+            ZEXT_ERR_POLICY_OFF,
+            ZEXT_ERR_NOT_FOUND,
+            ZEXT_ERR_KEY_ROLE_UNDECLARED,
+        ] {
+            assert!((-64..=-9).contains(&own), "{own}");
+        }
+    }
+
+    /// E1: every code a door's text names is defined: in `zext/errors.h`, or by zenoh-pico's
+    /// public header; a family named by its prefix (`ZEXT_ERR_LINK_*`) has a member. zenoh-pico's
+    /// reserved spelling (`_Z_ERR_*`) is `zext/errors.h`'s alone, which says what each alias
+    /// stands for. Turned red by a header that names a code the table does not define.
+    #[test]
+    fn the_codes_the_documentation_names_are_defined() {
+        let pico = pico_codes();
+        let errors = errors_table(&read(&zext_include().join("zext/errors.h")));
+        let public = public_codes(&pico, &errors);
+        let mut texts = std::vec![
+            zext_include().join("zext.h"),
+            crate_dir().join("package/README.md"),
+        ];
+        for entry in std::fs::read_dir(zext_include().join("zext")).unwrap() {
+            texts.push(entry.unwrap().path());
+        }
+        let mut named = 0;
+        for path in &texts {
+            let text = read(path);
+            let errors_h = path.ends_with("zext/errors.h");
+            for (_, word) in tokens(&text) {
+                let code = word.starts_with("ZEXT_ERR_")
+                    || word.starts_with("Z_ERR_")
+                    || word.starts_with("_Z_ERR_")
+                    || word.starts_with("Z_CHANNEL_")
+                    || word == "Z_OK"
+                    || (word.starts_with("Z_E") && !word[2..].contains('_'));
+                if !code {
+                    continue;
+                }
+                named += 1;
+                let known = if word.starts_with("_Z_") {
+                    assert!(errors_h, "{}: {word} is a reserved name", path.display());
+                    &pico
+                } else {
+                    &public
+                };
+                if word.ends_with('_') {
+                    assert!(
+                        known.keys().any(|n| n.starts_with(word)),
+                        "{}: {word}* names no code",
+                        path.display()
+                    );
+                } else {
+                    assert!(
+                        known.contains_key(word),
+                        "{}: {word} is not defined",
+                        path.display()
+                    );
+                }
+            }
+        }
+        assert!(named > 300, "the headers' codes were read: {named}");
     }
 }

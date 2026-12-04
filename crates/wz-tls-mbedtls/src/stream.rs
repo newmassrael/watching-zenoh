@@ -103,7 +103,7 @@ impl Sealing {
 /// thread, where a call made inside another is a re-entrant use, refused.
 struct SessionCell<T> {
     #[cfg(feature = "host-lock")]
-    lock: wz_runtime_coop::cs::HostMutex<T>,
+    lock: wz_host_sync::in_place::Mutex<T>,
     #[cfg(not(feature = "host-lock"))]
     cell: RefCell<T>,
 }
@@ -112,7 +112,7 @@ impl<T> SessionCell<T> {
     fn new(state: T) -> Self {
         Self {
             #[cfg(feature = "host-lock")]
-            lock: wz_runtime_coop::cs::HostMutex::new(state),
+            lock: wz_host_sync::in_place::Mutex::new(state),
             #[cfg(not(feature = "host-lock"))]
             cell: RefCell::new(state),
         }
@@ -122,7 +122,9 @@ impl<T> SessionCell<T> {
     fn with<U>(&self, f: impl FnOnce(&mut T) -> U) -> Result<U, TlsError> {
         #[cfg(feature = "host-lock")]
         {
-            Ok(self.lock.with(f))
+            // A call that panicked leaves the state as the C side left it, so the lock is taken as
+            // the panic left it.
+            Ok(f(&mut self.lock.lock()))
         }
         #[cfg(not(feature = "host-lock"))]
         {
@@ -149,6 +151,10 @@ const PUMP_BYTES: usize = if RING_BYTES < 512 { RING_BYTES } else { 512 };
 /// A secure channel over the connected stream `S`, its handshake done: the bytes the link
 /// writes leave as TLS records and the bytes it reads arrive from them, and the peer is the
 /// holder of the key whose zid [`TlsStream::peer_zid`] names.
+///
+/// With `host-lock` it moves to another thread and is shared between threads wherever `S` is, as
+/// a link whose regions' flags are atomic asks of the socket it holds: its session and the rings
+/// it seals into are `Send` there, and its lock shares them.
 pub struct TlsStream<S: StreamSocket + 'static> {
     socket: S,
     state: SessionCell<Sealing>,
@@ -345,21 +351,6 @@ impl<S: StreamSocket + 'static> StreamSocket for TlsStream<S> {
         }
     }
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
     // The channel takes what the stream below takes: over one that writes without waiting, a
     // record it has no room for waits in the out-ring and in the session, and the write answers
     // what reached the stream below before it.
@@ -518,7 +509,7 @@ pub struct ChainTrust {
     pub mutual: bool,
     /// Whether a dialer checks the server's name. The name a stream dial has is the address it
     /// connects to, so the certificate must cover that address as an IP address (a SAN), as zenoh
-    /// does for a locator that is an address; pico leaves the check off by default.
+    /// does for a locator that is an address; pico checks it unless its key turns it off.
     pub verify_name: bool,
 }
 
@@ -714,7 +705,7 @@ impl Rings {
         let bytes = match self {
             #[cfg(feature = "alloc")]
             Self::Heap => RingBytes::heap(),
-            Self::Lent(table) => RingBytes::Lent(table.claim().ok_or(LinkOpenError::Exhausted)?),
+            Self::Lent(table) => RingBytes::lent(table).ok_or(LinkOpenError::Exhausted)?,
             #[cfg(not(feature = "alloc"))]
             Self::Unset => return Err(LinkOpenError::Unsupported),
         };
@@ -787,7 +778,10 @@ impl<D, A> TlsDial<D, A> {
     /// from the heap until then. A cell of [`RING_CELL_BYTES`] holds two rings of the heap form's
     /// size; a smaller one makes smaller rings, and one with no room past the state for two rings
     /// of a byte is [`LinkOpenError::Unsupported`]. The table needs a cell for each stream
-    /// at once: every session over the channel, and the one handshake a listener runs.
+    /// at once: every session over the channel, and the one handshake a listener runs. With
+    /// `host-lock` a cell is claimed and given back under the library's lock, so a stream may end
+    /// on another thread than the one that dialled it; the table is then the channel's, claimed
+    /// by nothing outside it.
     #[must_use]
     pub fn with_rings(mut self, table: &'static (dyn ByteSource + Sync)) -> Self {
         self.rings = Rings::Lent(table);
@@ -1225,6 +1219,123 @@ mod tests {
     }
 }
 
+/// The stream in the place a link holds its socket in.
+#[cfg(test)]
+mod place {
+    use super::*;
+    use core::net::Ipv4Addr;
+    use wz_runtime_coop::erased_socket::{ErasedSocket, SOCKET_WORDS};
+
+    /// The widest stream socket a platform makes, by its parts: its handle, the two ends of its
+    /// connection and two words of what its waits keep, as the Windows host's TCP socket is (its
+    /// `SOCKET`, its two ends and its event).
+    pub(super) struct WidestPlatformStream(pub(super) (usize, [SocketAddr; 2], [usize; 2]));
+
+    impl StreamSocket for WidestPlatformStream {
+        type Error = ();
+
+        fn ends(&self) -> StreamEnds<'_> {
+            let (_, [local, peer], _) = self.0;
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local,
+                peer,
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, ()> {
+            Ok(None)
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// The channel over the widest stream a platform makes fits the place a link holds its socket
+    /// in on this target's word width, and so does the channel over this host's own TCP socket:
+    /// a `tls/` link of any platform is held where every link's socket is. Turned red by a place
+    /// sized for a platform's socket alone (`SOCKET_WORDS` in `wz_runtime_coop::erased_socket`
+    /// without the stream layered over one), or by state the channel keeps beside the stream
+    /// below that the place does not count.
+    #[test]
+    fn the_channel_over_the_widest_platform_stream_fits_a_links_socket_place() {
+        #[cfg(unix)]
+        type HostStream = wz_runtime_posix::stream::PosixTcpSocket;
+        #[cfg(windows)]
+        type HostStream = wz_runtime_posix::windows::stream::WindowsTcpSocket;
+        let end = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let stand_in = WidestPlatformStream((0, [end, end], [0, 0]));
+        assert!(
+            matches!(stand_in.ends(), StreamEnds::Ip { peer, .. } if peer == end),
+            "the stand-in is a stream of two ends"
+        );
+        let place = SOCKET_WORDS * core::mem::size_of::<usize>();
+        let widest = core::mem::size_of::<TlsStream<WidestPlatformStream>>();
+        assert!(
+            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<WidestPlatformStream>>(),
+            "the channel over the widest platform stream ({widest} bytes) outgrows a link's \
+             socket place ({place} bytes)"
+        );
+        let host = core::mem::size_of::<TlsStream<HostStream>>();
+        assert!(
+            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<HostStream>>(),
+            "the channel over this host's TCP socket ({host} bytes) outgrows a link's socket \
+             place ({place} bytes)"
+        );
+    }
+}
+
+/// The channel between threads, in a build with the library's lock.
+#[cfg(all(test, feature = "host-lock"))]
+mod threads {
+    use super::*;
+    use std::boxed::Box;
+    use wz_session_core::byte_cells::ByteCells;
+
+    fn moves<T: Send>() {}
+
+    fn crosses<T: Send + Sync>() {}
+
+    /// With `host-lock` the channel's objects move to another thread and those its sessions
+    /// borrow are shared, so a stream over a socket that crosses threads crosses them with its
+    /// channel, as a link held with atomic flags asks of it. Turned red by the `Send` of
+    /// `Session` (`channel.rs`) or of `RingBytes` (`wire.rs`) left out, or by the `Send` or the
+    /// `Sync` of `Identity` or `Trust`.
+    #[test]
+    fn with_the_lock_a_stream_crosses_threads_with_its_channel() {
+        moves::<Session<'static, Wire>>();
+        moves::<Wire>();
+        crosses::<Identity>();
+        crosses::<Trust>();
+        crosses::<TlsStream<super::place::WidestPlatformStream>>();
+    }
+
+    /// The cell a stream's rings were lent goes back to its table when the stream ends on
+    /// another thread than the one that claimed it, and is lent again. Turned red by a drop that
+    /// keeps the claim (`ManuallyDrop::drop` in the drop of `RingBytes`).
+    #[test]
+    fn rings_lent_on_one_thread_go_back_to_their_table_from_another() {
+        let table: &'static ByteCells<RING_CELL_BYTES, 1> = Box::leak(Box::new(ByteCells::new()));
+        let wire =
+            Wire::over(RingBytes::lent(table).expect("the cell is free")).expect("two rings");
+        assert_eq!(table.in_use(), 1, "the wire holds the cell");
+        std::thread::spawn(move || drop(wire))
+            .join()
+            .expect("the thread that dropped the wire");
+        assert_eq!(
+            table.in_use(),
+            0,
+            "the cell went back from the other thread"
+        );
+        assert!(RingBytes::lent(table).is_some(), "and is lent again");
+    }
+}
+
 /// The stream over in-memory connections, from one thread and from two at once as a link's read
 /// task and a thread that sends on the link reach it: the session between them, and the stream
 /// below reached only outside it.
@@ -1296,21 +1407,6 @@ mod over_memory {
 
     impl StreamSocket for End {
         type Error = Stalled;
-
-        type Link<
-            B: wz_runtime_coop::link_storage::RxStore + 'static,
-            X: wz_runtime_coop::link_storage::TxStore + 'static,
-            W: wz_runtime_coop::session_drive::InputWaiter,
-        >
-            = wz_runtime_coop::stream_link::StreamDriver<
-            Self,
-            B,
-            X,
-            wz_runtime_coop::stream_link::LengthPrefix,
-            W,
-        >
-        where
-            Self: 'static;
 
         const WRITES_NOW: bool = true;
 

@@ -66,7 +66,7 @@ use core::fmt;
 use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
-use crate::limit_binding::{write_outside, LimitEntry, LimitValue, Outside, UNBOUNDED};
+use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
 use crate::limits::{
     RuntimeLimits, SessionLimits, CAPACITY_LIMITS, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT,
     SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -111,7 +111,7 @@ pub const DOCUMENT_VERSION: u64 = 1;
 pub enum DocumentTransport {
     /// The system's sockets, which a session opens its links on when nothing else is stated.
     System,
-    /// The transport the program hands the open (`zext_config_transport`), on which every link
+    /// The transport the program hands the open (`zext_config_set_transport`), on which every link
     /// of the session opens: the document asks for one, and the open is refused without it
     /// ([`Reason::TransportMissing`]).
     Application,
@@ -295,10 +295,21 @@ impl PolicySet {
 /// [`LimitStatement`]s of a session's limits whose ids its holder found in the table, read by the
 /// resolution where they lie ([`StatedLimits::Set`]). A limit of a runtime and a capacity alone
 /// are not limits of a session, and a holder whose layer states one refuses it as it reads it.
+///
+/// Each fact is kept in a word or a bit, so a set that states nothing is all zeros, and asking
+/// whether it states anything reads a few words, not a value for each limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LimitSet {
-    values: [Option<LimitValue>; SESSION_LIMIT_COUNT],
+    /// A bit for each limit of [`SESSION_LIMITS`], in its order: set where the set states it.
+    stated: [usize; LIMIT_SET_WORDS],
+    /// A bit for each limit: set where the value it states is `unbounded`.
+    unbounded: [usize; LIMIT_SET_WORDS],
+    /// The whole number stated for each limit, where it states one; `0` elsewhere.
+    integers: [usize; SESSION_LIMIT_COUNT],
 }
+
+/// How many words keep a bit for each limit of [`SESSION_LIMITS`].
+const LIMIT_SET_WORDS: usize = SESSION_LIMIT_COUNT.div_ceil(usize::BITS as usize);
 
 impl Default for LimitSet {
     fn default() -> Self {
@@ -310,8 +321,30 @@ impl LimitSet {
     /// A set that states nothing.
     pub const fn new() -> Self {
         Self {
-            values: [None; SESSION_LIMIT_COUNT],
+            stated: [0; LIMIT_SET_WORDS],
+            unbounded: [0; LIMIT_SET_WORDS],
+            integers: [0; SESSION_LIMIT_COUNT],
         }
+    }
+
+    /// The word of a bit set and the bit of the limit at `index` of [`SESSION_LIMITS`].
+    fn bit(index: usize) -> Option<(usize, usize)> {
+        let width = usize::BITS as usize;
+        let word = index.checked_div(width)?;
+        let shift = u32::try_from(index.checked_rem(width)?).ok()?;
+        Some((word, 1usize.checked_shl(shift)?))
+    }
+
+    /// The value the set states for the limit at `index` of [`SESSION_LIMITS`], or `None`.
+    fn held(&self, index: usize) -> Option<LimitValue> {
+        let (word, bit) = Self::bit(index)?;
+        if self.stated.get(word).copied().unwrap_or(0) & bit == 0 {
+            return None;
+        }
+        if self.unbounded.get(word).copied().unwrap_or(0) & bit != 0 {
+            return Some(LimitValue::Unbounded);
+        }
+        self.integers.get(index).copied().map(LimitValue::Integer)
     }
 
     /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
@@ -320,17 +353,30 @@ impl LimitSet {
     /// slice.
     pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
         let limit = statement.limit;
-        let Some((entry, held)) = SESSION_LIMITS
+        let Some((index, entry)) = SESSION_LIMITS
             .iter()
-            .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.id() == limit)
+            .enumerate()
+            .find(|(_, entry)| entry.id() == limit)
         else {
             return Err(Reason::UnknownLimit { limit });
         };
-        if held.is_some() {
+        let (Some((word, bit)), Some(integer)) = (Self::bit(index), self.integers.get_mut(index))
+        else {
+            return Err(Reason::UnknownLimit { limit });
+        };
+        let (Some(stated), Some(unbounded)) =
+            (self.stated.get_mut(word), self.unbounded.get_mut(word))
+        else {
+            return Err(Reason::UnknownLimit { limit });
+        };
+        if *stated & bit != 0 {
             return Err(Reason::LimitStatedTwice { limit: entry.id() });
         }
-        *held = Some(statement.value);
+        *stated |= bit;
+        match statement.value {
+            LimitValue::Unbounded => *unbounded |= bit,
+            LimitValue::Integer(value) => *integer = value,
+        }
         Ok(())
     }
 
@@ -338,14 +384,13 @@ impl LimitSet {
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
         SESSION_LIMITS
             .iter()
-            .zip(self.values.iter())
-            .find(|(entry, _)| entry.id() == limit)
-            .and_then(|(_, held)| *held)
+            .position(|entry| entry.id() == limit)
+            .and_then(|index| self.held(index))
     }
 
     /// Whether the set states nothing.
     pub fn is_empty(&self) -> bool {
-        self.values.iter().all(Option::is_none)
+        self.stated.iter().all(|word| *word == 0)
     }
 }
 
@@ -1457,8 +1502,8 @@ fn select_limit_each<'a>(
             }
         }
         StatedLimits::Set(set) => {
-            for (index, (entry, held)) in SESSION_LIMITS.iter().zip(set.values.iter()).enumerate() {
-                let Some(value) = *held else {
+            for (index, entry) in SESSION_LIMITS.iter().enumerate() {
+                let Some(value) = set.held(index) else {
                     continue;
                 };
                 outcome(select_found(
@@ -1523,7 +1568,7 @@ fn select_found<'a>(
 /// out and leaves `snapshot` as it was. A bound stated as `0` is refused first: a quota of `0` is
 /// what a build that sizes a table of no rows runs with, and a layer that states it would admit
 /// nothing.
-fn select_limit<'a, S: 'static>(
+fn select_limit<'a, S: LimitIds>(
     entry: &LimitEntry<S>,
     snapshot: &mut S,
     value: LimitValue,
@@ -1678,7 +1723,111 @@ pub fn resolve_under_into<'a>(
     policy: &mut SessionPolicy,
     limits: &mut SessionLimits,
 ) -> Result<(), Refusal<'a>> {
-    if let Some(id) = overrides.profile {
+    resolve_policy_into(overrides.profile, overrides.statements, policy)?;
+    write_limits(limits, None, Origin::Api, overrides.limits)
+}
+
+/// [`resolve_layers_under`] for a creator that keeps no record of where each value came from,
+/// written where its snapshots lie: the profile `overrides` names, else the document's, then the
+/// document's statements and the caller's over `policy`, then the document's limits and the
+/// caller's over `session`, and over `runtime` for a limit of a runtime when the creator holds
+/// one (`Some`). Over the same snapshots it accepts what `resolve_layers_under` accepts, writes
+/// the snapshots that resolves and answers the first refusal that would list, as
+/// [`resolve_under_into`] answers for `resolve_under`; what was written by then is no
+/// resolution, and the caller drops it.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+pub fn resolve_layers_into<'a>(
+    document: DocumentLayers<'_, 'a>,
+    overrides: Overrides<'_, 'a>,
+    policy: &mut SessionPolicy,
+    session: &mut SessionLimits,
+    mut runtime: Option<&mut RuntimeLimits>,
+) -> Result<(), Refusal<'a>> {
+    // Both are looked for, the document's first, as `compose_document` does: a profile either
+    // names that the build has not is refused, whichever is written.
+    let named = profile_named(document.profile, Origin::Document)?;
+    let stated = profile_named(overrides.profile, Origin::Api)?;
+    if let Some(profile) = stated.or(named) {
+        write_layer(&POLICIES, policy, &profile.layer())?;
+    }
+    for layer in [
+        Layer {
+            origin: Origin::Document,
+            statements: document.statements,
+        },
+        Layer {
+            origin: Origin::Api,
+            statements: overrides.statements,
+        },
+    ] {
+        write_layer(&POLICIES, policy, &layer)?;
+    }
+    write_limits(
+        session,
+        runtime.as_deref_mut(),
+        Origin::Document,
+        document.limits,
+    )?;
+    write_limits(session, runtime, Origin::Api, overrides.limits)
+}
+
+/// The profile of the build `id` names, `None` when it names none; an id the build has no
+/// profile for is refused in `layer`, the layer that named it.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+fn profile_named<'a>(
+    id: Option<&'a str>,
+    layer: Origin,
+) -> Result<Option<&'static Profile>, Refusal<'a>> {
+    let Some(id) = id else {
+        return Ok(None);
+    };
+    match Profile::find(id) {
+        Some(profile) => Ok(Some(profile)),
+        None => Err(Refusal {
+            layer,
+            reason: Reason::UnknownProfile { profile: id },
+        }),
+    }
+}
+
+/// Each limit `stated` in `layer`, in its order, selected in `session`, or in `runtime` for a
+/// limit of a runtime when the creator holds one (`Some`), up to the first that is refused, which
+/// is answered.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+fn write_limits<'a>(
+    session: &mut SessionLimits,
+    runtime: Option<&mut RuntimeLimits>,
+    layer: Origin,
+    stated: StatedLimits<'_, 'a>,
+) -> Result<(), Refusal<'a>> {
+    let mut refused = None;
+    let _ = select_limit_each(session, runtime, stated, |outcome| match outcome {
+        Ok(_) => ControlFlow::Continue(()),
+        Err(reason) => {
+            refused = Some(reason);
+            ControlFlow::Break(())
+        }
+    });
+    match refused {
+        Some(reason) => Err(Refusal { layer, reason }),
+        None => Ok(()),
+    }
+}
+
+/// [`resolve_under_into`] for a creator that states no limit: the profile `profile` names and then
+/// `statements`, written over `policy`. No limit is read, so a build whose creators state none
+/// links neither the tables of the limits nor their selection.
+// The refusal is held inline because the core has no heap to box it in.
+#[allow(clippy::result_large_err)]
+pub fn resolve_policy_into<'a>(
+    profile: Option<&'a str>,
+    statements: Stated<'_, 'a>,
+    policy: &mut SessionPolicy,
+) -> Result<(), Refusal<'a>> {
+    if let Some(id) = profile {
         let Some(profile) = Profile::find(id) else {
             return Err(Refusal {
                 layer: Origin::Api,
@@ -1689,24 +1838,9 @@ pub fn resolve_under_into<'a>(
     }
     let api = Layer {
         origin: Origin::Api,
-        statements: overrides.statements,
+        statements,
     };
-    write_layer(&POLICIES, policy, &api)?;
-    let mut refused = None;
-    let _ = select_limit_each(limits, None, overrides.limits, |outcome| match outcome {
-        Ok(_) => ControlFlow::Continue(()),
-        Err(reason) => {
-            refused = Some(reason);
-            ControlFlow::Break(())
-        }
-    });
-    match refused {
-        Some(reason) => Err(Refusal {
-            layer: Origin::Api,
-            reason,
-        }),
-        None => Ok(()),
-    }
+    write_layer(&POLICIES, policy, &api)
 }
 
 /// Each statement of `layer` selected in `snapshot` by the policies of `table`, in its order, up
@@ -2422,6 +2556,30 @@ mod tests {
         assert!(LimitSet::new().is_empty() && !set.is_empty());
     }
 
+    /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit
+    /// of the table as the first, and states nothing of a limit it was not handed. Turned red by a
+    /// bit of one limit read as another's, or an `unbounded` read as a number.
+    #[test]
+    fn a_limit_set_keeps_each_limits_value_apart() {
+        let first = SESSION_LIMITS.first().expect("a limit of a session");
+        let last = SESSION_LIMITS.last().expect("a limit of a session");
+        let mut set = LimitSet::new();
+        set.state(LimitStatement::new(first.id(), LimitValue::Unbounded))
+            .expect("a limit of a session");
+        if last.id() != first.id() {
+            set.state(LimitStatement::new(last.id(), LimitValue::Integer(7)))
+                .expect("a limit of a session");
+            assert_eq!(set.value_of(last.id()), Some(LimitValue::Integer(7)));
+        }
+        assert_eq!(set.value_of(first.id()), Some(LimitValue::Unbounded));
+        for entry in SESSION_LIMITS.iter() {
+            if entry.id() != first.id() && entry.id() != last.id() {
+                assert_eq!(set.value_of(entry.id()), None, "{}", entry.id());
+            }
+        }
+        assert_ne!(set, LimitSet::new());
+    }
+
     /// The one refusal of `refusals`.
     fn only<'a>(refusals: &Refusals<'a>) -> Refusal<'a> {
         assert_eq!(refusals.found(), 1, "{refusals}");
@@ -2894,7 +3052,7 @@ mod tests {
     }
 
     /// The first limit of `table` whose machines still read the build's value.
-    fn unread<S: 'static>(table: &'static [LimitEntry<S>]) -> &'static LimitEntry<S> {
+    fn unread<S: LimitIds>(table: &'static [LimitEntry<S>]) -> &'static LimitEntry<S> {
         table
             .iter()
             .find(|entry| !entry.read_from_snapshot())
@@ -3404,6 +3562,197 @@ mod tests {
         }
     }
 
+    /// A resolution of the policies alone writes what the whole resolution writes of the same
+    /// profile and statements, and refuses what it refuses, and leaves no limit to read. Turned
+    /// red by a layer `resolve_policy_into` skips, writes in another order, or refuses apart from
+    /// `resolve_under_into`.
+    #[test]
+    fn a_resolution_of_the_policies_alone_writes_what_the_whole_one_writes() {
+        let base = SessionPolicy::defaults();
+        let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
+        let stated = [Statement::new("event-ring-full", id_of(ring))];
+        let twice = [
+            Statement::new("event-ring-full", id_of(ring)),
+            Statement::new("event-ring-full", id_of(EventRingFull::DEFAULT)),
+        ];
+        let no_such_policy = [Statement::new("no-such-policy", "on")];
+        let cases: [(Option<&str>, Stated<'_, '_>); 6] = [
+            (None, Stated::default()),
+            (None, Stated::Read(&stated)),
+            (Some("standard"), Stated::Read(&[])),
+            (Some("no-such-profile"), Stated::Read(&stated)),
+            (None, Stated::Read(&twice)),
+            (None, Stated::Read(&no_such_policy)),
+        ];
+        for (profile, statements) in cases {
+            let mut whole = base;
+            let mut limits = SessionLimits::defaults();
+            let answered = resolve_under_into(
+                Overrides {
+                    profile,
+                    statements,
+                    limits: StatedLimits::Read(&[]),
+                },
+                &mut whole,
+                &mut limits,
+            );
+            let mut alone = base;
+            assert_eq!(
+                resolve_policy_into(profile, statements, &mut alone),
+                answered,
+                "{profile:?} {statements:?}"
+            );
+            if answered.is_ok() {
+                assert_eq!(alone, whole, "{profile:?} {statements:?}");
+            }
+        }
+        // CONTROL: a value stated over the build default is written into the snapshot.
+        if ring != EventRingFull::DEFAULT {
+            let mut policy = base;
+            assert_eq!(
+                resolve_policy_into(None, Stated::Read(&stated), &mut policy),
+                Ok(())
+            );
+            assert_ne!(policy, base, "the statement moved the snapshot");
+        }
+    }
+
+    /// A resolution of a document written in place writes what the recorded one resolves, and
+    /// answers its first refusal, for a session's creator and a node's alike: no layer, a
+    /// document's profile, the caller's over it, an unknown profile in either, statements in both
+    /// layers, a limit in both, a runtime's limit with and without a runtime held, and a limit
+    /// stated twice. Turned red by a layer written out of the order `compose_document` composes,
+    /// a refusal `resolve_layers_into` answers that the record does not hold first, or a runtime's
+    /// limit selected where the creator holds no runtime.
+    #[test]
+    fn a_document_resolved_in_place_writes_what_the_recorded_resolution_writes() {
+        let ring = another::<EventRingFull>().unwrap_or(EventRingFull::DEFAULT);
+        let stated = [Statement::new("event-ring-full", id_of(ring))];
+        let back = [Statement::new(
+            "event-ring-full",
+            id_of(EventRingFull::DEFAULT),
+        )];
+        let no_such_policy = [Statement::new("no-such-policy", "on")];
+        let limit = [LimitStatement::new(
+            "MAX_SUBSCRIPTIONS",
+            LimitValue::Integer(other_subscriptions()),
+        )];
+        let twice = [limit[0], limit[0]];
+        let tasks = [LimitStatement::new("MAX_TASKS", LimitValue::Integer(4))];
+        let no_such_limit = [LimitStatement::new("NO_SUCH_LIMIT", LimitValue::Integer(1))];
+        let layers = |profile, statements, limits| DocumentLayers {
+            profile,
+            statements: Stated::Read(statements),
+            limits: StatedLimits::Read(limits),
+        };
+        let over = |profile, statements, limits| Overrides {
+            profile,
+            statements: Stated::Read(statements),
+            limits: StatedLimits::Read(limits),
+        };
+        let cases = [
+            (DocumentLayers::default(), Overrides::default()),
+            (layers(Some("standard"), &[], &[]), Overrides::default()),
+            (
+                layers(Some("standard"), &stated, &[]),
+                over(None, &back, &[]),
+            ),
+            (
+                layers(Some("no-such-profile"), &[], &[]),
+                Overrides::default(),
+            ),
+            (
+                layers(Some("standard"), &[], &[]),
+                over(Some("no-such-profile"), &[], &[]),
+            ),
+            (layers(None, &no_such_policy, &[]), over(None, &stated, &[])),
+            (layers(None, &[], &limit), Overrides::default()),
+            (layers(None, &[], &limit), over(None, &[], &limit)),
+            (layers(None, &[], &twice), Overrides::default()),
+            (layers(None, &[], &tasks), Overrides::default()),
+            (layers(None, &[], &no_such_limit), over(None, &stated, &[])),
+        ];
+        let defaults = RuntimeLimits::defaults();
+        for base in [
+            Base::session(SessionPolicy::defaults()),
+            Base::node(SessionPolicy::defaults()),
+        ] {
+            for (document, overrides) in cases {
+                written_as_recorded(base, document, overrides);
+            }
+            for entry in RUNTIME_LIMITS.iter() {
+                let stated = [LimitStatement::new(entry.id(), entry.value_in(&defaults))];
+                let limits = StatedLimits::Read(&stated);
+                let document = DocumentLayers {
+                    limits,
+                    ..DocumentLayers::default()
+                };
+                let overrides = Overrides {
+                    limits,
+                    ..Overrides::default()
+                };
+                written_as_recorded(base, document, Overrides::default());
+                written_as_recorded(base, DocumentLayers::default(), overrides);
+            }
+        }
+        // CONTROL: the document's limit is written into the session's snapshot.
+        let mut policy = SessionPolicy::defaults();
+        let mut session = SessionLimits::defaults();
+        assert_eq!(
+            resolve_layers_into(
+                layers(None, &[], &limit),
+                Overrides::default(),
+                &mut policy,
+                &mut session,
+                None,
+            ),
+            Ok(())
+        );
+        assert_ne!(
+            session,
+            SessionLimits::defaults(),
+            "the limit moved the snapshot"
+        );
+    }
+
+    /// `resolve_layers_into` over `base`'s snapshots writes what `resolve_layers_under`
+    /// resolves, or answers the first refusal it lists.
+    fn written_as_recorded(
+        base: Base,
+        document: DocumentLayers<'_, '_>,
+        overrides: Overrides<'_, '_>,
+    ) {
+        let recorded = resolve_layers_under(base, document, overrides);
+        let mut policy = base.policy;
+        let mut session = base.session_limits;
+        let mut runtime = base.runtime_limits;
+        let written = resolve_layers_into(
+            document,
+            overrides,
+            &mut policy,
+            &mut session,
+            runtime.as_mut(),
+        );
+        match recorded {
+            Ok(resolved) => {
+                assert_eq!(written, Ok(()), "{document:?} {overrides:?}");
+                assert_eq!(policy, resolved.policy, "{document:?} {overrides:?}");
+                assert_eq!(
+                    session, resolved.limits.session,
+                    "{document:?} {overrides:?}"
+                );
+                if base.runtime_limits.is_some() {
+                    assert_eq!(runtime, Some(resolved.limits.runtime), "{document:?}");
+                }
+            }
+            Err(refusals) => assert_eq!(
+                written,
+                Err(*refusals.iter().next().expect("a refusal is held")),
+                "{document:?} {overrides:?}"
+            ),
+        }
+    }
+
     #[cfg(feature = "alloc")]
     mod from_a_json5_tree {
         use super::*;
@@ -3530,7 +3879,7 @@ mod tests {
             assert_eq!(
                 format!("{refusal}"),
                 "the document names the profile `no-such-profile`, and the build has no such \
-                 profile (its profiles: `standard`, `fixed-keys`)"
+                 profile (its profiles: `standard`, `fixed-keys`, `extended`)"
             );
         }
 

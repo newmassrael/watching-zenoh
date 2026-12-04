@@ -18,7 +18,7 @@
 //! call any of these doors. Time is microseconds on the monotonic clock since the first call,
 //! counted in 32 bits that wrap, which the sampler's comparison is written to survive.
 //!
-//! A hosted node serves the same record as JSON at `wz/@/<zid>/snapshot` on its own; these doors
+//! A hosted node serves the same record as JSON at `zext/@/<zid>/snapshot` on its own; these doors
 //! are for a program that wants the bytes, or that wants a node with no admin space to have them.
 //!
 //! What the sampler does is [`wz_capi_port::observation::snapshot`]'s, which the pico ABI's

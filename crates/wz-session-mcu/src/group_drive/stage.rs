@@ -239,45 +239,70 @@ impl<'t, R: SessionRuntime, D: HeldFrame> GroupTxStage<'t, R, D> {
 }
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
-    /// The transmit state of the group `params` describes, joined over `link` (the transport the
-    /// holder placed, which the group's session opens), for the holder to place beside it: over a
-    /// driver that sends on the link and waits on the socket's room with what `pace` makes of the
-    /// link's sender. `hold` places the driver as a link of the session's set, held by one owner
-    /// (`wz_runtime_coop::session_drive::HoldsLink`) in a row of its own, and hands back the place
-    /// the stage's walk sends through, of the runtime's place for its links (`R::LinkPlace`), and
-    /// the typed handle the stage reads the driver by, which keeps the driver
-    /// (`wz_runtime_coop::owned_session::place_held`): where the set holds the driver as one of its
-    /// own kinds, the stage's walk is the links' own. A transport whose datagram carries less than
-    /// the group's batch (a raw Ethernet frame) has the group's frames and the driver's slots cut
-    /// to it, while the group's JOIN still states its batch. `None` when `hold` found no cell for
-    /// the driver or its row.
+    /// The first, fallible half of a group's join: its driver made over `link` (the transport the
+    /// holder placed, which the group's session opens), sending on the link and waiting on the
+    /// socket's room with what `pace` makes of the link's sender, and held by `hold` as a link of
+    /// the session's set, by one owner (`wz_runtime_coop::session_drive::HoldsLink`) in a row of
+    /// its own, which hands back the place the stage's walk sends through, of the runtime's place
+    /// for its links (`R::LinkPlace`), and the typed handle the stage reads the driver by, which
+    /// keeps the driver (`wz_runtime_coop::owned_session::place_held`): where the set holds the
+    /// driver as one of its own kinds, the stage's walk is the links' own. A transport whose
+    /// datagram carries less than the group's batch (a raw Ethernet frame) has the driver's slots
+    /// cut to it. `None` when `hold` found no cell for the driver or its row. The state itself is
+    /// made by the infallible half ([`HeldDriver::placed`]), so a holder that keeps one state in
+    /// place lets the state before go only once the join can no longer be refused, and writes the
+    /// new one where it lies.
     ///
     /// # Safety
     ///
     /// The driver `hold` answers keeps the gate the place beside it names where it lies until the
     /// driver is dropped ([`GroupTxCore::placed`]), as `place_held`'s pair does.
-    pub unsafe fn joined<T, P>(
+    pub unsafe fn hold_driver<T, P>(
         link: GroupLink<T>,
         params: &MulticastParams,
-        limits: &SessionLimits,
         pace: impl FnOnce(GroupSender<T>) -> P,
         hold: impl FnOnce(GroupDriver<T, P>) -> Option<(R::LinkPlace, D)>,
-    ) -> Option<Self>
+    ) -> Option<HeldDriver<R, D>>
     where
         T: GroupTransport + 'static,
         P: GroupTxPace + 'static,
     {
         let framed = params.framed_to(link.frame_budget());
-        let framing = framed.as_ref().unwrap_or(params);
-        let driver = GroupDriver::new(
-            link.sender(),
-            pace(link.sender()),
-            usize::from(framing.batch_size),
-        );
+        let batch = framed.as_ref().unwrap_or(params).batch_size;
+        let driver = GroupDriver::new(link.sender(), pace(link.sender()), usize::from(batch));
         let (place, driver) = hold(driver)?;
-        // SAFETY: the pair `hold` answers keeps the place's gate as long as its driver (this
-        // function's contract).
-        Some(unsafe { Self::placed(place, driver, params, framing, limits) })
+        Some(HeldDriver {
+            place,
+            driver,
+            framed,
+        })
+    }
+}
+
+/// A group's driver held as a link of the session's set ([`GroupTxCore::hold_driver`]): the place
+/// the state's walk sends through, the typed handle that keeps the driver, and the group's
+/// parameters cut to the transport's datagram where it carries less than the group's batch.
+pub struct HeldDriver<R: SessionRuntime, D> {
+    place: R::LinkPlace,
+    driver: D,
+    framed: Option<MulticastParams>,
+}
+
+impl<R: SessionRuntime, D: HeldFrame> HeldDriver<R, D> {
+    /// The second, infallible half of a group's join: the transmit state of the group `params`
+    /// describes over the held driver, its frames cut as the driver's slots were, its replies held
+    /// to the `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`.
+    #[inline]
+    pub fn placed(self, params: &MulticastParams, limits: &SessionLimits) -> GroupTxCore<R, D> {
+        let Self {
+            place,
+            driver,
+            framed,
+        } = self;
+        let framing = framed.as_ref().unwrap_or(params);
+        // SAFETY: the pair `hold` answered keeps the place's gate as long as its driver
+        // (`GroupTxCore::hold_driver`'s contract).
+        unsafe { GroupTxCore::placed(place, driver, params, framing, limits) }
     }
 }
 
@@ -728,10 +753,9 @@ mod tests {
         };
         // SAFETY: `hold` answers `place_held`'s pair, whose typed hold keeps the place's gate.
         let core = unsafe {
-            GroupTxCore::<Rt, _>::joined(
+            GroupTxCore::<Rt, _>::hold_driver(
                 link,
                 &params(),
-                limits,
                 |link| Host {
                     wire: Rc::clone(wire),
                     link,
@@ -739,7 +763,8 @@ mod tests {
                 hold,
             )
         }
-        .expect("the heap takes the driver");
+        .expect("the heap takes the driver")
+        .placed(&params(), limits);
         assert!(link.open());
         Joined { core, cell }
     }

@@ -33,7 +33,7 @@ use wz_session_core::caps;
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::query::{QueryPeer, QueryableRegistry};
-use wz_session_core::query_sink::{QuerySink, QueryView, ReplyError, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, QuerySink, ReplyError, ReplyOut};
 use wz_session_core::reply_stage::{ReplyStage, ReplyStaging};
 use wz_session_core::request_build::RequestQueryBuilder;
 
@@ -110,9 +110,11 @@ struct Replier {
 }
 
 impl QuerySink for Replier {
-    fn handle(&mut self, _query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn handle(&mut self, _query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         for payload in &self.payloads {
-            let (answer, allocations) = allocations_during(|| out.try_reply(payload));
+            let (answer, allocations) = allocations_during(|| {
+                out.send(wz_session_core::query_sink::AnswerParts::put(payload))
+            });
             let mut seen = self.seen.lock().expect("not poisoned");
             seen.answers.push(answer);
             if answer.is_err() {

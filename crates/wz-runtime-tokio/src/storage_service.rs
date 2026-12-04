@@ -71,7 +71,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 // The fallback stamp is now produced by `timestamp_source::FallbackStamp`
 // (the §5.18 source seam); `TimestampHint` is referenced directly only by
 // the tests below.
@@ -325,7 +325,7 @@ where
         let queryable = session.declare_queryable(
             keyexpr,
             QueryableOptions::default().with_complete(storage_queryable_complete(config.complete)),
-            move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let guard = query_state.lock().expect("storage state mutex poisoned");
                 guard.answer_into(view, out);
             },
@@ -443,7 +443,6 @@ impl From<QueryableError> for StorageServiceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::query_sink::BorrowedQuery;
     use wz_session_core::sample::Sample;
     use wz_storage::storage_backend::StorageInsertionResult;
 
@@ -480,9 +479,8 @@ mod tests {
     }
 
     // A recording ReplyOut: captures (keyexpr, payload) per reply so a
-    // test can assert the per-key fan. Uses the default `reply` for the
-    // bound-keyexpr path and the override `reply_keyed` for the per-key
-    // path.
+    // test can assert the per-key fan; an answer under the bound keyexpr
+    // is recorded with an empty key.
     #[derive(Default)]
     struct RecordingReplyOut {
         keyed: Vec<(String, Vec<u8>)>,
@@ -491,42 +489,32 @@ mod tests {
         stamped: Vec<(String, Option<u32>, u64, Vec<u8>)>,
     }
     impl ReplyOut for RecordingReplyOut {
-        fn reply(&mut self, payload: &[u8]) {
-            self.keyed.push((String::new(), payload.to_vec()));
-        }
-        fn reply_keyed(
+        fn send(
             &mut self,
-            keyexpr: &str,
-            payload: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keyed.push((keyexpr.to_string(), payload.to_vec()));
-            Ok(())
-        }
-        fn reply_keyed_stamped(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&wz_session_core::sample::EncodingHint>,
-            timestamp: &TimestampHint,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            let Some(payload) = parts.body.bytes() else {
+                return Ok(());
+            };
+            let keyexpr = parts.key.unwrap_or_default();
             // Keep `keyed` populated (per-key fan assertions) AND record the
-            // full metadata separately (per-version encoding + timestamp).
+            // full metadata of a stamped answer separately (per-version encoding + timestamp).
             self.keyed.push((keyexpr.to_string(), payload.to_vec()));
-            self.stamped.push((
-                keyexpr.to_string(),
-                encoding.map(|e| e.packed_id),
-                timestamp.time,
-                payload.to_vec(),
-            ));
+            if let Some(timestamp) = parts.timestamp {
+                self.stamped.push((
+                    keyexpr.to_string(),
+                    parts.encoding.map(|e| e.packed_id),
+                    timestamp.time,
+                    payload.to_vec(),
+                ));
+            }
             Ok(())
         }
-        fn reply_del(&mut self) {}
-        fn reply_err(
+        fn send_err(
             &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
@@ -535,18 +523,8 @@ mod tests {
         }
     }
 
-    fn query(keyexpr: &str) -> BorrowedQuery<'_> {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
-        }
+    fn query(keyexpr: &str) -> QueryRef<'_> {
+        QueryRef::new(1, keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
     }
 
     #[test]
@@ -860,7 +838,7 @@ mod tests {
         #[test]
         fn answer_query_replies_nothing_after_a_delete_even_for_an_older_replay() {
             // R2350 through the DRIVER's own reply path (`answer_into` ->
-            // `reply_keyed_stamped`), which is what a foreign querier
+            // `AnswerParts::keyed_stamped`), which is what a foreign querier
             // actually receives. The three sibling tests here assert the
             // versions that ARE replied; this one pins the set that is not.
             let mut state = StorageState::new(HistoryStorage::new()).unwrap();

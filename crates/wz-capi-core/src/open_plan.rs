@@ -1657,6 +1657,9 @@ impl OpenPlan {
                 session_policy: self.session_policy,
                 session_limits: self.session_limits,
                 runtime_limits: self.runtime_limits,
+                // A plan is read for the ABIs of zenoh's API, which refuse a key not in canon form
+                // where it is made.
+                key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
                 // A plan reads a zenoh configuration document, which names no transport of the
                 // program's.
                 #[cfg(feature = "app-transport")]
@@ -1727,7 +1730,7 @@ impl OpenArguments {
         open_blocking(
             self.connect,
             self.listen,
-            self.tls,
+            self.tls.into(),
             self.role,
             self.dial,
             self.stance,

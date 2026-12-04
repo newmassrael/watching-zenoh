@@ -60,6 +60,28 @@ Two reads name no field of the parameter, and are read as what they are:
     the program sized, its `struct_size`, before it copies the rest: a struct
     with a `struct_size` field handed to it has that field read.
 
+The COPY `read_in` makes is the struct as the program wrote it, so a field read off
+it is a read of the parameter: a local whose `let` initialiser hands the parameter
+to `read_in`, and the `Ok(x)` / `Some(x)` arm of a `match` or an `if let` on such a
+call or on such a local, are receivers of the parameter's struct
+(`let read = match read_in(ext) { Ok(read) => read, .. }; read.links`).
+
+A struct read through a TRAIT is read where the trait's methods are called on it:
+
+  * a method of a trait impl for the struct (`impl WriteOptions for put_options_t`)
+    reads what it reads off `self`, as an inherent method does, when it is called
+    on the parameter;
+  * a door that hands the parameter to a GENERIC function (`WriteStatements::of(ext)`
+    with `of<T: WriteOptions>(at: *const T)`) has read what that function reads of
+    its value: each method of a trait bounding the type parameter (inline or in a
+    `where` clause) that the function calls on the value or on a copy `read_in`
+    made of it, resolved on THIS struct's impl of THAT trait, and `struct_size`
+    when the function hands the value to `read_in`. A generic function that hands
+    the value on to another generic function reads what that one reads, to a
+    fixpoint. A method of the struct's impl of a trait no bound names, or one the
+    generic function never calls, reads nothing; neither does a generic function
+    the door does not hand the parameter to.
+
 An UNREAD field must be in `UNREAD_WITH_REASON`, each with the reason nothing
 reads it. The table is checked in BOTH directions: an unread field that is not
 listed fails, and a listed field that has become read fails too, so the reason
@@ -71,7 +93,12 @@ It finds fields NO function reads off the parameter. It cannot say a read is the
 RIGHT read: a field read and then dropped satisfies it, and so does one read
 into the wrong slot. That half is the wire legs' and the round trips'. It is
 also text-based: a read through a destructuring pattern (`Struct { field, .. } =
-*options`) or through a local alias of the parameter is invisible to it. A real
+*options`), or through a local alias of the parameter other than a reference to
+it, its `as_ref()` and a `read_in` copy, is invisible to it. A generic function
+is named by its last path segment, and functions of one name are joined: two
+generic `of`s each read what either reads. A call through a trait path
+(`WriteOptions::members(&read)`) is not followed, nor is a trait's default
+method body, nor a generic function's own nested call through a closure. A real
 read it misses shows up as a FALSE unread, which fails loudly, and the fix is to
 write the read as a field access of the parameter. The blind spot that matters
 runs the other way (a wrong read passes), and it is the first one.
@@ -283,13 +310,15 @@ def parse_functions(code):
     return fns
 
 
-IMPL_RE = re.compile(r"\bimpl\s+(\w+_options_t)\s*\{")
+IMPL_RE = re.compile(r"\bimpl\s+(?:(?:\w+\s*::\s*)*(\w+)\s+for\s+)?(?:\w+\s*::\s*)*(\w+_options_t)\s*\{")
 SELF_PARAM_RE = re.compile(r"\s*&?\s*(?:mut\s+)?self\b")
 
 
 def parse_methods(code, structs):
-    """`{struct: {method: {field}}}`: for each inherent method of an options struct
-    that takes `self`, the struct's fields it reads off `self`.
+    """(`{struct: {method: {field}}}`, `{(trait, struct): {method: {field}}}`): for each
+    method of an options struct that takes `self`, inherent or of a trait impl, the
+    struct's fields it reads off `self`; the second map keeps a trait impl's methods
+    apart by trait, which a generic function bounded by that trait reaches.
 
     R3416 -- a field that exists in one header arm only is read through a method
     spelled twice under complementary `cfg`s (`take_cancellation_token` reads
@@ -297,8 +326,9 @@ def parse_methods(code, structs):
     does not), so the caller names no field and compiles in both arms. A method
     spelled twice reads the union of what its spellings read."""
     methods = {}
+    by_trait = {}
     for m in IMPL_RE.finditer(code):
-        struct = m.group(1)
+        trait, struct = m.group(1), m.group(2)
         if struct not in structs:
             continue
         body_end = balanced(code, m.end() - 1, "{", "}")
@@ -306,11 +336,14 @@ def parse_methods(code, structs):
         for fname, params, body in parse_functions(code[m.end():body_end - 1]):
             if not SELF_PARAM_RE.match(params):
                 continue
-            got = methods.setdefault(struct, {}).setdefault(fname, set())
-            for fld in names:
-                if re.search(r"\bself\s*\.\s*" + re.escape(fld) + r"\b(?!\s*=[^=])", body):
-                    got.add(fld)
-    return methods
+            fields = {
+                fld for fld in names
+                if re.search(r"\bself\s*\.\s*" + re.escape(fld) + r"\b(?!\s*=[^=])", body)
+            }
+            methods.setdefault(struct, {}).setdefault(fname, set()).update(fields)
+            if trait:
+                by_trait.setdefault((trait, struct), {}).setdefault(fname, set()).update(fields)
+    return methods, by_trait
 
 
 def split_params(params):
@@ -338,6 +371,277 @@ def split_params(params):
     return out
 
 
+def split_top(text, angles):
+    """Pieces of `text` split at its top-level commas; `angles` counts `<>` as brackets,
+    which a type needs and an expression (where `<` compares) must not."""
+    opens, closes = ("<([{", ">)]}") if angles else ("([{", ")]}")
+    depth = 0
+    start = 0
+    pieces = []
+    for i, ch in enumerate(text):
+        if ch in opens:
+            depth += 1
+        elif ch == ">" and i > 0 and text[i - 1] == "-":
+            continue
+        elif ch in closes:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            pieces.append(text[start:i])
+            start = i + 1
+    pieces.append(text[start:])
+    return pieces
+
+
+def statement_end(text, i):
+    """Index of the `;` that ends the statement running at `i` (or of the bracket that
+    closes the block it is in)."""
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            return i
+        i += 1
+    return i
+
+
+def head_and_block(text, start):
+    """(head, block) of a `match` or `if let` whose keyword ends at `start`: the
+    expression up to the first top-level `{` that is not an `unsafe` block's, and that
+    block's inside."""
+    i = start
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "{":
+            if depth == 0 and not re.search(r"\bunsafe\s*$", text[start:i]):
+                end = balanced(text, i, "{", "}")
+                return text[start:i], text[i + 1:end - 1]
+            i = balanced(text, i, "{", "}")
+            continue
+        i += 1
+    return text[start:], ""
+
+
+def top_level(block):
+    """`block` with the inside of every block nested in it blanked: the arms of a
+    `match` without the arms of the matches in them."""
+    out = []
+    depth = 0
+    for ch in block:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif depth:
+            ch = " "
+        out.append(ch)
+    return "".join(out)
+
+
+ARM_BINDING_RE = re.compile(r"\b(?:Ok|Some)\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)\s*(?:if\b|=>)")
+
+
+def read_in_of(rx):
+    """The regex of `read_in` handed the receiver `rx`."""
+    return r"\bread_in\s*(?:::\s*<[^<>]*>\s*)?\(\s*" + rx + r"\s*\)"
+
+
+def as_ref_names(body, rx):
+    """Names `body` binds to the `Some(x)` of `rx.as_ref()`, in a `match` or an `if let`."""
+    names = set(re.findall(
+        r"\bmatch\s+" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)\s*\{\s*Some\s*\(\s*(\w+)\s*\)", body
+    ))
+    names.update(re.findall(
+        r"\bif\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*" + rx + r"\s*\.\s*as_(?:ref|mut)\s*\(\s*\)", body
+    ))
+    return names
+
+
+def copy_names(body, rx):
+    """Names `body` binds to a COPY of the struct at receiver `rx` that `read_in` made
+    (`sized_in.rs`), or to the result holding it: a `let` whose initialiser hands `rx` to
+    `read_in`, and the `Ok(x)` / `Some(x)` arm of a `match` or an `if let` on such a call or
+    on `rx` itself (`&rx` too). A copy holds the program's fields, so a field read off it is
+    a read of the struct."""
+    read = read_in_of(rx)
+    whole = r"\s*(?:&\s*(?:mut\s+)?)?(?:" + rx + r")\s*"
+
+    def derives(expr):
+        return re.search(read, expr) or re.fullmatch(whole, expr)
+
+    names = set()
+    for m in re.finditer(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=(?!=)", body):
+        if re.search(read, body[m.end():statement_end(body, m.end())]):
+            names.add(m.group(1))
+    for m in re.finditer(r"\bmatch\b", body):
+        head, block = head_and_block(body, m.end())
+        if derives(head):
+            names.update(ARM_BINDING_RE.findall(top_level(block)))
+    for m in re.finditer(r"\bif\s+let\s+(?:Ok|Some)\s*\(\s*(?:mut\s+)?(\w+)\s*\)\s*=", body):
+        head, _ = head_and_block(body, m.end())
+        if derives(head):
+            names.add(m.group(1))
+    return names
+
+
+def trait_names(bound):
+    """The traits a bound names, each by its last path segment; `?Sized` and a lifetime
+    name none."""
+    names = set()
+    for part in bound.split("+"):
+        part = part.strip()
+        if not part or part[0] in "?'":
+            continue
+        m = re.match(r"(?:\w+\s*::\s*)*(\w+)", part)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def parse_generics(code):
+    """`[(name, {type parameter: {trait}}, params text, body text)]` for every `fn` with
+    type parameters and a body, the bounds read inline and from a `where` clause."""
+    out = []
+    for m in FN_RE.finditer(code):
+        i = m.end()
+        if i >= len(code) or code[i] != "<":
+            continue
+        g_end = balanced(code, i, "<", ">")
+        generics = code[i + 1:g_end - 1]
+        j = g_end
+        while j < len(code) and code[j].isspace():
+            j += 1
+        if j >= len(code) or code[j] != "(":
+            continue
+        p_end = balanced(code, j, "(", ")")
+        k = p_end
+        while k < len(code) and code[k] not in "{;":
+            k += 1
+        if k >= len(code) or code[k] != "{":
+            continue
+        bounds = {}
+        for piece in split_top(generics, angles=True):
+            bm = re.match(r"\s*(?:const\s+)?(\w+)\s*(?::(.*))?$", piece, re.S)
+            if bm and not piece.strip().startswith("'"):
+                bounds.setdefault(bm.group(1), set()).update(trait_names(bm.group(2) or ""))
+        wm = re.search(r"\bwhere\b(.*)$", code[p_end:k], re.S)
+        if wm:
+            for piece in split_top(wm.group(1), angles=True):
+                bm = re.match(r"\s*(\w+)\s*:(.*)$", piece, re.S)
+                if bm and bm.group(1) in bounds:
+                    bounds[bm.group(1)].update(trait_names(bm.group(2)))
+        body_end = balanced(code, k, "{", "}")
+        out.append((m.group(1), bounds, code[j + 1:p_end - 1], code[k + 1:body_end - 1]))
+    return out
+
+
+def positional_params(params):
+    """`[(position, name or None, type text)]` of a parameter list without its receiver
+    (`self`), the position a call's argument list gives it."""
+    out = []
+    pieces = [p for p in split_top(params, angles=True) if p.strip()]
+    pieces = [p for p in pieces if not re.match(r"\s*&?\s*(?:'\w+\s+)?(?:mut\s+)?self\b", p)]
+    for pos, piece in enumerate(pieces):
+        m = re.match(r"\s*(?:mut\s+)?(\w+)\s*:(.+)", piece, re.S)
+        out.append((pos, m.group(1) if m else None, m.group(2) if m else piece))
+    return out
+
+
+def param_rx(pname):
+    """The receiver regex of parameter `pname`: itself or what it points at."""
+    return (
+        r"(?:\(\s*\*\s*" + re.escape(pname) + r"\s*\)|\*\s*" + re.escape(pname) + r"\b|\b"
+        + re.escape(pname) + r")"
+    )
+
+
+def value_receivers(body, pname):
+    """The receivers in `body` of the value parameter `pname` holds: itself, a local bound
+    to a reference to it, the `Some(x)` of its `as_ref()` and a copy `read_in` made of it
+    (`copy_names`), to a fixpoint."""
+    found = [param_rx(pname)]
+    names = set()
+    for _ in range(8):
+        grew = False
+        for rx in list(found):
+            new = set(re.findall(
+                r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]+)?=\s*&\s*(?:mut\s+)?" + rx + r"\s*;", body
+            ))
+            new |= as_ref_names(body, rx) | copy_names(body, rx)
+            for name in sorted(new - names):
+                names.add(name)
+                found.append(r"\b" + re.escape(name) + r"\b")
+                grew = True
+        if not grew:
+            break
+    return found
+
+
+CALL_RE = re.compile(r"\b(\w+)\s*(?:::\s*<[^<>;{}]*>\s*)?\(")
+
+
+def handed_to(body, rxs):
+    """`{(callee, position)}`: each call in `body` an argument of which is one of the
+    receivers `rxs` (or a reference to it), the callee by its last path segment."""
+    out = set()
+    for m in CALL_RE.finditer(body):
+        end = balanced(body, m.end() - 1, "(", ")")
+        for pos, arg in enumerate(split_top(body[m.end():end - 1], angles=False)):
+            if any(re.fullmatch(r"\s*(?:&\s*(?:mut\s+)?)?(?:" + rx + r")\s*", arg) for rx in rxs):
+                out.add((m.group(1), pos))
+    return out
+
+
+def generic_reads(code):
+    """`{(fn name, position): (traits' methods, sized)}` for each parameter of a generic
+    function whose type names one of its type parameters: the `(trait, method)` pairs it
+    calls on that value (a method of a trait bounding the type parameter), and whether it
+    hands the value to `read_in`, each closed over the generic functions it hands the value
+    on to, to a fixpoint. Functions of one name are joined."""
+    own = {}
+    for fname, bounds, params, body in parse_generics(code):
+        for pos, pname, ptype in positional_params(params):
+            tparams = [t for t in bounds if re.search(r"\b" + re.escape(t) + r"\b", ptype)]
+            if pname is None or not tparams:
+                continue
+            traits = set().union(*(bounds[t] for t in tparams))
+            rxs = value_receivers(body, pname)
+            called = set()
+            for rx in rxs:
+                called.update(re.findall(rx + r"\s*\.\s*(\w+)\s*\(", body))
+            sized = any(re.search(read_in_of(rx), body) for rx in rxs)
+            pairs, was_sized, onward = own.setdefault((fname, pos), (set(), [False], set()))
+            pairs.update((t, meth) for t in traits for meth in called)
+            was_sized[0] = was_sized[0] or sized
+            onward.update(handed_to(body, rxs))
+    closed = {key: (set(pairs), sized[0]) for key, (pairs, sized, _) in own.items()}
+    grew = True
+    while grew:
+        grew = False
+        for key, (_, _, onward) in own.items():
+            pairs, sized = closed[key]
+            for callee in onward:
+                if callee not in closed or callee == key:
+                    continue
+                more, more_sized = closed[callee]
+                if not more <= pairs or (more_sized and not sized):
+                    pairs |= more
+                    sized = sized or more_sized
+                    closed[key] = (pairs, sized)
+                    grew = True
+    return closed
+
+
 def analyse(sources):
     """(structs, functions, unread) over `{path: source text}`.
 
@@ -347,7 +651,8 @@ def analyse(sources):
     code = "\n".join(strip_code(t) for t in sources.values())
     structs = parse_structs(code)
     fns = parse_functions(code)
-    methods = parse_methods(code, structs)
+    methods, by_trait = parse_methods(code, structs)
+    generics = generic_reads(code)
 
     def reads_through(struct, prefix, seen):
         """(struct.field, regex) for each field of `struct` reached from a receiver
@@ -428,6 +733,11 @@ def analyse(sources):
                         bound.add((name, typ))
                         found.append((r"\b" + re.escape(name) + r"\b", typ))
                         grew = True
+                for name in sorted(copy_names(body, rx)):
+                    if (name, typ) not in bound:
+                        bound.add((name, typ))
+                        found.append((r"\b" + re.escape(name) + r"\b", typ))
+                        grew = True
             if not grew:
                 break
         return found
@@ -457,7 +767,7 @@ def analyse(sources):
                         body,
                     )
                     if any(f == "struct_size" for f, _ in structs[typ]) and re.search(
-                        r"\bread_in\s*(?:::\s*<[^<>]*>\s*)?\(\s*" + rx + r"\s*\)", body
+                        read_in_of(rx), body
                     ):
                         read.add(f"{typ}.struct_size")
                     for key, field_rx in reads_through(typ, rx, {typ}):
@@ -467,6 +777,18 @@ def analyse(sources):
                         for method, fields in methods.get(path_typ, {}).items():
                             if re.search(path_rx + r"\s*\.\s*" + re.escape(method) + r"\s*\(", body):
                                 read.update(f"{path_typ}.{f}" for f in fields)
+                    # Handed to a generic function: what that function reads of the value through
+                    # the trait methods its bound names, resolved on this struct's impl, and its
+                    # struct_size where it hands the value to read_in.
+                    for callee in handed_to(body, [rx]):
+                        if callee not in generics:
+                            continue
+                        pairs, sized = generics[callee]
+                        if sized and any(f == "struct_size" for f, _ in structs[typ]):
+                            read.add(f"{typ}.struct_size")
+                        for trait, method in pairs:
+                            fields = by_trait.get((trait, typ), {}).get(method, ())
+                            read.update(f"{typ}.{f}" for f in fields)
     # A field of a viewed tail is read where the same field of the struct it is viewed as is; a
     # view of a view is joined by the next pass.
     grew = True
@@ -777,6 +1099,77 @@ def selftest():
     assert unread == set(), f"read_in reads struct_size: {unread}"
     _, _, unread = analyse({"z.rs": sized.replace("read_in(options)", "copy_in(options)")})
     assert unread == {"z_options_t.struct_size"}, f"only read_in reads struct_size: {unread}"
+
+    # A copy read_in made is the parameter: a let bound to it, and an Ok arm of a match on it.
+    copied = """
+        pub struct c_options_t { pub struct_size: usize, pub a: u8, pub b: u8, pub c: u8 }
+        pub unsafe extern "C" fn one(ext: *const c_options_t) -> u8 {
+            let read = match crate::sized_in::read_in(ext) { Ok(read) => read, Err(_) => return 0 };
+            read.a
+        }
+        pub unsafe extern "C" fn two(ext: *const c_options_t) -> u8 {
+            match unsafe { crate::sized_in::read_in(ext) } { Ok(got) if got.b == 0 => 1, _ => 0 }
+        }
+    """
+    _, _, unread = analyse({"c.rs": copied})
+    assert unread == {"c_options_t.c"}, f"a field read off a read_in copy is read: {unread}"
+    _, _, unread = analyse({"c.rs": copied.replace("match crate::sized_in::read_in(ext)", "match copy_in(ext)")})
+    assert unread == {"c_options_t.a", "c_options_t.c"}, f"a value read_in did not make is no copy: {unread}"
+
+    # A trait impl's method reads what it reads off self where a generic function the door hands
+    # the struct to calls it, resolved through the generic's bound; struct_size where that
+    # function hands the value to read_in; through a generic it hands the value on to.
+    traits = """
+        pub struct w_options_t { pub struct_size: usize, pub q: u8, pub r: u8, pub z: u8 }
+        pub struct v_options_t { pub struct_size: usize, pub q: u8 }
+        trait Opts { fn members(&self) -> u8; fn reserved_zero(&self) -> bool; }
+        trait Other { fn members(&self) -> u8; }
+        impl Opts for w_options_t {
+            fn members(&self) -> u8 { self.q }
+            fn reserved_zero(&self) -> bool { self.r == 0 }
+        }
+        impl Other for w_options_t { fn members(&self) -> u8 { self.z } }
+        impl Opts for v_options_t {
+            fn members(&self) -> u8 { self.q }
+            fn reserved_zero(&self) -> bool { true }
+        }
+        unsafe fn inner<T: Opts>(at: *const T) -> u8 {
+            let read = match unsafe { crate::sized_in::read_in(at) } {
+                Ok(read) => read,
+                Err(_) => return 0,
+            };
+            if read.reserved_zero() { read.members() } else { 0 }
+        }
+        unsafe fn outer<T>(at: *const T) -> u8 where T: Opts { inner(at) }
+        pub unsafe extern "C" fn door(ext: *const w_options_t) -> u8 { unsafe { outer(ext) } }
+    """
+    absent = {"v_options_t.struct_size", "v_options_t.q"}
+    _, _, unread = analyse({"t.rs": traits})
+    assert unread == {"w_options_t.z"} | absent, (
+        f"a generic reads through its bound's methods, not another trait's: {unread}"
+    )
+    _, _, unread = analyse({"t.rs": traits.replace(
+        "if read.reserved_zero() { read.members() } else { 0 }", "read.members()"
+    )})
+    assert unread == {"w_options_t.r", "w_options_t.z"} | absent, (
+        f"a trait method the generic never calls reads nothing: {unread}"
+    )
+    _, _, unread = analyse({"t.rs": traits.replace("crate::sized_in::read_in(at)", "copy_in(at)")})
+    assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.r", "w_options_t.z"} | absent, (
+        f"without read_in no struct_size, and no copy to call the methods on: {unread}"
+    )
+    _, _, unread = analyse({"t.rs": traits.replace("{ inner(at) }", "{ inner(core::ptr::null::<T>()) }")})
+    assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.r", "w_options_t.z"} | absent, (
+        f"a generic that hands another value on reads nothing of this one: {unread}"
+    )
+    _, _, unread = analyse({"t.rs": traits.replace("{ unsafe { outer(ext) } }", "{ unsafe { outer(core::ptr::null()) } }")})
+    assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.r", "w_options_t.z"} | absent, (
+        f"a generic the door does not hand the parameter to reads nothing of it: {unread}"
+    )
+    _, _, unread = analyse({"t.rs": traits.replace("{ unsafe { outer(ext) } }", "{ (*ext).reserved_zero() as u8 }")})
+    assert unread == {"w_options_t.struct_size", "w_options_t.q", "w_options_t.z"} | absent, (
+        f"a trait impl's method called on the parameter reads what it reads off self: {unread}"
+    )
 
     # The judge, in both directions and on an unlisted field.
     structs, _, unread = analyse({"a.rs": base})

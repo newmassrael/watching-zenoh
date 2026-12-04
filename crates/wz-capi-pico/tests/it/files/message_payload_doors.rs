@@ -25,8 +25,8 @@ use wz_capi_pico::message_payload::*;
 use wz_capi_pico::proto_file::zext_proto_file_t;
 use wz_capi_pico::result::{
     ZResult, ZEXT_ERR_PAYLOAD_ABSENT, ZEXT_ERR_PAYLOAD_PATH, ZEXT_ERR_PAYLOAD_RANGE,
-    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE,
-    Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZEXT_ERR_PAYLOAD_TYPE, ZEXT_ERR_PAYLOAD_WIRE, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -234,7 +234,7 @@ fn payload_holding(
     fields: usize,
     bytes: usize,
 ) -> Result<Made, (ZResult, String)> {
-    let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
+    let mut storage = vec![0u8; storage_size(fields, bytes).expect("a storage size")];
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
         storage: storage.as_mut_ptr(),
@@ -287,41 +287,64 @@ fn loan(p: &Owned) -> *const zext_loaned_message_payload_t {
     unsafe { zext_message_payload_loan(p) }
 }
 
-fn set_int(p: &Owned, at: &str, value: i64) -> ZResult {
-    let at = text(at);
-    unsafe { zext_message_payload_set_int(loan(p), at.as_ptr(), value) }
+fn loan_mut(p: &mut Owned) -> *mut zext_loaned_message_payload_t {
+    unsafe { zext_message_payload_loan_mut(p) }
 }
 
-fn set_uint(p: &Owned, at: &str, value: u64) -> ZResult {
+fn set_int(p: &mut Owned, at: &str, value: i64) -> ZResult {
     let at = text(at);
-    unsafe { zext_message_payload_set_uint(loan(p), at.as_ptr(), value) }
+    unsafe { zext_message_payload_set_int(loan_mut(p), at.as_ptr(), value, std::ptr::null_mut()) }
 }
 
-fn set_double(p: &Owned, at: &str, value: f64) -> ZResult {
+fn set_uint(p: &mut Owned, at: &str, value: u64) -> ZResult {
     let at = text(at);
-    unsafe { zext_message_payload_set_double(loan(p), at.as_ptr(), value) }
+    unsafe { zext_message_payload_set_uint(loan_mut(p), at.as_ptr(), value, std::ptr::null_mut()) }
 }
 
-fn set_bool(p: &Owned, at: &str, value: bool) -> ZResult {
+fn set_double(p: &mut Owned, at: &str, value: f64) -> ZResult {
     let at = text(at);
-    unsafe { zext_message_payload_set_bool(loan(p), at.as_ptr(), value) }
+    unsafe {
+        zext_message_payload_set_double(loan_mut(p), at.as_ptr(), value, std::ptr::null_mut())
+    }
 }
 
-fn set_string(p: &Owned, at: &str, value: &str) -> ZResult {
+fn set_bool(p: &mut Owned, at: &str, value: bool) -> ZResult {
+    let at = text(at);
+    unsafe { zext_message_payload_set_bool(loan_mut(p), at.as_ptr(), value, std::ptr::null_mut()) }
+}
+
+fn set_string(p: &mut Owned, at: &str, value: &str) -> ZResult {
     let at = text(at);
     let value = text(value);
-    unsafe { zext_message_payload_set_string(loan(p), at.as_ptr(), value.as_ptr()) }
+    unsafe {
+        zext_message_payload_set_string(
+            loan_mut(p),
+            at.as_ptr(),
+            value.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    }
 }
 
-fn set_bytes(p: &Owned, at: &str, value: &[u8]) -> ZResult {
+fn set_bytes(p: &mut Owned, at: &str, value: &[u8]) -> ZResult {
     let at = text(at);
-    unsafe { zext_message_payload_set_bytes(loan(p), at.as_ptr(), value.as_ptr(), value.len()) }
+    unsafe {
+        zext_message_payload_set_bytes(
+            loan_mut(p),
+            at.as_ptr(),
+            value.as_ptr(),
+            value.len(),
+            std::ptr::null_mut(),
+        )
+    }
 }
 
 fn get_int(p: &Owned, at: &str) -> Result<i64, ZResult> {
     let at = text(at);
     let mut out = 0i64;
-    match unsafe { zext_message_payload_get_int(loan(p), at.as_ptr(), &mut out) } {
+    match unsafe {
+        zext_message_payload_get_int(loan(p), at.as_ptr(), &mut out, std::ptr::null_mut())
+    } {
         Z_OK => Ok(out),
         rc => Err(rc),
     }
@@ -330,7 +353,9 @@ fn get_int(p: &Owned, at: &str) -> Result<i64, ZResult> {
 fn get_uint(p: &Owned, at: &str) -> Result<u64, ZResult> {
     let at = text(at);
     let mut out = 0u64;
-    match unsafe { zext_message_payload_get_uint(loan(p), at.as_ptr(), &mut out) } {
+    match unsafe {
+        zext_message_payload_get_uint(loan(p), at.as_ptr(), &mut out, std::ptr::null_mut())
+    } {
         Z_OK => Ok(out),
         rc => Err(rc),
     }
@@ -339,18 +364,21 @@ fn get_uint(p: &Owned, at: &str) -> Result<u64, ZResult> {
 fn count(p: &Owned, at: &str) -> Result<usize, ZResult> {
     let at = text(at);
     let mut out = 0usize;
-    match unsafe { zext_message_payload_count(loan(p), at.as_ptr(), &mut out) } {
+    match unsafe {
+        zext_message_payload_get_count(loan(p), at.as_ptr(), &mut out, std::ptr::null_mut())
+    } {
         Z_OK => Ok(out),
         rc => Err(rc),
     }
 }
 
-/// The sentence of the last refused call on `p`; empty when it was not refused.
-fn refusal_of(p: &Owned) -> String {
+/// The code a door answers, and the sentence it wrote to the refusal it was given; empty when it
+/// wrote none.
+fn said(call: impl FnOnce(*mut z_owned_string_t) -> ZResult) -> (ZResult, String) {
     unsafe {
         let mut out: z_owned_string_t = std::mem::zeroed();
-        assert_eq!(zext_message_payload_refusal(loan(p), &mut out), Z_OK);
-        take(&mut out)
+        let rc = call(&mut out);
+        (rc, take(&mut out))
     }
 }
 
@@ -358,21 +386,26 @@ fn refusal_of(p: &Owned) -> String {
 fn encoded(p: &Owned) -> Vec<u8> {
     unsafe {
         let mut size = 0usize;
-        let rc = zext_message_payload_encode(loan(p), std::ptr::null_mut(), 0, &mut size);
+        let (rc, why) = said(|refusal| {
+            zext_message_payload_encode(loan(p), std::ptr::null_mut(), 0, &mut size, refusal)
+        });
         if size == 0 {
             assert_eq!(rc, Z_OK, "an empty payload encodes into no room");
+            assert_eq!(why, "", "a call not refused writes no sentence");
             return Vec::new();
         }
-        assert_eq!(
-            rc,
-            Z_ERR_OVERFLOW,
-            "no room is too little: {}",
-            refusal_of(p)
-        );
+        assert_eq!(rc, Z_ERR_OVERFLOW, "no room is too little: {why}");
+        assert!(why.contains("byte(s)"), "the sentence says the size: {why}");
         let mut out = vec![0u8; size];
         let mut written = 0usize;
         assert_eq!(
-            zext_message_payload_encode(loan(p), out.as_mut_ptr(), out.len(), &mut written),
+            zext_message_payload_encode(
+                loan(p),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut written,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(written, size);
@@ -407,18 +440,18 @@ fn a_payload_of_a_catalog_message_keeps_its_key_and_its_schema() {
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
     unsafe {
-        let key = zext_message_payload_key_expr(loan(&p));
+        let key = zext_message_payload_get_key_expr(loan(&p));
         assert!(!key.is_null());
         assert_eq!(CStr::from_ptr(key).to_str(), Ok(POSE_KEY));
     }
     // The schema and the catalog may go first: the payload holds what it needs of both.
     drop_schema(&mut s);
     drop_catalog(&mut c);
-    assert_eq!(set_uint(&p, "serial", 150), Z_OK);
+    assert_eq!(set_uint(&mut p, "serial", 150), Z_OK);
     assert_eq!(encoded(&p), [0x08, 0x96, 0x01]);
     drop_payload(&mut p);
     unsafe {
-        assert!(zext_message_payload_key_expr(loan(&p)).is_null());
+        assert!(zext_message_payload_get_key_expr(loan(&p)).is_null());
     }
 }
 
@@ -461,7 +494,7 @@ fn a_schema_or_a_payload_that_cannot_be_made_is_refused_by_code() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let (rc, _) = payload(&c, 9, &s, "syn.door.Pose").expect_err("refused");
-    assert_eq!(rc, Z_ERR_INVALID, "a message the catalog has not");
+    assert_eq!(rc, Z_EINVAL, "a message the catalog has not");
     let (rc, why) = payload(&c, POSE, &s, "syn.door.Nope").expect_err("refused");
     assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
     assert!(
@@ -497,10 +530,10 @@ fn values_set_by_path_encode_to_their_bytes_and_decode_back() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
-    assert_eq!(set_uint(&p, "serial", 150), Z_OK);
-    assert_eq!(set_int(&p, "offset", -2), Z_OK);
-    assert_eq!(set_string(&p, "label", "hi"), Z_OK);
-    assert_eq!(set_int(&p, "origin.x", -3), Z_OK);
+    assert_eq!(set_uint(&mut p, "serial", 150), Z_OK);
+    assert_eq!(set_int(&mut p, "offset", -2), Z_OK);
+    assert_eq!(set_string(&mut p, "label", "hi"), Z_OK);
+    assert_eq!(set_int(&mut p, "origin.x", -3), Z_OK);
     assert_eq!(
         encoded(&p),
         [
@@ -511,17 +544,22 @@ fn values_set_by_path_encode_to_their_bytes_and_decode_back() {
         ]
     );
 
-    assert_eq!(set_double(&p, "weight", 1.5), Z_OK);
-    assert_eq!(set_bool(&p, "lit", true), Z_OK);
-    assert_eq!(set_bytes(&p, "blob", &[1, 2, 3]), Z_OK);
-    assert_eq!(set_string(&p, "tone", "TONE_COLD"), Z_OK);
-    assert_eq!(set_int(&p, "path[0].y", 4), Z_OK);
+    assert_eq!(set_double(&mut p, "weight", 1.5), Z_OK);
+    assert_eq!(set_bool(&mut p, "lit", true), Z_OK);
+    assert_eq!(set_bytes(&mut p, "blob", &[1, 2, 3]), Z_OK);
+    assert_eq!(set_string(&mut p, "tone", "TONE_COLD"), Z_OK);
+    assert_eq!(set_int(&mut p, "path[0].y", 4), Z_OK);
     let sent = encoded(&p);
 
     let mut q = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
     unsafe {
         assert_eq!(
-            zext_message_payload_decode(loan(&q), sent.as_ptr(), sent.len()),
+            zext_message_payload_decode(
+                loan_mut(&mut q),
+                sent.as_ptr(),
+                sent.len(),
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
     }
@@ -537,13 +575,18 @@ fn values_set_by_path_encode_to_their_bytes_and_decode_back() {
     unsafe {
         let mut real = 0f64;
         assert_eq!(
-            zext_message_payload_get_double(loan(&q), weight.as_ptr(), &mut real),
+            zext_message_payload_get_double(
+                loan(&q),
+                weight.as_ptr(),
+                &mut real,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(real.to_bits(), 1.5f64.to_bits());
         let mut flag = false;
         assert_eq!(
-            zext_message_payload_get_bool(loan(&q), lit.as_ptr(), &mut flag),
+            zext_message_payload_get_bool(loan(&q), lit.as_ptr(), &mut flag, std::ptr::null_mut()),
             Z_OK
         );
         assert!(flag);
@@ -556,7 +599,8 @@ fn values_set_by_path_encode_to_their_bytes_and_decode_back() {
                 tone.as_ptr(),
                 name.as_mut_ptr().cast(),
                 name.len(),
-                &mut len
+                &mut len,
+                std::ptr::null_mut()
             ),
             Z_OK
         );
@@ -573,7 +617,8 @@ fn values_set_by_path_encode_to_their_bytes_and_decode_back() {
                 blob.as_ptr(),
                 bytes.as_mut_ptr(),
                 bytes.len(),
-                &mut len
+                &mut len,
+                std::ptr::null_mut()
             ),
             Z_OK
         );
@@ -596,28 +641,42 @@ fn each_refusal_is_its_own_code_and_leaves_its_sentence() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
-    assert_eq!(set_int(&p, "nosuch", 1), ZEXT_ERR_PAYLOAD_PATH);
-    let why = refusal_of(&p);
+    let nosuch = text("nosuch");
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_set_int(loan_mut(&mut p), nosuch.as_ptr(), 1, refusal)
+    });
+    assert_eq!(rc, ZEXT_ERR_PAYLOAD_PATH);
     assert!(why.contains("nosuch"), "the sentence names the path: {why}");
-    assert_eq!(set_double(&p, "serial", 1.0), ZEXT_ERR_PAYLOAD_TYPE);
-    assert_eq!(set_int(&p, "offset", 1 << 40), ZEXT_ERR_PAYLOAD_RANGE);
+    assert_eq!(set_double(&mut p, "serial", 1.0), ZEXT_ERR_PAYLOAD_TYPE);
+    assert_eq!(set_int(&mut p, "offset", 1 << 40), ZEXT_ERR_PAYLOAD_RANGE);
     assert_eq!(
-        set_int(&p, "path[1].x", 1),
+        set_int(&mut p, "path[1].x", 1),
         ZEXT_ERR_PAYLOAD_RANGE,
         "an element past the end of an empty list"
     );
     assert_eq!(get_uint(&p, "stamp"), Err(ZEXT_ERR_PAYLOAD_ABSENT));
     let truncated = [0x08u8];
-    unsafe {
-        assert_eq!(
-            zext_message_payload_decode(loan(&p), truncated.as_ptr(), truncated.len()),
-            ZEXT_ERR_PAYLOAD_WIRE
-        );
-    }
-    assert!(!refusal_of(&p).is_empty());
-    // A call that is not refused clears the sentence.
-    assert_eq!(set_uint(&p, "stamp", 0), Z_OK);
-    assert_eq!(refusal_of(&p), "");
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_decode(
+            loan_mut(&mut p),
+            truncated.as_ptr(),
+            truncated.len(),
+            refusal,
+        )
+    });
+    assert_eq!(rc, ZEXT_ERR_PAYLOAD_WIRE);
+    assert!(!why.is_empty(), "a refused decode says why");
+    // A call that is not refused leaves its refusal in the null state.
+    let stamp = text("stamp");
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_set_uint(loan_mut(&mut p), stamp.as_ptr(), 0, refusal)
+    });
+    assert_eq!((rc, why.as_str()), (Z_OK, ""));
+    // A refusal the payload cannot explain writes no sentence either.
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_set_uint(loan_mut(&mut p), std::ptr::null(), 0, refusal)
+    });
+    assert_eq!((rc, why.as_str()), (Z_ERR_NULL, ""));
     assert_eq!(get_uint(&p, "stamp"), Ok(0));
     assert_eq!(
         encoded(&p),
@@ -626,22 +685,25 @@ fn each_refusal_is_its_own_code_and_leaves_its_sentence() {
     );
 
     // A buffer too small is told with the size it needs, and nothing is written.
-    assert_eq!(set_string(&p, "label", "seven!!"), Z_OK);
+    assert_eq!(set_string(&mut p, "label", "seven!!"), Z_OK);
     let label = text("label");
     let mut room = [0x55u8; 4];
     let mut len = 0usize;
-    unsafe {
-        assert_eq!(
-            zext_message_payload_get_string(
-                loan(&p),
-                label.as_ptr(),
-                room.as_mut_ptr().cast(),
-                room.len(),
-                &mut len
-            ),
-            Z_ERR_OVERFLOW
-        );
-    }
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_get_string(
+            loan(&p),
+            label.as_ptr(),
+            room.as_mut_ptr().cast(),
+            room.len(),
+            &mut len,
+            refusal,
+        )
+    });
+    assert_eq!(rc, Z_ERR_OVERFLOW);
+    assert!(
+        why.contains("label") && why.contains("8 byte(s)"),
+        "the sentence names the path and the room it needs: {why}"
+    );
     assert_eq!(len, 7);
     assert!(room.iter().all(|&b| b == 0x55));
     drop_payload(&mut p);
@@ -659,30 +721,57 @@ fn a_null_argument_or_a_gravestone_is_refused() {
     let bad = [0xFFu8, 0];
     unsafe {
         assert_eq!(
-            zext_message_payload_set_int(loan(&p), std::ptr::null(), 1),
+            zext_message_payload_set_int(
+                loan_mut(&mut p),
+                std::ptr::null(),
+                1,
+                std::ptr::null_mut()
+            ),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_message_payload_set_bytes(loan(&p), serial.as_ptr(), std::ptr::null(), 2),
+            zext_message_payload_set_bytes(
+                loan_mut(&mut p),
+                serial.as_ptr(),
+                std::ptr::null(),
+                2,
+                std::ptr::null_mut()
+            ),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_message_payload_set_string(loan(&p), serial.as_ptr(), bad.as_ptr().cast()),
+            zext_message_payload_set_string(
+                loan_mut(&mut p),
+                serial.as_ptr(),
+                bad.as_ptr().cast(),
+                std::ptr::null_mut()
+            ),
             Z_EINVAL
         );
         assert_eq!(
-            zext_message_payload_get_int(loan(&p), serial.as_ptr(), std::ptr::null_mut()),
+            zext_message_payload_get_int(
+                loan(&p),
+                serial.as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
             Z_ERR_NULL
         );
         let mut written = 0usize;
         assert_eq!(
-            zext_message_payload_encode(loan(&p), std::ptr::null_mut(), 4, &mut written),
+            zext_message_payload_encode(
+                loan(&p),
+                std::ptr::null_mut(),
+                4,
+                &mut written,
+                std::ptr::null_mut()
+            ),
             Z_ERR_NULL,
             "a null buffer with a capacity"
         );
     }
     drop_payload(&mut p);
-    assert_eq!(set_int(&p, "serial", 1), Z_ERR_NULL, "the gravestone");
+    assert_eq!(set_int(&mut p, "serial", 1), Z_ERR_NULL, "the gravestone");
     drop_schema(&mut s);
     drop_catalog(&mut c);
 }
@@ -693,23 +782,40 @@ fn a_list_is_counted_and_an_element_cleared() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
-    assert_eq!(set_int(&p, "path[0].x", 1), Z_OK);
-    assert_eq!(set_int(&p, "path[1].x", 2), Z_OK);
+    assert_eq!(set_int(&mut p, "path[0].x", 1), Z_OK);
+    assert_eq!(set_int(&mut p, "path[1].x", 2), Z_OK);
     assert_eq!(count(&p, "path"), Ok(2));
     assert_eq!(count(&p, "serial"), Err(ZEXT_ERR_PAYLOAD_PATH));
     let first = text("path[0]");
     unsafe {
-        assert_eq!(zext_message_payload_clear(loan(&p), first.as_ptr()), Z_OK);
+        assert_eq!(
+            zext_message_payload_clear(loan_mut(&mut p), first.as_ptr(), std::ptr::null_mut()),
+            Z_OK
+        );
     }
     assert_eq!(count(&p, "path"), Ok(1));
     assert_eq!(get_int(&p, "path[0].x"), Ok(2));
     unsafe {
-        assert_eq!(zext_message_payload_reset(loan(&p)), Z_OK);
+        assert_eq!(zext_message_payload_reset(loan_mut(&mut p)), Z_OK);
     }
     assert_eq!(encoded(&p), Vec::<u8>::new());
     drop_payload(&mut p);
     drop_schema(&mut s);
     drop_catalog(&mut c);
+}
+
+/// The storage a payload of `fields` values and `bytes` bytes takes, or the door's refusal, the
+/// size it wrote then being 0.
+fn storage_size(fields: usize, bytes: usize) -> Result<usize, ZResult> {
+    let mut size = usize::MAX;
+    // SAFETY: a local out.
+    match unsafe { zext_message_payload_storage_size(fields, bytes, &mut size) } {
+        Z_OK => Ok(size),
+        refused => {
+            assert_eq!(size, 0, "a refused size writes 0");
+            Err(refused)
+        }
+    }
 }
 
 /// A payload keeps its values in the storage the program sized: the storage is refused short of
@@ -721,20 +827,25 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
     let mut c = catalog();
     let mut s = schema(SCHEMA_SET).expect("the schema reads");
 
-    assert_eq!(zext_message_payload_storage_size(0, 0), 0);
-    assert_eq!(zext_message_payload_storage_size(0, 9), 9);
+    assert_eq!(storage_size(0, 0), Ok(0));
+    assert_eq!(storage_size(0, 9), Ok(9));
     assert!(
-        zext_message_payload_storage_size(2, 9) > zext_message_payload_storage_size(1, 9),
+        storage_size(2, 9).unwrap() > storage_size(1, 9).unwrap(),
         "each value takes room"
     );
     assert_eq!(
-        zext_message_payload_storage_size(usize::MAX, 1),
-        0,
+        storage_size(usize::MAX, 1),
+        Err(Z_ERR_SYSTEM_OUT_OF_MEMORY),
         "a size past the address space"
+    );
+    // SAFETY: no out is named.
+    assert_eq!(
+        unsafe { zext_message_payload_storage_size(2, 8, std::ptr::null_mut()) },
+        Z_ERR_NULL
     );
 
     // The storage short of its size, and no options at all, are refused with the gravestone.
-    let size = zext_message_payload_storage_size(2, 8);
+    let size = storage_size(2, 8).unwrap();
     let mut short = vec![0u8; size - 1];
     let options = zext_message_payload_options_t {
         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
@@ -763,30 +874,36 @@ fn a_payload_holds_what_its_storage_was_sized_for_and_refuses_past_it() {
 
     // One slot: the second value is refused and the first is as it was.
     let mut one = payload_holding(&c, POSE, &s, "syn.door.Pose", 1, 0).expect("made");
-    assert_eq!(set_uint(&one, "serial", 150), Z_OK);
-    assert_eq!(set_int(&one, "offset", 1), Z_ERR_OVERFLOW);
-    assert!(
-        !refusal_of(&one).is_empty(),
-        "the refusal leaves its sentence"
-    );
+    assert_eq!(set_uint(&mut one, "serial", 150), Z_OK);
+    let offset = text("offset");
+    let (rc, why) = said(|refusal| unsafe {
+        zext_message_payload_set_int(loan_mut(&mut one), offset.as_ptr(), 1, refusal)
+    });
+    assert_eq!(rc, Z_ERR_OVERFLOW);
+    assert!(!why.is_empty(), "the refusal writes its sentence");
     assert_eq!(get_uint(&one, "serial"), Ok(150));
     assert_eq!(encoded(&one), [0x08, 0x96, 0x01]);
 
     // Three bytes: a string past them is refused and the one held is kept.
     let mut few = payload_holding(&c, POSE, &s, "syn.door.Pose", 4, 3).expect("made");
-    assert_eq!(set_string(&few, "label", "ab"), Z_OK);
-    assert_eq!(set_string(&few, "label", "abcdef"), Z_ERR_OVERFLOW);
+    assert_eq!(set_string(&mut few, "label", "ab"), Z_OK);
+    assert_eq!(set_string(&mut few, "label", "abcdef"), Z_ERR_OVERFLOW);
     assert_eq!(encoded(&few), [0x2A, 0x02, b'a', b'b']);
 
     // Bytes of two values decoded into one slot leave the payload empty.
     let mut wide = payload(&c, POSE, &s, "syn.door.Pose").expect("made");
-    assert_eq!(set_uint(&wide, "serial", 150), Z_OK);
-    assert_eq!(set_int(&wide, "offset", 1), Z_OK);
+    assert_eq!(set_uint(&mut wide, "serial", 150), Z_OK);
+    assert_eq!(set_int(&mut wide, "offset", 1), Z_OK);
     let sent = encoded(&wide);
     assert_eq!(sent, [0x08, 0x96, 0x01, 0x10, 0x01]);
     unsafe {
         assert_eq!(
-            zext_message_payload_decode(loan(&one), sent.as_ptr(), sent.len()),
+            zext_message_payload_decode(
+                loan_mut(&mut one),
+                sent.as_ptr(),
+                sent.len(),
+                std::ptr::null_mut()
+            ),
             Z_ERR_OVERFLOW
         );
     }
@@ -812,8 +929,8 @@ fn a_schema_read_from_its_text_is_the_compiled_one_and_its_refusals_are_codes() 
     let mut c = catalog();
     let mut s = schema_text(SCHEMA.as_bytes()).expect("the text reads");
     let mut p = payload(&c, POSE, &s, "syn.door.Pose").expect("the payload is made");
-    assert_eq!(set_uint(&p, "serial", 150), Z_OK);
-    assert_eq!(set_string(&p, "label", "hi"), Z_OK);
+    assert_eq!(set_uint(&mut p, "serial", 150), Z_OK);
+    assert_eq!(set_string(&mut p, "label", "hi"), Z_OK);
     assert_eq!(encoded(&p), [0x08, 0x96, 0x01, 0x2a, 0x02, b'h', b'i']);
     drop_payload(&mut p);
     drop_schema(&mut s);

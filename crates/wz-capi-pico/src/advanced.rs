@@ -46,6 +46,7 @@
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 
 use wz_capi_port::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
@@ -54,9 +55,10 @@ use wz_ext_pubsub::advanced_cache::{CacheConfig, RepliesConfig};
 use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
-    HistoryConfig, HostError, LentCore, OnSample, RecoveryConfig, SubscriberCore,
-    SubscriberDetection,
+    HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
+    SubscriberCore, SubscriberDetection,
 };
+use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::WhatAmI;
 
@@ -64,13 +66,13 @@ use crate::abi::{handle_ref, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::entity::z_entity_global_id_t;
 use crate::ffi::{guard_val, guarded};
-use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_of, DeclaredKeyexpr};
+use crate::keyexpr::{declared_of, joined_wire_key_of, keyexpr_str, wire_key_on, DeclaredKeyexpr};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure,
 };
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY,
     Z_ERR_TIMESTAMP_GENERATION_FAILED, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
 };
 use crate::session::{engine_held, session_handle, z_loaned_session_t, EngineHold};
@@ -489,6 +491,10 @@ unsafe fn advanced_publisher_options<'a>(
         detection: false,
         heartbeat: None,
         metadata: None,
+        // The options state no set; the door gives the one its session's config gives the key.
+        links: wz_session_core::link_restriction::LinkRestriction::Any,
+        // The options state no reading; the door gives the one its session's policy gives.
+        time_grammar: false,
     };
     // R2485 — NONE is what a publisher with neither switch gets, and pico spells
     // that rule in one place: `vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -547,7 +553,7 @@ unsafe fn advanced_publisher_options<'a>(
 /// declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
-/// `Z_ERR_INVALID`; a ring of cached samples with no room for a record, the full room's code,
+/// `Z_EINVAL`; a ring of cached samples with no room for a record, the full room's code,
 /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
@@ -563,8 +569,8 @@ pub(crate) unsafe fn declare_advanced_in(
     keyexpr: &str,
     declared: crate::pubsub::PublisherQos,
     options: &BlockOptions<'_>,
-    hlc: wz_node_time::node_clock::NodeHlc,
-    time: crate::last_timestamp::SessionTime,
+    clocks: crate::advanced_block::SessionClocks,
+    storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvPubState, ZResult> {
     let mut adv_keyexpr = crate::advanced_block::AdvKey::new();
     let (publisher, block, cache) = Block::begin(
@@ -572,8 +578,8 @@ pub(crate) unsafe fn declare_advanced_in(
         keyexpr,
         declared,
         options,
-        hlc,
-        time,
+        clocks,
+        storage,
         &mut adv_keyexpr,
     )?;
     let write_state = |at: NonNull<AdvPubState>| {
@@ -627,7 +633,23 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const ze_advanced_publisher_options_t,
 ) -> ZResult {
-    guarded(|| {
+    guarded(|| declare_advanced_publisher(zs, pub_, keyexpr, options, None))
+}
+
+/// The body of every door that declares an advanced publisher: pico's, and the one whose cache
+/// keeps its samples in bytes the program lends (`storage`, given back on every refusal and once
+/// the publisher is undeclared; refused with `Z_EINVAL` when the options ask for no cache).
+///
+/// # Safety
+/// The doors' arguments, as `ze_declare_advanced_publisher` takes them.
+pub(crate) unsafe fn declare_advanced_publisher(
+    zs: *const z_loaned_session_t,
+    pub_: *mut ze_owned_advanced_publisher_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *const ze_advanced_publisher_options_t,
+    storage: Option<crate::history_storage::HistoryStorage>,
+) -> ZResult {
+    {
         if pub_.is_null() {
             return Z_ERR_NULL;
         }
@@ -636,7 +658,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             return Z_ERR_NULL;
         };
         let Some(ke) = keyexpr_str(keyexpr) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         // pico validates this before declaring anything, and so must wz: a
         // heartbeat mode with a zero period is a publisher that would beacon in
@@ -647,7 +669,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
                 != ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE
             && (*options).sample_miss_detection.heartbeat_period_ms == 0
         {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         // What the publisher inside is declared with: the embedded plain
         // options, read by the one function that reads them for a plain
@@ -661,7 +683,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         // The same outbound gate every declare in this crate hoists, so a key
         // no peer could take is refused with the code a plain publisher gives
         // it before anything is declared.
-        if let Err(code) = crate::keyexpr::outbound_key(ke) {
+        if let Err(code) = crate::keyexpr::outbound_key(ke, handle.ext.key_gate()) {
             return code;
         }
         let session = PicoSession::of(handle);
@@ -674,15 +696,31 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
         ) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
         };
-        let block_options = advanced_publisher_options(options);
+        // The cache reads a query's `_time` as its session's policy says.
+        let block_options = BlockOptions {
+            time_grammar: handle.ext.time_grammar,
+            ..advanced_publisher_options(options)
+        };
+        // The set its session's config gives the publisher's key, which every part of it takes.
+        #[cfg(feature = "entity-link-table")]
+        let block_options = BlockOptions {
+            links: handle
+                .ext
+                .entity_links
+                .entity_set(ke, wz_session_core::link_restriction::LinkRestriction::Any),
+            ..block_options
+        };
         match declare_advanced_in(
             slot,
             session,
             ke,
             declared,
             &block_options,
-            handle.ext.hlc.clone(),
-            handle.ext.time.clone(),
+            crate::advanced_block::SessionClocks {
+                hlc: handle.ext.hlc.clone(),
+                time: handle.ext.time.clone(),
+            },
+            storage,
         ) {
             Ok(state) => {
                 (*pub_).handle = state.cast::<c_void>();
@@ -690,7 +728,7 @@ pub unsafe extern "C" fn ze_declare_advanced_publisher(
             }
             Err(code) => code,
         }
-    })
+    }
 }
 
 /// What lets go of a live advanced publisher's handle, its family's drop
@@ -782,7 +820,8 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// `_Z_CLEAN_RETURN_IF_ERR(z_timestamp_new(timestamp, &sess_rc), _z_session_rc_drop(&sess_rc));`):
 /// a session with no time left, and the `trusted-only` policy withholding an untrusted clock's
 /// stamp, which pico has no policy for and whose sample is as unmade. A sample the queue profile
-/// dropped behind a held conduit answers pico's failed send, as a plain put does. A sample whose
+/// dropped behind a held conduit answers pico's failed send, as a plain put does, and so does one
+/// whose link took nothing within its deadline on a session that was kept. A sample whose
 /// record is longer than the session's ring of cached samples answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
 /// as every fixed room of this ABI does when it is full: pico's cache would have copied it to the
 /// heap, and the ring has no room for it.
@@ -792,7 +831,7 @@ fn advanced_publish_code(sent: Result<(), PublishError>) -> ZResult {
         Err(PublishError::TimestampExhausted | PublishError::ClockUntrusted) => {
             Z_ERR_TIMESTAMP_GENERATION_FAILED
         }
-        Err(PublishError::HeldConduit) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(PublishError::HeldConduit | PublishError::Expired) => Z_ERR_TRANSPORT_TX_FAILED,
         Err(PublishError::ExceedsCacheRoom) => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         Err(_) => Z_ERR_GENERIC,
     }
@@ -1002,6 +1041,14 @@ pub(crate) struct AdvSubKept {
     /// The hold of the place the part made in `core` takes, written before the part is made and
     /// let go of as the part's place goes back ([`give_back_core`]).
     core_hold: core::mem::MaybeUninit<crate::ffi::HeldIn>,
+    /// What gives back the bytes the program lent the part to hold samples back in
+    /// (`zext_declare_advanced_subscriber`), run as the part's place goes back, before its hold
+    /// ([`give_back_core`]); none for a part that holds them in its own span.
+    storage: Option<crate::history_storage::GiveBack>,
+    /// The samples the subscriber lost that no miss listener could be told of, which its part
+    /// counts here and `zext_advanced_subscriber_get_losses` reads: kept with the place, so it is read
+    /// through the loaned subscriber whatever the engine does with the part.
+    losses: AtomicU64,
     #[cfg(feature = "engine-tokio")]
     engine: EngineHold,
     core: SubscriberCore<EngineHold>,
@@ -1025,6 +1072,8 @@ impl AdvSubKept {
             core::ptr::addr_of_mut!((*at).sample).write(sample);
             core::ptr::addr_of_mut!((*at).core).write(SubscriberCore::vacant());
             core::ptr::addr_of_mut!((*at).core_hold).write(core::mem::MaybeUninit::uninit());
+            core::ptr::addr_of_mut!((*at).storage).write(None);
+            core::ptr::addr_of_mut!((*at).losses).write(AtomicU64::new(0));
             #[cfg(feature = "engine-tokio")]
             core::ptr::addr_of_mut!((*at).engine).write(engine);
         }
@@ -1034,6 +1083,8 @@ impl AdvSubKept {
                 sample: _,
                 core: _,
                 core_hold: _,
+                storage: _,
+                losses: _,
                 #[cfg(feature = "engine-tokio")]
                     engine: _,
             } = kept;
@@ -1136,16 +1187,28 @@ struct PlainEntities {
     caller: *const z_loaned_keyexpr_t,
     /// The session's role, which decides whether a subscription's retraction names its key.
     mode: WhatAmI,
+    /// The links every entity of the subscriber is declared on: the set its session's config gives
+    /// the subscriber's key, or every link. The entities are one subscriber's, so none is told
+    /// where the subscription is not.
+    links: LinkRestriction,
 }
 
 impl PlainEntities {
     /// The entities of a subscriber on the caller's key `caller` of a session whose role is
-    /// `mode`.
+    /// `mode`, declared on the links of `links`.
     ///
     /// # Safety
     /// `caller` is null or a live loan for as long as these stand.
-    unsafe fn new(caller: *const z_loaned_keyexpr_t, mode: WhatAmI) -> Self {
-        Self { caller, mode }
+    unsafe fn new(
+        caller: *const z_loaned_keyexpr_t,
+        mode: WhatAmI,
+        links: LinkRestriction,
+    ) -> Self {
+        Self {
+            caller,
+            mode,
+            links,
+        }
     }
 
     /// The caller's key when this crate keeps it, whose declaration an entity's key shares when it
@@ -1167,15 +1230,18 @@ impl Declarer<EngineHold> for PlainEntities {
         let facts = facts_of(role);
         // The facts say whether the entity is announced on the caller's key; the role says which
         // key that is for this subscriber: the caller's own, or the heartbeat's joined to it.
+        // The caller's key names the entity by its declaration only where that was told every link
+        // the entity is told to.
         let announced_on = facts.on_callers_key.then(|| {
             let session = EngineHold::as_ref(engine);
+            let told = RowLinks::keeping(self.links);
             match role {
                 // SAFETY: the caller's key is null or a live loan while this stands (`Self::new`).
                 EntityRole::Heartbeat => unsafe {
-                    joined_wire_key_of(self.caller, keyexpr, session)
+                    joined_wire_key_of(self.caller, keyexpr, session, told)
                 },
                 // SAFETY: as the heartbeat's.
-                _ => unsafe { wire_key_of(self.caller, session) },
+                _ => unsafe { wire_key_on(self.caller, session, told) },
             }
         });
         crate::door::declare_by(
@@ -1186,7 +1252,7 @@ impl Declarer<EngineHold> for PlainEntities {
             self.existing(),
             announced_on,
             order,
-            wz_session_core::link_restriction::LinkRestriction::Any,
+            self.links,
         )
         .map(|declared| declared.id)
         .map_err(entity_refused)
@@ -1284,23 +1350,41 @@ impl AdvSubState {
     }
 }
 
+/// Whether an advanced subscriber of a session under `policy` lets go of the sources that went
+/// away (`advanced-source-retention`): upstream zenoh's sweep where the policy is on, and
+/// otherwise zenoh-pico's subscriber, which keeps each source until it goes. A build without the
+/// capability holds only off.
+pub(crate) fn sweeps_sources(policy: &wz_session_core::policy::SessionPolicy) -> bool {
+    cfg!(feature = "advanced-source-retention") && policy.advanced_source_retention()
+}
+
 /// The wz options one C `ze_advanced_subscriber_options_t` maps to.
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
 ) -> AdvancedSubscriberOptions {
-    let mut out = AdvancedSubscriberOptions::default();
+    let mut out = AdvancedSubscriberOptions::default()
+        .with_contract(wz_ext_pubsub::advanced_contract::AdvancedContract::ZenohPico)
+        .with_periodic_jobs(if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        });
     if options.is_null() {
         return out;
     }
+    let last = &(*options).recovery.last_sample_miss_detection;
+    // The period is read whether or not the subscriber recovers, as zenoh-pico reads it
+    // (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    // `state->_has_period = options->recovery.last_sample_miss_detection.periodic_queries_period_ms != 0;`).
+    if last.periodic_queries_period_ms > 0 {
+        out = out.with_periodic_queries(Duration::from_millis(last.periodic_queries_period_ms));
+    }
     if (*options).recovery.is_enabled {
-        let last = &(*options).recovery.last_sample_miss_detection;
         // R2617 — the C twin's rewrite, for the same reason: private fields plus
-        // exclusive-by-type triggers, and the branch was already exclusive.
-        let recovery = if !last.is_enabled {
+        // exclusive-by-type triggers, and the branch was already exclusive. A period is the
+        // subscriber's, set above.
+        let recovery = if !last.is_enabled || last.periodic_queries_period_ms > 0 {
             RecoveryConfig::new()
-        } else if last.periodic_queries_period_ms > 0 {
-            RecoveryConfig::new()
-                .with_periodic_queries(Duration::from_millis(last.periodic_queries_period_ms))
         } else {
             // pico: "If set to 0, the last sample(s) miss detection will be
             // performed based on publisher's heartbeat" — which is wz's
@@ -1348,19 +1432,47 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
 ) -> ZResult {
-    guarded(|| {
-        if subscriber.is_null() || callback.is_null() {
-            return Z_ERR_NULL;
+    guarded(|| declare_advanced_subscriber(zs, subscriber, keyexpr, callback, options, None))
+}
+
+/// The body of every door that declares an owned advanced subscriber: pico's, and the one whose
+/// subscriber holds samples back in bytes the program lends (`storage`, given back on every
+/// refusal and once the subscriber's part is gone; refused with `Z_EINVAL` when shorter than
+/// `zext_advanced_subscriber_storage_size(1, 0)`).
+///
+/// # Safety
+/// The doors' arguments, as `ze_declare_advanced_subscriber` takes them.
+pub(crate) unsafe fn declare_advanced_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut ze_owned_advanced_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut ze_advanced_subscriber_options_t,
+    storage: Option<crate::history_storage::HistoryStorage>,
+) -> ZResult {
+    if subscriber.is_null() || callback.is_null() {
+        return Z_ERR_NULL;
+    }
+    *subscriber = ze_owned_advanced_subscriber_t::null_value();
+    match declare_subscriber_state(zs, keyexpr, callback, options, false, storage) {
+        Ok(state) => {
+            (*subscriber).handle = state.cast::<c_void>();
+            Z_OK
         }
-        *subscriber = ze_owned_advanced_subscriber_t::null_value();
-        match declare_subscriber_state(zs, keyexpr, callback, options, false) {
-            Ok(state) => {
-                (*subscriber).handle = state.cast::<c_void>();
-                Z_OK
-            }
-            Err(code) => code,
-        }
-    })
+        Err(code) => code,
+    }
+}
+
+/// The C sample closure `callback` moves, taken out of it: the handle left null, the closure the
+/// caller's to call or let go of.
+///
+/// # Safety
+/// `callback` is a valid moved closure.
+pub(crate) unsafe fn take_sample_closure(callback: *mut z_moved_closure_sample_t) -> CClosure {
+    let owned = &mut (*callback)._this;
+    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
+    *owned = z_owned_closure_sample_t::null_value();
+    closure
 }
 
 /// What an advanced subscriber's two entry points, owned and background, both make: the
@@ -1370,20 +1482,34 @@ pub unsafe extern "C" fn ze_declare_advanced_subscriber(
 /// its session's count open beside it, so the session's close waits for it. Consumes the moved
 /// sample closure on every path; a refused declaration lets go of the closure and of the place.
 ///
+/// Bytes the program lent (`storage`) are where the subscriber holds samples back, kept with the
+/// place until the part that reads them is gone ([`give_back_core`]); a refusal gives them back
+/// before it answers, `Z_EINVAL` for bytes too short for a hold-back of one record.
+///
 /// # Safety
 /// As the doors': `zs` and `keyexpr` null or live loans, `callback` a valid moved closure,
-/// `options` null or valid.
+/// `options` null or valid; `storage`'s bytes are the library's until their release.
 unsafe fn declare_subscriber_state(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     callback: *mut z_moved_closure_sample_t,
     options: *mut ze_advanced_subscriber_options_t,
     background: bool,
+    storage: Option<crate::history_storage::HistoryStorage>,
 ) -> Result<*mut AdvSubState, ZResult> {
     // Consume the moved closure FIRST (consume-on-all-paths).
-    let owned = &mut (*callback)._this;
-    let closure = CClosure::uncounted(owned.context, owned.call, owned.drop);
-    *owned = z_owned_closure_sample_t::null_value();
+    let closure = take_sample_closure(callback);
+    // The lent bytes are checked before anything is taken; a refusal drops their give-back, which
+    // releases them.
+    let lent = match storage {
+        Some(storage) => {
+            // SAFETY: the caller's: the bytes are the library's until their release, which runs
+            // only once the part that reads them is gone (`give_back_core`).
+            let hold_back = unsafe { HoldBack::lent(storage.span, storage.overflow) };
+            Some((hold_back.ok_or(Z_EINVAL)?, storage.back))
+        }
+        None => None,
+    };
 
     // A closed session takes no declaration; the closure consumed above runs its drop.
     let (handle, ke) =
@@ -1438,27 +1564,46 @@ unsafe fn declare_subscriber_state(
             Some(let_go_adv_sample),
         )
     };
+    // Bytes the program lent go back with the part's place, before its hold (`give_back_core`).
+    let (hold_back, lent_back) = lent.unzip();
     // The host's part is made in the place, which holds the place once for it, as a closure does:
     // the engine's let-go of the subscription's column gives the hold back, so the place goes back
     // after the part, and the close waits for it.
     // SAFETY: as above; the hold is written before the part is made, beside it in the place, which
     // it keeps standing until it is given back, once, by the part's let-go or the refusal.
     let core = unsafe {
-        let hold = (*kept)
+        (*kept)
             .core_hold
             .write(crate::object_slot::count_in_place::<AdvSubState, AdvSubKept>(state).hold());
+        (*kept).storage = lent_back;
         LentCore::new(
             core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*kept).core)),
             give_back_core,
-            core::ptr::from_mut(hold).cast::<c_void>(),
+            kept.cast::<c_void>(),
         )
     };
+    let core = match hold_back {
+        Some(hold_back) => core.holding_back_in(hold_back),
+        None => core,
+    };
+    // SAFETY: the count lies in the place beside the part, which stands until after the part and
+    // every holder of it are gone, as the core does.
+    let core = unsafe {
+        core.counting_losses_in(NonNull::new_unchecked(core::ptr::addr_of_mut!(
+            (*kept).losses
+        )))
+    };
+    // The set its session's config gives the subscriber's key, which every entity of it takes.
+    #[cfg(feature = "entity-link-table")]
+    let links = handle.ext.entity_links.entity_set(ke, LinkRestriction::Any);
+    #[cfg(not(feature = "entity-link-table"))]
+    let links = LinkRestriction::Any;
     // pico builds this subscriber from plain entities, each declaring and naming its key the way
     // its own entry point does, derived from the caller's key.
     // SAFETY: the caller's key is a live loan for this call, past the declaration below.
     let entities =
-        unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle)) };
-    let opts = advanced_subscriber_options(options);
+        unsafe { PlainEntities::new(keyexpr, crate::write_filter::session_mode(handle), links) };
+    let opts = advanced_subscriber_options(options).with_source_sweep(handle.ext.sweeps_sources);
     // The subscriber is declared in the state's place, which was filled with none.
     // SAFETY: as above; nothing else reaches the field until the state is handed out.
     let place = unsafe { &mut *core::ptr::addr_of_mut!((*state).subscriber) };
@@ -1487,30 +1632,39 @@ unsafe fn declare_subscriber_state(
             Err(match refused {
                 // A bound that asks for nothing is the caller's, as upstream's own builder
                 // refuses it.
-                HostError::HistoryBoundZero { .. } => Z_ERR_INVALID,
+                HostError::HistoryBoundZero { .. } => Z_EINVAL,
                 _ => Z_ERR_GENERIC,
             })
         }
     }
 }
 
-/// The place of an advanced subscriber's part given back: the hold of the place its declaration
-/// took for the part, let go of, which gives the place back when it is the last.
+/// The place of an advanced subscriber's part given back: the bytes the program lent it to hold
+/// samples back in released, as nothing reads them once the part is gone, and then the hold of the
+/// place its declaration took for the part let go of, which gives the place back when it is the
+/// last.
 ///
 /// # Safety
-/// `context` is the place's `core_hold`, written by the declaration, given back once, here.
+/// `context` is the place's `AdvSubKept`, whose `core_hold` the declaration wrote, given back
+/// once, here.
 unsafe fn give_back_core(context: *mut c_void) {
-    // SAFETY: the caller's: read out once and dropped, which may give back the place it lies in.
-    drop(unsafe { context.cast::<crate::ffi::HeldIn>().read() });
+    let kept = context.cast::<AdvSubKept>();
+    // SAFETY: the caller's: the release runs before the hold goes, which may give back the place
+    // the give-back lies in; the hold is read out once and dropped.
+    unsafe {
+        drop((*kept).storage.take());
+        drop((*kept).core_hold.assume_init_read());
+    }
 }
 
 /// Let go of an advanced subscriber: everything it declared is retracted, which lets the host let
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, where without `advanced-miss-self-retract` it waits for the listener rows'
-/// lock as zenoh-pico's waits for its subscriber's; and the place goes back with the last of the
-/// handle, the listeners' handles and the closures.
+/// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
+/// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
+/// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
+/// the closures.
 ///
 /// # Safety
 /// `state` is a live handle [`declare_subscriber_state`] made, let go of once.
@@ -1812,6 +1966,80 @@ pub unsafe extern "C" fn ze_sample_miss_listener_drop(
     listener: *mut ze_moved_sample_miss_listener_t,
 ) {
     let _ = ze_undeclare_sample_miss_listener(listener);
+}
+
+// --- losses no listener is told of -------------------------------------------
+
+/// What an advanced subscriber lost that no miss listener could be told of, as
+/// `zext_advanced_subscriber_get_losses` writes it. Sized by the program (`struct_size` first); the
+/// whole struct is its base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_advanced_subscriber_losses_t {
+    /// The bytes of the struct the program was compiled with; the bytes written, once written.
+    pub struct_size: usize,
+    /// Zero: `struct_size` takes 8 bytes on every target, so the fields after it lie at one offset
+    /// on every target.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The samples of no source lost since the subscriber was declared: a hole is told to the
+    /// miss listeners by its source, which these have none of. Saturates.
+    pub unattributed: u64,
+}
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_advanced_subscriber_losses_t, unattributed) == 8);
+    assert!(size_of::<zext_advanced_subscriber_losses_t>() == 16);
+};
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl crate::sized::SizedOut for zext_advanced_subscriber_losses_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The samples an advanced subscriber lost that no miss listener could be told of: a sample of no
+/// source (a timestamped source's, or one with neither) that it had no room to hold back or that
+/// the engine could no longer hand on. A sequenced source's loss is a hole told to the miss
+/// listeners, and is not counted here. wz's own door, declared in `zext.h`.
+///
+/// `Z_OK` and the count; `Z_ERR_NULL` for a NULL `out` or subscriber; `Z_EINVAL` for a
+/// `struct_size` short of the struct. A refusal writes nothing.
+///
+/// # Safety
+/// `subscriber` must be null or a live loaned advanced subscriber; `out` null or a struct of
+/// `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_advanced_subscriber_get_losses(
+    subscriber: *const ze_loaned_advanced_subscriber_t,
+    out: *mut zext_advanced_subscriber_losses_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let out = match unsafe { crate::sized::Out::of(out) } {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        // SAFETY: the caller's: a live loan, whose place stands while it is loaned.
+        let Some(state) = (unsafe {
+            crate::abi::handle_at::<ze_loaned_advanced_subscriber_t, AdvSubState>(subscriber)
+        }) else {
+            return Z_ERR_NULL;
+        };
+        // SAFETY: the state was filled with what its place keeps, read through a shared borrow of
+        // the count alone.
+        let unattributed = unsafe {
+            (*crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state))
+                .losses
+                .load(Ordering::Acquire)
+        };
+        out.put(&zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            struct_size: 0,
+            unattributed,
+        });
+        Z_OK
+    })
 }
 
 // --- publisher detection ----------------------------------------------------
@@ -2211,7 +2439,7 @@ pub unsafe extern "C" fn ze_declare_background_advanced_subscriber(
         if callback.is_null() {
             return Z_ERR_NULL;
         }
-        match declare_subscriber_state(zs, keyexpr, callback, options, true) {
+        match declare_subscriber_state(zs, keyexpr, callback, options, true, None) {
             Ok(state) => {
                 // No handle is left, so nothing will retract what the subscriber declared: it
                 // runs in the background, its entities standing until the session ends. Its owner
@@ -2303,6 +2531,11 @@ mod tests {
             advanced_publish_code(Err(PublishError::HeldConduit)),
             crate::result::Z_ERR_TRANSPORT_TX_FAILED,
             "a sample dropped behind a held conduit answers pico's failed send"
+        );
+        assert_eq!(
+            advanced_publish_code(Err(PublishError::Expired)),
+            crate::result::Z_ERR_TRANSPORT_TX_FAILED,
+            "a sample its link took nothing of within the deadline answers pico's failed send"
         );
         assert_eq!(
             advanced_publish_code(Err(PublishError::ExceedsCacheRoom)),
@@ -2487,8 +2720,13 @@ mod tests {
                 .collect()
         };
         // SAFETY: a null caller's key is a view, which lends nothing.
-        let entities =
-            unsafe { PlainEntities::new(core::ptr::null(), wz_session_core::WhatAmI::Peer) };
+        let entities = unsafe {
+            PlainEntities::new(
+                core::ptr::null(),
+                wz_session_core::WhatAmI::Peer,
+                wz_session_core::link_restriction::LinkRestriction::Any,
+            )
+        };
         // SAFETY: the callbacks hold no context and let nothing go.
         let (samples, more_samples, changes) = unsafe {
             (
@@ -2610,8 +2848,13 @@ mod tests {
             .store(true, core::sync::atomic::Ordering::SeqCst);
         let engine = shared.as_engine();
         // SAFETY: a null caller's key is a view, which lends nothing.
-        let entities =
-            unsafe { PlainEntities::new(core::ptr::null(), wz_session_core::WhatAmI::Peer) };
+        let entities = unsafe {
+            PlainEntities::new(
+                core::ptr::null(),
+                wz_session_core::WhatAmI::Peer,
+                wz_session_core::link_restriction::LinkRestriction::Any,
+            )
+        };
         // SAFETY: the callbacks hold no context; their let-go only counts.
         let (samples, more_samples, changes) = unsafe {
             (
@@ -3093,6 +3336,28 @@ mod tests {
         assert_eq!(dropped.load(Ordering::SeqCst), bound.saturating_add(3));
     }
 
+    /// The losses door refuses a struct short of the struct `Z_EINVAL` and one of no subscriber
+    /// `Z_ERR_NULL`, writing nothing. Turned red by a door that reads the subscriber first.
+    #[test]
+    fn the_losses_door_refuses_a_short_struct_or_no_subscriber() {
+        let door = |at: *mut zext_advanced_subscriber_losses_t| {
+            // SAFETY: a null subscriber is the case under test; `at` is null or the test's struct.
+            unsafe { zext_advanced_subscriber_get_losses(core::ptr::null(), at) }
+        };
+        crate::sized::a_short_struct_is_refused_untouched::<zext_advanced_subscriber_losses_t, _>(
+            door, Z_EINVAL,
+        );
+        let mut out = zext_advanced_subscriber_losses_t {
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+            unattributed: 7,
+        };
+        let before = out;
+        assert_eq!(door(&mut out), Z_ERR_NULL, "no subscriber");
+        assert_eq!(out, before, "a refusal writes nothing");
+        assert_eq!(door(core::ptr::null_mut()), Z_ERR_NULL, "no struct");
+    }
+
     /// R2815 — `subscriber_detection` and its metadata REACH the wz options.
     /// Both were declared and read by nothing, so a C program asking to be
     /// detectable got no token. The default fill is the control: it leaves
@@ -3124,6 +3389,121 @@ mod tests {
         assert_eq!(detection.metadata.as_deref(), Some("room/kitchen"));
     }
 
+    /// A session's advanced subscriber keeps each source, as zenoh-pico's does, unless the
+    /// session's `advanced-source-retention` policy is on, and a build without the capability
+    /// refuses it on. Turned red by a sweep that reads the build alone (`sweeps_sources`).
+    #[test]
+    fn a_subscriber_sweeps_its_sources_only_under_its_policy() {
+        use wz_session_core::policy::{AdvancedSourceRetention, SessionPolicy};
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_advanced_source_retention(AdvancedSourceRetention::Off)
+            .expect("every build admits advanced-source-retention off");
+        assert!(!sweeps_sources(&policy), "off, as zenoh-pico's subscriber");
+        #[cfg(feature = "advanced-source-retention")]
+        {
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .expect("a build carrying advanced-source-retention admits it on");
+            assert!(sweeps_sources(&policy));
+        }
+        #[cfg(not(feature = "advanced-source-retention"))]
+        assert!(
+            policy
+                .select_advanced_source_retention(AdvancedSourceRetention::On)
+                .is_err(),
+            "a build without the capability refuses it on"
+        );
+    }
+
+    /// The door's subscriber follows zenoh-pico's rules, given options or none: its keys spell a
+    /// zid as zenoh-pico does and it reads a publisher's as zenoh-pico does. Turned red by
+    /// `advanced_subscriber_options` leaving zenoh's default, or setting it only past the null
+    /// check.
+    #[test]
+    fn the_doors_subscriber_follows_zenoh_picos_contract() {
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        // SAFETY: a zeroed struct is a valid writable target for the fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.contract, AdvancedContract::ZenohPico);
+        assert_eq!(none.contract, AdvancedContract::ZenohPico);
+    }
+
+    /// The door's subscriber runs its periodic gets as its build says, one job for each source in
+    /// the zenoh-pico preset, as zenoh-pico does, and one from the declaration with
+    /// `advanced-periodic-at-declare`, and takes its period whether or not it recovers, as
+    /// zenoh-pico reads it. Turned red by the door handing one way whatever its build names, or
+    /// reading the period only inside the recovery.
+    #[test]
+    fn the_doors_periodic_gets_follow_its_build_and_its_period() {
+        let jobs = if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        };
+        // SAFETY: a zeroed struct is a valid writable target for the fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.periodic_jobs, jobs);
+        assert_eq!(none.periodic_jobs, jobs);
+        assert_eq!(
+            given.periodic_queries_period(),
+            None,
+            "the default asks no period"
+        );
+
+        let period = Duration::from_millis(250);
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 250;
+        // SAFETY: as above.
+        let plain = unsafe { advanced_subscriber_options(&options) };
+        assert!(plain.recovery.is_none(), "the default does not recover");
+        assert_eq!(
+            plain.periodic_queries_period(),
+            Some(period),
+            "a subscriber that does not recover is asked each period too"
+        );
+
+        options.recovery.is_enabled = true;
+        options.recovery.last_sample_miss_detection.is_enabled = true;
+        // SAFETY: as above.
+        let recovering = unsafe { advanced_subscriber_options(&options) };
+        let recovery = recovering.recovery.expect("recovery asked for");
+        assert!(
+            !recovery.heartbeat(),
+            "a period is not the beacon's trigger"
+        );
+        assert_eq!(recovering.periodic_queries_period(), Some(period));
+
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 0;
+        // SAFETY: as above.
+        let beacon = unsafe { advanced_subscriber_options(&options) };
+        assert!(beacon.recovery.expect("recovery asked for").heartbeat());
+        assert_eq!(beacon.periodic_queries_period(), None);
+    }
+
     /// The DEFAULT a pico caller gets is pico's own — `Drop`, from
     /// `z_internal_congestion_control_default_push()` — not zenoh-ext's
     /// `Block`. Measured in `vendor/zenoh-pico/src/api/advanced_publisher.c`.
@@ -3140,6 +3520,98 @@ mod tests {
         );
         assert_eq!(cache.priority, crate::qos::Z_PRIORITY_DEFAULT);
         assert!(!cache.is_express);
+    }
+
+    /// An advanced publisher declared on a key a row of its session's table includes takes the
+    /// row's set, and so does every part of it, whose `@adv` keys no row includes: its token, its
+    /// cache's queryable and its heartbeat's publisher. A publisher on a key no row includes, and
+    /// each part of it, keeps none (the CONTROL). Turned red by a door that reads no table
+    /// (`ze_declare_advanced_publisher`) or a part declared on every link (`Block::begin`,
+    /// `Block::declare_rest`).
+    #[cfg(all(
+        feature = "entity-link-table",
+        feature = "link-set-reads",
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    #[test]
+    fn an_advanced_publisher_and_every_part_of_it_take_the_set_of_its_key() {
+        use crate::link_sets::tests::sessions::{close, config_for, key, listen_locator};
+        use crate::link_sets::zext_link_set_t;
+        use crate::link_table::{zext_config_set_entity_links, zext_entity_links_row_t};
+        use crate::session::{engine_held, session_handle};
+        use crate::{
+            z_config_loan_mut, z_config_move, z_open, z_owned_session_t, z_session_loan,
+            Z_CONFIG_LISTEN_KEY,
+        };
+        use wz_session_core::link_restriction::LinkRestriction;
+
+        let rows = [zext_entity_links_row_t {
+            keyexpr: c"demo/adv/table/**".as_ptr(),
+            reserved_keyexpr: Default::default(),
+            links: zext_link_set_t { slots: 1 << 1 },
+        }];
+        let one = LinkRestriction::only([1]).expect("one slot");
+        // SAFETY: every pointer is to a live value of this frame, the rows outliving the session;
+        // each owned block starts null and is let go of once below.
+        unsafe {
+            let mut config = config_for(Z_CONFIG_LISTEN_KEY, &listen_locator(), c"on");
+            assert_eq!(
+                zext_config_set_entity_links(
+                    z_config_loan_mut(&mut config),
+                    rows.as_ptr(),
+                    rows.len()
+                ),
+                Z_OK
+            );
+            let mut session: z_owned_session_t = core::mem::zeroed();
+            assert_eq!(
+                z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                Z_OK
+            );
+            let zs = z_session_loan(&session);
+            let engine =
+                engine_held(session_handle(zs).expect("an open session has its handle")).clone();
+            let mut options: ze_advanced_publisher_options_t = core::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 2;
+            options.publisher_detection = true;
+            options.sample_miss_detection.is_enabled = true;
+            options.sample_miss_detection.heartbeat_mode =
+                ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_PERIODIC;
+            options.sample_miss_detection.heartbeat_period_ms = 60_000;
+            for (text, expected) in [
+                ("demo/adv/table/p", one),
+                ("demo/adv/other", LinkRestriction::Any),
+            ] {
+                let on = key(text);
+                let mut publisher = ze_owned_advanced_publisher_t::null_value();
+                assert_eq!(
+                    ze_declare_advanced_publisher(zs, &mut publisher, &on, &options),
+                    Z_OK
+                );
+                let state = publisher.handle.cast::<AdvPubState>();
+                assert_eq!(
+                    (*state).publisher.filter_on(&engine).link_set(),
+                    Some(expected),
+                    "the publisher on {text}"
+                );
+                assert_eq!(
+                    crate::advanced_block::part_sets(&(*state).block, state, &engine),
+                    [Some(expected); 3],
+                    "every part of the publisher on {text}"
+                );
+                assert_eq!(
+                    ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)),
+                    Z_OK
+                );
+            }
+            drop(engine);
+            close(session);
+        }
     }
 
     /// An advanced publisher lies in a place of its session's from its declaration to its
@@ -3268,6 +3740,67 @@ mod tests {
         drop(engine);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// A cached publisher's cache reads a query's `_time` as its session's `advanced-time-grammar`
+    /// policy says: as zenoh-pico's cache where it is off, as by default, and with zenoh's whole
+    /// grammar where the session states it on; a build without the capability refuses it on.
+    /// Turned red by a cache that reads the build's grammar whatever its session says
+    /// (`time_grammar` in `ze_declare_advanced_publisher`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy"
+    ))]
+    #[test]
+    fn a_cached_publishers_cache_reads_time_by_its_sessions_policy() {
+        use crate::session::{
+            listening_on_loopback_with, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+        for on in [false, true] {
+            let mut stated = Z_OK;
+            let mut session = listening_on_loopback_with(|config| {
+                if on {
+                    // SAFETY: the config is live for the call; the strings are C strings.
+                    stated = unsafe {
+                        crate::config_policy::zext_config_set_policy(
+                            config,
+                            c"advanced-time-grammar".as_ptr(),
+                            c"on".as_ptr(),
+                        )
+                    };
+                }
+            });
+            assert_eq!(
+                stated == Z_OK,
+                !on || cfg!(feature = "advanced-time-grammar"),
+                "a build without the capability refuses it on"
+            );
+            let reads = on && cfg!(feature = "advanced-time-grammar");
+            // SAFETY: the session is live and owned by this frame.
+            let loaned = unsafe { z_session_loan(&session) };
+            // SAFETY: as above.
+            let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+            assert_eq!(handle.ext.time_grammar, reads, "on: {on}");
+            // SAFETY: the options are plain data, filled by their default before they are read.
+            let mut options: ze_advanced_publisher_options_t = unsafe { core::mem::zeroed() };
+            // SAFETY: as above.
+            unsafe { ze_advanced_publisher_options_default(&mut options) };
+            options.cache.is_enabled = true;
+            let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/grammar", &options);
+            // SAFETY: the publisher is live until its undeclare below.
+            let grammar =
+                unsafe { crate::advanced_block::cache_reads_time_grammar(publisher.handle.cast()) };
+            assert_eq!(grammar, reads, "on: {on}");
+            // SAFETY: the publisher is live and owned here, and given up by this call.
+            let code = unsafe {
+                ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher))
+            };
+            assert_eq!(code, Z_OK);
+            // SAFETY: the session is live and owned here, and given up by this call.
+            unsafe { z_session_drop(z_session_move(&mut session)) };
+        }
     }
 
     /// An advanced publisher holds its session's engine through its place alone: its publisher,
@@ -3420,9 +3953,10 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// The heartbeat's job sends nothing before the first sample; periodic, it sends every run
-    /// after; sporadic, only when a sample was published since its last beacon. Turned red by the
-    /// mode's test in the job's run, or a beacon before the first sample.
+    /// The heartbeat's job, periodic, sends every run, before the first sample too, as zenoh-pico's
+    /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `publish = true;`); sporadic, only when a
+    /// sample was published since its last beacon, so none before the first. Turned red by the
+    /// mode's test in the job's run, or by a periodic beacon held back until the first sample.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_sporadic_beacon_sends_only_when_the_counter_moved() {
@@ -3470,7 +4004,7 @@ mod tests {
                     wz_session_core::sample::SampleKind::Put,
                 )
             };
-            assert!(!beat(), "nothing published (sporadic: {sporadic})");
+            assert_eq!(beat(), !sporadic, "nothing published yet");
             assert_eq!(put(), Ok(()));
             assert!(beat(), "a sample was published (sporadic: {sporadic})");
             assert_eq!(beat(), !sporadic, "nothing published since the last beacon");
@@ -3482,6 +4016,324 @@ mod tests {
             };
             assert_eq!(code, Z_OK);
         }
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Counts the releases of lent bytes whose context is an `AtomicUsize`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    unsafe extern "C" fn count_release(_bytes: *mut c_void, context: *mut c_void) {
+        // SAFETY: the context is the `AtomicUsize` the test keeps alive past every release.
+        let count = unsafe { &*(context as *const std::sync::atomic::AtomicUsize) };
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// A storage bundle lending `words` to a history whose full cache handles a new sample by
+    /// `overflow`, its release counted in `released`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lent_storage(
+        words: &mut [u64],
+        overflow: u8,
+        released: &std::sync::atomic::AtomicUsize,
+    ) -> crate::history_storage::zext_history_storage_t {
+        crate::history_storage::zext_history_storage_t {
+            bytes: words.as_mut_ptr().cast(),
+            len: core::mem::size_of_val(words),
+            release: Some(count_release),
+            release_context: core::ptr::from_ref(released).cast_mut().cast(),
+            overflow,
+            reserved: [0; 7],
+        }
+    }
+
+    /// The publisher options that lend `storage`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lending_publisher(
+        storage: crate::history_storage::zext_history_storage_t,
+    ) -> crate::history_storage::zext_advanced_publisher_options_t {
+        crate::history_storage::zext_advanced_publisher_options_t {
+            storage,
+            ..crate::history_storage::zext_advanced_publisher_options_t::DEFAULT
+        }
+    }
+
+    /// The subscriber options that lend `storage`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lending_subscriber(
+        storage: crate::history_storage::zext_history_storage_t,
+    ) -> crate::history_storage::zext_advanced_subscriber_options_t {
+        crate::history_storage::zext_advanced_subscriber_options_t {
+            storage,
+            ..crate::history_storage::zext_advanced_subscriber_options_t::DEFAULT
+        }
+    }
+
+    /// A cached publisher declared over lent bytes that refuse a new sample keeps its samples
+    /// there: its puts past its depth are refused before they are numbered, the bytes hold its
+    /// records, and its undeclare gives the bytes back once, before it returns. Turned red by a
+    /// lent publisher whose cache lies in the session's ring, or an undeclare that does not
+    /// release the bytes.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_publisher_over_lent_bytes_keeps_its_depth_there_and_gives_them_back_at_its_undeclare() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_REFUSE_NEW};
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = vec![0u64; 128];
+        let ext = lending_publisher(lent_storage(&mut words, ZEXT_HISTORY_REFUSE_NEW, &released));
+        let mut options = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        options.cache.is_enabled = true;
+        options.cache.max_samples = 2;
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/lent".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the declaration, which copies the key.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live, and `words` outlives the publisher.
+        let code =
+            unsafe { zext_declare_advanced_publisher(loaned, &mut publisher, ke, &options, &ext) };
+        assert_eq!(code, Z_OK);
+        let state = publisher.handle.cast::<AdvPubState>();
+        // SAFETY: the publisher is live and its place stands until its undeclare below.
+        let held = unsafe { &*state };
+        let put = || {
+            held.block.publish(
+                &held.publisher,
+                &engine,
+                b"x",
+                None,
+                None,
+                wz_session_core::sample::SampleKind::Put,
+            )
+        };
+        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Ok(()));
+        assert_eq!(put(), Err(PublishError::ExceedsCacheRoom));
+        assert_eq!(
+            held.block.next_number(),
+            Some(2),
+            "the refused put took no number"
+        );
+        assert_eq!(
+            advanced_publish_code(put()),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "the door's answer"
+        );
+        assert!(
+            words.iter().any(|word| *word != 0),
+            "the samples were written into the lent bytes"
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "released by the undeclare"
+        );
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Lent bytes the declaration refuses are released before the door answers: options with no
+    /// cache, a null handle, a session with every place held; options the size rule refuses are
+    /// not released, as their members are not read, and a storage of null bytes with a release
+    /// named lends nothing and is refused unreleased; null options declare as pico's door does,
+    /// releasing nothing. Turned red by a refusal path that returns with the program's bytes still
+    /// the library's, or a release called for bytes never lent.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn lent_bytes_a_declaration_refuses_are_released_before_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_publisher, ZEXT_HISTORY_EVICT_OLDEST};
+        use crate::object_slot::{Kind, Slot};
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = vec![0u64; 128];
+        let ext = lending_publisher(lent_storage(
+            &mut words,
+            ZEXT_HISTORY_EVICT_OLDEST,
+            &released,
+        ));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/refused".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let mut cached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        cached.cache.is_enabled = true;
+        let uncached = sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE);
+        let mut publisher = ze_owned_advanced_publisher_t::null_value();
+        // SAFETY: every pointer is live or null as the case under test names.
+        let declare = |publisher: *mut ze_owned_advanced_publisher_t,
+                       options: &ze_advanced_publisher_options_t| unsafe {
+            zext_declare_advanced_publisher(loaned, publisher, ke, options, &ext)
+        };
+        assert_eq!(declare(&mut publisher, &uncached), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "no cache to lend them to"
+        );
+        assert_eq!(declare(core::ptr::null_mut(), &cached), Z_ERR_NULL);
+        assert_eq!(released.load(Ordering::SeqCst), 2, "no handle to write");
+        let held: alloc::vec::Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedPublisher))
+                .collect();
+        assert_eq!(declare(&mut publisher, &cached), Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(released.load(Ordering::SeqCst), 3, "no place for it");
+        assert!(
+            publisher.handle.is_null(),
+            "a refused publisher hands nothing back"
+        );
+        drop(held);
+        let mut short = ext;
+        short.struct_size = 4;
+        // SAFETY: as above.
+        let code =
+            unsafe { zext_declare_advanced_publisher(loaned, &mut publisher, ke, &cached, &short) };
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            3,
+            "options not read are not released"
+        );
+        let mut unlent = ext;
+        unlent.storage.bytes = core::ptr::null_mut();
+        // SAFETY: as above.
+        let code = unsafe {
+            zext_declare_advanced_publisher(loaned, &mut publisher, ke, &cached, &unlent)
+        };
+        assert_eq!(code, Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            3,
+            "null bytes lend nothing to release"
+        );
+        // SAFETY: as above; null options are pico's door.
+        let code = unsafe {
+            zext_declare_advanced_publisher(
+                loaned,
+                &mut publisher,
+                ke,
+                &uncached,
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(code, Z_OK, "no lent bytes ask for no cache");
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(released.load(Ordering::SeqCst), 3);
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The history clock set on a session stamps its advanced publishers' samples: a fresh
+    /// session's first sample takes the clock's time, ordered by the session's times, and the
+    /// door gives the stamps back to the node clock when unset. Turned red by a door that sets
+    /// the clock on another holder of the session's time than its publishers read.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn the_history_clock_door_stamps_the_sessions_publishers() {
+        use crate::history_storage::zext_session_set_history_clock;
+        use crate::session::{
+            listening_on_loopback, session_handle, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        unsafe extern "C" fn at_ten(secs: *mut u64, nanos: *mut u32, _: *mut c_void) -> i8 {
+            // SAFETY: the library hands writable places.
+            unsafe {
+                *secs = 10;
+                *nanos = 0;
+            }
+            Z_OK
+        }
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let mut publisher = declared_advanced_publisher(
+            loaned,
+            c"demo/adv/clocked",
+            &sequenced_options(ZE_ADVANCED_PUBLISHER_HEARTBEAT_MODE_NONE),
+        );
+        // SAFETY: the session is live; the read touches no context.
+        let code =
+            unsafe { zext_session_set_history_clock(loaned, Some(at_ten), core::ptr::null_mut()) };
+        assert_eq!(code, Z_OK);
+        let state = publisher.handle.cast::<AdvPubState>();
+        // SAFETY: the publisher is live and its place stands until its undeclare below.
+        let engine = unsafe { crate::object_slot::entity_engine(state) };
+        // SAFETY: as above.
+        let held = unsafe { &*state };
+        let put = || {
+            held.block.publish(
+                &held.publisher,
+                engine,
+                b"x",
+                None,
+                None,
+                wz_session_core::sample::SampleKind::Put,
+            )
+        };
+        assert_eq!(put(), Ok(()));
+        assert_eq!(
+            handle.ext.time.give(0),
+            Some((10u64 << 32) + 1),
+            "the sample took the clock's time"
+        );
+        // SAFETY: as above.
+        let code = unsafe { zext_session_set_history_clock(loaned, None, core::ptr::null_mut()) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(put(), Ok(()));
+        assert!(
+            handle.ext.time.give(0).expect("time left") >> 32 > 1_700_000_000,
+            "unset, the node clock stamps again"
+        );
+        // SAFETY: the publisher is live and owned here, and given up by this call.
+        let code =
+            unsafe { ze_undeclare_advanced_publisher(ze_advanced_publisher_move(&mut publisher)) };
+        assert_eq!(code, Z_OK);
         // SAFETY: the session is live and owned here, and given up by this call.
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
@@ -3649,8 +4501,10 @@ mod tests {
     /// An advanced subscriber that recovers runs a periodic job beside the part its host keeps in
     /// the subscriber's place: an owned one gives the place back with its undeclare, and a
     /// background one by the time its session's close returns, the job ending with the session.
-    /// Turned red by a part whose place is never given back, or a close that leaves a job holding
-    /// it in a session that runs no job again.
+    /// The job is the periodic re-ask of the last sample, which zenoh-pico's subscriber runs, so
+    /// the session runs it whatever its `advanced-source-retention` policy says. Turned red by a
+    /// part whose place is never given back, or a close that leaves a job holding it in a session
+    /// that runs no job again.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
     fn a_recovering_advanced_subscribers_place_goes_back_with_its_job() {
@@ -3688,6 +4542,11 @@ mod tests {
         // SAFETY: `options` is live.
         unsafe { ze_advanced_subscriber_options_default(&mut options) };
         options.recovery.is_enabled = true;
+        options.recovery.last_sample_miss_detection.is_enabled = true;
+        options
+            .recovery
+            .last_sample_miss_detection
+            .periodic_queries_period_ms = 1000;
         options.history.is_enabled = true;
         let places = free(&engine);
 
@@ -4274,5 +5133,300 @@ mod tests {
             assert_eq!(drops.load(Ordering::SeqCst), 3);
             assert!(handle.handle.is_null(), "no refusal writes the handle");
         }
+    }
+
+    /// A storage bundle lending `words` to a subscriber's hold-back whose full ring handles a new
+    /// sample by `overflow`, sized for `samples` samples of 64 bytes, its release counted in
+    /// `released`.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    fn lent_hold_back(
+        words: &mut alloc::vec::Vec<u64>,
+        samples: usize,
+        overflow: u8,
+        released: &std::sync::atomic::AtomicUsize,
+    ) -> crate::history_storage::zext_history_storage_t {
+        let mut bytes = 0;
+        // SAFETY: `bytes` is a live local.
+        let code = unsafe {
+            crate::history_storage::zext_advanced_subscriber_storage_size(samples, 64, &mut bytes)
+        };
+        assert_eq!(code, Z_OK, "a hold-back of {samples} samples fits");
+        words.clear();
+        words.resize(bytes.div_ceil(8), u64::MAX);
+        lent_storage(words, overflow, released)
+    }
+
+    /// A subscriber declared over lent bytes lays its hold-back in them, the ring's first byte the
+    /// first lent one, keeps their give-back in its place while declared, and gives them back once
+    /// at its undeclare, with its closure. Turned red by a declaration that leaves the hold-back in
+    /// the place's own span, or an undeclare that does not release the bytes.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn a_subscriber_over_lent_bytes_holds_back_there_and_gives_them_back_at_its_undeclare() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{zext_declare_advanced_subscriber, ZEXT_HISTORY_REFUSE_NEW};
+        use crate::session::{
+            listening_on_loopback, z_session_drop, z_session_loan, z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        let released = AtomicUsize::new(0);
+        let mut words = alloc::vec::Vec::new();
+        let ext = lending_subscriber(lent_hold_back(
+            &mut words,
+            4,
+            ZEXT_HISTORY_REFUSE_NEW,
+            &released,
+        ));
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/sub/lent".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut callback = counted_sample_closure(&drops);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // SAFETY: every pointer is live; null options are pico's defaults; `words` outlives the
+        // subscriber.
+        let code = unsafe {
+            zext_declare_advanced_subscriber(
+                loaned,
+                &mut subscriber,
+                ke,
+                &mut callback,
+                core::ptr::null_mut(),
+                &ext,
+            )
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            words[0], 0,
+            "the ring was laid, empty, at the first lent byte"
+        );
+        let state = subscriber.handle.cast::<AdvSubState>();
+        // SAFETY: the subscriber is live and its place stands until its undeclare below.
+        let kept = unsafe { crate::object_slot::kept_at::<AdvSubState, AdvSubKept>(state) };
+        // SAFETY: as above; the field is read while nothing writes it.
+        assert!(
+            unsafe { (*kept).storage.is_some() },
+            "the give-back is kept"
+        );
+        // The losses door reads the count the place keeps for the part, from none.
+        let losses = || {
+            let mut out = zext_advanced_subscriber_losses_t {
+                reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+                struct_size: core::mem::size_of::<zext_advanced_subscriber_losses_t>(),
+                unattributed: u64::MAX,
+            };
+            // SAFETY: the subscriber is live, loaned for the call; `out` is the frame's.
+            let code = unsafe {
+                zext_advanced_subscriber_get_losses(
+                    ze_advanced_subscriber_loan(&subscriber),
+                    &mut out,
+                )
+            };
+            assert_eq!(code, Z_OK);
+            out.unattributed
+        };
+        assert_eq!(losses(), 0, "nothing lost yet");
+        // SAFETY: as above; the count is an atomic the part may write beside this.
+        unsafe { (*kept).losses.fetch_add(3, Ordering::AcqRel) };
+        assert_eq!(losses(), 3, "the count the place keeps");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "held while declared");
+        // SAFETY: the subscriber is live and owned here, and given up by this call.
+        let code = unsafe {
+            ze_undeclare_advanced_subscriber(ze_advanced_subscriber_move(&mut subscriber))
+        };
+        assert_eq!(code, Z_OK);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            1,
+            "released by the undeclare"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1, "with the closure");
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// Lent bytes a subscriber's declaration refuses are released before the door answers, and
+    /// its closure is dropped: an unknown overflow, bytes too short for a hold-back of one sample, a
+    /// session with every place held; a null handle releases the bytes and leaves the closure the
+    /// caller's; options the size rule refuses, and a storage of null bytes with a release named,
+    /// are not released. Turned red by a refusal that returns with the program's bytes still the
+    /// library's, a release called for bytes never lent, or a closure not consumed.
+    #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
+    #[test]
+    fn lent_bytes_a_subscriber_declaration_refuses_are_released_before_it_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::history_storage::{
+            zext_advanced_subscriber_options_t, zext_advanced_subscriber_storage_size,
+            zext_declare_advanced_subscriber, zext_history_storage_t, ZEXT_HISTORY_EVICT_OLDEST,
+        };
+        use crate::object_slot::{Kind, Slot};
+        use crate::result::Z_EINVAL;
+        use crate::session::{
+            engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        // SAFETY: the session is live and owned by this frame.
+        let loaned = unsafe { z_session_loan(&session) };
+        // SAFETY: as above.
+        let handle = unsafe { session_handle(loaned) }.expect("an open session has its handle");
+        let engine = engine_held(handle).clone();
+        let released = AtomicUsize::new(0);
+        let mut words = alloc::vec::Vec::new();
+        let whole = lent_hold_back(&mut words, 1, ZEXT_HISTORY_EVICT_OLDEST, &released);
+        // SAFETY: a view is plain data, and the text is a live C string.
+        let mut view: crate::abi::z_view_keyexpr_t = unsafe { core::mem::zeroed() };
+        // SAFETY: as above.
+        let viewed = unsafe {
+            crate::keyexpr::z_view_keyexpr_from_str(&mut view, c"demo/adv/sub/refused".as_ptr())
+        };
+        assert_eq!(viewed, Z_OK);
+        // SAFETY: the view is live for the rest of the frame.
+        let ke = unsafe { crate::keyexpr::z_view_keyexpr_loan(&view) };
+        let drops = AtomicUsize::new(0);
+        let mut subscriber = ze_owned_advanced_subscriber_t::null_value();
+        // Declare with `ext`, the closure counting its drop: what the door answers.
+        let declare = |subscriber: *mut ze_owned_advanced_subscriber_t,
+                       ext: &zext_advanced_subscriber_options_t| {
+            let mut callback = counted_sample_closure(&drops);
+            // SAFETY: every pointer is live or null as the case under test names.
+            unsafe {
+                zext_declare_advanced_subscriber(
+                    loaned,
+                    subscriber,
+                    ke,
+                    &mut callback,
+                    core::ptr::null_mut(),
+                    ext,
+                )
+            }
+        };
+
+        let unknown = zext_history_storage_t {
+            overflow: 2,
+            ..whole
+        };
+        assert_eq!(
+            declare(&mut subscriber, &lending_subscriber(unknown)),
+            Z_EINVAL
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1, "an unknown overflow");
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(subscriber.handle.is_null());
+
+        let mut least = 0;
+        // SAFETY: `least` is a live local.
+        assert_eq!(
+            unsafe { zext_advanced_subscriber_storage_size(1, 0, &mut least) },
+            Z_OK
+        );
+        let short = zext_history_storage_t {
+            len: least - 8,
+            ..whole
+        };
+        assert_eq!(
+            declare(&mut subscriber, &lending_subscriber(short)),
+            Z_EINVAL
+        );
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            2,
+            "too short for one record"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert!(subscriber.handle.is_null());
+
+        assert_eq!(
+            declare(core::ptr::null_mut(), &lending_subscriber(whole)),
+            Z_ERR_NULL
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 3, "no handle to write");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            2,
+            "the closure stays the caller's"
+        );
+
+        let held: alloc::vec::Vec<Slot<u64>> =
+            core::iter::from_fn(|| Slot::<u64>::take_entity(&engine, Kind::AdvancedSubscriber))
+                .collect();
+        assert_eq!(
+            declare(&mut subscriber, &lending_subscriber(whole)),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 4, "no place for it");
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert!(subscriber.handle.is_null());
+        drop(held);
+
+        let mut unsized_ = lending_subscriber(whole);
+        unsized_.struct_size = 4;
+        assert_eq!(declare(&mut subscriber, &unsized_), Z_EINVAL);
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            4,
+            "options not read are not released"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+        let unlent = zext_history_storage_t {
+            bytes: core::ptr::null_mut(),
+            ..whole
+        };
+        assert_eq!(
+            declare(&mut subscriber, &lending_subscriber(unlent)),
+            Z_EINVAL
+        );
+        assert_eq!(
+            released.load(Ordering::SeqCst),
+            4,
+            "null bytes lend nothing to release"
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 5);
+        assert!(subscriber.handle.is_null());
+        drop(engine);
+        // SAFETY: the session is live and owned here, and given up by this call.
+        unsafe { z_session_drop(z_session_move(&mut session)) };
+    }
+
+    /// The size the subscriber's door answers is a ring of the samples and the queues it stages
+    /// beside it, more than a publisher's cache of as many, and refused past the address space.
+    /// Turned red by a size that leaves the queues out.
+    #[test]
+    fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
+        use crate::history_storage::{
+            zext_advanced_subscriber_storage_size, zext_history_storage_size,
+        };
+        for (samples, bytes) in [(1, 0), (4, 64), (32, 256)] {
+            let (mut ring, mut span) = (0, 0);
+            // SAFETY: the outs are live locals.
+            unsafe {
+                assert_eq!(zext_history_storage_size(samples, bytes, &mut ring), Z_OK);
+                assert_eq!(
+                    zext_advanced_subscriber_storage_size(samples, bytes, &mut span),
+                    Z_OK
+                );
+            }
+            assert!(span > ring, "{samples} samples of {bytes} bytes");
+            assert_eq!(
+                span,
+                wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap()
+            );
+        }
+        let mut span = 7;
+        // SAFETY: as above.
+        let code = unsafe { zext_advanced_subscriber_storage_size(usize::MAX, 1, &mut span) };
+        assert_eq!((code, span), (Z_ERR_SYSTEM_OUT_OF_MEMORY, 0));
     }
 }

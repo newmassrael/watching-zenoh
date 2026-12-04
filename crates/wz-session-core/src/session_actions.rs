@@ -338,7 +338,7 @@ use crate::accept_cookie::encode_accept_cookie;
 use crate::wireexpr_resolve::OwnMappingSpace;
 
 // inbound parse (handle_inbound)
-use crate::inbound::{parse_inbound_consuming, InboundFrame};
+use crate::inbound::InboundFrame;
 use crate::parse_error::InboundParseError;
 
 // metadata carriers for the *_with_meta action methods. Codec-agnostic on
@@ -348,11 +348,6 @@ use crate::parse_error::InboundParseError;
 // `String`), so the import and the methods share the `alloc` gate.
 #[cfg(feature = "alloc")]
 use crate::metadata::{PushMetadata, QueryMetadata};
-
-// outbound zenoh-pico-safety gate for a keyexpr declaration, in a build with the gate; an entity's
-// key is judged by its `NamedKey` (`NamedKey::check_outbound`)
-#[cfg(all(feature = "declare-keyexpr", feature = "outbound-key-canon"))]
-use crate::keyexpr_canon::check_outbound_keyexpr_pico_safe;
 
 // handshake encoders consumed by the wire-emit action bodies
 // (`encode_close` is the heap form the lend-only profile replaces with
@@ -724,18 +719,10 @@ pub const HELD_ANSWER_MAX: usize = 256 + crate::session_init_params::COOKIE_MAX;
 /// One held establishment answer, of the same profile as the cookie it may echo: in the
 /// session's own storage of [`HELD_ANSWER_MAX`] bytes on `session-slot`, and growing to the
 /// answer on every other profile.
-#[cfg(all(
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept"),
-    feature = "session-slot"
-))]
+#[cfg(all(wz_held_answer, feature = "session-slot"))]
 type HeldAnswer = crate::bounded::BoundedVec<u8, HELD_ANSWER_MAX, crate::bounded::Static>;
 /// See the `session-slot` form of this alias.
-#[cfg(all(
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept"),
-    not(feature = "session-slot")
-))]
+#[cfg(all(wz_held_answer, not(feature = "session-slot")))]
 type HeldAnswer = crate::bounded::BoundedVec<u8, HELD_ANSWER_MAX, crate::bounded::Heap>;
 
 /// How many establishment answers a session holds: one where the build's domain of
@@ -756,11 +743,7 @@ pub const HELD_ANSWER_SLOTS: usize =
 /// `handshake-stray-message` has a slot for one ([`HELD_ANSWER_SLOTS`]). A constant `false` where
 /// it has none, so a writer that asks this before the hold keeps nothing of the message's place
 /// (its start and the bounds check of its slice) across the encode, for a hold it never makes.
-#[cfg(all(
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-))]
+#[cfg(all(feature = "tx-lend-only", wz_held_answer))]
 #[inline(always)]
 const fn holds_answer(role: ExtChainRole) -> bool {
     HELD_ANSWER_SLOTS != 0 && matches!(role, ExtChainRole::InitAck | ExtChainRole::OpenSyn)
@@ -831,8 +814,7 @@ enum ControlBody<
     // Sent by `resend_held_answer` alone, so under its condition and the lend-only send.
     #[cfg(all(
         feature = "tx-lend-only",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        wz_held_answer,
         any(
             wz_frame_admission,
             all(
@@ -1074,8 +1056,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// row's own instant and lease are left unread here.
     peer: crate::peer_rx::PeerRx<R::Word>,
     /// Every fact the session keeps under a lock, under ONE lock: [`SessionFacts`]. Reached
-    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller.
-    facts: R::Mutex<SessionFacts>,
+    /// through a door (`Self::fact_*`, [`Self::with_facts`]), never named by a caller. A lock of
+    /// its own ([`crate::link::OwnLocked`]): the read's step judges a handshake and a frame by
+    /// them, a publish's leg names its key by them, and the session's calls write them, each
+    /// under the locks of its own path alone.
+    facts: R::OwnLock<SessionFacts>,
     /// The largest message this profile can REASSEMBLE, in bytes — the TX
     /// twin of the RX reassembly slot `CAP`. A fragment chain longer than
     /// this is refused at
@@ -1114,11 +1099,9 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
     /// not the parameters, because the acceptor lets go of what it negotiated once its cookie
     /// carries it: an InitAck encoded again would carry another cookie. No slot at all in a build
-    /// whose domain of the policy leaves the value out ([`HELD_ANSWER_SLOTS`]).
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    /// whose domain of the policy leaves the value out ([`HELD_ANSWER_SLOTS`]), and no field in
+    /// a build that writes neither answer.
+    #[cfg(wz_held_answer)]
     held_answer: [R::Mutex<HeldAnswer>; HELD_ANSWER_SLOTS],
     /// R294 — monotonic clock shared with the surrounding
     /// drive_session loop. `TokioTime` is `Copy + Clone` (R263), so
@@ -1433,6 +1416,12 @@ pub struct HandshakeFacts {
     /// learned on the wire, so a re-handshake does not reset it: the same
     /// session dials again for the same node.
     pub(crate) expected_peer_zid: Option<[u8; crate::credential_identity::CREDENTIAL_ZID_BYTES]>,
+    /// The first sequence number this link announces in its Open, stated for the link's endpoint
+    /// in place of the origin derived from the two zids ([`SessionLinkActions::state_initial_sn`]);
+    /// `None` announces the derived one. An input of the link, as `expected_peer_zid` is,
+    /// so a re-handshake does not reset it: a redial announces the same origin.
+    #[cfg(feature = "link-settings")]
+    pub(crate) stated_initial_sn: Option<u64>,
     /// R311td — the remote peer's WhatAmI role as the 2-bit INIT wire form
     /// (`InitBody::whatami()` = `cbyte & 0x03`: 0 Router, 1 Peer, 2 Client),
     /// captured at handshake from BOTH the inbound InitSyn (Accepting side) and
@@ -1776,7 +1765,7 @@ macro_rules! fact_doors {
                 #[doc = concat!("The session's `", stringify!($($path).+), "`, lent to `f` under its lock.")]
                 #[inline]
                 pub fn $door<U>(&self, f: impl FnOnce(&mut $ty) -> U) -> U {
-                    R::with_mutex_mut(&self.facts, |facts| f(&mut facts.$($path).+))
+                    R::with_own_lock(&self.facts, |facts| f(&mut facts.$($path).+))
                 }
             )*
 
@@ -1784,7 +1773,7 @@ macro_rules! fact_doors {
             /// of several facts at once, which then takes the lock once.
             #[inline]
             pub fn with_facts<U>(&self, f: impl FnOnce(&mut SessionFacts) -> U) -> U {
-                R::with_mutex_mut(&self.facts, f)
+                R::with_own_lock(&self.facts, f)
             }
         }
     };
@@ -2868,7 +2857,7 @@ pub struct SendAs {
 }
 
 /// What a send that does not wait for a slot did
-/// ([`SessionLinkActions::try_send_push_qos`]).
+/// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
 #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probed {
@@ -4169,8 +4158,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 peer_open_lease_ms: <R::Word as crate::runtime_cell::WordCell>::new(NO_STAMP),
                 // No Open admitted, no rule: the gates' seed writes it.
                 peer: crate::peer_rx::PeerRx::new(own_sn_mask),
-                // Every fact under the session's one lock (`SessionFacts`).
-                facts: R::new_mutex(SessionFacts {
+                // Every fact under one lock of its own (`SessionFacts`).
+                facts: R::own_lock(SessionFacts {
                     handshake: HandshakeFacts {
                         remote_peer_zid: None::<SessionZid>,
                         peer_whatami: None::<u8>,
@@ -4188,6 +4177,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                         peer_remote_bound: None::<crate::extbound::Bound>,
                         local_remote_bound: None::<crate::extbound::Bound>,
                         expected_peer_zid: None,
+                        #[cfg(feature = "link-settings")]
+                        stated_initial_sn: None,
                     },
                     #[cfg(feature = "action-trace")]
                     trace: ActionTrace::default(),
@@ -4248,10 +4239,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "tx-probe")]
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-                #[cfg(all(
-                    any(feature = "codec-init-body", feature = "codec-open-body"),
-                    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-                ))]
+                #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
                 // R3b — empty dispatch (no auth ext, admits all = zenoh
@@ -4665,6 +4653,24 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = self.link.tx.with_ends(&mut visit);
     }
 
+    /// The frames the session handed its link `at` that the link did not write
+    /// ([`crate::transport_tx::LinkTx::lost_frames`]), the links taken in the order
+    /// [`Self::visit_link_ends`] walks them; `None` past the last.
+    #[cfg(feature = "link-loss-count")]
+    pub fn link_lost_frames_at(&self, at: usize) -> Option<u64> {
+        #[cfg(feature = "transport-multilink")]
+        {
+            let links = self
+                .links
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !links.is_empty() {
+                return links.get(at).map(|link| link.tx.lost_frames());
+            }
+        }
+        (at == 0).then(|| self.link.tx.lost_frames())
+    }
+
     /// `resource-snapshot` — what this session's receive path has counted: the
     /// messages and the spacing of the ones that made an interval. Cumulative, so
     /// a reader takes a window by subtracting two readings.
@@ -4832,20 +4838,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `class` matched against this session's `stats/filters`: `keyexpr` is the key expression
     /// the message addresses, asked only for a payload class of a session that holds a filter,
     /// and never while the metrics are held, since resolving an alias takes the mapping table.
+    // Its callers: the in-place walk's record count, a reply's lent send and a Push's sends.
     #[cfg(all(
         feature = "transport-stats",
         any(
             all(feature = "alloc", feature = "codec-frame"),
-            feature = "codec-push",
-            feature = "codec-request",
-            feature = "codec-response",
-            feature = "codec-response-final",
-            feature = "declare-keyexpr",
-            feature = "declare-subscriber",
-            feature = "declare-queryable",
-            feature = "declare-token",
-            feature = "declare-interest",
-            feature = "liveliness-token",
+            all(feature = "codec-response", feature = "storage-profile"),
+            all(
+                feature = "codec-push",
+                any(feature = "alloc", feature = "tx-probe", feature = "tx-lend-only")
+            ),
         )
     ))]
     pub(crate) fn stats_keys_of<K: AsRef<str>>(
@@ -5635,6 +5637,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 cookie_override,
                 role,
             } => {
+                #[cfg(wz_held_answer)]
                 let start = buf.len();
                 #[cfg(wz_ext_chains)]
                 R::with_mutex_mut(self.ext_chain_slot(role), |chain| {
@@ -5655,7 +5658,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     is_ack,
                     cookie_override,
                 )?;
+                #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
+                // An initiator that writes no OpenSyn holds no answer, and one of a build that
+                // stages no chain reads the role for nothing else.
+                #[cfg(not(any(wz_ext_chains, wz_held_answer)))]
+                let _ = role;
             }
             #[cfg(all(
                 feature = "tx-lend-only",
@@ -5673,6 +5681,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 role,
             } => {
                 use crate::handshake_encode::encode_open_head_into;
+                #[cfg(wz_held_answer)]
                 let start = buf.len();
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 let has_ext = bound.is_some();
@@ -5703,6 +5712,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 })?;
                 #[cfg(all(not(wz_ext_chains), feature = "handshake-regions"))]
                 crate::handshake_encode::encode_open_bound_into(buf, bound)?;
+                #[cfg(wz_held_answer)]
                 self.hold_if_answer(role, buf, start);
             }
             #[cfg(all(feature = "tx-lend-only", feature = "codec-close"))]
@@ -5713,8 +5723,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             )?,
             #[cfg(all(
                 feature = "tx-lend-only",
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+                wz_held_answer,
                 any(
                     wz_frame_admission,
                     all(
@@ -5747,11 +5756,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// answer a replay sends again (`holds_answer`): the acceptor's InitAck, the initiator's OpenSyn.
     /// Asked by the arm that wrote it, so a build whose every arm writes an answer has no flag that
     /// the others leave unset.
-    #[cfg(all(
-        feature = "tx-lend-only",
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(all(feature = "tx-lend-only", wz_held_answer))]
     fn hold_if_answer(&self, role: ExtChainRole, buf: &crate::tx_buf::EncodeBuf<'_>, start: usize) {
         if holds_answer(role) {
             self.hold_handshake_answer(buf.as_slice().get(start..).unwrap_or_default());
@@ -6169,10 +6174,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             feature = "liveliness-token",
         ))]
         self.settle_tx_limits();
-        #[cfg(all(
-            any(feature = "codec-init-body", feature = "codec-open-body"),
-            any(feature = "session-unicast-open", feature = "session-unicast-accept")
-        ))]
+        #[cfg(wz_held_answer)]
         self.release_handshake_answer();
         // Data sends are let through only now, with the limits above in place: upstream's
         // transport exists only once the Open exchange is over.
@@ -6450,7 +6452,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Name how each send of the caller's own on this session asks its link for room from now on,
     /// and answer the way named before. A session asks as [`RoomAsk::Waits`] until its owner names
     /// another. A send that names its own way ([`Self::try_send_network_message_qos`],
-    /// [`Self::probe_push_qos`], [`Self::spent_push_qos`]) asks as it names.
+    /// `probe_push_qos`, `spent_push_qos`) asks as it names.
     ///
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
@@ -6493,6 +6495,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// fragmenting from the next chain onward once a host calls this again.
     /// There is no partial-chain resume — an abandoned chain is abandoned,
     /// which is what its stop fragment told the peer.
+    ///
+    /// The budget binds only the chains of a queue that credits its fragments
+    /// ([`TxQueueConf::fragment_credit`](crate::session_init_params::TxQueueConf::fragment_credit),
+    /// the `tx-fragment-credit` policy); under the policy off it is held and never drawn on.
     #[cfg(all(feature = "transport-fragmentation", feature = "tx-fragment-credit"))]
     pub fn set_fragment_tx_budget(&self, fragments: usize) {
         self.tx.set_fragment_credit(fragments);
@@ -6671,18 +6677,26 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The Open body's derived `initial_sn` (see [`Self::open_params`], which
     /// puts it into a clone of the parameter bundle for the heap encoder), with
     /// the TX conduits re-seeded to it, and no copy of the peer's zid: the
-    /// derivation reads it where the session holds it. `None` when the peer zid
-    /// is not yet known.
+    /// derivation reads it where the session holds it. `None` when no origin is
+    /// stated for the link and the peer zid is not yet known.
     #[cfg(all(feature = "alloc", feature = "codec-open-body"))]
     fn open_initial_sn(&self) -> Option<crate::sn::Sn> {
         self.reseed_tx_sn(self.with_facts(|f| self.derive_open_initial_sn(f)))
     }
 
     /// The Open's `initial_sn` derived from the ring and the peer's zid, both read off `facts`,
-    /// the hold its caller has: `None` when the peer zid is not yet known.
+    /// the hold its caller has: `None` when the peer zid is not yet known. An origin stated for
+    /// the link is announced in its place, projected onto the same ring, as zenoh projects its
+    /// derived value (`io/zenoh-transport/src/unicast/establishment/mod.rs` @
+    /// `TransportSn::from_le_bytes(array) & seq_num::get_mask(resolution.get(Field::FrameSN))`):
+    /// a peer may narrow the ring the statement was judged against.
     #[cfg(feature = "codec-open-body")]
     fn derive_open_initial_sn(&self, facts: &SessionFacts) -> Option<crate::sn::Sn> {
         let mask = self.sn_mask_for(facts.handshake.inbound_peer_init_caps);
+        #[cfg(feature = "link-settings")]
+        if let Some(stated) = facts.handshake.stated_initial_sn {
+            return Some(crate::sn::from_wire(stated & crate::sn::to_wire(mask)));
+        }
         facts
             .handshake
             .remote_peer_zid
@@ -7146,10 +7160,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`crate::session_actions::SessionLinkActions::cookie_valid`] has already
     /// accepted these bytes and a failure here would be this code disagreeing
     /// with itself.
+    // Called by `Self::admit_open_syn` alone, in the builds it compiles in.
     #[cfg(all(
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "accept-cookie"
+        feature = "accept-cookie",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
     ))]
     pub(crate) fn restore_accept_state_from_cookie(&self) -> bool {
         let echoed = match self.fact_inbound_opensyn_cookie(|s| s.clone()) {
@@ -7392,7 +7411,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "transport-multilink",
         feature = "codec-open-body",
         feature = "session-unicast-accept",
-        feature = "accept-cookie"
+        feature = "accept-cookie",
+        any(
+            wz_frame_admission,
+            all(test, feature = "alloc", not(feature = "session-slot"))
+        )
     ))]
     fn restore_multilink_accept_state(&self, carried: &crate::accept_cookie::MultilinkAcceptState) {
         self.fact_multilink(|slot| {
@@ -7842,7 +7865,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// What an admitted Init takes of the peer's region identity and patch level, under one hold
     /// of the facts: [`Self::admit_read_peer_region`] and then
     /// [`Self::negotiate_patch_against_peer`]. A region that does not read refuses the Init
-    /// (`false`) before the patch is taken, so a refused Init merges neither.
+    /// (`false`) before the patch is taken, so a refused Init merges neither; a session that does
+    /// not read the regions ([`Self::reads_handshake_regions`]) takes none and refuses none.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -7861,14 +7885,33 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         region: Result<Option<crate::extregion::RegionName>, crate::extregion::RegionNameError>,
         peer_patch: u8,
     ) -> bool {
-        let Ok(region) = region else {
-            return false;
+        let region = if self.reads_handshake_regions() {
+            let Ok(region) = region else {
+                return false;
+            };
+            region
+        } else {
+            None
         };
         self.with_facts(|f| {
             f.handshake.peer_region = region;
             Self::lower_patch_to(&mut f.handshake.negotiated_patch, peer_patch);
         });
         true
+    }
+
+    /// Whether this session reads the region extensions of its handshake: in a build with
+    /// `handshake-regions`, where its link says so (`LinkRxConf::handshake_regions`). A session
+    /// that does not takes no region and no bound off the peer, refuses none it cannot read, and
+    /// decides none of its own, as zenoh-pico's transport, which has neither.
+    pub fn reads_handshake_regions(&self) -> bool {
+        cfg!(feature = "handshake-regions") && self.params.link_rx.handshake_regions
+    }
+
+    /// The rules this session judges its peers' extension chains by, as its link states them
+    /// (`LinkRxConf::chain_rules`).
+    pub fn chain_rules(&self) -> crate::ext_admit::ChainRules {
+        self.params.link_rx.chain_rules
     }
 
     /// This node's region identity, `None` when it has none: the one the session was opened with
@@ -7895,11 +7938,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// [`Self::admit_peer_remote_bound`] over the bound as the walk of the chain answered it
-    /// (`crate::inbound::ExtChainRead::remote_bound`), held or read where its message lies.
+    /// (`crate::inbound::ExtChainRead::remote_bound`), held or read where its message lies. A
+    /// session that does not read the regions ([`Self::reads_handshake_regions`]) takes none and
+    /// refuses none.
     pub fn admit_read_peer_remote_bound(
         &self,
         bound: Result<Option<crate::extbound::Bound>, crate::extbound::InvalidBound>,
     ) -> bool {
+        // A session that does not read the regions passes the entry over, whatever it holds.
+        let bound = if self.reads_handshake_regions() {
+            bound
+        } else {
+            Ok(None)
+        };
         match bound {
             Ok(bound) => {
                 self.fact_peer_remote_bound(|s| *s = bound);
@@ -7964,8 +8015,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn decide_local_remote_bound(
         &self,
     ) -> Result<Option<crate::extbound::Bound>, crate::region_partition::RegionError> {
+        // A session that does not read the regions announces none, as zenoh-pico's Open.
         #[cfg(feature = "south-subregions")]
-        let decided = self.place_by_south_partition();
+        let decided = if self.reads_handshake_regions() {
+            self.place_by_south_partition()
+        } else {
+            Ok(None)
+        };
         // Without subregions the one partition is `Auto`, whose rule places no remote, so
         // the decision is to announce none, whatever the peer told us.
         #[cfg(not(feature = "south-subregions"))]
@@ -9421,10 +9477,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `ignore-and-replay` out, nor for a session that runs under another value; on
     /// `session-slot` an answer past [`HELD_ANSWER_MAX`] leaves the hold empty, and on every
     /// other profile the hold takes the answer whole.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     fn hold_handshake_answer(&self, bytes: &[u8]) {
         if !matches!(
             self.params.policy.handshake_stray_message(),
@@ -9445,10 +9498,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Let go of the held answer: the establishment it belongs to is over.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     fn release_handshake_answer(&self) {
         for slot in &self.held_answer {
             R::with_mutex_mut(slot, |held| held.clear());
@@ -9456,10 +9506,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The bytes of the held establishment answer, if one is held: what a replay sends.
-    #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept")
-    ))]
+    #[cfg(wz_held_answer)]
     pub fn held_answer_len(&self) -> usize {
         self.held_answer
             .iter()
@@ -9474,8 +9521,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
-        any(feature = "codec-init-body", feature = "codec-open-body"),
-        any(feature = "session-unicast-open", feature = "session-unicast-accept"),
+        wz_held_answer,
         any(
             wz_frame_admission,
             all(
@@ -9538,7 +9584,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// The OpenAck is judged in the same hold: refused, and nothing of it taken, when no OpenAck
     /// is awaited (`open_ack_awaited`'s question) or when its `0x7` REMOTE-BOUND is present and
-    /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest.
+    /// invalid (`admit_peer_remote_bound`'s refusal). Its bound is taken with the rest; a session
+    /// that does not read the regions takes none and refuses none.
     // Called from the admission of a frame walk alone (`drive::decide_admitted`) and by the
     // bundle's tests, in the builds those compile in.
     #[cfg(all(
@@ -9558,8 +9605,13 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if !f.handshake.awaiting_open_ack {
                 return OpenAckAdmission::NotAwaited;
             }
-            let Ok(bound) = bound else {
-                return OpenAckAdmission::BoundRefused;
+            let bound = if self.reads_handshake_regions() {
+                let Ok(bound) = bound else {
+                    return OpenAckAdmission::BoundRefused;
+                };
+                bound
+            } else {
+                None
             };
             f.handshake.peer_remote_bound = bound;
             f.handshake.awaiting_open_ack = false;
@@ -9593,7 +9645,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(InboundFrame, usize), InboundParseError> {
         // Returned where it lies: `?` and an `Ok` around it would be two more copies of
         // the 712-byte frame in the frame of whatever inlines this.
-        let parsed = parse_inbound_consuming(bytes);
+        let parsed = crate::inbound::parse_inbound_consuming_under(self.chain_rules(), bytes);
         if let Ok((frame, _)) = &parsed {
             self.observe_inbound(frame, ReadClock);
         }
@@ -9614,7 +9666,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         out: &mut InboundFrame,
         receipt: X,
     ) -> Result<usize, InboundParseError> {
-        let used = crate::inbound::parse_inbound_consuming_into(bytes, out)?;
+        let used = crate::inbound::parse_inbound_consuming_into(self.chain_rules(), bytes, out)?;
         self.observe_inbound(out, receipt);
         Ok(used)
     }
@@ -10107,6 +10159,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
+    /// Whether this link is admitted by its node in its handshake: a lease of the node's admission
+    /// is installed ([`Self::install_link_admission`]), as on every link of a node that admits
+    /// its links (a tokio peer's or router's, and a cooperative session's under its
+    /// `link-admission` policy). A peer's `MaxLinks` before the link is up then reads as the link
+    /// refused; on a link with none, a client's among them, it is any Close, as upstream's open
+    /// takes one.
+    // Read by the admission of a frame walk alone (`drive::decide_admitted`).
+    #[cfg(all(
+        wz_frame_admission,
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-close"
+    ))]
+    pub(crate) fn admits_link(&self) -> bool {
+        R::with_mutex_mut(&self.link.link_lease, |slot| slot.is_some())
+    }
+
     /// This link has left its node's admission: its place is free for the next link to the same
     /// node. The node calls it when the link's face goes; the lease's drop does it otherwise.
     #[cfg(all(feature = "link-admission", target_has_atomic = "ptr"))]
@@ -10266,6 +10335,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         });
     }
 
+    /// States the first sequence number this link announces in its Open, in place of the origin
+    /// derived from the two zids: the engine that makes the link calls it before the handshake
+    /// starts, for a link whose endpoint states one (`docs/design/zext-link-settings.md`, section
+    /// 2.2). The Open announces it projected onto the negotiated ring, and the link's first frame
+    /// carries it.
+    #[cfg(feature = "link-settings")]
+    pub fn state_initial_sn(&self, initial_sn: u64) {
+        self.with_facts(|facts| facts.handshake.stated_initial_sn = Some(initial_sn));
+    }
+
     /// Initiator-side InitAck identity admission, the dispatcher pre-classify
     /// beside [`Self::init_ack_caps_acceptable`]: `false` when this session's
     /// dial named a node ([`Self::expect_peer_zid`]) and the InitAck carries
@@ -10291,7 +10370,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// pico's dbuf-clear (rx.c:112-113).
     pub fn admit_rx_frame_sn(&self, priority: Priority, reliable: bool, sn: u64) -> bool {
         !matches!(
-            self.admit_rx_frame_sn_judged(priority, reliable, sn),
+            self.admit_rx_head(crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn
+            }),
             crate::sn::RxAdmit::Stale
         )
     }
@@ -10299,19 +10382,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// [`Self::admit_rx_frame_sn`] with the gate's whole verdict: the same
     /// conduit and the same baseline move, and a forward jump of the sequence
     /// number reported as [`crate::sn::RxAdmit::Gap`] instead of folded into a
-    /// pass.
-    pub fn admit_rx_frame_sn_judged(
-        &self,
-        priority: Priority,
-        reliable: bool,
-        sn: u64,
-    ) -> crate::sn::RxAdmit {
+    /// pass. The head is judged by the session's one peer row, as a group's
+    /// member's is by its own ([`crate::peer_rx::PeerRx::admit_head`]).
+    pub fn admit_rx_head(&self, head: crate::peer_rx::RxHead) -> crate::sn::RxAdmit {
         // R311y215 — the SN gate is per-(priority, reliable) conduit; a non-QoS
         // session passes `Priority::DEFAULT` and gates on the single conduit. The conduit's
         // baseline and the ring the peer's capabilities give are words of the gates', so a frame
         // is judged under no lock.
-        self.peer
-            .admit_frame(priority, reliable, crate::sn::from_wire(sn))
+        self.peer.admit_head(head)
     }
 
     /// Whether [`Self::admit_rx_frame_sn`] would admit `sn` on its conduit now: the gate's verdict
@@ -10739,10 +10817,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // are the same refusal as a gate found closed (the gate closed between the two reads).
         // Read once, here, before any conduit lock is taken.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        let limits = if self.congestion_close_ordered() || !self.session_send_available() {
-            None
-        } else {
+        let limits = if self.sends_open() {
             self.negotiated_tx_limits_for(wire_reliability)
+        } else {
+            None
         };
         let Some((mtu, sn_mask)) = limits else {
             // R2825 — no link can take it: upstream's `no-link` drop.
@@ -10950,9 +11028,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         };
         #[cfg(feature = "tx-probe")]
         let deadline = if probing {
-            PushDeadline::probe(droppable)
+            PushDeadline::probe(droppable, &self.params.tx_queue)
         } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable)
+            PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
         };
@@ -11149,7 +11227,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     return Err(SendWireError::HeldConduit);
                 }
                 if !droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-                    return Err(SendWireError::TransportUnavailable);
+                    return Err(SendWireError::Expired);
                 }
                 Ok(Dispatched::Sent)
             }
@@ -11329,13 +11407,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// was a frame and a send of its own. No window opens: every message that is not a reply,
     /// from this thread or another, is sent at once, and the frame the replies left open goes
     /// out before it. Answers whether this call raised the hold, to be handed to the release; a
-    /// hold already raised is left to the call that raised it. Without `transport-batching`, or
-    /// without `query-replies-with-final` (the zenoh-pico preset), nothing is held and this
-    /// answers `false`: each reply leaves as it is made.
+    /// hold already raised is left to the call that raised it. Without `transport-batching`,
+    /// without `query-replies-with-final` (the zenoh-pico preset), or on a queue that does not
+    /// hold them (`TxQueueConf::replies_with_final`, pico's under the policy of that name off),
+    /// nothing is held and this answers `false`: each reply leaves as it is made.
     pub fn hold_replies(&self) -> bool {
         #[cfg(feature = "transport-batching")]
         {
             crate::transport_tx::REPLIES_HOLD
+                && self.params.tx_queue.replies_with_final
                 && self
                     .tx
                     .conduits
@@ -11959,9 +12039,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ///
     /// No room in that time is settled here as the send settles it: counted as a congestion drop
     /// and the expiry judged by the `tx-expiry-keeps-session` policy, answered `Expired` where the
-    /// session closes and [`SendWireError::TransportUnavailable`] where it is kept, as the send
-    /// answers then. A link with no outbound slot claimable is `Send`: its stack is not what it
-    /// waits for, and the sender's own send finds the slot or waits for it its own way.
+    /// session closes and [`SendWireError::Expired`] where it is kept, as the send answers then.
+    /// A link with no outbound slot claimable is `Send`: its stack is not what it waits for, and
+    /// the sender's own send finds the slot or waits for it its own way.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn wait_for_wire_room(&self, priority: Priority) -> Result<WireRoom, SendWireError> {
         if self.congestion_close_ordered() || !self.session_send_available() {
@@ -11992,7 +12072,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             &crate::stats::NetworkStatsClass::unread(),
         );
         if self.settle_blocking_expiry() == TxExpiry::Kept {
-            return Err(SendWireError::TransportUnavailable);
+            return Err(SendWireError::Expired);
         }
         Ok(WireRoom::Expired)
     }
@@ -13270,6 +13350,32 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         .map(|sent| sent.map(|_| ()))
     }
 
+    /// [`Self::send_push_qos`] offered to the link without waiting for room of any kind: a link
+    /// whose pool has no slot for it now, whose stack has no room for it now, or whose conduit
+    /// another sender holds leaves it unsent and the caller's ([`Probed::NoRoom`]), with nothing
+    /// counted as dropped and nothing closed, where [`Self::try_send_push_qos`] waits for a stack
+    /// as the caller's own send does. What a publish that states an admission retry offers each
+    /// link on each pass (`crate::admission_retry::RetryPasses`): a frame it would otherwise wait
+    /// for and drop is offered again on the next pass.
+    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    pub fn offer_push_qos(
+        &self,
+        key: crate::named_key::NamedKey<'_>,
+        parts: PushParts<'_>,
+        send: SendAs,
+    ) -> Option<Result<Probed, SendWireError>> {
+        let form = parts.form(key)?;
+        self.send_push_at(
+            DispatchStage::Probe,
+            key,
+            parts.value,
+            parts.meta.qos,
+            form,
+            send,
+        )
+        .map(|sent| sent.map(Probed::of))
+    }
+
     /// R311y215 — the express (priority-carrying) twin of
     /// [`Self::send_push_literal`]: dispatch a `Put` Push on the given QoS
     /// `priority` conduit. On a session that negotiated QoS (`Self::is_qos`) a
@@ -13451,10 +13557,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // The upper end of the id space is the type: a mapping id is an
         // `ExprId`, as zenoh's `DeclareKeyExpr.id` is and zenoh-pico's
         // `uint16_t _id` is, so no id a caller can name is too wide for the wire.
-        // The key's own judgement is the outbound key gate's, in a build that has it; without
-        // it the suffix is sent as it is held, as zenoh-pico sends it.
+        // The key's own judgement is the outbound key gate's, where the session holds its keys
+        // to it in a build that has it; otherwise the suffix is sent as it is held, as zenoh-pico
+        // sends it.
         #[cfg(feature = "outbound-key-canon")]
-        check_outbound_keyexpr_pico_safe(suffix)?;
+        self.params.key_gate.judge(suffix)?;
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -13715,7 +13822,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = complete;
         #[cfg(any(not(feature = "alloc"), feature = "tx-lend-only"))]
         {
-            key.check_outbound()?;
+            key.check_outbound(self.params.key_gate)?;
             let (mapping_id, suffix) = (key.wire().id(), key.wire().suffix());
             let what = match kind {
                 #[cfg(feature = "declare-subscriber")]
@@ -14072,7 +14179,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // `dispatch_declare` — the module-level `use` is `liveliness-token`-gated but this
         // build half is reachable under bare `declare-token` (the `send_declare_token` wrapper
         // path).
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_token(
             u64::from(token_id),
             key.wire().id(),
@@ -14100,7 +14207,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         subscriber_id: crate::wire_id::EntityId,
         key: crate::named_key::NamedKey<'_>,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         Ok(build_declare_subscriber(
             u64::from(subscriber_id),
             key.wire().id(),
@@ -14223,7 +14330,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         key: crate::named_key::NamedKey<'_>,
         complete: bool,
     ) -> Result<crate::transport_profile::owned::DeclareOwned, SendDeclareError> {
-        key.check_outbound()?;
+        key.check_outbound(self.params.key_gate)?;
         let mut declare = build_declare_queryable(
             u64::from(queryable_id),
             key.wire().id(),
@@ -14624,7 +14731,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// without the key ids ([`KeyWire::Declared`](crate::shared_key_ids::KeyWire::Declared)), as
     /// the literal, or by an id of the dictionary. A peer that announced itself a router is told
     /// the declared form under `shared`.
+    ///
+    /// Out of line: every send that names a key on a link asks it, so a build with the key ids
+    /// holds the choice once rather than at each send path.
     #[cfg(feature = "shared-key-ids")]
+    #[inline(never)]
     pub fn key_wire_on_link<'k>(&self, keyexpr: &'k str) -> crate::shared_key_ids::KeyWire<'k> {
         let to_router = self.peer_whatami_wire() == Some(0);
         self.with_facts(|facts| {
@@ -14636,7 +14747,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Keep the key form of each query of `event` that arrived by an id of the dictionary, so a
     /// reply on its key mirrors it (`try_send_response`): a Request the receive lends
     /// (`IterationEvent::InPlace`), read where its frame lies.
+    ///
+    /// Out of line, as `mirror_reply_key` is: each read that hands a Request on calls it.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-request"))]
+    #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         let from_router = self.peer_whatami_wire() == Some(0);
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
@@ -14654,7 +14768,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `response` with its key as the link's key ids say a reply names it: the request's id and
     /// rest with the mapping bit turned, when it answers a query kept by `note_requests`
     /// on the key that query named; unchanged otherwise.
+    ///
+    /// Out of line: each reply's send path calls it, so the mirror is held once.
     #[cfg(all(feature = "shared-key-ids", feature = "codec-response"))]
+    #[inline(never)]
     fn mirror_reply_key(&self, mut response: ResponseOwned) -> ResponseOwned {
         let (id, suffix) = crate::wireexpr_resolve::id_and_suffix(&response.keyexpr.body);
         let (0, Some(reply)) = (id, suffix) else {
@@ -14700,6 +14817,28 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// recover from.
     pub fn is_established(&self) -> bool {
         self.link.in_established()
+    }
+
+    /// Whether a data send on this session's link goes out now: its send gate is open (the
+    /// session is established and no write found the link's writer gone) and no close for
+    /// congestion was ordered. A send made while it is not is refused with
+    /// [`SendWireError::TransportUnavailable`] before anything is written, so an owner that keeps
+    /// what it sends for the link's next session reads it to tell a link that ended under it from
+    /// one that refused the send.
+    #[cfg(any(
+        feature = "codec-push",
+        feature = "codec-request",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "declare-keyexpr",
+        feature = "declare-subscriber",
+        feature = "declare-queryable",
+        feature = "declare-token",
+        feature = "declare-interest",
+        feature = "liveliness-token",
+    ))]
+    pub fn sends_open(&self) -> bool {
+        !self.congestion_close_ordered() && self.session_send_available()
     }
 
     /// Whether this transport's handshake completed: from the machine's `Established` entry until
@@ -16509,10 +16648,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     ing.reset();
                 }
             });
-            #[cfg(all(
-                any(feature = "codec-init-body", feature = "codec-open-body"),
-                any(feature = "session-unicast-open", feature = "session-unicast-accept")
-            ))]
+            #[cfg(wz_held_answer)]
             self.release_handshake_answer();
             // The liveness duties belong to the transport that was
             // established: the replacement link's Established entry starts
@@ -18042,9 +18178,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Initiator echoes the InitAck's cookie verbatim on OpenSyn, captured
     /// into `inbound_opensyn_cookie`; this admits it only if this node
     /// minted it (the MAC) in THIS handshake (the nonce). Mismatch ->
-    /// `false` -> the dispatcher drops the `OpenSynReceived` event so the FSM
-    /// stays at SentInitAck instead of sending its OpenAck and advancing to
-    /// Established.
+    /// `false` -> the dispatcher does not hand the engine `OpenSynReceived`, so
+    /// no OpenAck goes out and the session does not reach Established; what
+    /// the attempt does instead is `handshake-stray-message`'s (`drive.rs`).
     ///
     /// R2782 — the peer's zid is no longer an input. R86 bound the cookie to
     /// the zid held from the InitSyn; since R2769 the zid rides INSIDE the
@@ -18167,12 +18303,7 @@ mod lent_declaration_tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "tx-lend-only",
-    any(feature = "codec-init-body", feature = "codec-open-body"),
-    any(feature = "session-unicast-open", feature = "session-unicast-accept")
-))]
+#[cfg(all(test, feature = "tx-lend-only", wz_held_answer))]
 mod held_answer_tests {
     use super::{holds_answer, HELD_ANSWER_SLOTS};
     use crate::ext_chain_role::ExtChainRole;
@@ -18287,6 +18418,7 @@ impl<R: SessionRuntime, T: TimeSource> crate::namespace::LentIngress for Namespa
             .admit_namespace(false, |ing| crate::namespace::LentIngress::keyed(ing, key))
     }
 
+    #[cfg(feature = "codec-declare")]
     fn declare(&mut self, declare: &mut wz_codecs::declare::DeclareView<'_>) -> bool {
         self.0.admit_namespace(false, |ing| {
             crate::namespace::LentIngress::declare(ing, declare)
