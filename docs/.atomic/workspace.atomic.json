@@ -13841,6 +13841,26 @@
       "carry_forward_bullets": [
         "The properties documents are not judged: SCE's properties module does not parse at 47a3e50b32b (an unsubstituted {DOCUMENT_PREFIX}), fixed on SCE's formal-stack, waiting to land; the symbolic runs wait on SCE's Apalache type annotation. The capability's C ABI revision and capability id (wz-capi-pico capability.rs, zext version.h) and wz-fuzz's pico-ext forward are not moved yet. capability_cost_gate was not judged locally."
       ]
+    },
+    "Round 4962": {
+      "decision_summary": "W04: a Windows package's build statement is read from its build-statement.json, the file the packager writes it to, and checked against the manifest's statement_digest; the size plan, the size judge, the package test, the release findings and the perf matrix's Windows plan all read it through that one reader. The size plan had read a statement key the manifest never carries and refused every package. The packager copies wz's headers and examples byte for byte, their line ends kept, so a package built from a checkout with CRLF ends ships the checkout's bytes. Two gate reds of main are repaid: a pin a peer's reader change made true again, and a feature with no row in the gate diagnostic.",
+      "changes_bullets": [
+        "pico_windows_package.py: package_statement reads build-statement.json and checks statement_digest; read_package, size_facts, package_facts, test and release findings use it",
+        "pico_windows_package.py: source_text keeps a header's bytes and line ends; selftest fixtures are written and compared as bytes, with a CRLF control",
+        "perf_matrix.py: the Windows plan reads a package's statement through package_statement",
+        "prose_named_identifier_gate.py pins Z_CONGESTION_CONTROL_DEFAULT again; feature_gate_diagnostic.py lists lease-expiry-close as gating no public path"
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK; perf_matrix --selftest 233/233",
+        "Gates rc 0: abi baseline, shipped names, wz_config check/presets/selftest, prose-name, feature census, nondefault legs, drop-in header, feature-gate diagnostic, run-ci leg ledger, release proof, citations, no-heap ratchet selftest, fmt, bash -n"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The size plan and the selftest have not yet run on the Windows host; the next x64 and x86 size round reads them there"
+      ]
     }
   },
   "inventory_entries": {
