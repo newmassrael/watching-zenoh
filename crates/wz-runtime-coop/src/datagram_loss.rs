@@ -11,8 +11,9 @@
 //! once it has room ([`socket_rows`]). lwIP's raw UDP API has no code of its own for a datagram
 //! too long: `udp_sendto` answers `ERR_MEM` both for a datagram too long to take UDP's header and
 //! for no pbuf to put that header in (`vendor/lwip/src/core/udp.c` @ `packet too large to add a
-//! UDP header`), so its rows lose the datagram alone as one with no room ([`lwip_rows`]). Any
-//! other code is a socket that sends no more, and ends the link's writer.
+//! UDP header`), so its rows lose the datagram alone as one with no room; a datagram longer than
+//! the socket sends is the socket's own refusal by length, and its row is the one too long
+//! ([`lwip_rows`]). Any other code is a socket that sends no more, and ends the link's writer.
 //!
 //! The rows name each code by what it says; the numbers are the stack's own (`EMSGSIZE` is 90 on
 //! Linux and 122 on Zephyr), so a stack passes its own for the names, read from its own headers.
@@ -67,14 +68,17 @@ pub const fn socket_rows<C>(too_long: C, would_block: C, no_buffers: C) -> LossR
     ])
 }
 
-/// The rows of lwIP's raw UDP API, given lwIP's `err_t` numbers for the names and the refusal its
-/// caller makes when lwIP's heap has no pbuf to copy the datagram into (`no_pbuf`). `ERR_MEM` is
+/// The rows of lwIP's raw UDP API, given the refusal its caller makes of a datagram longer than
+/// the socket sends (`too_long`, known by the length and never asked of lwIP), lwIP's `err_t`
+/// numbers for the names, and the refusal its caller makes when lwIP's heap has no pbuf to copy
+/// the datagram into (`no_pbuf`). `ERR_MEM` is
 /// `udp_sendto`'s for a datagram too long to take UDP's header and for no pbuf to hold that
 /// header (`vendor/lwip/src/core/udp.c` @ `could not allocate header`); `ERR_BUF` is IP's output
 /// for a pbuf with no room for IP's header (`vendor/lwip/src/core/ipv4/ip4.c` @ `not enough room
 /// for IP header in pbuf`).
-pub const fn lwip_rows<C>(err_mem: C, err_buf: C, no_pbuf: C) -> LossRows<C, 3> {
+pub const fn lwip_rows<C>(too_long: C, err_mem: C, err_buf: C, no_pbuf: C) -> LossRows<C, 4> {
     LossRows([
+        (too_long, DatagramLoss::Oversize),
         (err_mem, DatagramLoss::NoRoom),
         (err_buf, DatagramLoss::NoRoom),
         (no_pbuf, DatagramLoss::NoRoom),
@@ -98,12 +102,14 @@ mod tests {
         assert_eq!(rows.lost(9), None, "CONTROL: the socket is gone");
     }
 
-    /// lwIP's codes of no room lose the datagram alone, and a routing failure ends the writer
-    /// (the CONTROL).
+    /// lwIP's codes of no room lose the datagram alone, a datagram the caller refused by its
+    /// length is lost alone as one too long, and a routing failure ends the writer (the CONTROL).
     #[test]
-    fn lwip_loses_the_datagram_alone_only_for_its_codes_of_no_room() {
-        // ERR_MEM, ERR_BUF and a caller's code for no pbuf; ERR_RTE is the CONTROL.
-        let rows = lwip_rows(-1i8, -2, i8::MIN);
+    fn lwip_loses_the_datagram_alone_only_for_its_codes_of_no_room_or_length() {
+        // A caller's code for too long, ERR_MEM, ERR_BUF and a caller's code for no pbuf;
+        // ERR_RTE is the CONTROL.
+        let rows = lwip_rows(i8::MAX, -1i8, -2, i8::MIN);
+        assert_eq!(rows.lost(i8::MAX), Some(DatagramLoss::Oversize));
         assert_eq!(rows.lost(-1), Some(DatagramLoss::NoRoom));
         assert_eq!(rows.lost(-2), Some(DatagramLoss::NoRoom));
         assert_eq!(rows.lost(i8::MIN), Some(DatagramLoss::NoRoom));

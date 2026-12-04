@@ -181,9 +181,11 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
     }
 }
 
-/// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own
-/// refusal of a datagram lwIP's heap had no pbuf for (`LinkError::PbufAlloc`).
-const LOSS_ROWS: LossRows<LinkError, 3> = lwip_rows(
+/// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own:
+/// of a datagram longer than its socket sends (`LinkError::TooLong`), and of one lwIP's heap had
+/// no pbuf for (`LinkError::PbufAlloc`).
+const LOSS_ROWS: LossRows<LinkError, 4> = lwip_rows(
+    LinkError::TooLong,
     LinkError::SEND_NO_MEMORY,
     LinkError::SEND_NO_HEADER_ROOM,
     LinkError::PbufAlloc,
@@ -408,11 +410,33 @@ mod tests {
     }
 
     /// A send lwIP refused for want of memory or of room for a header loses that datagram alone,
-    /// and so does one lwIP's heap had no pbuf for; a refusal for no route, and an address lwIP
-    /// never carries, end the writer (the CONTROL). Turned red by rows in other numbers than
-    /// lwIP's `err_t`, or a refusal not read through them.
+    /// and so does one lwIP's heap had no pbuf for; a datagram longer than the socket sends is
+    /// refused whole and lost alone as one too long, and one of exactly that length goes; a
+    /// refusal for no route, and an address lwIP never carries, end the writer (the CONTROL).
+    /// Turned red by rows in other numbers than lwIP's `err_t`, a refusal not read through them,
+    /// or a send that cuts the long datagram instead of refusing it.
     #[test]
     fn a_refused_send_loses_the_datagram_alone_only_for_lwips_codes_of_no_room() {
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let net = net(link);
+        let socket = LwipDatagram::bind(&net, at(7511)).expect("bind");
+        let past = std::vec![0x5Au8; SESSION_RX_SLOT_SIZE + 1];
+        let refused = socket
+            .send_to(at(7512), &past)
+            .expect_err("a datagram past the socket is refused");
+        assert_eq!(refused, LwipDatagramError::Link(LinkError::TooLong));
+        assert_eq!(
+            LwipDatagram::<Link>::lost_datagram(&refused),
+            Some(DatagramLoss::Oversize)
+        );
+        socket
+            .send_to(at(7512), &past[..SESSION_RX_SLOT_SIZE])
+            .expect("CONTROL: a datagram of the socket's length goes");
+        // Nothing is bound at its port: the loopback is drained here, so no later test reads it.
+        link.poll_loopback();
+        link.check_timeouts();
+
         let lost = |refused| LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Link(refused));
         assert_eq!(lost(LinkError::SendFailed(-1)), Some(DatagramLoss::NoRoom));
         assert_eq!(lost(LinkError::SendFailed(-2)), Some(DatagramLoss::NoRoom));
