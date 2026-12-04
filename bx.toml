@@ -387,7 +387,9 @@ capabilities = ["multicast-loopback"]
 [commands.upstream-traces]
 run = "python3 scripts/formal/upstream_traces.py"
 capabilities = ["userns-netns"]
-needs = ["tcpdump", "bwrap", "ip"]
+# `ip` is not listed: it answers no --version (iproute2 takes -V), and the
+# userns-netns probe already runs it, which is the usability that counts.
+needs = ["tcpdump", "bwrap"]
 
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
