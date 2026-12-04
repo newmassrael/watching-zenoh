@@ -1538,6 +1538,35 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
     });
 }
 
+/// A get under a token, whose asker's own leg ends after its legs are issued, and whose one leg
+/// its link refused, is refused and told so in the hold that ends that leg: its callback is told it
+/// was refused and handed nothing. The CONTROL is the first get, issued and open. Turned red by
+/// the asker's end after the issue not refusing a get the call answers an error for
+/// (`CoopEngine::get_on`, `refuses`): the hand-out after it tells the get answered.
+#[test]
+fn a_get_under_a_token_whose_leg_is_refused_is_told_refused() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        let token = CancellationToken::new().expect("a token place is free");
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), under(&token));
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+    });
+}
+
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
 /// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
 /// nobody and ends before it returns. A client's one link is its session's, and its get is
