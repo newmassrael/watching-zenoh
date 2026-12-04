@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn link_policy_table_selftest_and_argv() {
-        assert_eq!(checks().len(), 26);
+        assert_eq!(checks().len(), 27);
         assert_eq!(selftest().stdout, "link-policy-table selftest: ok\n");
         let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
         let run = |args: &[&str]| {
