@@ -40,9 +40,8 @@
 
 use core::cell::RefCell;
 
-use wz_runtime_coop::session_drive::{
-    LinkOpenError, LinkProto, Locator, SessionDriveConfig, SessionRole,
-};
+use wz_runtime_coop::link_body::LinkBody;
+use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::{BoundedVec, CapacityFull};
 use wz_session_core::locator_directory::{DirectoryRefusal, DirectoryZid};
@@ -50,69 +49,24 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_mcu::admin_fixed::FixedNodeStatus;
 use wz_session_mcu::connect_manager::{NodeOpener, NodeRefusal, NodeState, PeerStore, SlotState};
 use wz_session_mcu::slot_admin::AdminCore;
-use wz_session_mcu::slot_dial::{events_of, Bind};
+use wz_session_mcu::slot_dial::events_of;
 
 use wz_link_lwip::LwipLink;
 
 use core::ops::Deref;
 
-use crate::driver::LwipUdpDriver;
-use crate::links::LwipLinks;
+use crate::datagram::LwipIpStack;
 use crate::listener::{Admission, SessionListener};
-use crate::session_host::{LwipStack, OpenRefused, SessionHost};
+use crate::session_host::{DialRefused, SessionHost};
 
 pub use wz_session_mcu::slot_admin::NodeRefused;
 pub use wz_session_mcu::slot_dial::{EventsOf, SessionFactory, SlotSession};
 
-/// How a dial opens its socket on lwIP: out of the pool the image declared, on a port the stack
-/// picks.
-pub struct LwipBinder<'a, L>
-where
-    L: Deref<Target = LwipLink> + Clone + 'static,
-{
-    links: &'a LwipLinks<L>,
-}
-
-impl<L> Bind<LwipUdpDriver> for LwipBinder<'_, L>
-where
-    L: Deref<Target = LwipLink> + Clone + 'static,
-{
-    // The port's lwIP has no IPv6 (`LwipLinks::bind_driver` refuses that family).
-    const IPV6: bool = false;
-
-    fn bind(&mut self, to: Locator) -> Result<LwipUdpDriver, LinkOpenError> {
-        // lwIP's links here are UDP sockets; a `tcp/` or `tls/` endpoint is not this stack's to
-        // dial.
-        let Some(ip) = to.as_ip() else {
-            return Err(LinkOpenError::Unsupported);
-        };
-        match ip.proto {
-            LinkProto::Udp => self.links.bind_driver(0, ip.at),
-            LinkProto::Tcp | LinkProto::Tls => Err(LinkOpenError::Unsupported),
-        }
-    }
-
-    // Made in the session's slot: the driver carries its outbound slot, which returned by
-    // value would be a copy in each frame of the dial it passed through.
-    fn bind_in(
-        &mut self,
-        to: Locator,
-        out: &mut core::mem::MaybeUninit<LwipUdpDriver>,
-    ) -> Result<(), LinkOpenError> {
-        let Some(ip) = to.as_ip() else {
-            return Err(LinkOpenError::Unsupported);
-        };
-        match ip.proto {
-            LinkProto::Udp => self.links.bind_driver_in(out, 0, ip.at),
-            LinkProto::Tcp | LinkProto::Tls => Err(LinkOpenError::Unsupported),
-        }
-    }
-}
-
 /// The [`Dialer`](wz_session_mcu::connect_manager::Dialer) of the slot profile over lwIP: the
-/// stack-neutral one, given lwIP's host and its socket pool.
+/// stack-neutral one, given lwIP's host, whose stack is also what binds a dial's socket, out of the
+/// pool the image declared.
 pub type SlotDialer<'a, C, L, F, const S: usize, const P: usize> =
-    wz_session_mcu::slot_dial::SlotDialer<'a, C, LwipStack<L>, LwipBinder<'a, L>, F, S, P>;
+    wz_session_mcu::slot_dial::SlotDialer<'a, C, LwipIpStack<L>, LwipIpStack<L>, F, S, P>;
 
 /// An MCU node a host can reach, and reconfigure, at runtime, on the slot profile.
 ///
@@ -121,11 +75,11 @@ pub type SlotDialer<'a, C, L, F, const S: usize, const P: usize> =
 pub struct SlotAdminNode<'a, C, L, F, const S: usize, const P: usize, const LANES: usize>
 where
     C: ClockSource + 'static,
-    L: Deref<Target = LwipLink> + Clone + 'static,
-    F: SessionFactory<C, LwipUdpDriver>,
+    // Copied: the node binds its dials through a copy of its host's stack.
+    L: Deref<Target = LwipLink> + Copy + 'static,
+    F: SessionFactory<C, LinkBody>,
 {
     host: &'a SessionHost<C, L, F::Entropy, S, P>,
-    links: &'a LwipLinks<L>,
     factory: &'a RefCell<F>,
     listener: &'static SessionListener<LANES>,
     listen_port: u16,
@@ -133,16 +87,17 @@ where
     timeouts: SessionTimeouts,
     /// What decides the same on every stack: the connect manager, the admin space declared on
     /// each session and the report (`wz_session_mcu::slot_admin`).
-    core: AdminCore<'a, C, LwipStack<L>, LwipBinder<'a, L>, F, S, P>,
-    accepted: BoundedVec<SlotSession<C, LwipUdpDriver>, LANES>,
+    core: AdminCore<'a, C, LwipIpStack<L>, LwipIpStack<L>, F, S, P>,
+    accepted: BoundedVec<SlotSession<C, LinkBody>, LANES>,
 }
 
 impl<'a, C, L, F, const S: usize, const P: usize, const LANES: usize>
     SlotAdminNode<'a, C, L, F, S, P, LANES>
 where
     C: ClockSource + 'static,
-    L: Deref<Target = LwipLink> + Clone + 'static,
-    F: SessionFactory<C, LwipUdpDriver>,
+    // Copied: the node binds its dials through a copy of its host's stack.
+    L: Deref<Target = LwipLink> + Copy + 'static,
+    F: SessionFactory<C, LinkBody>,
 {
     /// A node that listens on `listen_port` through `listener`, dials what `control`
     /// names, answers as `zid_hex` / `whatami` and reports through `status`. `peers` is the
@@ -159,7 +114,6 @@ where
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         host: &'a SessionHost<C, L, F::Entropy, S, P>,
-        links: &'a LwipLinks<L>,
         factory: &'a RefCell<F>,
         listener: &'static SessionListener<LANES>,
         control: &'static wz_session_mcu::admin_host::ConnectControl,
@@ -172,7 +126,6 @@ where
     ) -> Result<Self, NodeRefused> {
         Ok(Self {
             host,
-            links,
             factory,
             listener,
             listen_port,
@@ -180,7 +133,7 @@ where
             timeouts,
             core: AdminCore::new(
                 host,
-                LwipBinder { links },
+                *host.stack(),
                 factory,
                 timeouts,
                 control,
@@ -194,22 +147,19 @@ where
     }
 
     /// The sessions a host reached this node on, while there are any.
-    pub fn accepted(&self) -> impl Iterator<Item = &SlotSession<C, LwipUdpDriver>> {
+    pub fn accepted(&self) -> impl Iterator<Item = &SlotSession<C, LinkBody>> {
         self.accepted.iter()
     }
 
     /// Call `f` for each session this node dialled and holds, with the endpoint it was
     /// dialled for, in the list's order.
-    pub fn for_each_dialled(&self, f: impl FnMut(&str, &SlotSession<C, LwipUdpDriver>)) {
+    pub fn for_each_dialled(&self, f: impl FnMut(&str, &SlotSession<C, LinkBody>)) {
         self.core.for_each_dialled(f);
     }
 
     /// Call `f` for each session this node holds with a node it was asked to open by its zid,
     /// with the zid it was dialled for, in the order the nodes were asked for.
-    pub fn for_each_dialled_node(
-        &self,
-        f: impl FnMut(&DirectoryZid, &SlotSession<C, LwipUdpDriver>),
-    ) {
+    pub fn for_each_dialled_node(&self, f: impl FnMut(&DirectoryZid, &SlotSession<C, LinkBody>)) {
         self.core.for_each_dialled_node(f);
     }
 
@@ -267,7 +217,7 @@ where
         if self.listening {
             return;
         }
-        if let Ok(socket) = self.links.bind_socket(self.listen_port) {
+        if let Ok(socket) = self.host.stack().net().bind_socket(self.listen_port) {
             // A listener that already has a socket hands the new one back, which
             // drops it, returning its cell to the pool.
             self.listening = self.listener.listen(socket).is_ok();
@@ -283,8 +233,8 @@ where
         let timeouts = self.timeouts;
         let accepted = &mut self.accepted;
         self.listener.accept_pass(
-            self.links.link(),
-            &mut |admission: Admission| -> Result<(), OpenRefused> {
+            self.host.stack().net().link(),
+            &mut |admission: Admission| -> Result<(), DialRefused> {
                 let entropy = factory.borrow_mut().entropy();
                 let opened = host.admit(
                     admission,

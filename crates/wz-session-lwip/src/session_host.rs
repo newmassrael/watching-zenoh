@@ -3,13 +3,14 @@
 
 //! How a node of the `session-slot` profile opens a session on lwIP, dialled or accepted.
 //!
-//! The host itself, which claims a socket's driver slot, a pump cell and a task cell in that
-//! order and refuses with a count and nothing taken when one has no room (fixed-memory step S6,
-//! exhaustion cases R1 and R2), is written once for every stack in
-//! [`wz_session_mcu::slot_host`]. This module is what lwIP adds to it: [`LwipStack`], which
-//! names lwIP's driver and pump link for the host, and [`SessionHost`], the host with the two
-//! ways a session reaches it that are lwIP's own, the listener's admission
-//! ([`SessionHost::admit`]) and the socket pool ([`SessionHost::dial`]).
+//! The host itself, which claims a session slot, a pump cell and a task cell in that order and
+//! refuses with a count and nothing taken when one has no room (fixed-memory step S6, exhaustion
+//! cases R1 and R2), is written once for every stack in [`wz_session_mcu::slot_host`], and the
+//! stack is the engine's own over lwIP's sockets ([`LwipIpStack`]), whose link is the one
+//! `LinkBody` every stack's session holds. This module is what lwIP adds to it: [`SessionHost`],
+//! the host with the two ways a session reaches it that are lwIP's own, the listener's admission
+//! ([`SessionHost::admit`]) and a dial out of the socket pool the stack binds from
+//! ([`SessionHost::dial`]).
 //!
 //! The file is named for the host, not for the opening, because `session_open.rs` of
 //! `wz-runtime-tokio` is cited by that name in the store's reasons, and a second file of that
@@ -18,8 +19,9 @@
 use core::net::SocketAddr;
 use core::ops::Deref;
 
-use wz_link_lwip::LwipLink;
-use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig};
+use wz_link_lwip::{ipv4_octets, LwipLink};
+use wz_runtime_coop::link_body::LinkBody;
+use wz_runtime_coop::session_drive::{DriverPump, Locator, PumpSlots, SessionDriveConfig};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -27,36 +29,12 @@ use wz_session_core::driver_loop::EventSink;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_slot::SessionSlots;
-use wz_session_mcu::slot_host::{SessionHost as StackHost, SlotStack};
+use wz_session_mcu::slot_host::SessionHost as StackHost;
 
 pub use wz_session_mcu::slot_host::{DialRefused, OpenRefused, OpenedSession};
 
-use crate::driver::{DriverHandle, LwipUdpDriver};
-use crate::links::LwipLinks;
-use crate::listener::{Admission, LaneGuard};
-use crate::session_drive::LwipSessionLink;
-
-/// lwIP as a stack of the session host: its UDP driver sits in the session slot, and the drive
-/// loop pumps it through a [`LwipSessionLink`], which holds `L`, the handle to lwIP's input path.
-pub struct LwipStack<L> {
-    link: L,
-}
-
-impl<L> SlotStack for LwipStack<L>
-where
-    L: Deref<Target = LwipLink> + Clone + 'static,
-{
-    type Driver = LwipUdpDriver;
-    type Pump = LwipSessionLink<L>;
-    type Lane = LaneGuard;
-
-    fn pump(&self, driver: DriverHandle, lane: Option<LaneGuard>) -> LwipSessionLink<L> {
-        match lane {
-            Some(lane) => LwipSessionLink::with_lane(self.link.clone(), driver, lane),
-            None => LwipSessionLink::new(self.link.clone(), driver),
-        }
-    }
-}
+use crate::datagram::LwipIpStack;
+use crate::listener::Admission;
 
 /// Where a dial goes and the node it is made for: the peer's address, and the zid of the node the
 /// dial is for or `None` for a dial made to the address alone (decision D4 of
@@ -99,7 +77,7 @@ where
     L: Deref<Target = LwipLink> + Clone + 'static,
     E: EntropySource + Send + 'static,
 {
-    host: StackHost<C, LwipStack<L>, E, S, P>,
+    host: StackHost<C, LwipIpStack<L>, E, S, P>,
 }
 
 impl<C, L, E, const S: usize, const P: usize> Deref for SessionHost<C, L, E, S, P>
@@ -108,7 +86,7 @@ where
     L: Deref<Target = LwipLink> + Clone + 'static,
     E: EntropySource + Send + 'static,
 {
-    type Target = StackHost<C, LwipStack<L>, E, S, P>;
+    type Target = StackHost<C, LwipIpStack<L>, E, S, P>;
 
     fn deref(&self) -> &Self::Target {
         &self.host
@@ -135,43 +113,42 @@ where
     L: Deref<Target = LwipLink> + Clone + 'static,
     E: EntropySource + Send + 'static,
 {
-    /// A host over `sessions` and `pumps`, running tasks on `local` and pumping lwIP through
-    /// `link`.
+    /// A host over `sessions` and `pumps`, running tasks on `local` and opening its links through
+    /// `stack`: lwIP's sockets, out of the pool its links bind from, and the image's tables of
+    /// frame buffers.
     pub fn new(
         local: CoopLocalSet<C>,
-        sessions: &'static SessionSlots<
-            CoopRuntime<C, LwipUdpDriver>,
-            CoopTime<C>,
-            LwipUdpDriver,
-            E,
-            S,
-        >,
-        pumps: &'static PumpSlots<C, LwipSessionLink<L>, P, LwipUdpDriver>,
-        link: L,
+        sessions: &'static SessionSlots<CoopRuntime<C, LinkBody>, CoopTime<C>, LinkBody, E, S>,
+        pumps: &'static PumpSlots<C, DriverPump<LinkBody>, P, LinkBody>,
+        stack: LwipIpStack<L>,
     ) -> Self {
         Self {
-            host: StackHost::new(local, sessions, pumps, LwipStack { link }),
+            host: StackHost::new(local, sessions, pumps, stack),
         }
     }
 
     /// Admit the session an [`Admission`] asks for, as an acceptor: what the listener's
-    /// `accept_pass` closure calls.
+    /// `accept_pass` closure calls. The session's link reads the listener's socket for the
+    /// admitted peer alone, and takes a frame buffer from the stack's table, whose having none
+    /// free is [`DialRefused::Link`]; every other refusal is the table's that said no
+    /// ([`DialRefused::Open`]).
     pub fn admit<F>(
         &self,
         admission: Admission,
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
-        on_event: impl FnOnce(&SessionHandle<C, LwipUdpDriver>) -> F,
-    ) -> Result<OpenedSession<C, LwipUdpDriver>, OpenRefused>
+        on_event: impl FnOnce(&SessionHandle<C, LinkBody>) -> F,
+    ) -> Result<OpenedSession<C, LinkBody>, DialRefused>
     where
         F: EventSink + 'static,
     {
-        let peer = admission.peer();
-        let (socket, lane) = admission.into_parts();
-        self.host.open_in(
-            |place| Admission::driver_in(socket, peer, place),
-            Some(lane),
+        let stack = self.host.stack();
+        let (addr, port) = admission.peer();
+        let peer = SocketAddr::from((ipv4_octets(addr), port));
+        let socket = admission.into_socket(stack.net().link().clone());
+        self.host.open_over(
+            |out| stack.datagram_link_in(socket, peer, out),
             entropy,
             params,
             config,
@@ -185,19 +162,19 @@ where
     /// when a later table refuses; the `InitSyn` leaves only once the session's task first runs.
     pub fn dial<F>(
         &self,
-        links: &LwipLinks<L>,
         target: DialTarget,
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
-        on_event: impl FnOnce(&SessionHandle<C, LwipUdpDriver>) -> F,
-    ) -> Result<OpenedSession<C, LwipUdpDriver>, DialRefused>
+        on_event: impl FnOnce(&SessionHandle<C, LinkBody>) -> F,
+    ) -> Result<OpenedSession<C, LinkBody>, DialRefused>
     where
         F: EventSink + 'static,
     {
         let DialTarget { peer, expected_zid } = target;
+        let stack = self.host.stack();
         self.host.dial(
-            |out| links.bind_driver_in(out, 0, peer),
+            |out| stack.bind_initiator_in(Locator::udp(peer), out),
             expected_zid,
             entropy,
             params,

@@ -1332,6 +1332,12 @@ where
     L: StreamDial,
     L::Stream: 'static,
 {
+    /// The network this stack's datagram sockets are bound in ([`DatagramSocket::Net`]): what a
+    /// caller that holds a socket of its own (a listener's) reaches the same network through.
+    pub const fn net(&self) -> &U::Net {
+        &self.net
+    }
+
     /// The same stack, whose `tls/` links run over the secure channels `tls` opens.
     pub fn with_tls<S: StreamDial>(self, tls: S) -> IpStack<U, D, S> {
         IpStack {
@@ -1408,6 +1414,28 @@ where
                 LinkBody::stream_in(out, |place| link_over_in(place, channel, rx, tx));
             }
         }
+        Ok(())
+    }
+
+    /// The link over `socket`, a datagram socket the caller holds already, bound to `peer` and
+    /// written into `out`: a listener's socket, read for the one peer it admitted, whose session
+    /// the host opens as it opens a dialled one. Its buffers are claimed from the image's tables
+    /// as a dial's are ([`Self::bind_initiator_in`]), once its ends are found to fit the build's
+    /// rows; a table with no buffer free is [`LinkOpenError::Exhausted`], and `socket` goes with
+    /// the refusal. `out` is written exactly when `Ok` is answered.
+    pub fn datagram_link_in(
+        &self,
+        socket: U,
+        peer: SocketAddr,
+        out: &mut core::mem::MaybeUninit<LinkBody>,
+    ) -> Result<(), LinkOpenError> {
+        if !datagram_ends_fit(&socket, Some(peer)) {
+            return Err(LinkOpenError::Unsupported);
+        }
+        let (rx, tx) = self.claim_datagram()?;
+        out.write(LinkBody::Datagram(
+            DatagramFlow::initiator_in(socket, peer, rx, tx).with_idle_wait_ms(self.idle_wait_ms),
+        ));
         Ok(())
     }
 
@@ -2066,6 +2094,49 @@ mod tests {
         let tcp = stack.bind(Locator::tcp(ROUTER)).expect("a stream link");
         assert_eq!(LEND_RX.in_use(), 1, "CONTROL: a stream link claims one");
         drop(tcp);
+    }
+
+    #[cfg(feature = "session-slot")]
+    static HELD_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static HELD_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A socket the caller holds already (a listener's, for the peer it admitted) is made a link
+    /// bound to that peer, with its frame buffer from the stack's table; a second while the table
+    /// is full is refused as exhausted, its socket let go and nothing claimed. Turned red by a link
+    /// bound to any peer but the one it was handed, or by one written when the table had no buffer
+    /// for it.
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_socket_the_caller_holds_is_made_a_link_bound_to_the_peer_it_names() {
+        let stack = IpStack::<Lends, Dial>::new(NODE, &HELD_RX, &HELD_TX, Dial);
+        let held = |port| Lends::bind(&(), SocketAddr::new(NODE, port)).expect("a socket");
+        let mut place = core::mem::MaybeUninit::uninit();
+        stack
+            .datagram_link_in(held(7447), ROUTER, &mut place)
+            .expect("a link over the socket");
+        // SAFETY: `datagram_link_in` answered `Ok`, so it wrote the place.
+        let link = unsafe { place.assume_init() };
+        assert!(matches!(link, LinkBody::Datagram(_)));
+        assert_eq!(
+            link.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
+            Some("udp/10.0.0.1:7447")
+        );
+        assert_eq!(HELD_TX.in_use(), 1, "the frame buffer is the table's");
+        assert_eq!(
+            HELD_RX.in_use(),
+            0,
+            "a lending socket claims no receive buffer"
+        );
+
+        let mut second = core::mem::MaybeUninit::uninit();
+        assert!(matches!(
+            stack.datagram_link_in(held(7448), ROUTER, &mut second),
+            Err(LinkOpenError::Exhausted)
+        ));
+        assert_eq!(HELD_TX.in_use(), 1, "the refusal claimed nothing");
+        drop(link);
+        assert_eq!(HELD_TX.in_use(), 0);
     }
 
     #[cfg(feature = "session-slot")]

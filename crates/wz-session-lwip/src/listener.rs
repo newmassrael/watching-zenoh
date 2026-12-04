@@ -41,9 +41,9 @@
 //! ## The shared queue
 //!
 //! The sessions of one listener read from one receive queue, each taking only the
-//! datagrams its own peer sent: its driver is bound to the peer of its
-//! [`LaneGuard`], which [`LwipSessionLink`](crate::session_drive::LwipSessionLink)
-//! holds, and leaves the others' where they are. That keeps the
+//! datagrams its own peer sent: its link's socket is the listener's read through its
+//! [`LaneGuard`] ([`Admission::into_socket`]), which holds the lane and leaves the
+//! others' datagrams where they are. That keeps the
 //! in-place receive (a datagram is read where the socket's queue holds it, and a
 //! frame a MAC lent is read where the controller wrote it) for accepted sessions
 //! too, at one cost the image should know: the queue is one session's size, not N
@@ -58,12 +58,14 @@
 
 use core::cell::{Cell, OnceCell, RefCell};
 
+use core::ops::Deref;
+
 use wz_link_lwip::rx_sockets::SessionRxSocket;
 use wz_link_lwip::LwipLink;
 use wz_session_core::datagram_peer::is_init_syn;
 
-use crate::driver::{LwipUdpDriver, SessionSocket};
-use crate::session_host::OpenRefused;
+use crate::datagram::LwipDatagram;
+use crate::session_host::{DialRefused, OpenRefused};
 
 /// A remote end as lwIP names it: the address word and the port.
 type Peer = (u32, u16);
@@ -82,6 +84,9 @@ pub struct ListenerCounts {
     pub refused_no_pump_cell: u32,
     /// `InitSyn`s dropped because the task table refused the session's task.
     pub refused_no_task_cell: u32,
+    /// `InitSyn`s dropped because the stack could not make the session's link: the image's table
+    /// of frame buffers had none free.
+    pub refused_no_link: u32,
     /// `InitSyn`s dropped because the node's sessions offer a width of sequence numbers the
     /// build's `sn-resolution` domain leaves out: no session of the node can be accepted until
     /// its parameters change.
@@ -97,6 +102,7 @@ impl ListenerCounts {
             .saturating_add(self.refused_no_session_slot)
             .saturating_add(self.refused_no_pump_cell)
             .saturating_add(self.refused_no_task_cell)
+            .saturating_add(self.refused_no_link)
             .saturating_add(self.refused_sn_resolution)
     }
 }
@@ -113,12 +119,11 @@ pub struct AcceptPass {
     pub strays: u32,
 }
 
-/// What the image is given for an `InitSyn` it may admit: what the driver of the
-/// new session is made of, the listener's socket it reads and sends through, and
-/// the lane that keeps the session's peer apart from the others'. Both go into the
-/// session (`SessionHost::admit`), the driver made in the session's slot
-/// ([`Self::driver_in`]); dropping the admission, which is what a refusal does,
-/// gives the lane back.
+/// What the image is given for an `InitSyn` it may admit: the listener's socket the
+/// new session reads and sends through, and the lane that keeps the session's peer
+/// apart from the others'. Both go into the session's link, as one socket
+/// ([`Self::into_socket`], `SessionHost::admit`); dropping the admission, which is
+/// what a refusal does, gives the lane back.
 pub struct Admission {
     /// The listener's socket the session reads and sends through.
     socket: &'static RefCell<SessionRxSocket>,
@@ -127,21 +132,11 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// The link driver of the session, made in `place`, the place it is kept: it
-    /// carries its link's outbound slot, which made here and moved there would be a
-    /// value in each frame it passed through.
-    pub fn driver_in<'place>(
-        socket: &'static RefCell<SessionRxSocket>,
-        peer: (u32, u16),
-        place: &'place mut core::mem::MaybeUninit<LwipUdpDriver>,
-    ) -> &'place mut LwipUdpDriver {
-        LwipUdpDriver::new_in(place, SessionSocket::listened(socket), peer.0, peer.1)
-    }
-
-    /// The listener's socket and the lane, apart, for the session's open to make
-    /// the driver from the one and keep the other.
-    pub fn into_parts(self) -> (&'static RefCell<SessionRxSocket>, LaneGuard) {
-        (self.socket, self.lane)
+    /// The socket the admitted session's link reads and sends through: the listener's,
+    /// lent to the session only its own peer's datagrams, holding the lane for as long
+    /// as the link holds the socket. `link` is the handle lwIP is polled through.
+    pub fn into_socket<L: Deref<Target = LwipLink> + Clone>(self, link: L) -> LwipDatagram<L> {
+        LwipDatagram::listened(link, self.socket, self.lane)
     }
 
     /// The peer that sent the `InitSyn`, as lwIP names it (the address word in
@@ -158,8 +153,8 @@ trait LaneTable {
 }
 
 /// One accepted session's claim on a lane of its listener: the peer the session
-/// belongs to, to which the session's driver is bound, and which is how the
-/// session picks its datagrams out of the one queue (the driver reads only a
+/// belongs to, to which the session's link is bound, and which is how the
+/// session picks its datagrams out of the one queue (its socket lends it only a
 /// datagram whose source is [`peer`](Self::peer) and leaves the others').
 /// Dropping it frees the lane, so the table is free again exactly when the
 /// session's link is.
@@ -226,6 +221,7 @@ impl<const LANES: usize> SessionListener<LANES> {
                 refused_no_session_slot: 0,
                 refused_no_pump_cell: 0,
                 refused_no_task_cell: 0,
+                refused_no_link: 0,
                 refused_sn_resolution: 0,
                 strays: 0,
             }),
@@ -317,7 +313,7 @@ impl<const LANES: usize> SessionListener<LANES> {
     pub fn accept_pass(
         &'static self,
         link: &LwipLink,
-        admit: &mut dyn FnMut(Admission) -> Result<(), OpenRefused>,
+        admit: &mut dyn FnMut(Admission) -> Result<(), DialRefused>,
     ) -> AcceptPass {
         let mut pass = AcceptPass::default();
         let Some(socket) = self.socket.get() else {
@@ -362,19 +358,22 @@ impl<const LANES: usize> SessionListener<LANES> {
                 Err(why) => {
                     Self::drop_head(socket);
                     self.count(|counts| match why {
-                        OpenRefused::SessionSlot => {
+                        DialRefused::Link(_) => {
+                            counts.refused_no_link = counts.refused_no_link.saturating_add(1);
+                        }
+                        DialRefused::Open(OpenRefused::SessionSlot) => {
                             counts.refused_no_session_slot =
                                 counts.refused_no_session_slot.saturating_add(1);
                         }
-                        OpenRefused::PumpCell => {
+                        DialRefused::Open(OpenRefused::PumpCell) => {
                             counts.refused_no_pump_cell =
                                 counts.refused_no_pump_cell.saturating_add(1);
                         }
-                        OpenRefused::Task(_) => {
+                        DialRefused::Open(OpenRefused::Task(_)) => {
                             counts.refused_no_task_cell =
                                 counts.refused_no_task_cell.saturating_add(1);
                         }
-                        OpenRefused::SnResolution(_) => {
+                        DialRefused::Open(OpenRefused::SnResolution(_)) => {
                             counts.refused_sn_resolution =
                                 counts.refused_sn_resolution.saturating_add(1);
                         }
@@ -432,5 +431,17 @@ mod tests {
             ..ListenerCounts::default()
         };
         assert_eq!(counts.refused(), 3);
+    }
+
+    /// An `InitSyn` dropped because the stack had no buffer for its session's link is one the
+    /// listener answered with nothing too.
+    #[test]
+    fn a_refusal_of_the_link_counts_among_the_refused() {
+        let counts = ListenerCounts {
+            refused_no_session_slot: 1,
+            refused_no_link: 4,
+            ..ListenerCounts::default()
+        };
+        assert_eq!(counts.refused(), 5);
     }
 }

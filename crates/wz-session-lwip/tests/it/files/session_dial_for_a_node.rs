@@ -25,13 +25,18 @@
     feature = "static-link-storage"
 ))]
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::rc::Rc;
 
 use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
-use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket};
+use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::ip_stack::IpStack;
+use wz_runtime_coop::link_body::LinkBody;
+use wz_runtime_coop::session_drive::{DriverPump, PumpSlots, SessionDriveConfig, SessionRole};
+use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopTime, RuntimeCell};
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
@@ -39,9 +44,8 @@ use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::driver::LwipUdpDriver;
 use wz_session_lwip::session_host::{DialTarget, OpenedSession, SessionHost};
-use wz_session_lwip::{LwipLinks, LwipSessionLink};
+use wz_session_lwip::LwipLinks;
 use wz_session_wire_fixtures::{craft_initack_wire_with_caps, FIXTURE_LISTENER_ZID};
 
 /// A clock that never moves: no deadline fires, so the dialler sends nothing the far end did
@@ -71,13 +75,17 @@ impl wz_session_core::entropy::EntropySource for Counting {
 
 type LinkRc = Rc<LwipLink>;
 type Slots = SessionSlots<
-    wz_runtime_coop::CoopRuntime<Frozen, LwipUdpDriver>,
+    wz_runtime_coop::CoopRuntime<Frozen, LinkBody>,
     CoopTime<Frozen>,
-    LwipUdpDriver,
+    LinkBody,
     Counting,
     1,
 >;
-type Pumps = PumpSlots<Frozen, LwipSessionLink<LinkRc>, 1, LwipUdpDriver>;
+type Pumps = PumpSlots<Frozen, DriverPump<LinkBody>, 1, LinkBody>;
+
+/// The receive table of the stack: its links read each datagram where lwIP queued it and claim
+/// none.
+static NO_RX: ByteCells<0, 0> = ByteCells::new();
 
 /// The dialler's sequence-number and request-id resolutions (2 and 2) and batch size: the
 /// InitAck answers them unchanged, so nothing but its zid can refuse it.
@@ -121,22 +129,26 @@ fn next_datagram_after_the_init_ack(
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link: LinkRc = Rc::new(link);
     let runtime = cell
-        .start::<LwipUdpDriver>(Frozen)
+        .start::<LinkBody>(Frozen)
         .expect("the runtime starts once");
     let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
     let host: SessionHost<Frozen, LinkRc, Counting, 1, 1> = SessionHost::new(
         CoopLocalSet::try_new(&runtime).expect("the heap has room"),
         sessions,
         pumps,
-        link.clone(),
+        IpStack::in_net(
+            LwipLinks::new(link.clone(), sockets),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            &NO_RX,
+            Box::leak(Box::new(ByteCells::<SESSION_RX_SLOT_SIZE, 1>::new())),
+            NoDial,
+        ),
     );
-    let links = LwipLinks::new(link.clone(), sockets);
     let mut sink: SessionRxSocket =
         wz_link_lwip::test_bind::session_rx(&link, sink_port).expect("bind the far end");
 
-    let _opened: OpenedSession<Frozen, LwipUdpDriver> = host
+    let _opened: OpenedSession<Frozen, LinkBody> = host
         .dial(
-            &links,
             DialTarget::node(
                 std::net::SocketAddr::from(([127, 0, 0, 1], sink_port)),
                 expected,

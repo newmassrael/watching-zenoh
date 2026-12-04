@@ -9,6 +9,7 @@
 //! | --- | --- | --- |
 //! | sessions, dialled and accepted | `Statics::sessions`, `pumps`, the runtime's task table | `SESSIONS` |
 //! | sockets | `Statics::sockets`: one cell per session and one for the listener | `SESSIONS + 1` |
+//! | frame buffers | `Statics::frames`: one per session | `SESSIONS` |
 //! | the listener's lanes | `Statics::listener` | `LANES` |
 //! | the observer, with the admin queryable and the config subscriber | `Statics::app` | the registries' own capacities |
 //! | the interface | `ETH0`, a cell of the Ethernet pool | one |
@@ -20,12 +21,16 @@
 //! says which crates carry it.
 
 use core::cell::RefCell;
+use core::net::{IpAddr, Ipv4Addr};
 
 use wz::link_lwip::ethernet::{EthernetIf, EthernetPool, Ipv4Config};
-use wz::link_lwip::rx_sockets::SessionRxPool;
+use wz::link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz::link_lwip::LwipLink;
-use wz::runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
+use wz::runtime_coop::ip_stack::IpStack;
+use wz::runtime_coop::link_body::LinkBody;
+use wz::runtime_coop::session_drive::{pump_task_cell_bytes, DriverPump, PumpSlots};
 use wz::runtime_coop::session_runtime::SessionHandle;
+use wz::runtime_coop::stream_link::NoDial;
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz::session_lwip::admin_fixed::{
     host_admin_queryable_fixed_with_open, AdminHost, AdminSinks, FixedNodeIdentity, FixedNodeStatus,
@@ -33,12 +38,12 @@ use wz::session_lwip::admin_fixed::{
 use wz::session_lwip::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz::session_lwip::app_layer::{NoReplies, SlotApp, SlotDispatch};
 use wz::session_lwip::connect_manager::{ControlledOpener, PeerStore};
-use wz::session_lwip::driver::LwipUdpDriver;
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::SessionHost;
 use wz::session_lwip::slot_node::{EventsOf, SessionFactory, SlotAdminNode};
-use wz::session_lwip::{LwipLinks, LwipSessionLink};
+use wz::session_lwip::LwipLinks;
 use wz_eth_mac_lan9118::{Lan9118, MPS2_BASE};
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
@@ -74,9 +79,9 @@ const TASKS: usize = SESSIONS;
 /// while the task was an `async fn`, which holds a by-value argument twice.)
 const TASK_BYTES: usize = pump_task_cell_bytes::<
     SystickClockRef,
-    LwipSessionLink<&'static LwipLink>,
-    LwipUdpDriver,
-    EventsOf<<Factory as SessionFactory<SystickClockRef, LwipUdpDriver>>::Events>,
+    DriverPump<LinkBody>,
+    LinkBody,
+    EventsOf<<Factory as SessionFactory<SystickClockRef, LinkBody>>::Events>,
 >();
 /// Timers the runtime holds: the handshake and lease deadlines of the sessions.
 const TIMERS: usize = 4;
@@ -84,9 +89,9 @@ const TIMERS: usize = 4;
 /// The table of session slots this image places: one type for the assertion below, the
 /// size constant and the probe.
 type Slots = SessionSlots<
-    CoopRuntime<SystickClockRef, LwipUdpDriver>,
+    CoopRuntime<SystickClockRef, LinkBody>,
     CoopTime<SystickClockRef>,
-    LwipUdpDriver,
+    LinkBody,
     ClockSeededXorshift,
     SESSIONS,
 >;
@@ -158,9 +163,11 @@ type Node<'a> =
 struct Statics {
     runtime: RuntimeCell<SystickClockRef, TASKS, TASK_BYTES, TIMERS>,
     sessions: Slots,
-    pumps: PumpSlots<SystickClockRef, LwipSessionLink<&'static LwipLink>, SESSIONS, LwipUdpDriver>,
+    pumps: PumpSlots<SystickClockRef, DriverPump<LinkBody>, SESSIONS, LinkBody>,
     /// A cell for each session the node dials, and one for the listener's socket.
     sockets: SessionRxPool<{ SESSIONS + 1 }>,
+    /// A frame buffer for each session the node holds, dialled or accepted.
+    frames: ByteCells<SESSION_RX_SLOT_SIZE, SESSIONS>,
     listener: SessionListener<LANES>,
     status: FixedNodeStatus<SESSIONS>,
     /// Writes are PERMITTED on this node: upstream's default is to refuse, and the node
@@ -189,6 +196,7 @@ impl Statics {
             sessions: SessionSlots::new(),
             pumps: PumpSlots::new(),
             sockets: SessionRxPool::new(),
+            frames: ByteCells::new(),
             listener: SessionListener::new(),
             status: FixedNodeStatus::new(true),
             control: ConnectControl::new(true),
@@ -200,6 +208,10 @@ impl Statics {
 }
 
 static NODE: Statics = Statics::new();
+
+/// The receive table of the node's stack: its links read each datagram where lwIP queued it and
+/// claim none.
+static NO_RX: ByteCells<0, 0> = ByteCells::new();
 /// What answers `GET @/<zid>/peer/session/open/<peer-zid>`: the node's opener of the nodes it holds
 /// by their zid, under the node's write permit. A `static` of its own, because it holds
 /// references and so does not start as zero bytes, which is what keeps [`Statics`] in `.bss`.
@@ -221,9 +233,9 @@ struct Factory {
     limits: SessionLimits,
 }
 
-impl SessionFactory<SystickClockRef, LwipUdpDriver> for Factory {
+impl SessionFactory<SystickClockRef, LinkBody> for Factory {
     type Entropy = ClockSeededXorshift;
-    type Events = SlotDispatch<SystickClockRef, NoReplies, NoReplies, Sinks, LwipUdpDriver>;
+    type Events = SlotDispatch<SystickClockRef, NoReplies, NoReplies, Sinks, LinkBody>;
 
     fn entropy(&mut self) -> ClockSeededXorshift {
         ClockSeededXorshift::seeded()
@@ -259,7 +271,7 @@ impl SessionFactory<SystickClockRef, LwipUdpDriver> for Factory {
         }
     }
 
-    fn events(&mut self, handle: &SessionHandle<SystickClockRef, LwipUdpDriver>) -> Self::Events {
+    fn events(&mut self, handle: &SessionHandle<SystickClockRef, LinkBody>) -> Self::Events {
         SlotDispatch::new(self.observer, handle.clone(), Requesters::new())
     }
 }
@@ -294,7 +306,7 @@ pub fn run() -> ! {
     let mut key = [0u8; 32];
     let _ = ClockSeededXorshift::seeded().try_fill_bytes(&mut key);
 
-    let Some(runtime) = NODE.runtime.start::<LwipUdpDriver>(SystickClockRef) else {
+    let Some(runtime) = NODE.runtime.start::<LinkBody>(SystickClockRef) else {
         fail("the runtime was started twice");
     };
     let local = CoopLocalSet::new(&runtime);
@@ -350,9 +362,14 @@ pub fn run() -> ! {
         CoopLocalSet::new(&runtime),
         &NODE.sessions,
         &NODE.pumps,
-        link,
+        IpStack::in_net(
+            LwipLinks::new(link, &NODE.sockets),
+            IpAddr::V4(Ipv4Addr::from(ADDRESS)),
+            &NO_RX,
+            &NODE.frames,
+            NoDial,
+        ),
     );
-    let links = LwipLinks::new(link, &NODE.sockets);
     let factory = RefCell::new(Factory {
         key,
         observer,
@@ -361,7 +378,6 @@ pub fn run() -> ! {
     });
     let node = Node::new(
         &host,
-        &links,
         &factory,
         &NODE.listener,
         &NODE.control,
