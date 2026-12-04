@@ -153,6 +153,9 @@ mod send_deferral;
 // A blocking put past its deadline on a session the policy keeps: answered as expired.
 #[cfg(test)]
 mod tx_expiry_tests;
+// A put of a chunk nobody in the node hears lets the chunk go without waiting on the local plane.
+#[cfg(all(test, feature = "transport-shm", target_os = "linux"))]
+mod shm_owner_release_tests;
 
 // R311y498 — NO `use crate::pubsub` / `use crate::query` here, deliberately.
 //
@@ -5149,10 +5152,12 @@ impl SharedSession {
         payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        let key = PutKey::Literal(keyexpr);
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
         self.fan_out_with(
             None,
-            opts,
-            PutKey::Literal(keyexpr),
+            narrowed.as_ref().unwrap_or(opts),
+            key,
             payload,
             |session, leg, payload| Leg::of_publish(session.publish_shm(keyexpr, payload, leg)),
             None,
@@ -5173,10 +5178,12 @@ impl SharedSession {
         payload: Arc<wz_runtime_tokio::shm_buffer::IssuedBuffer>,
         opts: &PublishOptions,
     ) -> Result<usize, FanoutError> {
+        let key = PutKey::Alias { mapping_id, suffix };
+        let narrowed = self.without_an_unheard_shm_local_leg(key, opts);
         self.fan_out_with(
             None,
-            opts,
-            PutKey::Alias { mapping_id, suffix },
+            narrowed.as_ref().unwrap_or(opts),
+            key,
             payload,
             |session, leg, payload| {
                 Leg::of_alias(session.publish_shm_aliased_auto(mapping_id, suffix, payload, leg))
@@ -5188,6 +5195,52 @@ impl SharedSession {
                 )
             },
         )
+    }
+
+    /// The options a publish of a chunk of shared memory the caller gives up is fanned out with
+    /// when they are not `opts`: `opts` narrowed to the remote legs, when they reach both and no
+    /// subscriber of this node hears the key.
+    ///
+    /// The owner's reference must be gone by the time a remote receiver reads the descriptor: the
+    /// receiver may write the chunk only when the chunk's header counts its reference alone
+    /// (`commons/zenoh-shm/src/api/buffer/zshmmut.rs` @
+    /// `match value.inner.is_unique() && value.inner.is_valid() {`), and the sender's
+    /// serialization adds that reference to the owner's
+    /// (`commons/zenoh-codec/src/core/zbuf.rs` @ `unsafe { shmb.inc_ref_count() };`). Upstream
+    /// gathers a put's local callbacks before it sends
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), so a
+    /// put nobody here hears lets go of its buffer as soon as the transport took the frame. Asked
+    /// in the local leg, after the remote legs, the question waits on the plane's observer, which
+    /// a drive holds while it dispatches, with the frame already on its way and the owner still
+    /// counted. Asked here, it waits only while nothing of the publish has left.
+    #[cfg(feature = "transport-shm")]
+    fn without_an_unheard_shm_local_leg<'o>(
+        &self,
+        key: PutKey<'_>,
+        opts: &PublishOptions<'o>,
+    ) -> Option<PublishOptions<'o>> {
+        let destination = opts.allowed_destination;
+        if !destination.allows_local() || !destination.allows_remote() {
+            return None;
+        }
+        let heard = match key {
+            PutKey::Literal(literal) | PutKey::Declared { literal, .. } => {
+                self.local.shm_loopback_heard(literal, opts)
+            }
+            // An alias the plane does not know is delivered to nobody here either.
+            PutKey::Alias { mapping_id, suffix } => self
+                .local
+                .actions()
+                .resolve_outbound_mapping(mapping_id)
+                .is_some_and(|mut literal| {
+                    if let Some(suffix) = suffix {
+                        literal.push_str(suffix);
+                    }
+                    self.local.shm_loopback_heard(&literal, opts)
+                }),
+        };
+        (!heard).then(|| opts.clone().with_locality(Locality::Remote))
     }
 
     /// The fan-out every publish shares: the wire leg to each face, then the local leg
