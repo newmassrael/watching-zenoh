@@ -260,8 +260,8 @@ pub fn sha256_hex(data: &[u8]) -> String {
 /// names: a UTF-32, UTF-16 or UTF-8 BOM is dropped and names it, a document without one is
 /// told UTF-16 or UTF-32 by its zero bytes, and UTF-8 otherwise. In the value every object keeps
 /// its keys in the order the document states them, a key stated twice keeping its first place
-/// and its last value, and every number keeps its text as written, so an integer of any size is
-/// exact.
+/// and its last value, and every number keeps its digits as written (an exponent is written
+/// `e+N` or `e-N`), so an integer of any size is exact.
 ///
 /// What Python reads and this refuses, each an Err and never another value:
 /// 1. `NaN`, `Infinity` and `-Infinity`, which Python reads as floats.
@@ -659,7 +659,7 @@ mod tests {
 
     #[test]
     fn py_json_loads_decodes_as_detect_encoding_names_the_codec() {
-        let doc = r#"{"b": 1, "a": [true, null], "b": "\u00e9\u{e9}"}"#;
+        let doc = "{\"b\": 1, \"a\": [true, null], \"b\": \"\\u00e9\u{e9}\"}";
         let want = J::Dict(vec![
             ("b".into(), J::s("\u{e9}\u{e9}")),
             ("a".into(), J::List(vec![J::Bool(true), J::Null])),
@@ -693,13 +693,13 @@ mod tests {
                 J::s("123456789012345678901234567890"),
                 J::s("1.50"),
                 J::Int(0),
-                J::s("1E5"),
+                J::s("1e+5"),
                 J::Int(7)
             ])
         );
         assert_eq!(
             read.to_string(),
-            "[123456789012345678901234567890,1.50,-0,1E5,7]"
+            "[123456789012345678901234567890,1.50,-0,1e+5,7]"
         );
     }
 
