@@ -289,11 +289,8 @@ pub(crate) struct QueryRequest<'a> {
     pub(crate) callback: Callback<Reply>,
     #[cfg(feature = "unstable")]
     pub(crate) cancellation_token: Option<CancellationToken>,
-    /// What stops the legs of the query before they end by themselves, when something may: a
-    /// cancellation token, the undeclaration of the querier that asks, or the close of the
-    /// session. The engine holds it for as long as the query is under way, so whoever keeps a
-    /// weak count of it knows when the query is over.
-    pub(crate) query_token: Option<QueryToken>,
+    /// The session or the querier that asks, whose close or undeclaration ends the query.
+    pub(crate) owner: GetsOwner,
     /// Held until the callback can be called no more: the wait of a querier's undeclaration on its
     /// callbacks ends then.
     pub(crate) querier_notifier: Option<SyncGroupNotifier>,
@@ -326,8 +323,6 @@ pub(crate) struct LivelinessRequest<'a> {
     pub(crate) callback: Callback<Reply>,
     #[cfg(feature = "unstable")]
     pub(crate) cancellation_token: Option<CancellationToken>,
-    /// What stops the legs of the query, when something may: see [`QueryRequest::query_token`].
-    pub(crate) query_token: Option<QueryToken>,
     /// Held until the callback is dropped, so that a close of the session that waits for
     /// callbacks waits for this query's as well: they run on a task of their own.
     pub(crate) notifier: Option<SyncGroupNotifier>,
@@ -356,79 +351,12 @@ pub(crate) struct LivelinessSubscription<'a> {
     pub(crate) keeps: Arc<dyn Send + Sync>,
 }
 
-/// What stops the legs of a query: a token of the engine's, which the query is asked under and the
-/// engine registers the query's fan on, and which the engine holds until it lets go of the query's
-/// callback. One per query, since three things may stop it: the cancellation token it was made
-/// with, the undeclaration of the querier that asks it, and the close of the session.
-#[cfg(feature = "engine-tokio")]
-#[derive(Clone)]
-pub(crate) struct QueryToken(
-    wz_capi_port::lodge::Strong<wz_capi_port::cancellation::CancellationToken>,
-);
-
-/// A query's token as a close or a querier keeps it: a weak count, which reads the query over
-/// once the engine let go of it.
-#[cfg(feature = "engine-tokio")]
-struct QueryTokenWeak(wz_capi_port::lodge::WeakRef<wz_capi_port::cancellation::CancellationToken>);
-
-#[cfg(feature = "engine-tokio")]
-impl QueryToken {
-    /// A fresh token, refused when no token can be made.
-    fn new() -> ZResult<Self> {
-        wz_capi_port::cancellation::CancellationToken::new()
-            .map(Self)
-            .map_err(|_| zerror!("no cancellation token could be made for the query").into())
-    }
-
-    /// The token as the engine is handed it.
-    fn engine_ref(&self) -> wz_capi_port::cancellation::TokenRef {
-        wz_capi_port::cancellation::TokenRef::shared(self.0.clone())
-    }
-
-    fn downgrade(&self) -> QueryTokenWeak {
-        QueryTokenWeak(wz_capi_port::lodge::Strong::downgrade(&self.0))
-    }
-
-    /// End every leg of the query, its callback let go of as the legs end. It does not wait for
-    /// that: a close or an undeclaration may run on a thread a reply is delivered on.
-    fn cancel(&self) {
-        self.0.cancel_without_waiting();
-    }
-}
-
-#[cfg(feature = "engine-tokio")]
-impl QueryTokenWeak {
-    fn upgrade(&self) -> Option<QueryToken> {
-        self.0.upgrade().map(QueryToken)
-    }
-}
-
-/// What stops the legs of a query. A build with no engine asks no query, so there is none.
-#[cfg(not(feature = "engine-tokio"))]
-pub(crate) enum QueryToken {}
-
-/// A query's token as it is kept, in a build with no engine: there is none to keep, but the place
-/// a query's would be kept in is there, as the code that keeps one is.
-#[cfg(not(feature = "engine-tokio"))]
-struct QueryTokenWeak;
-
-#[cfg(not(feature = "engine-tokio"))]
-impl QueryToken {
-    fn downgrade(&self) -> QueryTokenWeak {
-        match *self {}
-    }
-
-    fn cancel(&self) {
-        match *self {}
-    }
-}
-
-#[cfg(not(feature = "engine-tokio"))]
-impl QueryTokenWeak {
-    fn upgrade(&self) -> Option<QueryToken> {
-        None
-    }
-}
+/// What the engine finds the gets of a session or of one of its queriers by, and ends them by at
+/// the session's close or the querier's undeclaration (`SessionEngine::cancel_gets_of`): the
+/// address of the session's state or of the querier's place, each standing while its gets can.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "engine-tokio"), allow(dead_code))]
+pub(crate) struct GetsOwner(*const core::ffi::c_void);
 
 /// What the declaration of a querier asks of the engine, in the types of this crate: the key as
 /// the wire names it and who the querier asks.
@@ -1558,10 +1486,15 @@ impl Engine {
         }
     }
 
-    /// What stops the legs of a query that is about to be asked.
-    fn new_query_token(&self) -> ZResult<QueryToken> {
+    /// End every get `owner` asked that is still under way: each callback is let go of as its
+    /// legs end, and the channel of each ends. It does not wait for that: the waits of a close and
+    /// of a querier's undeclaration are their sync groups'.
+    fn cancel_gets_of(&self, owner: GetsOwner) {
         match self {
-            Engine::Tokio(_) | Engine::Router(_) => QueryToken::new(),
+            Engine::Router(router) => {
+                wz_capi_port::SessionEngine::cancel_gets_of(&*router.node, owner.0, false)
+            }
+            Engine::Tokio(state) => state.shared.as_engine().cancel_gets_of(owner.0, false),
         }
     }
 
@@ -2019,7 +1952,7 @@ impl Engine {
         match *self {}
     }
 
-    fn new_query_token(&self) -> ZResult<QueryToken> {
+    fn cancel_gets_of(&self, _owner: GetsOwner) {
         match *self {}
     }
 
@@ -2085,7 +2018,7 @@ impl Engine {
 /// plan is made from, and the words an open that cannot be carried out is refused in.
 #[cfg(feature = "engine-tokio")]
 mod tokio_engine {
-    use super::QueryToken;
+    use super::GetsOwner;
     pub(super) use wz_capi_core::drive::{FaceDrive, NodeRole};
     pub(super) use wz_capi_core::runtime::declare::LivelinessSample;
     use wz_capi_core::runtime::declare::LivelinessSampleKind;
@@ -2101,6 +2034,7 @@ mod tokio_engine {
         runtime::zenoh_config::SESSION_HONOURED_KEYS,
         session_defaults::PromotedMessages,
     };
+    use wz_capi_port::cancellation::TokenRef;
     // A build with shared memory gives every session a reader.
     #[cfg(not(feature = "shared-memory"))]
     pub(super) use wz_capi_core::faces::no_shm_clients;
@@ -3432,14 +3366,15 @@ mod tokio_engine {
             shm_value,
             callback,
             query_token,
+            owner,
             consolidation,
         } = asked_of(
             request,
             #[cfg(feature = "shared-memory")]
             || engine.has_shm_peer(),
         )?;
-        let reply = reply_callback(callback, consolidation);
-        let token = query_token.as_ref().map(QueryToken::engine_ref);
+        let reply = reply_callback(callback, consolidation).asked_for(owner.0);
+        let token = query_token;
         // A value that is a buffer of shared memory is asked with as the buffer, as a put of one
         // is published.
         #[cfg(feature = "shared-memory")]
@@ -3485,6 +3420,7 @@ mod tokio_engine {
             shm_value,
             callback,
             query_token,
+            owner,
             consolidation,
             ..
         } = asked_of(
@@ -3504,15 +3440,16 @@ mod tokio_engine {
         // is under way and lets go of it when the router tells it the end, which is what ends the
         // query for the callback.
         // The query's fan, registered on its token before the router is asked, as the port's get
-        // registers one, and held by the query's callback, after it; its cancel ends the router's
-        // query by the id the router asked it under.
-        let token_fan =
-            wz_capi_port::cancellation::fan_on(query_token.as_ref().map(QueryToken::engine_ref))
-                .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
-        let on_reply = wz_capi_core::fan_undo::holding_fan(
-            token_fan.clone(),
-            reply_callback(callback, consolidation),
+        // registers one, and held by the query's callback, after it; and the fan of its owner's,
+        // which the owner's end cancels, as the port's get gives one. Either cancel ends the
+        // router's query by the id the router asked it under.
+        let token_fan = wz_capi_port::cancellation::fan_on(query_token)
+            .map_err(|refused| zerror!("the engine refused the query: {refused}"))?;
+        let (own, on_reply) = wz_capi_core::fan_undo::owned_get(
+            token_fan.as_deref(),
+            reply_callback(callback, consolidation).asked_for(owner.0),
         );
+        let on_reply = wz_capi_core::fan_undo::holding_fan(token_fan.clone(), on_reply);
         // A reply of an instrumented query is completed as the node hands it to the session, on
         // the thread that hands it and ahead of the consolidation: upstream's session records the
         // receive of a reply as it arrives, so the first of two replies is received before the
@@ -3539,7 +3476,7 @@ mod tokio_engine {
         #[cfg(not(feature = "shared-memory"))]
         let asked = node.get_numbered(key, &options, ingress, on_reply, Box::new(|| {}));
         let id = asked.map_err(|error| zerror!("{error}"))?;
-        if let Some(fan) = token_fan.as_deref() {
+        if let Some(fan) = own.as_deref().or(token_fan.as_deref()) {
             let node = Arc::clone(node);
             // A fan cancelled while the router was asked runs the undo here.
             let _ = wz_capi_core::fan_undo::record(fan, Box::new(move || node.cancel_get(id)));
@@ -3560,7 +3497,9 @@ mod tokio_engine {
         #[cfg(feature = "shared-memory")]
         shm_value: Option<wz_session_core::extshm::ShmSendHandle>,
         callback: Callback<Reply>,
-        query_token: Option<QueryToken>,
+        /// The query's own token, which the cancellation token it was made with cancels.
+        query_token: Option<TokenRef>,
+        owner: GetsOwner,
         consolidation: ConsolidationMode,
     }
 
@@ -3605,7 +3544,7 @@ mod tokio_engine {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            query_token,
+            owner,
             querier_notifier,
             #[cfg(all(
                 feature = "unstable",
@@ -3618,16 +3557,9 @@ mod tokio_engine {
         // token the query was made with, and the querier whose undeclaration may wait on it.
         let mut callback = callback;
         #[cfg(feature = "unstable")]
-        tie_to_end(
-            cancellation_token,
-            query_token.as_ref(),
-            querier_notifier,
-            &mut callback,
-        )?;
+        let query_token = tie_to_end(cancellation_token, querier_notifier, &mut callback)?;
         #[cfg(not(feature = "unstable"))]
-        if let Some(notifier) = querier_notifier {
-            callback.set_on_drop(move || drop(notifier));
-        }
+        let query_token = tie_to_end(querier_notifier, &mut callback);
         let wire = wire_key_of(scope, suffix);
         let mut options = QueryOptions::get()
             .with_allowed_destination(engine_locality(destination))
@@ -3703,6 +3635,7 @@ mod tokio_engine {
             shm_value,
             callback,
             query_token,
+            owner,
             consolidation,
         })
     }
@@ -3735,35 +3668,21 @@ mod tokio_engine {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            query_token,
             notifier,
         } = request;
         let mut callback = callback;
         #[cfg(feature = "unstable")]
-        tie_to_end(
-            cancellation_token,
-            query_token.as_ref(),
-            notifier,
-            &mut callback,
-        )?;
+        let query_token = tie_to_end(cancellation_token, notifier, &mut callback)?;
         #[cfg(not(feature = "unstable"))]
-        if let Some(notifier) = notifier {
-            callback.set_on_drop(move || drop(notifier));
-        }
+        let query_token = tie_to_end(notifier, &mut callback);
         let wire = wire_key_of(scope, suffix);
         // As for a query, `0` is the default timeout of the engine and a timeout of nothing is an
         // instant one.
         let timeout_ms = u32::try_from(timeout.as_millis().max(1)).unwrap_or(u32::MAX);
         let reply = reply_callback(callback, ConsolidationMode::None);
-        issue(
-            key,
-            &wire,
-            timeout_ms,
-            query_token.as_ref().map(QueryToken::engine_ref),
-            reply,
-        )
-        .map(|_| ())
-        .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
+        issue(key, &wire, timeout_ms, query_token, reply)
+            .map(|_| ())
+            .map_err(|refused| zerror!("the engine refused the liveliness query: {refused}").into())
     }
 
     /// The one callback of a query: it holds what the query delivers through (its callback,
@@ -4295,31 +4214,27 @@ mod tokio_engine {
     }
 
     /// Have the callback of the query tell, when it is dropped with the last leg, whoever waits on
-    /// its end: the `token` it was made with, which it is also tied to (cancelling the token
-    /// cancels every leg through the query's own token, `query_token`, and a token that was
-    /// cancelled refuses the query), and the querier that asks it, through `notifier`.
+    /// its end: the `token` it was made with, and the querier that asks it, through `notifier`.
+    /// The query is tied to `token` through a token of the engine's of its own, which it is to be
+    /// asked under and which is answered here: `token`'s cancel cancels it, ending every leg
+    /// (`token`'s wait for the query is the notifier's, let go of with the callback); a token
+    /// that was cancelled refuses the query. A query of no token is asked under none.
     #[cfg(feature = "unstable")]
     fn tie_to_end(
         token: Option<CancellationToken>,
-        query_token: Option<&QueryToken>,
         notifier: Option<SyncGroupNotifier>,
         callback: &mut Callback<Reply>,
-    ) -> ZResult<()> {
+    ) -> ZResult<Option<TokenRef>> {
         let Some(token) = token else {
-            if let Some(notifier) = notifier {
-                callback.set_on_drop(move || drop(notifier));
-            }
-            return Ok(());
+            return Ok(tie_to_end_of_none(notifier, callback));
         };
-        let query_token = query_token
-            .ok_or_else(|| zerror!("a query with a cancellation token has no token of its own"))?;
         if let Some(token_notifier) = token.notifier() {
-            // The cancel's wait for the query is the notifier's, let go of with the callback: the
-            // handler only starts the query's end.
+            let query_token = wz_capi_port::cancellation::CancellationToken::new()
+                .map_err(|_| zerror!("no token could be made for the query"))?;
             let on_cancel = {
                 let query_token = query_token.clone();
                 move || {
-                    query_token.cancel();
+                    query_token.cancel_without_waiting();
                     Ok(())
                 }
             };
@@ -4329,10 +4244,30 @@ mod tokio_engine {
                     drop(token_notifier);
                     drop(notifier);
                 });
-                return Ok(());
+                return Ok(Some(TokenRef::shared(query_token)));
             }
         }
         bail!("Query was cancelled")
+    }
+
+    /// [`tie_to_end`] of a build with no cancellation token: the querier's notifier alone.
+    #[cfg(not(feature = "unstable"))]
+    fn tie_to_end(
+        notifier: Option<SyncGroupNotifier>,
+        callback: &mut Callback<Reply>,
+    ) -> Option<TokenRef> {
+        tie_to_end_of_none(notifier, callback)
+    }
+
+    /// A query of no token: its callback lets go of `notifier`, and it is asked under no token.
+    fn tie_to_end_of_none(
+        notifier: Option<SyncGroupNotifier>,
+        callback: &mut Callback<Reply>,
+    ) -> Option<TokenRef> {
+        if let Some(notifier) = notifier {
+            callback.set_on_drop(move || drop(notifier));
+        }
+        None
     }
 
     /// The reply the engine's view of a response is.
@@ -4621,38 +4556,24 @@ mod tokio_engine {
     }
 }
 
-/// The tokens of the queries a session has asked, held weakly: a query that has ended leaves an
-/// entry that holds nothing. The ended ones are dropped from the list each time it has doubled
-/// since it was last pruned, which keeps a push constant in time on average and the list within a
-/// small multiple of the queries that are under way.
-#[derive(Default)]
-struct PendingQueries {
-    tokens: Vec<QueryTokenWeak>,
-    prune_at: usize,
-}
-
-impl PendingQueries {
-    const FIRST_PRUNE: usize = 16;
-
-    fn push(&mut self, token: QueryTokenWeak) {
-        if self.tokens.len() >= self.prune_at.max(Self::FIRST_PRUNE) {
-            self.tokens.retain(|token| token.upgrade().is_some());
-            self.prune_at = self.tokens.len() * 2;
-        }
-        self.tokens.push(token);
-    }
-
-    fn into_live(self) -> impl Iterator<Item = QueryToken> {
-        self.tokens.into_iter().filter_map(|token| token.upgrade())
-    }
-}
-
-/// A querier of a session: its id, which is the engine's for its interest, and the queries it has
-/// asked, each by the token that stops it while it is under way. A query that has ended is a
-/// token nobody holds any more.
+/// A querier of a session: its id, which is the engine's for its interest, and the place whose
+/// address owns the gets it asks ([`GetsOwner`]).
 struct QuerierEntry {
     id: Id,
-    pending: Vec<QueryTokenWeak>,
+    owner: Arc<OwnerPlace>,
+}
+
+/// The place a querier's gets are owned by. A query being asked holds it, so its address names no
+/// other querier's until the query has looked at `ended`, which the undeclaration sets before it
+/// ends the querier's gets: a query its end did not find is ended by the query itself.
+struct OwnerPlace {
+    ended: AtomicBool,
+}
+
+impl OwnerPlace {
+    fn owner(&self) -> GetsOwner {
+        GetsOwner(core::ptr::from_ref(self).cast())
+    }
 }
 
 /// The state of a session. A handle ([`Session`]) is one more reference to it, and the entities a
@@ -4723,11 +4644,6 @@ pub(crate) struct SessionInner {
     /// The queriers declared on the session and not undeclared, which a close lets go of, each
     /// with the queries it has asked that may still be under way.
     queriers: std::sync::Mutex<Vec<QuerierEntry>>,
-    /// The queries the session has asked that may still be under way, by the token that stops each:
-    /// the queries of the session itself and of its queriers alike. A close stops them all, as
-    /// upstream's drops the state of every query it holds, so that the channel of a `get` that
-    /// has not been answered ends with its session and does not wait for its timeout.
-    pending_queries: std::sync::Mutex<PendingQueries>,
     /// The matching listeners declared on the session and not undeclared, which a close lets go
     /// of.
     matching_listeners: std::sync::Mutex<Vec<Id>>,
@@ -4860,13 +4776,6 @@ impl SessionInner {
             return Err(SessionClosedError.into());
         }
         admit_links(links, self.engine.session_policy())?;
-        #[cfg(feature = "unstable")]
-        let query_token = match cancellation_token {
-            Some(_) => Some(self.engine.new_query_token()?),
-            None => None,
-        };
-        #[cfg(not(feature = "unstable"))]
-        let query_token = None;
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
@@ -4879,7 +4788,6 @@ impl SessionInner {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            query_token,
             notifier: self.callbacks_drop_sync_group.notifier(),
         })
     }
@@ -5179,25 +5087,17 @@ impl SessionInner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Remember the token of a query that may be under way, for a close to stop.
-    fn track_query(&self, token: &QueryToken) {
-        self.pending_queries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(token.downgrade());
+    /// What owns the gets the session asks itself ([`GetsOwner`]): its state's address.
+    fn gets_owner(&self) -> GetsOwner {
+        GetsOwner(core::ptr::from_ref(self).cast())
     }
 
-    /// Stop every query that is under way: the callback of each is dropped and its channel ends.
+    /// Stop every query the session itself asked that is under way, as upstream's close drops the
+    /// state of every query it holds, so that the channel of a `get` that has not been answered
+    /// ends with its session and does not wait for its timeout: the callback of each is let go of
+    /// and its channel ends. The queries of its queriers end with the queriers.
     fn release_queries(&self) {
-        let tokens = std::mem::take(
-            &mut *self
-                .pending_queries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()),
-        );
-        for token in tokens.into_live() {
-            token.cancel();
-        }
+        self.engine.cancel_gets_of(self.gets_owner());
     }
 
     /// Undeclare every querier that is left: those of a session that has closed.
@@ -5212,9 +5112,8 @@ impl SessionInner {
     /// callbacks are dropped and whose channels end, as upstream's undeclaration removes them.
     fn end_querier(&self, entry: QuerierEntry) {
         self.engine.undeclare_querier(entry.id);
-        for token in entry.pending.iter().filter_map(QueryTokenWeak::upgrade) {
-            token.cancel();
-        }
+        entry.owner.ended.store(true, Ordering::Release);
+        self.engine.cancel_gets_of(entry.owner.owner());
     }
 
     /// Declare a querier for `key_expr` on the engine and record it, so that a close lets go of it.
@@ -5244,7 +5143,9 @@ impl SessionInner {
         })?;
         self.queriers().push(QuerierEntry {
             id,
-            pending: vec![],
+            owner: Arc::new(OwnerPlace {
+                ended: AtomicBool::new(false),
+            }),
         });
         // A close that ran between the check and the record has not seen this querier.
         if self.is_closed() {
@@ -5520,25 +5421,25 @@ impl SessionInner {
             ConsolidationMode::Auto => ConsolidationMode::Latest,
             mode => mode,
         };
-        // Every query is given a token of its own, because something may stop any of them before
-        // it ends by itself: a cancellation token, the undeclaration of the querier that asks it
-        // (which keeps the tokens of the queries it has under way), and the close of the session,
-        // which keeps the tokens of all of them.
-        let query_token = self.engine.new_query_token()?;
-        self.track_query(&query_token);
-        if let Some(id) = querier_id {
-            let mut queriers = self.queriers();
-            let Some(entry) = queriers.iter_mut().find(|entry| entry.id == id) else {
-                bail!("Unable to find querier");
-            };
-            entry.pending.retain(|pending| pending.upgrade().is_some());
-            entry.pending.push(query_token.downgrade());
-        }
-        let query_token = Some(query_token);
+        // The query is the querier's that asks it, or the session's own: the querier's
+        // undeclaration or the session's close ends it, by its owner.
+        let querier = match querier_id {
+            Some(id) => {
+                let queriers = self.queriers();
+                let Some(entry) = queriers.iter().find(|entry| entry.id == id) else {
+                    bail!("Unable to find querier");
+                };
+                Some(Arc::clone(&entry.owner))
+            }
+            None => None,
+        };
+        let owner = querier
+            .as_deref()
+            .map_or_else(|| self.gets_owner(), OwnerPlace::owner);
         let anchor: SessionAnchor = self.clone();
         let wire = key_expr.to_wire(&anchor);
         let suffix = (!wire.suffix.is_empty()).then(|| wire.suffix.to_string());
-        self.engine.query(QueryRequest {
+        let asked = self.engine.query(QueryRequest {
             key: key_expr.as_str(),
             scope: wire.scope,
             suffix,
@@ -5563,7 +5464,7 @@ impl SessionInner {
             callback,
             #[cfg(feature = "unstable")]
             cancellation_token,
-            query_token,
+            owner,
             querier_notifier,
             #[cfg(all(
                 feature = "unstable",
@@ -5571,7 +5472,17 @@ impl SessionInner {
                 feature = "engine-tokio"
             ))]
             shm_promoter: self.shm_promoter.as_deref(),
-        })
+        });
+        // A close or an undeclaration that ran while the query was being asked may have looked
+        // for its gets before the engine held this one: it is ended here then.
+        let ended = match &querier {
+            Some(place) => place.ended.load(Ordering::Acquire),
+            None => self.is_closed(),
+        };
+        if ended {
+            self.engine.cancel_gets_of(owner);
+        }
+        asked
     }
 }
 
@@ -5728,7 +5639,6 @@ impl Session {
             publishers: std::sync::Mutex::new(vec![]),
             queryables: std::sync::Mutex::new(vec![]),
             queriers: std::sync::Mutex::new(vec![]),
-            pending_queries: std::sync::Mutex::new(PendingQueries::default()),
             matching_listeners: std::sync::Mutex::new(vec![]),
             tokens: std::sync::Mutex::new(vec![]),
             #[cfg(feature = "unstable")]
@@ -9776,7 +9686,6 @@ mod tests {
             callback: crate::api::handlers::Callback::from(|_reply: Reply| {}),
             #[cfg(feature = "unstable")]
             cancellation_token: None,
-            query_token: None,
             notifier: None,
         };
         let error = session
@@ -12054,23 +11963,8 @@ mod tests {
         }
 
         #[test]
-        fn a_querier_forgets_the_queries_that_ended_and_refuses_an_id_it_does_not_hold() {
+        fn a_querier_refuses_an_id_it_does_not_hold() {
             let session = open(peer("a1b2e6")).wait().expect("opens");
-            let _queryable = session
-                .declare_queryable("demo/forget")
-                .callback(|query| query.reply("demo/forget", "v").wait().expect("replies"))
-                .wait()
-                .expect("declares");
-            let querier = session
-                .declare_querier("demo/forget")
-                .wait()
-                .expect("declares");
-            for _ in 0..5 {
-                answers(&querier.get().wait().expect("asks"));
-            }
-            // Only the query that is being asked is under way: the five before it ended.
-            let _last = querier.get().wait().expect("asks");
-            assert!(session.0.queriers()[0].pending.len() <= 2);
             let error = session
                 .downgrade()
                 .undeclare_querier_inner(Id::MAX)
@@ -12842,6 +12736,39 @@ mod tests {
                 replies.is_disconnected(),
                 "the channel of a query that was not answered outlived its session"
             );
+        }
+
+        /// The undeclaration of a querier ends the gets the querier asked and none of the
+        /// session's own, and the close of the session ends those. Turned red by a get of the
+        /// session's asked for its querier's owner (`SessionInner::query`'s `owner`), or the
+        /// other way round, which the undeclaration ends or leaves.
+        #[test]
+        fn a_querier_ends_only_its_own_gets_and_the_close_ends_the_sessions() {
+            let session = open(peer("d3b0a5")).wait().expect("opens");
+            let _queryable = session
+                .declare_queryable("demo/q/owned")
+                .wait()
+                .expect("declares");
+            let querier = session
+                .declare_querier("demo/q/owned")
+                .timeout(Duration::from_secs(30))
+                .wait()
+                .expect("declares");
+            let of_querier = querier.get().wait().expect("asks");
+            let of_session = session
+                .get("demo/q/owned")
+                .timeout(Duration::from_secs(30))
+                .wait()
+                .expect("asks");
+            assert!(!of_querier.is_disconnected(), "CONTROL: under way");
+            querier.undeclare().wait().expect("undeclares");
+            assert!(of_querier.is_disconnected(), "the querier's get ended");
+            assert!(
+                !of_session.is_disconnected(),
+                "the session's own get is still under way"
+            );
+            session.close().wait().expect("closes");
+            assert!(of_session.is_disconnected(), "the session's get ended");
         }
     }
 
@@ -15684,6 +15611,72 @@ mod tests {
             assert!(
                 !kept.lock().unwrap().is_empty(),
                 "the query is still kept: the cancel ended the get"
+            );
+        }
+
+        /// A get of a router's querier is ended by the querier's undeclaration while the queryable
+        /// of a peer still keeps the query, and the session's own get on the same key is not: the
+        /// router's gets are found by the querier that asked them. Turned red by a router's get
+        /// asked with no fan of its owner's (`router_ask`'s `owned_get`), which the
+        /// undeclaration does not find, and whose channel then waits for the get's timeout.
+        #[test]
+        fn a_get_of_a_routers_querier_is_ended_by_its_undeclaration_alone() {
+            use std::time::Duration;
+
+            const WAIT: Duration = Duration::from_secs(5);
+            let port = unautoselected_port();
+            let router = router("d3b0a3", port);
+            let peer = peer_of("d3b0a4", port);
+            assert_eq!(connected(&peer, 1).0.len(), 1, "the peer is linked");
+            let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let keeper = kept.clone();
+            let _queryable = peer
+                .declare_queryable("demo/qu/**")
+                .callback(move |query| keeper.lock().unwrap().push(query))
+                .wait()
+                .expect("declares");
+            let querier = router
+                .declare_querier("demo/qu/a")
+                .timeout(Duration::from_secs(60))
+                .wait()
+                .expect("a router declares a querier");
+            // The declaration reaches the router a moment after the link: a get that meets no
+            // queryable ends at once, so the get is asked until the queryable keeps one.
+            let deadline = std::time::Instant::now() + WAIT;
+            let of_querier = loop {
+                let replies = querier.get().wait().expect("a router's querier asks");
+                std::thread::sleep(Duration::from_millis(100));
+                if !kept.lock().unwrap().is_empty() {
+                    break replies;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the queryable of the peer is asked"
+                );
+            };
+            let of_session = router
+                .get("demo/qu/a")
+                .timeout(Duration::from_secs(60))
+                .wait()
+                .expect("a router asks");
+            assert!(
+                matches!(
+                    of_querier.recv_timeout(Duration::from_millis(200)),
+                    Ok(None)
+                ),
+                "CONTROL: the kept query holds the querier's get open"
+            );
+            querier.undeclare().wait().expect("undeclares");
+            assert!(
+                of_querier.recv_timeout(WAIT).is_err(),
+                "the querier's get ended unanswered with the querier"
+            );
+            assert!(
+                matches!(
+                    of_session.recv_timeout(Duration::from_millis(200)),
+                    Ok(None)
+                ),
+                "the session's own get is still under way"
             );
         }
 

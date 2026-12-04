@@ -980,10 +980,13 @@ impl SessionEngine for RouterState {
     ) -> Result<usize, Refusal> {
         // Refused when it states what the router does not read, as a query's `get` is.
         StatementNotHonoured::of_query(opts)?;
-        // Registered on its token as a query's `get` is.
+        // Registered on its token, and given a fan of its own when it is an owner's, as a query's
+        // `get` is.
         let token_fan = wz_capi_port::cancellation::fan_on(token)?;
         let fan = token_fan.as_deref();
+        let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
+        let fan = own.as_deref().or(fan);
         // The node keeps the query's options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the
