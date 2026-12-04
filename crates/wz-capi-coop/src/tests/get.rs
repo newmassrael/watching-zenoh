@@ -1343,6 +1343,46 @@ fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_betwe
     });
 }
 
+/// In a build that joins groups a query's links are not its last legs: the asker's own leg ends in
+/// the hold after the walk of the groups, whether or not the session joined one, as it does for a
+/// session whose group holds no member. A get whose one link refused its request is refused in
+/// that hold, and told so: its callback is told it was refused and handed nothing, though the
+/// ended gets are handed out between that hold and the call's return
+/// (`Takes::hands_out_mid_issue`). The CONTROL is the first get, issued and open. Turned red by
+/// the asker's end after the groups' walk not refusing a get the call answers an error for
+/// (`CoopEngine::ask_legs`): the hand-out tells the get answered.
+#[cfg(feature = "group")]
+#[test]
+fn a_get_refused_after_the_groups_walk_is_told_refused_whatever_runs_between() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+    });
+}
+
 /// A get under a token, whose asker's own leg ends after its legs are issued, and whose one leg
 /// its link refused, is refused and told so in the hold that ends that leg: its callback is told it
 /// was refused and handed nothing. The CONTROL is the first get, issued and open. Turned red by
