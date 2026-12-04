@@ -122,7 +122,7 @@ it removes comes back.
 |---|---|---|---:|
 | SC1 | the kept hello holds nothing to drop: its hello and its array are lent forms of its own text, so their owned forms' drop is not linked for it | `_z_hello_free` / `_z_hello_clear` (`src/net/memory.c:19`) | -190 B |
 | SC2 | members read as zenoh-pico reads its links: one datagram per ready member per wait, a failed member's entry ignored by the wait, no cursor and no removal | `_z_scout_read` (`scout.c:297`) | -350 to -450 B |
-| SC3 | one hello form for the lent and the kept: a kept hello copies the Hello's datagram and is read through `TableHello::read`, the one read, in place of a copy of each locator | `_z_hello_copy` (`src/protocol/core.c:99`) | -300 to -450 B |
+| SC3 | folded: a kept hello of the Hello's datagram would refuse a clone of a Hello with more locators than it keeps, which `_z_hello_copy` (`src/protocol/core.c:99`) copies whole, and a host without the datagram would keep a second path | `_z_hello_copy` | 0 |
 | SC4 | one prologue for `z_scout` and the open's lookup (config, group, ask, clock, claim), out of line | `z_scout` / `_z_locators_by_scout` | -250 to -400 B |
 
 Together -1.1 to -1.5 KB of the +2.9 KB of bodies (+3.5 KB with the open's lookup). What is left
