@@ -10076,7 +10076,8 @@ layer_c1am_cargo_test_adminspace() {
     # `--no-default-features` is the build with no allocator.
     _runci_guarded_test "C1AM admin_connect no-alloc 12" 12 \
         cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet || return 1
-    _runci_guarded_test "C1AM json5_lex no-alloc 2" 2 \
+    # 2 -> 4 (67083221c3): the container walk's refusals and a malformed sequence in a string.
+    _runci_guarded_test "C1AM json5_lex no-alloc 4" 4 \
         cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet || return 1
     # The read-side resolver had NO guarded filter at all (only the write side did),
     # so `admin_read_permit_tests` was running in no lane — a population-0 hole on
