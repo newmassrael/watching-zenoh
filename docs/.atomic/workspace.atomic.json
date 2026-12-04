@@ -12905,6 +12905,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4911": {
+      "decision_summary": "Land the promise of the life of what a C program of the zenoh-pico preset declares (EntityLifecycleService, level 1) and the target structure that keeps it (EntityLifecycles, level 2, Refines the promise), and decide the three forms it left open, under the owner's delegation: an undeclaration or a close made inside a callback does not wait and the closure is dropped at the last release of its row's latch (a wait for callbacks is not made from a callback, as a thread does not join itself); an undeclaration of what a close ended waits as one made before the close, then answers CLOSED (its return is the point after which no call of the row runs); a declaration on a session whose close has begun answers _Z_ERR_SESSION_CLOSED, a stated difference from zenoh-pico 1.10.2, which answers _Z_ERR_SYSTEM_OUT_OF_MEMORY. The first step of the SCE and thin-seam conversion of the pico preset; docs only, no code moved, the refactor lanes own the files the promise judges.",
+      "changes_bullets": [
+        "docs/formal: EntityLifecycleService.tla, the promise at the grain of a call's begin and return",
+        "docs/formal: EntityLifecycles.tla, the target structure, its parts and Refines",
+        "docs/formal: eleven configurations, the README rows and the decisions, two models.json entries"
+      ],
+      "verification_bullets": [
+        "TLC 1.7.4 by hand, outside the judge: the three configurations that are to hold hold (the largest 87985 distinct states), each of the six configurations without one part breaks the property its row names, and the configurations without fairness and with the waiting form without program order break Ends. The commit hooks passed; no crate is changed, every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"
+      ],
+      "carry_forward_bullets": [
+        "The code at origin/main differs from the promise in places the refactor lanes own: an undeclaration of a gravestone or after a close answers OK in the pico door, an undeclaration of a row a close took returns while a callback may still run, and section 8.5 of docs/c-abi-architecture.md states the waiting form; sent to the coordinating session to register or fold into the owning lane. The SCE judge (sce-codegen formal models) has not run the two models."
+      ]
     }
   },
   "inventory_entries": {
