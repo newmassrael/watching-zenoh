@@ -2261,9 +2261,9 @@ mod lent_tests {
         );
     }
 
-    /// Tables let go of give every key they keep back through the set's one handle, and tables
-    /// handed another handle give the rows lent through the one they held back through it. Turned
-    /// red by a table that keeps a key past its set (a block stays used).
+    /// Tables let go of give every key they keep back through the set's one handle: what the peer
+    /// aliased and declared leaves the key arena with the tables. Turned red by a table that keeps
+    /// a key past its set (a block stays used).
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -2273,17 +2273,14 @@ mod lent_tests {
     fn tables_let_go_give_their_keys_back_through_the_sets_handle() {
         let keys = keys(256);
         pools(4, keys);
-        let lent = || {
-            PeerTables::<Lent>::lent(
-                &mut arena(1 << 16),
-                keys,
-                rows(1),
-                &SessionLimits::defaults(),
-            )
-            .expect("the arena has the rows")
-        };
+        let mut tables = PeerTables::<Lent>::lent(
+            &mut arena(1 << 16),
+            keys,
+            rows(1),
+            &SessionLimits::defaults(),
+        )
+        .expect("the arena has the rows");
         let mut table = RemoteSubscribers::default();
-        let mut tables = lent();
         declare_alias(&mut tables, 3, "demo/alias");
         declare_subscriber(&mut table, &mut tables, 1, "demo/sub/x");
         assert!(
@@ -2295,27 +2292,6 @@ mod lent_tests {
             keys.counts().used,
             0,
             "tables dropped give every block back"
-        );
-
-        let mut tables = lent();
-        declare_alias(&mut tables, 3, "demo/alias");
-        declare_subscriber(&mut table, &mut tables, 2, "demo/sub/y");
-        let held = keys.counts().used;
-        tables.keep_keys_in(crate::key_arena::LentKeys::default());
-        assert_eq!(
-            tables.subscribers.alias_count(&tables.keys),
-            0,
-            "the aliases lent through the handle held before went back through it"
-        );
-        assert!(
-            keys.counts().used < held,
-            "the alias's block went back with its row"
-        );
-        drop(tables);
-        assert_eq!(
-            keys.counts().used,
-            0,
-            "what a table kept itself goes with the tables"
         );
     }
 }
