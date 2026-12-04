@@ -9158,7 +9158,9 @@ layer_c1af_cargo_test_shm() {
     # two repairs of zenoh-shm a C program reaches (a blocking allocation with nothing
     # outstanding, a chunk mapped into a pool that did not issue it). EIGHT, counted from the
     # module (no other test of this crate has `shm_buffer` in its path); not yet printed by a run.
-    _runci_guarded_test C1af 8 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
+    # 8 -> 10, printed on 90e89497d3: 5f4d530ad7 added the two tests of the reactor ending with the
+    # last thing it polls.
+    _runci_guarded_test C1af 10 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
         || return 1
     # R3110 -- the auth segment's own tests (`shm_auth_segment`), which no lane counted: the
     # challenge, the protocol list and the receiver's handoff (16), and the node as a SENDER (6)
@@ -9172,7 +9174,9 @@ layer_c1af_cargo_test_shm() {
     # S6 step 3 -- 25 -> 24, counted from the module: the auth segment is zenoh-shm's
     # `StructInSHM`, which draws its ids at random, so the test of the engine's id counter went
     # with the counter; not yet printed by a run.
-    _runci_guarded_test C1af 24 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
+    # 24 -> 25, PRINTED by this command on f0e8b90c7c: the 24 above was counted from the module and
+    # not run, and the module selects 25.
+    _runci_guarded_test C1af 25 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
         || return 1
     # R3122 -- the same module WITH MULTILINK, which the leg above does not carry and so does not
     # select three tests: a second link of a session leases counters of its own and leaves the
@@ -9180,7 +9184,8 @@ layer_c1af_cargo_test_shm() {
     # shared-memory publish is counted on the link it leaves on, read through the real publish.
     # TWENTY-SEVEN, MEASURED by running this exact command (the 24 above and the three).
     # S6 step 3 -- 28 -> 27, the id counter's test, as above.
-    _runci_guarded_test C1af 27 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
+    # 27 -> 28, PRINTED by this command on f0e8b90c7c, for the reason the leg above gives.
+    _runci_guarded_test C1af 28 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
         || return 1
     # R3123 -- the region-hat forwarder with a link joined to its first face, which compiles
     # only with the router hat, the extension, multilink and the push codec together and so is
