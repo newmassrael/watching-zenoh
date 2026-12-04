@@ -1351,7 +1351,7 @@ mod tests {
         );
         let projected = past
             .project_in_place(&*table, &record)
-            .map(|sample| sample.keyexpr().to_string());
+            .map(|sample| sample.keyexpr);
         #[cfg(not(feature = "rx-lent-only"))]
         assert_eq!(projected, Some(alloc::format!("{literal}x")));
         #[cfg(feature = "rx-lent-only")]

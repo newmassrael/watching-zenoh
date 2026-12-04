@@ -495,6 +495,7 @@ mod tests {
     use super::*;
     use crate::reliability::Reliability;
     use crate::sample_kind::SampleKind;
+    use crate::sink::SampleRef;
 
     use std::string::{String, ToString};
     use std::vec::Vec;
