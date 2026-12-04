@@ -12841,6 +12841,22 @@
       "carry_forward_bullets": [
         "Layer Q on the base had reds no QEMU change touches (Q.frt2 build, Q.0s session-slot-bytes, footprint[multicast-e2e]); the peer session watching-zenoh-97 took them."
       ]
+    },
+    "Round 4907": {
+      "decision_summary": "Land the program transport drop test. A transport handed to the library through its C doors is dropped only after every call still inside it has ended: the drop settles the counted calls of the transport table first, so a late thread never reaches a freed slot.",
+      "changes_bullets": [
+        "capi-pico: a test counts calls into a program transport until its drop"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main, the new test ran by name and passed (ran 1), and the stability, allocation fault and no-heap-after-open test targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
