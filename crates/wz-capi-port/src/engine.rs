@@ -37,7 +37,7 @@ use wz_session_core::session_tables::{KeyexprHandle, KeyexprRef};
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
-use crate::cancellation::CancellableFan;
+use crate::cancellation::TokenRef;
 use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
     DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
@@ -991,11 +991,11 @@ pub trait SessionEngine:
     /// to: the engine drops it once, when the get is over, which is once its last leg ended and its
     /// issue returned, or within this call for a get that reached nobody or was refused; a get is
     /// over exactly when its callback is dropped. An engine that holds a callback per leg (a query
-    /// asked of each face apart) counts its legs itself, as what holds the one. `fan`, when the get
-    /// can be cancelled, has the engine attached as what ends the get it names
-    /// ([`CancellableFan::attach`]), and a fan cancelled while the legs are issued stops the
-    /// issuing. The engine reads `fan` only while it holds `callback`, so the caller may keep the
-    /// fan where the callback's drop lets it go.
+    /// asked of each face apart) counts its legs itself, as what holds the one. `token`, when the
+    /// get can be cancelled, is what cancels it: the engine registers the get's fan on it before
+    /// the get's first leg is asked, keeps the fan with the get's own record, and lets it go after
+    /// the callback, so the token's cancel returns once the callback is dropped. A token whose
+    /// cancel started already refuses the get ([`Refusal::Cancelled`]), nothing asked.
     ///
     /// The number of legs issued, `0` for a get that reached nobody (its destination admits
     /// nobody, or no link is up), which is over at once. A refused get issued no leg and sent
@@ -1011,10 +1011,10 @@ pub trait SessionEngine:
     fn get(
         &self,
         ask: GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
-        let _ = (ask, fan, callback);
+        let _ = (ask, token, callback);
         Err(Refusal::NotBuilt)
     }
 
@@ -1027,11 +1027,11 @@ pub trait SessionEngine:
         &self,
         filter: FilterId,
         ask: GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let _ = filter;
-        self.get(ask, fan, callback)
+        self.get(ask, token, callback)
     }
 
     /// Whether this engine tells each get's callback how its get ended
@@ -1103,12 +1103,12 @@ pub trait SessionEngine:
         wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         let opts = opts.clone().with_payload_lent(value.bytes());
         let of = GetOf::Query(&opts);
-        self.get(GetAsk { keyexpr, wire, of }, fan, callback)
+        self.get(GetAsk { keyexpr, wire, of }, token, callback)
     }
 
     // The operations below state a set of links (policy `entity-link-restriction`), which each
@@ -1257,11 +1257,11 @@ pub trait SessionEngine:
         &self,
         ask: GetAsk<'_, '_>,
         links: LinkRestriction,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
-        self.get(ask, fan, callback)
+        self.get(ask, token, callback)
     }
 }
 

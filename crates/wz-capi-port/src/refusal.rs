@@ -55,6 +55,11 @@ pub enum Refusal {
     /// a session joins at once (the cooperative engine's `GROUP_FACES`), past which no group is
     /// asked.
     GroupsPastBound,
+    /// The get's cancellation token was cancelling before its fan could be registered: nothing
+    /// was asked, as zenoh-pico refuses a query whose token is cancelled already
+    /// (`vendor/zenoh-pico/src/session/cancellation.c` @
+    /// `z_result_t _z_cancellation_token_add_on_cancel_handler(`).
+    Cancelled,
 }
 
 /// A local declaration the session's key gate refused, as one cause of the refusal's one byte: the
@@ -117,6 +122,7 @@ impl core::fmt::Display for Refusal {
             Self::KeyOutsideSet => "the key is outside the image's key set",
             Self::KeyRoleNotDeclared => "the image declares no entity of this kind on the key",
             Self::GroupsPastBound => "the get reached more groups than the session joins at once",
+            Self::Cancelled => "the get's cancellation token was cancelled before it was asked",
         })
     }
 }
@@ -146,6 +152,7 @@ mod tests {
             Refusal::KeyOutsideSet,
             Refusal::KeyRoleNotDeclared,
             Refusal::GroupsPastBound,
+            Refusal::Cancelled,
         ];
         let texts: Vec<_> = all.iter().map(ToString::to_string).collect();
         for (at, text) in texts.iter().enumerate() {

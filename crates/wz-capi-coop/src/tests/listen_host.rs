@@ -977,7 +977,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     )
     .expect("the engine has queryables in this build");
     until("the client's face", || listener.faces_up() == 1);
-    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+    let (issued, first) = ask(&listener, "demo/qg/x", &remote_get(), None);
     assert_eq!(issued, Ok(1), "CONTROL: one leg, the client's");
     until("the first get to end", || first.lock().unwrap().ended);
     until("the listener's face found quiet", || {
@@ -985,7 +985,7 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     });
     let turns = listener.takes.face_turns.load(Ordering::SeqCst);
     for n in 0..GETS {
-        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None, None);
+        let (issued, leg) = ask(&listener, "demo/qg/x", &remote_get(), None);
         assert_eq!(issued, Ok(1), "get {n}: one leg");
         until("the get to end", || leg.lock().unwrap().ended);
         assert_eq!(
@@ -1034,7 +1034,7 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
     }));
     until("the dialler's face", || listener.faces_up() == 1);
     let answered = |n: usize| {
-        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None, None);
+        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None);
         assert!(issued.is_ok(), "get {n} is asked: {issued:?}");
         until_reporting("the get to end", &[("dialler", &peer)], || {
             leg.lock().unwrap().ended
@@ -1954,8 +1954,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
         let held = holding_place_beside(scope, &listener, 1, || {
-            asking =
-                Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None, None)));
+            asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
             until("the free face's peer to be asked", || {
                 asked.iter().any(|asked| asked.load(Ordering::SeqCst) > 0)
             });
@@ -2029,7 +2028,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
     // A deadline past the wait's bound: a leg left owed would keep the get standing past it.
     let mut opts = remote_get();
     opts.timeout_ms = 60_000;
-    let (issued, leg) = ask(&*listener, "demo/kept/x", &opts, None, None);
+    let (issued, leg) = ask(&*listener, "demo/kept/x", &opts, None);
     listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
     assert_eq!(issued, Ok(1), "the other face's leg alone is issued");
     until("the get to end at the other face's Final", || {

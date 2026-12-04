@@ -157,6 +157,10 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
             // A get past the groups its row counts is one pico has no room to hold pending.
             Refusal::GroupsPastBound => Z_ERR_SYSTEM_OUT_OF_MEMORY,
             Refusal::Unavailable => crate::result::Z_ERR_TRANSPORT_NOT_AVAILABLE,
+            // A token cancelling as the get's fan is registered: pico's `_z_query` answers the
+            // handler's refusal (`vendor/zenoh-pico/src/session/cancellation.c` @
+            // `? Z_ERR_CANCELLED`).
+            Refusal::Cancelled => crate::result::Z_ERR_CANCELLED,
             _ => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         },
     }
@@ -286,6 +290,24 @@ mod tests {
         assert_eq!(
             refusal_code(Refusal::GroupsPastBound, Door::Get),
             Z_ERR_SYSTEM_OUT_OF_MEMORY
+        );
+        assert_eq!(
+            refusal_code(Refusal::TableFull, Door::Get),
+            Z_ERR_SYSTEM_OUT_OF_MEMORY,
+            "CONTROL: a full table at the same door"
+        );
+    }
+
+    /// A get whose token was cancelling before the engine registered the get's fan answers pico's
+    /// code for a cancelled token at the get's door. The CONTROL is a full table, which answers
+    /// pico's out of memory at the same door. Turned red by a get door that reads the cancellation
+    /// as want of room.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_under_a_cancelled_token_answers_picos_cancelled() {
+        assert_eq!(
+            refusal_code(Refusal::Cancelled, Door::Get),
+            crate::result::Z_ERR_CANCELLED
         );
         assert_eq!(
             refusal_code(Refusal::TableFull, Door::Get),

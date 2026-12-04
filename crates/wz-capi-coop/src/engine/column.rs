@@ -52,6 +52,8 @@ pub(crate) struct SubscriberShown {
 // walk made under it after the write; the hold is let go of by the row's drop alone.
 unsafe impl Sync for SubscriberShown {}
 
+impl super::RowShown for SubscriberShown {}
+
 /// How the engine lets a column's place go once its last hold is let go of: through the session's
 /// deliveries, at once when none is in flight, or where the last one in flight returns.
 pub(super) fn finisher(deliveries: &Deliveries) -> Finisher {

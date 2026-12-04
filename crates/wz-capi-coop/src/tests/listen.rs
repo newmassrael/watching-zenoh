@@ -1757,7 +1757,7 @@ fn ask_in_a_quiet_wait(
         move || {
             let mut opts = remote_get();
             opts.timeout_ms = 300;
-            let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None, None);
+            let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None);
             assert_eq!(issued, Ok(1), "one leg, the client's");
             *out.lock().unwrap() = Some((clock.now_us(), leg.clone()));
             also();
@@ -1882,7 +1882,7 @@ fn a_get_asked_during_a_programs_read_ends_its_wait() {
             move || {
                 let mut opts = remote_get();
                 opts.timeout_ms = 300;
-                let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None, None);
+                let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None);
                 assert_eq!(issued, Ok(1), "one leg, the client's");
                 *out.lock().unwrap() = Some((clock.now_us(), leg));
             },

@@ -32,7 +32,7 @@
 //! `_z_rc_decrease_strong` on the counter slot returns `true`; on a null counter it returns
 //! `false`, so that path never runs for a wz token. wz hands out no pending query's cancellation
 //! data and no sync group notifier: a get's registration on the token is its fan, lying in the
-//! get's place, which unlinks itself when it is dropped
+//! engine's record of the get, which unlinks itself when it is dropped
 //! (`wz_capi_port::cancellation::CancellableFan`), not under an id a program can name. The functions keep pico's contract over what wz can hand them.
 
 use core::ffi::c_void;

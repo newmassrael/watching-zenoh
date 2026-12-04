@@ -601,8 +601,8 @@ pub(crate) unsafe fn ask_snapshot(
     // same, and so do the snapshot's rows, in the dialect the pico ABI opens its sessions in.
 
     // The place, the cancellation, the callback's ownership and the order they drop in are the
-    // fan's, shared with `z_get` (R311y575, R2949): registered BEFORE the first leg is
-    // issued, as upstream does (`src/net/liveliness.c:341` registers it before
+    // one body's, shared with `z_get`: the engine registers the get's fan on the token BEFORE the
+    // first leg is issued, as upstream does (`src/net/liveliness.c:341` registers it before
     // `_z_send_n_msg`), an already cancelled token answering `Z_ERR_CANCELLED` with no
     // Interest sent.
     crate::get::fan_get_told(
@@ -612,7 +612,7 @@ pub(crate) unsafe fn ask_snapshot(
         ke,
         token.map(wz_capi_port::cancellation::TokenRef::shared),
         ext,
-        &mut |asked, fan, callback| {
+        &mut |asked, token, callback| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,
                 wire: &WireKey::literal(),
@@ -625,7 +625,7 @@ pub(crate) unsafe fn ask_snapshot(
                     told: wz_session_core::reply_sink::DeadlineTold::Silent,
                 },
             };
-            engine.get(ask, fan, callback)
+            engine.get(ask, token, callback)
         },
     )
 }

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::cancellation::CancellableFan;
+use wz_capi_port::cancellation::{CancellableFan, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
     FilteredWrite, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
@@ -901,18 +901,27 @@ impl SessionEngine for RouterState {
     fn get(
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        // The get's fan, registered on its token before any leg is asked, as upstream's session
+        // registers a query's cancellation before it sends it, and held by the get's callback,
+        // which is all the node keeps of a get.
+        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let fan = token_fan.as_deref();
         match ask.of {
             wz_capi_port::GetOf::Query(opts) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
                 let (own, callback) = crate::fan_undo::owned_get(fan, callback);
+                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
                 self.query_get(ask.keyexpr, opts, own.as_deref().or(fan), callback)
             }
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { .. } => self.tokens_get(ask.keyexpr, fan, callback),
+            wz_capi_port::GetOf::Tokens { .. } => {
+                let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
+                self.tokens_get(ask.keyexpr, fan, callback)
+            }
             #[cfg(not(feature = "liveliness-get"))]
             wz_capi_port::GetOf::Tokens { .. } => Err(Refusal::NotBuilt),
         }
@@ -975,11 +984,15 @@ impl SessionEngine for RouterState {
         _wire: &WireKey,
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
-        fan: Option<&CancellableFan>,
+        token: Option<TokenRef>,
         callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
         // Refused when it states what the router does not read, as a query's `get` is.
         StatementNotHonoured::of_query(opts)?;
+        // Registered on its token as a query's `get` is.
+        let token_fan = wz_capi_port::cancellation::fan_on(token)?;
+        let fan = token_fan.as_deref();
+        let callback = crate::fan_undo::holding_fan(token_fan.clone(), callback);
         // The node keeps the query's options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // One leg, as a query's `get`'s, holding a count of the get's callback as it does: the

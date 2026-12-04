@@ -10,8 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use wz_capi_port::cancellation::{register_fan, CancellableFan, CancellationToken};
-use wz_capi_port::lodge::Strong;
+use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
@@ -39,24 +38,15 @@ impl Drop for Ends {
     }
 }
 
-/// Ask which tokens are alive on `keyexpr`, its legs recorded in what is returned, each holding
-/// `registration` (the get's fan, which is its registration on its token) when there is one, as a
-/// C get's callbacks hold theirs. Its deadline is told by reply.
+/// Ask which tokens are alive on `keyexpr`, under `token` when there is one, its legs recorded in
+/// what is returned. Its deadline is told by reply.
 fn ask(
     engine: &Engine,
     keyexpr: &str,
     timeout_ms: u32,
-    fan: Option<&CancellableFan>,
-    registration: Option<Strong<CancellableFan>>,
+    token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
-    ask_told(
-        engine,
-        keyexpr,
-        timeout_ms,
-        DeadlineTold::Reply,
-        fan,
-        registration,
-    )
+    ask_told(engine, keyexpr, timeout_ms, DeadlineTold::Reply, token)
 }
 
 /// [`ask`], its deadline told as `told` says, of any engine: the simulated world's as well as one
@@ -66,14 +56,12 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     keyexpr: &str,
     timeout_ms: u32,
     told: DeadlineTold,
-    fan: Option<&CancellableFan>,
-    registration: Option<Strong<CancellableFan>>,
+    token: Option<TokenRef>,
 ) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let ends = Ends(seen);
     let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
-        let _held = &registration;
         ends.0.lock().unwrap().replies.push((
             view.kind,
             view.keyexpr.to_owned(),
@@ -86,7 +74,7 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             wire: &WireKey::literal(),
             of: wz_capi_port::GetOf::Tokens { timeout_ms, told },
         },
-        fan,
+        token,
         callback,
     );
     (issued, leg)
@@ -118,7 +106,7 @@ fn a_snapshot_lists_the_tokens_alive_and_ends_with_its_final() {
     until(&engine, "the router to hold its tokens", || {
         router.seen(|s| s.held == 3)
     });
-    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     {
         let leg = leg.lock().unwrap();
@@ -164,7 +152,7 @@ fn a_pico_dialect_snapshot_drops_a_token_off_its_key() {
         until(&engine, "the router to hold its token", || {
             router.seen(|s| s.held == 1)
         });
-        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+        let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
         assert_eq!(issued, Ok(1), "one leg: the link's peer");
         until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
         assert_eq!(keys(&leg), expected, "{dialect:?}");
@@ -178,7 +166,7 @@ fn a_snapshot_on_a_closed_session_is_refused_as_closed() {
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     SessionDrive::close(&*engine);
-    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
     assert_eq!(issued, Err(Refusal::Closed));
     let leg = leg.lock().unwrap();
     assert!(
@@ -198,7 +186,7 @@ fn a_snapshot_of_one_peer_holds_the_session_once_for_its_leg() {
     let engine = open(&router);
     let takes = || engine.takes.core.load(Ordering::SeqCst);
     let before = takes();
-    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
     let held = takes() - before;
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     assert_eq!(
@@ -229,8 +217,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
         });
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
-        let (issued, _first) =
-            ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None, None);
+        let (issued, _first) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Reply, None);
         assert_eq!(
             issued,
             Ok(1),
@@ -240,8 +227,7 @@ fn a_snapshot_past_its_table_is_refused_whole_and_sends_nothing() {
             router.seen(|s| s.interests) == before + 1
         });
 
-        let (refused, second) =
-            ask_told(&engine, "demo/snap/b", 300, DeadlineTold::Reply, None, None);
+        let (refused, second) = ask_told(&engine, "demo/snap/b", 300, DeadlineTold::Reply, None);
         assert_eq!(
             refused,
             Err(Refusal::TableFull),
@@ -279,7 +265,7 @@ fn a_snapshot_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
     until(&engine, "the router to hold its token", || {
         router.seen(|s| s.held == 1)
     });
-    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/**", 0, None);
     assert_eq!(issued, Ok(1), "one leg: the link's peer");
     assert!(
         !leg.lock().unwrap().ended && !engine.owes_ended_get(),
@@ -309,7 +295,7 @@ fn a_snapshot_of_nothing_alive_ends_with_the_final_alone() {
     until(&engine, "the router to hold its token", || {
         router.seen(|s| s.held == 1)
     });
-    let (issued, leg) = ask(&engine, "demo/nothing/**", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/nothing/**", 0, None);
     assert_eq!(issued, Ok(1));
     until(&engine, "the snapshot to end", || leg.lock().unwrap().ended);
     assert!(leg.lock().unwrap().replies.is_empty());
@@ -328,7 +314,7 @@ fn a_snapshot_nobody_answers_ends_at_its_deadline() {
     });
     let before = router.seen(|s| s.interests);
     let asked = Instant::now();
-    let (issued, leg) = ask(&engine, "demo/snap/a", 300, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/a", 300, None);
     assert_eq!(issued, Ok(1));
     while asked.elapsed() < Duration::from_millis(150) {
         let _ = SessionDrive::read(&*engine, false);
@@ -367,14 +353,7 @@ fn a_snapshot_told_silently_ends_at_its_deadline_with_no_reply() {
         settle(&sim, &router, &engine, Command::MuteInterests);
         let before = router.seen(|s| s.interests);
         let asked = sim.clock().now_us();
-        let (issued, leg) = ask_told(
-            &engine,
-            "demo/snap/a",
-            300,
-            DeadlineTold::Silent,
-            None,
-            None,
-        );
+        let (issued, leg) = ask_told(&engine, "demo/snap/a", 300, DeadlineTold::Silent, None);
         assert_eq!(issued, Ok(1));
         sim.steps_with_time(&engine, 10, "half the deadline", || {
             sim.clock().now_us() - asked >= 150_000
@@ -409,11 +388,11 @@ fn a_snapshot_is_asked_once_the_links_interest_ids_are_spent() {
     until(&engine, "the router to go quiet", || {
         router.seen(|s| s.settled)
     });
-    let (issued, _open_leg) = ask(&engine, "demo/snap/a", 0, None, None);
+    let (issued, _open_leg) = ask(&engine, "demo/snap/a", 0, None);
     assert_eq!(issued, Ok(1), "CONTROL: one leg while ids remain");
     engine.spend_interest_ids();
     let before = router.seen(|s| s.interests);
-    let (issued, _leg) = ask(&engine, "demo/snap/b", 0, None, None);
+    let (issued, _leg) = ask(&engine, "demo/snap/b", 0, None);
     assert_eq!(issued, Ok(1), "the face is asked under the row's own id");
     until(&engine, "the Interest to go out", || {
         router.seen(|s| s.interests) > before
@@ -431,11 +410,12 @@ fn a_cancelled_snapshot_ends_without_a_step() {
         router.seen(|s| s.settled)
     });
     let token = CancellationToken::new().expect("a token place is free");
-    let fan = register_fan(&token)
-        .expect("the test's heap")
-        .expect("a fresh token registers");
-    let (issued, leg) = ask(&engine, "demo/snap/a", 0, Some(&fan), Some(fan.clone()));
-    drop(fan);
+    let (issued, leg) = ask(
+        &engine,
+        "demo/snap/a",
+        0,
+        Some(TokenRef::shared(token.clone())),
+    );
     assert_eq!(issued, Ok(1));
     assert!(
         !leg.lock().unwrap().ended,
@@ -459,7 +439,7 @@ fn a_snapshot_ends_with_its_link() {
         router.seen(|s| s.settled)
     });
     let before = router.seen(|s| s.interests);
-    let (issued, leg) = ask(&engine, "demo/snap/a", 0, None, None);
+    let (issued, leg) = ask(&engine, "demo/snap/a", 0, None);
     assert_eq!(issued, Ok(1));
     until(&engine, "the Interest to reach the router", || {
         router.seen(|s| s.interests) == before + 1
