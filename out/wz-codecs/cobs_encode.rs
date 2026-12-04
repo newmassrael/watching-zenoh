@@ -1,4 +1,4 @@
-// SCE-MAP: cobs_encode:56 :: _forge_body
+// SCE-MAP: cobs_encode:63 :: _forge_body
 
 // SCE Forge: Auto-generated from Extended SCXML (sce:kind="algorithm")
 // Runtime: sce_forge_runtime
@@ -21,10 +21,11 @@ pub fn cobs_encode<SceStorage: ::sce_portable_bytes::ListStorage>(data: &[u8], o
     let mut done: bool = false;
     while done == false {
         let mut q: u32 = p;
-        while q < n && sce_forge_runtime::algorithm::proven::sub::<u32>(q, p) < 254 && sce_forge_runtime::algorithm::proven::at(&data, q) != 0 {
+        let mut run: u16 = 0;
+        while q < n && run < 254 && sce_forge_runtime::algorithm::proven::at(&data, q) != 0 {
             q = sce_forge_runtime::algorithm::proven::add::<u32>(q, 1);
+            run = sce_forge_runtime::algorithm::proven::add::<u16>(run, 1);
         }
-        let run: u16 = sce_forge_runtime::algorithm::proven::sub::<u32>(q, p) as u16;
         let code: u8 = sce_forge_runtime::algorithm::proven::add::<u16>(run, 1) as u8;
         out.push(code)?;
         let mut k: u32 = p;
