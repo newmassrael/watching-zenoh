@@ -6814,10 +6814,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             face.read.due.set_life_us(now_us);
         }
         face.read.due.set_pump_us(due_us);
-        // What the step wrote of what its links owed may have given a slot back, which a blocking
-        // send waiting with nothing held looks at now.
-        #[cfg(all(wz_plans, wz_behind_waiters))]
-        self.plans.ring();
         // What the step wrote of what its links owed may have freed the room a Final left in its
         // row lacked, and the step's records may have left some: sent now, nothing of the session
         // held.
@@ -7867,11 +7863,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     }
 
     /// Wait for a face's room with nothing of the session and no face's place held: for the links
-    /// that owe their stacks to take bytes, or, where droppable sends of other threads would take
-    /// the slots it waits for, for a slot given back (`CoopEngine::wait_room_rung`), within the
-    /// plan's wait, then have every link write what it owes, so a slot its stack took the bytes of
-    /// is free again. The wait is the one a publish
-    /// that may not be dropped makes (`blocking_wait_us`), counted from the first time the plan
+    /// that owe their stacks to take bytes, within the plan's wait, then have every link write what
+    /// it owes, so a slot its stack took the bytes of is free again; where droppable sends of other
+    /// threads would take the slots it waits for, a look of a tick at most
+    /// (`CoopEngine::look_for_room`). The wait is the one a publish that may not be dropped makes (`blocking_wait_us`), counted from the first time the plan
     /// found no room and held in `deadline_us`. Whether it is spent; a closed session's is.
     #[cfg(all(wz_plans, feature = "tx-probe"))]
     #[cold]
@@ -7903,7 +7898,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 core.0.engine.config.lease_ms,
             ))
         });
-        #[cfg(all(feature = "listen", not(wz_behind_waiters)))]
+        #[cfg(feature = "listen")]
         let waits = SlotWaits::owing(
             core.0
                 .engine
@@ -7913,10 +7908,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         );
         drop(core);
         let left_us = deadline.saturating_sub(now_us);
-        // Woken by a slot given back, and looked at again past a tick (`Self::wait_room_rung`).
         #[cfg(wz_behind_waiters)]
         if left_us > 0 {
-            self.wait_room_rung(&aside, left_us);
+            self.look_for_room(&aside, &waits, left_us);
         }
         #[cfg(not(wz_behind_waiters))]
         {
@@ -7941,9 +7935,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .write_owed_now(&core.0.session.faces);
         let spent = core.0.now_us() >= deadline;
         drop(core);
-        // What the links wrote of what they owed may have given slots back.
-        #[cfg(wz_behind_waiters)]
-        self.plans.ring();
         spent
     }
 
