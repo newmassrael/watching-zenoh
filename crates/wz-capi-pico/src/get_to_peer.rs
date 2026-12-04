@@ -62,7 +62,7 @@ fn wire_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
 
 /// Whether the build's domain allows the `targeted-query` policy on: whether any session's
 /// snapshot can admit a target. A build that allows only off keeps neither the read of the
-/// snapshot nor the addressed path of a get (`get::issue_get`).
+/// snapshot nor the addressed path of a get (`get::query_request`).
 pub(crate) const TARGETED_IN_DOMAIN: bool =
     <TargetedQuery as PolicyValue>::DOMAIN.contains_index(TargetedQuery::On as usize);
 

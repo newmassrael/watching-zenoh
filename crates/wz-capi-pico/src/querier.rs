@@ -26,7 +26,7 @@
 //! `z_querier_get` issues a query with them. wz's `Querier` is the same three
 //! fields (`wz-runtime-tokio/src/session/querier.rs`), so the C handle is that
 //! triple against the face registry, and `z_querier_get` delegates to the very
-//! body `z_get` uses (`crate::get::issue_get`). Restating the get instead of
+//! body `z_get` uses (`crate::get::get_family`). Restating the get instead of
 //! sharing it would have put the `_anyke` selector normalisation and the
 //! receive-side reply gate in two places, and those two must agree or a reply is
 //! silently dropped.
@@ -41,9 +41,7 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::{addr_of_mut, NonNull};
-use wz_capi_port::lodge::Strong;
 
-use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::FilterPlane;
 
 use crate::abi::{handle_at, impl_handle_ownership7, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -106,7 +104,7 @@ pub struct z_querier_options_t {
 /// without it the struct is the 24 B head). Both are HONOURED — `source_info`
 /// since R311y562, `cancellation_token` since R311y575, which is also when it
 /// stopped being a `c_void` that leaked one token per get. The two entry points
-/// describe the same query and share `crate::get::issue_get`, so the
+/// describe the same query and share `crate::get::get_family`, so the
 /// cancellation semantics here are the same ones `z_get` has by construction
 /// rather than by a second implementation.
 #[repr(C)]
@@ -551,7 +549,7 @@ crate::abi::retire_doors! {
 }
 
 /// Issue a get through a querier (pico `z_querier_get`): a row of the one get body
-/// (`crate::get::get_door`).
+/// (`crate::get::get_family`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get(
     querier: *const z_loaned_querier_t,
@@ -560,11 +558,12 @@ pub unsafe extern "C" fn z_querier_get(
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
     let len = crate::abi::c_str_len(parameters);
-    crate::get::get_door(
+    crate::get::get_family(
         GetFrom::Querier { querier, options },
         parameters,
         len,
         callback,
+        crate::get_end::GetExt::NONE,
     )
 }
 
@@ -584,16 +583,17 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
     callback: *mut z_moved_closure_reply_t,
     options: *mut z_querier_get_options_t,
 ) -> ZResult {
-    crate::get::get_door(
+    crate::get::get_family(
         GetFrom::Querier { querier, options },
         parameters,
         parameters_len,
         callback,
+        crate::get_end::GetExt::NONE,
     )
 }
 
 /// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, the program's token if it gave one, the querier's place as the owner the
+/// encoding, the querier's place as the owner the
 /// querier's undeclaration ends the get by, and the get's callback made of `closure`, which
 /// holds the querier's place until the closure's drop has run.
 ///
@@ -609,7 +609,6 @@ pub unsafe extern "C" fn z_querier_get_with_parameters_substr(
 pub(crate) unsafe fn source_of<'a>(
     querier: *const z_loaned_querier_t,
     closure: crate::get::CReplyClosure,
-    token: &mut Option<Strong<CancellationToken>>,
 ) -> Result<GetSource<'a>, ZResult> {
     let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
         return Err(Z_ERR_NULL);
@@ -629,11 +628,12 @@ pub(crate) unsafe fn source_of<'a>(
         engine,
         keyexpr: state.entity.keyexpr(),
         wire: state.entity.wire_once(engine),
-        shape: state.shape,
-        // A get's own encoding wins; without one the value is sent with the encoding the
-        // querier was declared with.
-        fallback: state.encoding.as_ref(),
-        token: token.take().map(TokenRef::shared),
+        asks: crate::get::Asks::Query {
+            shape: state.shape,
+            // A get's own encoding wins; without one the value is sent with the encoding the
+            // querier was declared with.
+            fallback: state.encoding.as_ref(),
+        },
         asked_for: crate::get::GetFor {
             owner: at.cast(),
             target_peer: None,
@@ -642,7 +642,6 @@ pub(crate) unsafe fn source_of<'a>(
             links: state.links,
             #[cfg(not(feature = "switch-doors"))]
             links: wz_session_core::link_restriction::LinkRestriction::Any,
-            ext: crate::get_end::GetExt::NONE,
         },
         callback: crate::get::reply_callback(closure, Some(then)),
     })
