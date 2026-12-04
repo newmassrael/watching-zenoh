@@ -4533,7 +4533,14 @@ def statement_vectors(decl: dict) -> list[dict]:
                 add(f"{pol['id']} {value}", ABIS[turn % len(ABIS)], [], {pol["kconfig"]: value})
                 turn += 1
                 continue
-            abis = [abi for abi in ABIS if abi in decl["caps"][cid]["abis"]]
+            # Read on an ABI where stating the value moves the build: one whose build with the
+            # capability alone already runs it (nothing selects a policy after it) states the
+            # build of the capability alone, which `{cid} alone` already has.
+            # Where every ABI with the capability runs the value with nothing stated, the
+            # vector states the build of the capability alone, its twin by that rule.
+            reaching = [abi for abi in ABIS if abi in decl["caps"][cid]["abis"]]
+            abis = [abi for abi in reaching
+                    if unstated_policy_value(pol, abi, [cid], {}) != value] or reaching
             abi = abis[turn % len(abis)]
             turn += 1
             add(f"{pol['id']} {value} with {cid}", abi, [cid], {pol["kconfig"]: value})
@@ -5545,12 +5552,31 @@ def emit_defconfig(decl: dict, original: str) -> str:
             f"# The limits {original} bounds itself, at its own bound.",
             f"CONFIG_{LIMIT_PRESET_SWITCH}=y",
         ]
+    caps_on = {cid for cid, cap in decl["caps"].items()
+               if values.get(cid, default_on(cap, KCONFIG_ABI))}
     own = [pol for pol in decl.get("policies", [])
-           if original_policy_default(pol, original) != pol["default"]]
+           if original_policy_default(pol, original) != kconfig_policy_default(pol, caps_on)]
     if own:
-        out.append(f"# The policies whose behaviour in {original}'s own build is not their default.")
+        out.append(f"# The policies whose behaviour in {original}'s own build is not the value the")
+        out.append("# Kconfig gives them with nothing assigned.")
         out += [policy_kconfig_line(pol, original_policy_default(pol, original)) for pol in own]
     return "\n".join(out) + "\n"
+
+
+def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
+    """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
+    capabilities on are `caps_on` (`policy_kconfig`): a bool carried by a capability is on where
+    that capability is and nothing selects a policy after the build (`POLICY_SELECTION_CAPS`), any
+    other bool is off, and a choice is its `default`. A defconfig states a policy exactly where its
+    original's own value differs from this, so the value a capability turns on follows the
+    capability, and a capability its original's ABI does not reach still has that original's value
+    of the policy it carries."""
+    if pol["kind"] != "bool":
+        return pol["default"]
+    cap = pol.get("capability")
+    if cap is not None and cap in caps_on and not set(POLICY_SELECTION_CAPS) & caps_on:
+        return "on"
+    return "off"
 
 
 GENERATED = {
@@ -7590,14 +7616,25 @@ def cmd_selftest() -> int:
     by_case = {(v["abi"], v["case"]): v["digest"] for v in vectors}
     twins = [(abi, case, twin) for (abi, case) in by_case for c, twin in same_as.items()
              if case == c]
+    # And a fourth: a carried policy's value stated with its capability, on an ABI where nothing
+    # selects a policy after the build, is the build of the capability alone, which runs that
+    # value unstated (`unstated_policy_value`); the vectors read it there only where no ABI with
+    # the capability selects the policy.
+    carried_twins = [(v["abi"], v["case"], f"{pol['capability']} alone")
+                     for pol in carried_pols if "engine_fixed" not in pol
+                     for value in policy_values(pol) if value != pol["default"]
+                     for v in vectors if v["case"] == f"{pol['id']} {value} with {pol['capability']}"
+                     and unstated_policy_value(pol, v["abi"], [pol["capability"]], {}) == value]
+    twin_cases = set(same_as) | {case for _, case, _ in carried_twins}
     expect("the statement vectors are the same on every run and every digest is distinct where "
            "the build differs",
            emit_statement_vectors(decl) == emit_statement_vectors(decl)
-           and len({v["digest"] for v in vectors if v["case"] not in same_as})
-           == len(vectors) - len(twins))
+           and len({v["digest"] for v in vectors if v["case"] not in twin_cases})
+           == len(vectors) - len(twins) - len(carried_twins))
     expect("each vector that states a build another states has that build's digest",
            len(twins) == 2 * len(ABIS)
-           and all(by_case[(abi, case)] == by_case[(abi, twin)] for abi, case, twin in twins))
+           and all(by_case[(abi, case)] == by_case[(abi, twin)]
+                   for abi, case, twin in twins + carried_twins))
     expect("the cooperative engine and the zephyr platform each state a build of their own",
            len({by_case[("pico", "nothing stated")], by_case[("pico", "the cooperative engine")],
                 by_case[("pico", "the zephyr platform")]}) == 3)
@@ -8011,6 +8048,14 @@ Close early.
            "\nCONFIG_WZ_POLICY_EAGER_FLUSH=y\n" in emit_defconfig(bdecl, "zenoh")
            and "\nCONFIG_WZ_POLICY_EAGER_FLUSH=y\n" in emit_defconfig(bdecl, "zenoh-c")
            and "WZ_POLICY_EAGER_FLUSH" not in emit_defconfig(bdecl, "zenoh-pico"))
+    kbool = {"id": "k", "kind": "bool", "default": "off", "capability": "a"}
+    expect("a defconfig reads a policy's value with nothing assigned as the Kconfig gives it: a "
+           "carried bool on with its capability where nothing selects a policy after the build",
+           kconfig_policy_default(kbool, {"a"}) == "on"
+           and kconfig_policy_default(kbool, {"a", POLICY_SELECTION_CAPS[0]}) == "off"
+           and kconfig_policy_default(kbool, set()) == "off"
+           and kconfig_policy_default({**kbool, "capability": None}, {"a"}) == "off"
+           and kconfig_policy_default(omode, set()) == omode["default"])
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(with_own(carried_text, "eager-flush", {"zenoh": "on"})) == []

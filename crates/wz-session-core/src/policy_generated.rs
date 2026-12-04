@@ -5991,6 +5991,7 @@ impl PolicyValue for ScoutWildcardAsk {
     const POLICY: &'static str = "scout-wildcard-ask";
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-wildcard-ask\0off\0on";
     const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
@@ -8252,7 +8253,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 59);
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 60);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8328,7 +8329,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 59);
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 60);
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8400,7 +8401,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 59);
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

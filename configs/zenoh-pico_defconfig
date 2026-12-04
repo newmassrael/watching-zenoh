@@ -56,5 +56,7 @@ CONFIG_WZ_CAP_SCOUTING_EXT_READ_PAST=n
 CONFIG_WZ_CAP_DECLARATION_REFUSAL_EXCLUDES=n
 # The limits zenoh-pico bounds itself, at its own bound.
 CONFIG_WZ_LIMITS_ZENOH_PICO=y
-# The policies whose behaviour in zenoh-pico's own build is not their default.
+# The policies whose behaviour in zenoh-pico's own build is not the value the
+# Kconfig gives them with nothing assigned.
 CONFIG_WZ_POLICY_HANDSHAKE_COOKIE_FIXED=y
+CONFIG_WZ_POLICY_SCOUT_WILDCARD_ASK=n
