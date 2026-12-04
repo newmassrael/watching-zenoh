@@ -172,9 +172,18 @@ command -v cmake >/dev/null || { say "FAIL: cmake not found on PATH"; exit 1; }
 # than upstream ships.
 CHANNEL="$(sed -n 's/^ *channel *= *"\([^"]*\)".*/\1/p' "$REF/rust-toolchain.toml" | head -1)"
 [[ -n "$CHANNEL" ]] || { say "FAIL: no pinned channel in $REF/rust-toolchain.toml"; exit 1; }
+# A build machine is given the channel scripts/lib/upstream_releases.json records for the
+# release (`[tools.rust-upstream-zenoh]` in bx.toml), so the checkout must declare that one. A
+# checkout of a release no pin names has no record and is built with its own channel.
+src_version="$(_source_version || true)"
+if [[ -n "$src_version" ]]; then
+    python3 "$ROOT/scripts/lib/upstream_release_distance.py" \
+        --agrees "eclipse-zenoh/zenoh-c@$src_version" "$CHANNEL" || exit 1
+fi
 if ! rustup toolchain list 2>/dev/null | grep -q "^${CHANNEL}"; then
     say "FAIL: zenoh-c pins toolchain $CHANNEL and it is not installed."
     say "      rustup toolchain install $CHANNEL"
+    say "      (a build machine is given it by bx-provision: [tools.rust-upstream-zenoh] in bx.toml)"
     exit 1
 fi
 say "building with upstream's pinned toolchain $CHANNEL"
