@@ -77,7 +77,7 @@ pub const ADJUDICATED: &[(&str, &str)] = &[
         "REFUSE",
     ),
     ("out/wz-codecs/msg_put.rs::read_into::", "REFUSE"),
-    ("out/wz-codecs/msg_put.rs::read_with::", "REFUSE"),
+    ("out/wz-codecs/msg_put.rs::judge::", "REFUSE"),
     ("out/wz-codecs/zbuf_slice.rs::read_into::", "REFUSE"),
     (
         "crates/wz-session-core/src/dissect.rs::walk_query_sliced_value::slice_count",

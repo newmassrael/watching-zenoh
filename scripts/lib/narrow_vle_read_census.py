@@ -273,10 +273,13 @@ ADJUDICATED: dict[str, tuple[str, str]] = {
         "the generated sibling of `walk_msg_put`'s `slice_count`, correct for "
         "the same reason: the count is `Zenoh080Bounded::<u32>` upstream.",
     ),
-    "out/wz-codecs/msg_put.rs::read_with::": (
+    # The key names `judge` and not `read_with`: the census takes the last `fn` line before a
+    # read as its enclosing function, and the generated `read_with` declares a local chain judge
+    # (`fn judge`) over its extensions before it reads the slice count.
+    "out/wz-codecs/msg_put.rs::judge::": (
         "REFUSE",
-        "the same field as `read_into` above, read where a chain hook drives "
-        "the decode.",
+        "the same field as `read_into` above, read in `read_with` where a chain "
+        "hook drives the decode.",
     ),
     "out/wz-codecs/zbuf_slice.rs::read_into::": (
         "REFUSE",
