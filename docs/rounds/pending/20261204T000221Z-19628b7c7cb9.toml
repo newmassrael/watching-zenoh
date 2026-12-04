@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- The packager reads a build statement's threading arm from its capability row, as a pico statement states every layout switch.
+- Selftest fixtures of the packager come from the one statement generator, so a fixture cannot keep a shape no build has.
+'''
+changes = '''
+- pico_windows_package: statement_capability reads one capability row; statement_multi_threaded and release notes use it.
+- Selftest statements built by wz_config.conformance_statement; a check pins that a pico statement's arm is empty.
+'''
+verification = '''
+- pico_windows_package --selftest: OK.
+- Every pre-push gate: PASS.
+'''
+carry = '''
+- The Windows release proof at the landed SHA.
+'''
