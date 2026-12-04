@@ -77,16 +77,12 @@ impl AppPort for FillingPort {
 /// whose policy admits off alone; a build with the hold that refuses on fails here.
 fn open_filling(holds: bool) -> Option<(EngineHold<Engine>, Arc<Filling>, Arc<AppTransport>)> {
     let mut policy = wz_session_core::policy::SessionPolicy::defaults();
-    if policy
-        .select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds))
-        .is_err()
-    {
-        assert!(
-            !cfg!(feature = "multicast-send-hold"),
-            "a build carrying multicast-send-hold admits it on"
-        );
+    let selected =
+        policy.select_multicast_send_hold(wz_session_core::policy::MulticastSendHold::from(holds));
+    if !cfg!(feature = "multicast-send-hold") && selected.is_err() {
         return None;
     }
+    selected.expect("a build carrying multicast-send-hold admits it on");
     let stack = Arc::new(Filling::default());
     let transport = Arc::new(AppTransport::new(
         Box::new(Table(Mutex::new(AppLinkTable::new()))),
