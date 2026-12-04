@@ -3,7 +3,7 @@
 
 //! A script's argparse, declared as a table and read as CPython 3.12's `argparse` reads an argv:
 //! the options and positionals a script adds (`store_true`, one value, `nargs="?"`,
-//! `nargs="+"`), a `type=int` or `type=float` check, a `default`, its mutually exclusive
+//! `nargs="+"`, `nargs="*"`), a `type=int` or `type=float` check, a `default`, its mutually exclusive
 //! groups, an option abbreviated to a unique prefix, `--`, the help `-h` prints (with
 //! `add_help=False` and `RawDescriptionHelpFormatter`), `parse_known_args`, and every
 //! `ap.error` text with exit 2. The parse follows `_parse_known_args` step for
@@ -14,7 +14,7 @@
 //! 1. The width help and usage wrap at is `COLUMNS` less 2 when `COLUMNS` is a positive integer,
 //!    else 78. Python asks the terminal of its stdout when `COLUMNS` is unset; a gate's stdout
 //!    is a pipe wherever it is judged, where Python takes 80 too.
-//! 2. No `choices`, `action="append"`, `nargs` beyond none, one, `?` and `+`, and no
+//! 2. No `choices`, `action="append"`, `nargs` beyond none, one, `?`, `+` and `*`, and no
 //!    subparsers: a script that has them keeps its own `main`. A `type` other than `int` and
 //!    `float` (`pathlib.Path`) cannot refuse a string, so the table leaves the value a string and
 //!    the port converts it; a `default` the script computes at run time is the port's too, given
@@ -59,6 +59,8 @@ pub enum Kind {
     Optional { constant: Option<&'static str> },
     /// `nargs="+"`: one argument or more.
     Many,
+    /// `nargs="*"`: any number of arguments, none included.
+    Any,
 }
 
 /// The `type=` that can refuse an argument; the value is kept as written.
@@ -126,6 +128,14 @@ impl Arg {
         Arg::value(&[], dest)
     }
 
+    /// `nargs="*"`.
+    pub const fn any(flags: &'static [&'static str], dest: &'static str) -> Arg {
+        Arg {
+            kind: Kind::Any,
+            ..Arg::flag(flags, dest)
+        }
+    }
+
     /// `nargs="+"`.
     pub const fn many(flags: &'static [&'static str], dest: &'static str) -> Arg {
         Arg {
@@ -185,7 +195,7 @@ impl Arg {
 
     fn is_required(&self) -> bool {
         if self.is_positional() {
-            self.kind == Kind::Value
+            matches!(self.kind, Kind::Value | Kind::Many)
         } else {
             self.required
         }
@@ -216,6 +226,7 @@ impl Arg {
             Kind::Value => name,
             Kind::Optional { .. } => format!("[{name}]"),
             Kind::Many => format!("{name} [{name} ...]"),
+            Kind::Any => format!("[{name} ...]"),
         }
     }
 
@@ -242,6 +253,8 @@ impl Arg {
             (Kind::Optional { .. }, true) => "(-*A?-*)",
             (Kind::Many, false) => "(A[A]*)",
             (Kind::Many, true) => "(-*A[A-]*)",
+            (Kind::Any, false) => "([A]*)",
+            (Kind::Any, true) => "(-*[A-]*)",
         }
     }
 
@@ -372,7 +385,7 @@ impl Args {
         }
     }
 
-    /// A `nargs="+"` argument: none when it was not given.
+    /// A `nargs="+"` or `nargs="*"` argument: none when it was not given.
     pub fn values(&self, dest: &str) -> Option<&[String]> {
         match self.got(dest) {
             Got::Many(values) => values.as_deref(),
@@ -679,7 +692,7 @@ fn expand_help(action: &Arg, prog: &str) -> String {
         "const" => Some(match action.kind {
             Kind::Optional { constant } => constant.unwrap_or("None").to_string(),
             Kind::Flag => "True".to_string(),
-            Kind::Value | Kind::Many => "None".to_string(),
+            Kind::Value | Kind::Many | Kind::Any => "None".to_string(),
         }),
         "default" => Some(match (action.default, action.kind) {
             (Some(text), _) => text.to_string(),
@@ -836,7 +849,7 @@ impl<'c> Run<'c> {
             .iter()
             .map(|a| match a.kind {
                 Kind::Flag => Got::Flag(false),
-                Kind::Many => Got::Many(None),
+                Kind::Many | Kind::Any => Got::Many(None),
                 _ => Got::Text(None),
             })
             .collect();
@@ -1027,7 +1040,7 @@ impl<'c> Run<'c> {
         }
         let value = match arg.kind {
             Kind::Flag => Got::Flag(true),
-            Kind::Many => Got::Many(Some(strings)),
+            Kind::Many | Kind::Any => Got::Many(Some(strings)),
             Kind::Optional { constant } if strings.is_empty() => {
                 Got::Text(if arg.is_positional() {
                     None
@@ -2010,9 +2023,94 @@ mod tests {
         extra: Option<&'static [&'static str]>,
     }
 
+    const ANY: Cli = Cli::new(&[
+        Arg::flag(&["--check"], "check"),
+        Arg::any(&["--prose"], "prose")
+            .metavar("FILE")
+            .help("grade these"),
+        Arg::any(&[], "rest"),
+    ]);
+
     #[test]
     fn cli_reads_nargs_plus_types_defaults_and_known_args_as_argparse_does() {
         let seen = [
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["-h"],
+                stdout: "usage: any_gate.py [-h] [--check] [--prose [FILE ...]] [rest ...]\n\npositional arguments:\n  rest\n\noptions:\n  -h, --help          show this help message and exit\n  --check\n  --prose [FILE ...]  grade these\n",
+                stderr: "",
+                code: 0,
+                namespace: &[],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["--prose"],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(false)), ("prose", L(Some(&[]))), ("rest", L(Some(&[])))],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["--prose", "a", "b"],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(false)), ("prose", L(Some(&["a", "b"]))), ("rest", L(Some(&[])))],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &[],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(false)), ("prose", L(None)), ("rest", L(Some(&[])))],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["x", "y"],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(false)), ("prose", L(None)), ("rest", L(Some(&["x", "y"])))],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["--prose", "a", "--check", "b"],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(true)), ("prose", L(Some(&["a"]))), ("rest", L(Some(&["b"])))],
+                extra: None,
+            },
+            Seen {
+                cli: &ANY,
+                prog: "any_gate.py",
+                known: false,
+                argv: &["--prose=a"],
+                stdout: "",
+                stderr: "",
+                code: 0,
+                namespace: &[("check", B(false)), ("prose", L(Some(&["a"]))), ("rest", L(Some(&[])))],
+                extra: None,
+            },
         Seen {
             cli: &MANY,
             prog: "many_gate.py",
