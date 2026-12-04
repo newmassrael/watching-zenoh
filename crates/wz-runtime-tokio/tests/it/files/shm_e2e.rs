@@ -119,9 +119,9 @@ async fn shm_negotiates_and_delivers_put_zero_copy_over_real_tcp() {
         let expect = data.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the subscriber reads the publisher's bytes off the shared segment"
                 );
@@ -370,7 +370,7 @@ fn an_unnegotiated_peer_cannot_make_this_node_map_its_segment() {
         let seen = seen.clone();
         observer
             .subscribe("demo/shm/enforce", move |sample| {
-                seen.lock().unwrap().push(sample.payload().to_vec());
+                seen.lock().unwrap().push(sample.payload.to_vec());
             })
             .expect("no quota is stated on this table");
     }

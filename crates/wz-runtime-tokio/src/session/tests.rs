@@ -917,7 +917,7 @@ fn a_session_resolves_an_shm_put_without_a_hand_installed_resolver() {
     let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let got_cb = got.clone();
     let _sub = session.declare_subscriber("demo/shm", SubscribeOptions::default(), move |s| {
-        got_cb.lock().unwrap().push(s.payload().to_vec());
+        got_cb.lock().unwrap().push(s.payload.to_vec());
     });
 
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(7).expect("alloc");
@@ -1049,7 +1049,7 @@ fn publish_shm_aliased_auto_resolves_the_declared_id_for_the_wire_and_the_loopba
         got_cb
             .lock()
             .unwrap()
-            .push((s.keyexpr().to_string(), s.payload().to_vec()));
+            .push((s.keyexpr.to_string(), s.payload.to_vec()));
     });
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(4).expect("alloc");
     payload.write(b"loop");
@@ -1114,12 +1114,9 @@ fn publish_shm_hands_a_same_session_subscriber_the_chunk_and_only_when_it_listen
     let seen_cb = seen.clone();
     let _sub = session.declare_subscriber("home/temp", SubscribeOptions::default(), move |s| {
         let is_chunk = s
-            .payload_shared()
+            .payload_shared
             .is_some_and(|bytes| bytes.is_shared_memory());
-        seen_cb
-            .lock()
-            .unwrap()
-            .push((is_chunk, s.payload().to_vec()));
+        seen_cb.lock().unwrap().push((is_chunk, s.payload.to_vec()));
     });
     let mut payload = crate::shm_buffer::IssuedBuffer::alloc(5).expect("alloc");
     payload.write(b"local");
@@ -1174,7 +1171,7 @@ fn a_chunk_handed_to_the_local_leg_is_the_subscribers_sole_holder_only_when_noth
         // Read INSIDE the callback: it runs inside the call, before the caller can drop
         // anything it still holds.
         let unique = s
-            .payload_shared()
+            .payload_shared
             .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
             .unwrap_or(false);
         sole_cb.lock().unwrap().push(unique);
@@ -1420,7 +1417,7 @@ fn a_session_acknowledges_the_shm_slices_it_receives_through_the_counters_its_pe
     let got: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
     let got_cb = got.clone();
     let _sub = session.declare_subscriber("demo/shm", SubscribeOptions::default(), move |s| {
-        got_cb.lock().unwrap().push(s.payload().to_vec());
+        got_cb.lock().unwrap().push(s.payload.to_vec());
     });
 
     // One shared-memory Put, sent as production sends it: a reference taken for the

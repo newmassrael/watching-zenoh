@@ -504,7 +504,7 @@ async fn zenoh_publishes_to_wz_in(offer_shm: bool, mode: RunMode) -> Option<Zeno
             if mode == RunMode::RetainedSample {
                 let mut kept = keeper.lock().expect("kept");
                 if kept.is_none() {
-                    *kept = sample.payload_shared.cloned();
+                    *kept = sample.payload_shared_owned();
                 }
             }
             sink.lock().expect("received").push(sample.payload.to_vec());
