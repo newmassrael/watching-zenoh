@@ -13043,6 +13043,80 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4919": {
+      "decision_summary": "- Interface names move under zext: the link barrier key is zext/link/barrier, the admin surface leg is @/<zid>/<whatami>/zext/surface, and the ELF notes are owned by zext in .note.zext.abi and .note.zext.facts.\n- The refusal of the pre-zext member name is dropped: no tag and no shipped document carries it, so a top-level wz key is read like any other key.",
+      "changes_bullets": [
+        "wz_root.rs holds LINK_BARRIER_KEY and ADMIN_SURFACE_LEG; capi-core faces, wz-admin adminspace and the tests build their keys from them.",
+        "Four config readers lose the retired-member path; wz-abi-stamp writes the zext notes and elf_facts, abi_stamp_gate and wz_package read them; the synthetic fixtures are written again.",
+        "build-zenohd.sh prose no longer names the removed clone switch (the prose-name gate refused it on main)."
+      ],
+      "verification_bullets": [
+        "cargo test once per crate: abi-stamp 14, session-core 66, capi-core 324, wz-admin 63, session-mcu 4, runtime-tokio 8, capi-pico 31, capi-c 10, zenoh 12 passed.",
+        "wz_package --selftest and --check-fixtures, elf_facts and abi_stamp_gate selftests, logic census, completeness, prose-name, layer-direction and public-surface census: PASS.",
+        "The integration test wz_peer_adminspace_to_pico_zget is ignored without the pico CLI and ran 0 tests here; the hosted lane runs it."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The consumer reads the surface leg under wz/surface; it moves to zext/surface with this landing."
+      ]
+    },
+    "Round 4920": {
+      "decision_summary": "- A C matching listener over the registry of faces now counts what each face's peer declared before the listener existed. The row is seeded from the local plane, which has no peer, and a face's peer voted on the half's watches only when a declaration arrived; so a listener declared after its peer's subscriber heard nothing until the peer declared again. zenoh-pico in peer mode answers no Interest on a unicast link and pushes its declarations once as it accepts the link, so upstream z_pub.c on the C ABI, a client of a real pico z_sub, never saw a match. Session::announce_matching_row now casts the link's vote from the rows it holds before it asks, and SharedSession runs the staged flip on the declaring thread once its registry lock is let go of.",
+      "changes_bullets": [
+        "wz-runtime-tokio session/matching_listener.rs: announce_matching_row votes from the link's held subscribers or queryables first (vote_held_declarations).",
+        "wz-capi-core faces.rs: declare_matching_listener_counting stages the faces' votes and drains them after the lock; new test a_listener_counts_the_subscribers_a_pico_peer_pushes_on_accept."
+      ],
+      "verification_bullets": [
+        "The new test failed before the change in the two cells where the listener came after the peer's declaration (pushed with interest id 0, and plain), and passes in all four after it.",
+        "wz-capi-core tests matching 'match' (39) and wz-runtime-tokio tests matching 'matching' (60) pass; clippy -D warnings passes for wz-runtime-tokio (all targets, and no default features) and wz-capi-core.",
+        "Layer C1cc passes on a build machine bx placed, including leg 5 (upstream z_pub.c on the C ABI against a real zenoh-pico z_sub), which failed on the same layer before the change."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"
+      ],
+      "carry_forward_bullets": [
+        "A C session opened as a node (router-node) watches through the router's tables (watch_on_node), not through this registry; whether a listener declared after a peer's push counts it there was not examined."
+      ]
+    },
+    "Round 4921": {
+      "decision_summary": "Close lane D9. A relation between entity kinds in the session tables was measured step by step against main and every step was refused: no step leaves the client and api images smaller, and all steps at their bounds still grow the client by 2,645 bytes. The code stays as main has it; the contract tests and the readings land, and merging the per-kind begin and release pairs into one fan over today's one table goes to lane D1.2.",
+      "changes_bullets": [
+        "session-core: three contract tests of refused inserts and kind bounds",
+        "docs: D9 closed on its readings; D8 residue notes and census"
+      ],
+      "verification_bullets": [
+        "The three new contract tests ran by name and passed (ran 3); the residue census selftest ran on the merged tree. The crate code equals main, so the images do not move. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4922": {
+      "decision_summary": "Land the base the rest of the gate port builds on, and with it the Rust lane planner the queue returned for a conflict with the gate port: one reader of a tree in wz-corpus for both a commit and a work tree (one git cat-file --batch), the shared readers moved there from wz-plan (shell, YAML, a Python 3.12 parser, Python re and json semantics) with lazily memoized views of cargo metadata per argument set, TOML and JSON; a registry of gates with no shared list (one file per gate under wz-verify/src/gates, found by build.rs), a Gate that takes its script's own argv and exits with its code; and wz-verify parity, which runs a gate's Python script and its port on the same arguments and compares stdout, stderr and exit code byte for byte. The Python stays the authority until a gate's parity holds; PORTING.md lists the 265 scripts the run-ci.sh and pre-push wiring calls, with what each reads.",
+      "changes_bullets": [
+        "wz-corpus: one tree reader, the shared readers, memoized metadata views",
+        "wz-plan: the lane planner, reading through wz-corpus",
+        "wz-verify: a registry of gates by file, each run with its script's argv",
+        "wz-verify: parity of a gate against its script, one gate or all",
+        "tools/wz-verify/PORTING.md: how to port a gate, and the work list"
+      ],
+      "verification_bullets": [
+        "On this tree: wz-verify parity --all, both ported gates equal to their scripts (stdout, stderr, exit), and limit_read_gate --list equal; lane_digest --lanes and --check and gate_ledger plan --mode changed byte-equal between Python and wz-plan; cargo test of wz-corpus (62) and wz-verify (46) pass whole, wz-plan's 15 lib tests by name. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Not yet decided in code: Python json's exact integers and NaN against serde_json, strict UTF-8 of cargo metadata output, and a format check that reaches the gate files build.rs declares (cargo fmt does not follow them). The wiring still calls the Python gates and planner; it switches gate by gate as parity holds."
+      ]
     }
   },
   "inventory_entries": {

@@ -42,8 +42,8 @@
       "name": "declared-node",
       "kind": "executable",
       "path": "bin/declared-node",
-      "sha256": "ebbe760bd7482a66d523f5a9811ac088f54aa3b019cbb2237e8c29c92dabcb41",
-      "size": 1096,
+      "sha256": "19d62f862769927c84c6234060d26e7cfe38e97296d7cbbefda0a7d3fcdc5f8a",
+      "size": 1108,
       "elf": {
         "class": 64,
         "machine": "x86_64",

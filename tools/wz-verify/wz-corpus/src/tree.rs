@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The files of a tree, enumerated through git, each read and analysed at most once.
+//! The files of a tree, enumerated through git, each read and analysed at most once: the one
+//! reader of a tree, of a commit (`scripts/lib/git_tree.py`) and of a work tree alike.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use indexmap::IndexMap;
+
+use crate::git::{git, git_line, Batch};
 use crate::lines::LineIndex;
 use crate::modules;
+use crate::py;
+use crate::pyre::{self, Re};
 use crate::strip::{strip, Literals};
 use crate::syntax::Syntax;
 
@@ -81,7 +85,7 @@ enum Store {
     /// The object database of the repository at `root`, through one `git cat-file --batch`.
     Commit {
         root: PathBuf,
-        cat: Mutex<Option<CatFile>>,
+        cat: Mutex<Option<Batch>>,
     },
     /// Contents handed in whole.
     Memory,
@@ -95,71 +99,23 @@ impl Store {
             Store::Commit { root, cat } => {
                 let blob =
                     blob.ok_or_else(|| Error::new(format!("{path}: the tree names no blob")))?;
+                let oid = blob.to_string();
                 let mut cat = cat.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if cat.is_none() {
-                    *cat = Some(CatFile::spawn(root)?);
+                    *cat = Some(Batch::open(root)?);
                 }
-                cat.as_mut()
-                    .expect("spawned above")
-                    .read(&blob)
-                    .map_err(|e| Error::new(format!("{path}: blob {blob} cannot be read: {e}")))
+                match cat.as_mut().expect("opened above").read(&oid) {
+                    Ok(Some(data)) => Ok(data),
+                    // A batch that answered out of turn is in no known state: it is ended, and
+                    // the blob asked of git alone, whose refusal is the error.
+                    _ => {
+                        *cat = None;
+                        git(root, &["cat-file", "blob", &oid])
+                    }
+                }
             }
             Store::Memory => Err(Error::new(format!("{path}: no content was handed in"))),
         }
-    }
-}
-
-/// One `git cat-file --batch` process, asked for one blob at a time.
-struct CatFile {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl CatFile {
-    fn spawn(root: &Path) -> Result<Self> {
-        let mut child = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["cat-file", "--batch"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::new(format!("git cat-file --batch: {e}")))?;
-        let stdin = child.stdin.take();
-        let stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
-        Ok(CatFile {
-            child,
-            stdin,
-            stdout,
-        })
-    }
-
-    fn read(&mut self, blob: &ObjectId) -> std::io::Result<Vec<u8>> {
-        let stdin = self.stdin.as_mut().expect("stdin is held until drop");
-        writeln!(stdin, "{blob}")?;
-        stdin.flush()?;
-        let mut header = String::new();
-        self.stdout.read_line(&mut header)?;
-        // `<id> blob <size>`, or `<id> missing`.
-        let size = header
-            .split_whitespace()
-            .nth(2)
-            .and_then(|size| size.parse::<usize>().ok())
-            .ok_or_else(|| {
-                std::io::Error::other(format!("git cat-file said {:?}", header.trim()))
-            })?;
-        let mut content = vec![0; size + 1];
-        self.stdout.read_exact(&mut content)?;
-        content.pop();
-        Ok(content)
-    }
-}
-
-impl Drop for CatFile {
-    fn drop(&mut self) {
-        drop(self.stdin.take());
-        let _ = self.child.wait();
     }
 }
 
@@ -202,6 +158,8 @@ pub struct SourceFile {
     stripped_literals: OnceLock<String>,
     lines: OnceLock<LineIndex>,
     syntax: OnceLock<Result<Syntax>>,
+    toml: OnceLock<Result<toml::Table>>,
+    json: OnceLock<Result<serde_json::Value>>,
 }
 
 impl SourceFile {
@@ -215,6 +173,8 @@ impl SourceFile {
             stripped_literals: OnceLock::new(),
             lines: OnceLock::new(),
             syntax: OnceLock::new(),
+            toml: OnceLock::new(),
+            json: OnceLock::new(),
         }
     }
 
@@ -285,6 +245,94 @@ impl SourceFile {
             .as_ref()
             .map_err(Clone::clone)
     }
+
+    /// The file read as TOML the way `tomllib.load` reads it: the bytes must be UTF-8, and every
+    /// table keeps its keys in the order the file states them.
+    pub fn toml(&self) -> Result<&toml::Table> {
+        let bytes = self.bytes()?;
+        self.toml
+            .get_or_init(|| {
+                let text = std::str::from_utf8(bytes)
+                    .map_err(|e| Error::new(format!("{}: is not UTF-8: {e}", self.path)))?;
+                text.parse::<toml::Table>()
+                    .map_err(|e| Error::new(format!("{}: is not TOML: {e}", self.path)))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// The file read as JSON the way `json.load` reads it: every object keeps its keys in the
+    /// order the file states them, and a key stated twice keeps its first place and its last
+    /// value.
+    pub fn json(&self) -> Result<&serde_json::Value> {
+        let bytes = self.bytes()?;
+        self.json
+            .get_or_init(|| {
+                serde_json::from_slice(bytes)
+                    .map_err(|e| Error::new(format!("{}: is not JSON: {e}", self.path)))
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+/// What one `cargo metadata` printed, as a Python gate's `subprocess.run(..., text=True)` hands
+/// it back: both streams decoded with universal newlines, and the exit code.
+#[derive(Debug)]
+pub struct CargoMetadata {
+    /// The exit code; none when a signal ended cargo.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    json: OnceLock<std::result::Result<serde_json::Value, String>>,
+}
+
+impl CargoMetadata {
+    /// `json.loads(stdout)`, keys in cargo's order; parsed once.
+    pub fn json(&self) -> std::result::Result<&serde_json::Value, String> {
+        self.json
+            .get_or_init(|| serde_json::from_str(&self.stdout).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+}
+
+/// A run of `cargo metadata` a corpus holds: the directory it runs in and its arguments.
+type CargoKey = (String, Vec<String>);
+
+/// Each run asked of a corpus, answered once.
+type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoMetadata>>>>>;
+
+/// One path of a tree's listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A file, with its mode (`100644`, `100755`, `120000`).
+    Blob { mode: String },
+    /// A submodule, with the commit the tree records for it.
+    Gitlink { commit: String },
+}
+
+impl Entry {
+    /// The mode git lists the path with.
+    pub fn mode(&self) -> &str {
+        match self {
+            Entry::Blob { mode } => mode,
+            Entry::Gitlink { .. } => GITLINK_MODE,
+        }
+    }
+
+    /// Whether the path is a file of this tree (not a submodule's).
+    pub fn is_blob(&self) -> bool {
+        matches!(self, Entry::Blob { .. })
+    }
+}
+
+const GITLINK_MODE: &str = "160000";
+
+/// The commit a corpus of a commit was read from.
+struct Revision {
+    commit: String,
+    tree: String,
 }
 
 /// The files of a tree.
@@ -293,9 +341,14 @@ impl SourceFile {
 /// disk; a commit is the blobs of its tree object. Either way the population is what git says it
 /// is, so a build directory or a scratch file never enters it.
 pub struct Corpus {
+    root: Option<PathBuf>,
+    revision: Option<Revision>,
+    /// Every path, a submodule's gitlink too, in git's order (bytewise, as `ls-tree -r` lists).
+    entries: IndexMap<String, Entry>,
     files: Vec<SourceFile>,
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
+    cargo: Mutex<CargoRuns>,
 }
 
 impl Corpus {
@@ -312,56 +365,112 @@ impl Corpus {
         let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
         let deleted = git(root, &["ls-files", "-z", "--deleted"])?;
         let deleted: BTreeSet<String> = entries(&deleted).collect();
-        let mut paths = BTreeSet::new();
-        for entry in entries(&staged) {
-            // `<mode> <id> <stage>\t<path>`; a submodule's gitlink is no file of this tree.
-            let Some((meta, path)) = entry.split_once('\t') else {
+        let mut listed: BTreeMap<String, Entry> = BTreeMap::new();
+        for record in entries(&staged) {
+            // `<mode> <id> <stage>\t<path>`.
+            let Some((meta, path)) = record.split_once('\t') else {
                 continue;
             };
-            if !meta.starts_with("160000") && !deleted.contains(path) {
-                paths.insert(path.to_string());
+            if deleted.contains(path) {
+                continue;
             }
+            let mut meta = meta.split(' ');
+            let (mode, id) = (meta.next().unwrap_or(""), meta.next().unwrap_or(""));
+            let entry = if mode == GITLINK_MODE {
+                Entry::Gitlink {
+                    commit: id.to_string(),
+                }
+            } else {
+                Entry::Blob {
+                    mode: mode.to_string(),
+                }
+            };
+            listed.insert(path.to_string(), entry);
         }
-        paths.extend(entries(&others).filter(|path| !path.ends_with('/')));
+        for path in entries(&others).filter(|path| !path.ends_with('/')) {
+            let mode = untracked_mode(&root.join(&path));
+            listed.insert(path, Entry::Blob { mode });
+        }
         let store = Arc::new(Store::WorkTree {
             root: root.to_path_buf(),
         });
+        let files = listed
+            .iter()
+            .filter(|(_, entry)| entry.is_blob())
+            .map(|(path, _)| SourceFile::new(path.clone(), Arc::clone(&store), None))
+            .collect();
         Ok(Corpus::of(
-            paths
-                .into_iter()
-                .map(|path| SourceFile::new(path, Arc::clone(&store), None))
-                .collect(),
+            Some(root.to_path_buf()),
+            None,
+            listed.into_iter().collect(),
+            files,
         ))
     }
 
-    /// The tree of commit `rev` in the repository at `root`.
+    /// The tree of commit `rev` in the repository at `root` (`git_tree.GitTree`).
     pub fn commit(root: &Path, rev: &str) -> Result<Corpus> {
-        let listing = git(root, &["ls-tree", "-r", "-z", "--full-tree", rev])?;
+        let commit = git_line(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )?;
+        let tree = git_line(root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+        let listing = git(root, &["ls-tree", "-r", "-z", "--full-tree", &commit])?;
         let store = Arc::new(Store::Commit {
             root: root.to_path_buf(),
             cat: Mutex::new(None),
         });
+        let mut listed = IndexMap::new();
         let mut files = Vec::new();
-        for entry in entries(&listing) {
+        for record in entries(&listing) {
             // `<mode> <type> <id>\t<path>`.
-            let Some((meta, path)) = entry.split_once('\t') else {
+            let Some((meta, path)) = record.split_once('\t') else {
                 continue;
             };
-            let mut meta = meta.split(' ');
-            let (_mode, kind, id) = (meta.next(), meta.next(), meta.next());
-            if kind != Some("blob") {
+            let fields: Vec<&str> = meta.split_whitespace().collect();
+            let Some(&mode) = fields.first() else {
+                continue;
+            };
+            let id = match fields.get(1) {
+                Some(&("blob" | "commit" | "tree")) => fields.get(2),
+                other => other,
+            }
+            .copied()
+            .unwrap_or("");
+            if mode == GITLINK_MODE {
+                listed.insert(
+                    path.to_string(),
+                    Entry::Gitlink {
+                        commit: id.to_string(),
+                    },
+                );
                 continue;
             }
-            let blob = id
-                .and_then(ObjectId::from_hex)
-                .ok_or_else(|| Error::new(format!("git ls-tree: {entry:?} names no SHA-1 blob")))?;
+            let blob = ObjectId::from_hex(id).ok_or_else(|| {
+                Error::new(format!("git ls-tree: {record:?} names no SHA-1 blob"))
+            })?;
+            listed.insert(
+                path.to_string(),
+                Entry::Blob {
+                    mode: mode.to_string(),
+                },
+            );
             files.push(SourceFile::new(
                 path.to_string(),
                 Arc::clone(&store),
                 Some(blob),
             ));
         }
-        Ok(Corpus::of(files))
+        Ok(Corpus::of(
+            Some(root.to_path_buf()),
+            Some(Revision { commit, tree }),
+            listed,
+            files,
+        ))
     }
 
     /// A corpus of the files handed in, each path relative and `/`-separated.
@@ -372,22 +481,33 @@ impl Corpus {
         T: Into<String>,
     {
         let store = Arc::new(Store::Memory);
-        Corpus::of(
-            files
-                .into_iter()
-                .map(|(path, text)| {
-                    let file = SourceFile::new(path.into(), Arc::clone(&store), None);
-                    let _ = file.content.set(Ok(Content {
-                        text: text.into(),
-                        invalid: None,
-                    }));
-                    file
-                })
-                .collect(),
-        )
+        let files: Vec<SourceFile> = files
+            .into_iter()
+            .map(|(path, text)| {
+                let file = SourceFile::new(path.into(), Arc::clone(&store), None);
+                let _ = file.content.set(Ok(Content {
+                    text: text.into(),
+                    invalid: None,
+                }));
+                file
+            })
+            .collect();
+        let listed: BTreeMap<String, Entry> = files
+            .iter()
+            .map(|file| {
+                let mode = "100644".to_string();
+                (file.path.clone(), Entry::Blob { mode })
+            })
+            .collect();
+        Corpus::of(None, None, listed.into_iter().collect(), files)
     }
 
-    fn of(mut files: Vec<SourceFile>) -> Corpus {
+    fn of(
+        root: Option<PathBuf>,
+        revision: Option<Revision>,
+        entries: IndexMap<String, Entry>,
+        mut files: Vec<SourceFile>,
+    ) -> Corpus {
         files.sort_by(|a, b| path_order(&a.path, &b.path));
         files.dedup_by(|a, b| a.path == b.path);
         let index = files
@@ -396,10 +516,161 @@ impl Corpus {
             .map(|(i, file)| (file.path.clone(), i))
             .collect();
         Corpus {
+            root,
+            revision,
+            entries,
             files,
             index,
             test_only: Mutex::new(HashMap::new()),
+            cargo: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The top level of the repository read; none for a corpus handed in whole.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// The commit a corpus of a commit was read from, as `rev-parse` names it.
+    pub fn commit_id(&self) -> Option<&str> {
+        self.revision.as_ref().map(|r| r.commit.as_str())
+    }
+
+    /// The tree object of that commit.
+    pub fn tree_id(&self) -> Option<&str> {
+        self.revision.as_ref().map(|r| r.tree.as_str())
+    }
+
+    /// Every path of the tree, a submodule's gitlink too, in git's order.
+    pub fn entries(&self) -> &IndexMap<String, Entry> {
+        &self.entries
+    }
+
+    /// The object id of `path`: a file's blob id ([`SourceFile::blob_id`]), a gitlink's
+    /// commit; none for a path the tree does not have.
+    pub fn oid(&self, path: &str) -> Result<Option<String>> {
+        match self.entries.get(path) {
+            None => Ok(None),
+            Some(Entry::Gitlink { commit }) => Ok(Some(commit.clone())),
+            Some(Entry::Blob { .. }) => match self.file(path) {
+                Some(file) => Ok(Some(file.blob_id()?.to_string())),
+                None => Ok(None),
+            },
+        }
+    }
+
+    /// The bytes of the file at `path`; none for a path that is no file of the tree.
+    pub fn read(&self, path: &str) -> Result<Option<&[u8]>> {
+        self.file(path).map(SourceFile::bytes).transpose()
+    }
+
+    /// The text of the file at `path` (its bytes as UTF-8, an invalid sequence replaced); none
+    /// for a path that is no file of the tree.
+    pub fn text(&self, path: &str) -> Result<Option<&str>> {
+        self.file(path).map(SourceFile::text).transpose()
+    }
+
+    /// The sorted paths `pattern` matches ([`glob_regex`]).
+    pub fn glob(&self, pattern: &str) -> std::result::Result<Vec<String>, String> {
+        let rx = glob_regex(pattern)?;
+        let mut out: Vec<String> = self
+            .entries
+            .keys()
+            .filter(|p| rx.fullmatch(p).is_some())
+            .cloned()
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
+    /// Every path below `directory` ("" is the root), sorted.
+    pub fn under(&self, directory: &str) -> Vec<String> {
+        let mut out: Vec<String> = if directory.is_empty() {
+            self.entries.keys().cloned().collect()
+        } else {
+            let prefix = format!("{}/", directory.trim_end_matches('/'));
+            self.entries
+                .keys()
+                .filter(|p| p.starts_with(&prefix))
+                .cloned()
+                .collect()
+        };
+        out.sort();
+        out
+    }
+
+    /// `{path: commit}` of every submodule gitlink, in git's order.
+    pub fn gitlinks(&self) -> IndexMap<String, String> {
+        self.entries
+            .iter()
+            .filter_map(|(path, entry)| match entry {
+                Entry::Gitlink { commit } => Some((path.clone(), commit.clone())),
+                Entry::Blob { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The file at `path` read as TOML ([`SourceFile::toml`]), once; none for a path that is no
+    /// file of the tree.
+    pub fn toml(&self, path: &str) -> Result<Option<&toml::Table>> {
+        self.file(path).map(SourceFile::toml).transpose()
+    }
+
+    /// The file at `path` read as JSON ([`SourceFile::json`]), once; none for a path that is no
+    /// file of the tree.
+    pub fn json(&self, path: &str) -> Result<Option<&serde_json::Value>> {
+        self.file(path).map(SourceFile::json).transpose()
+    }
+
+    /// `cargo metadata <args>` run in `dir` (relative to the root, "" for the root itself), run
+    /// at most once per corpus for one directory and one argument list: every gate of a process
+    /// that asks the same question shares one answer. A run that cargo refuses is an answer too
+    /// (its `code` and `stderr`); the error is a corpus that has no work tree to run in, or a
+    /// cargo that could not be started.
+    pub fn cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoMetadata>> {
+        let key: CargoKey = (
+            dir.to_string(),
+            args.iter().map(|arg| arg.to_string()).collect(),
+        );
+        let cell = {
+            let mut runs = self
+                .cargo
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(runs.entry(key).or_default())
+        };
+        cell.get_or_init(|| self.run_cargo_metadata(dir, args).map(Arc::new))
+            .clone()
+    }
+
+    fn run_cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<CargoMetadata> {
+        let root = match (&self.root, &self.revision) {
+            (Some(root), None) => root,
+            _ => {
+                return Err(Error::new(
+                    "cargo metadata reads a work tree, and this corpus has none",
+                ))
+            }
+        };
+        let cwd = if dir.is_empty() {
+            root.clone()
+        } else {
+            root.join(dir)
+        };
+        let done = std::process::Command::new("cargo")
+            .arg("metadata")
+            .args(args)
+            .current_dir(&cwd)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| Error::new(format!("cargo metadata in {}: {e}", cwd.display())))?;
+        let text = |bytes: &[u8]| py::universal_newlines(&py::decode_replace(bytes));
+        Ok(CargoMetadata {
+            code: done.status.code(),
+            stdout: text(&done.stdout),
+            stderr: text(&done.stderr),
+            json: OnceLock::new(),
+        })
     }
 
     /// Every file, ordered by path component by component.
@@ -489,6 +760,61 @@ fn path_order(a: &str, b: &str) -> Ordering {
     a.split('/').cmp(b.split('/'))
 }
 
+/// The regular expression a declaration glob matches a whole path with (`git_tree.glob_regex`):
+/// `**/` any directories, `**` anything, `*` and `?` within one component.
+pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
+    if pattern.is_empty()
+        || pattern.starts_with('/')
+        || pattern.contains('\\')
+        || pattern.contains("//")
+    {
+        return Err(format!(
+            "glob {}: a pattern is a non-empty path relative to the root",
+            py::py_repr_str(pattern)
+        ));
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i..].starts_with(&['*', '*', '/']) {
+            out.push_str("(?:[^/]+/)*");
+            i += 3;
+        } else if chars[i..].starts_with(&['*', '*']) {
+            out.push_str(".*");
+            i += 2;
+        } else if chars[i] == '*' {
+            out.push_str("[^/]*");
+            i += 1;
+        } else if chars[i] == '?' {
+            out.push_str("[^/]");
+            i += 1;
+        } else {
+            out.push_str(&pyre::escape(&chars[i].to_string()));
+            i += 1;
+        }
+    }
+    Ok(Re::new(&out, pyre::NONE))
+}
+
+/// The mode `git add` would list an untracked file with.
+fn untracked_mode(path: &Path) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return "100644".to_string();
+    };
+    if meta.file_type().is_symlink() {
+        return "120000".to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return "100755".to_string();
+        }
+    }
+    "100644".to_string()
+}
+
 /// The NUL-separated entries of a `-z` listing.
 fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
     listing
@@ -497,27 +823,10 @@ fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
         .map(|entry| String::from_utf8_lossy(entry).into_owned())
 }
 
-/// The standard output of `git -C root <args>`.
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .map_err(|e| Error::new(format!("git {}: {e}", args.join(" "))))?;
-    if !out.status.success() {
-        return Err(Error::new(format!(
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(out.stdout)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{path_order, Corpus, ObjectId};
+    use super::{glob_regex, path_order, Corpus, Entry, ObjectId};
+    use crate::scratch::Fixture;
     use crate::Literals;
     use std::cmp::Ordering;
     use std::path::{Path, PathBuf};
@@ -666,5 +975,143 @@ mod tests {
             corpus.file("src/gone.rs").unwrap().text().unwrap(),
             "fn g() {}\n"
         );
+    }
+
+    #[test]
+    fn git_tree_selftest_cases() {
+        let rx = glob_regex("docs/**/x?.md").unwrap();
+        assert!(rx.fullmatch("docs/x1.md").is_some() && rx.fullmatch("docs/a/b/x2.md").is_some());
+        assert!(rx.fullmatch("docs/x/.md").is_none());
+        assert!(glob_regex("crates/*.toml")
+            .unwrap()
+            .fullmatch("crates/a/b.toml")
+            .is_none());
+        for bad in ["", "/abs", "a//b"] {
+            assert!(glob_regex(bad).is_err(), "{bad:?} was accepted");
+        }
+        let fx = Fixture::new();
+        let first = fx.commit(
+            &[("a/one.txt", Some("1\n")), ("b.txt", Some("b\n"))],
+            &[("vendor/sub", Some(&"1".repeat(40)))],
+        );
+        let second = fx.commit(&[("a/one.txt", Some("2\n")), ("b.txt", None)], &[]);
+        let t1 = Corpus::commit(fx.root(), &first).unwrap();
+        let t2 = Corpus::commit(fx.root(), &second).unwrap();
+        assert_eq!(t1.text("a/one.txt").unwrap(), Some("1\n"));
+        assert_eq!(t2.text("a/one.txt").unwrap(), Some("2\n"));
+        assert_eq!(t1.text("a/one.txt").unwrap(), Some("1\n"));
+        assert!(t1.entries().contains_key("b.txt") && !t2.entries().contains_key("b.txt"));
+        assert_eq!(
+            t1.entries()["vendor/sub"],
+            Entry::Gitlink {
+                commit: "1".repeat(40)
+            }
+        );
+        assert_eq!(t1.entries()["vendor/sub"].mode(), "160000");
+        assert_eq!(t1.oid("vendor/sub").unwrap(), Some("1".repeat(40)));
+        assert_eq!(t1.read("vendor/sub").unwrap(), None);
+        assert_eq!(t1.commit_id(), Some(first.as_str()));
+        assert_eq!(t1.glob("a/**").unwrap(), vec!["a/one.txt".to_string()]);
+        assert!(Corpus::commit(fx.root(), "no-such-rev").is_err());
+    }
+
+    #[test]
+    fn a_work_tree_lists_its_gitlinks_and_the_mode_of_an_untracked_file() {
+        let fx = Fixture::new();
+        fx.commit(
+            &[("a.txt", Some("a\n"))],
+            &[("vendor/sub", Some(&"2".repeat(40)))],
+        );
+        // An uninitialised submodule is an empty directory in a checkout.
+        std::fs::create_dir_all(fx.root().join("vendor/sub")).unwrap();
+        std::fs::write(fx.root().join("new.sh"), "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = fx.root().join("new.sh");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
+        assert_eq!(listed, ["a.txt", "new.sh", "vendor/sub"]);
+        assert_eq!(corpus.gitlinks()["vendor/sub"], "2".repeat(40));
+        assert_eq!(corpus.entries()["a.txt"].mode(), "100644");
+        #[cfg(unix)]
+        assert_eq!(corpus.entries()["new.sh"].mode(), "100755");
+        assert_eq!(
+            corpus.oid("a.txt").unwrap(),
+            Some(ObjectId::of_blob(b"a\n").to_string())
+        );
+        assert!(corpus.file("vendor/sub").is_none());
+        assert_eq!(corpus.commit_id(), None);
+    }
+
+    #[test]
+    fn toml_and_json_keep_the_order_the_file_states_and_are_read_once() {
+        let corpus = Corpus::in_memory([
+            ("a.toml", "z = 1\na = 2\n[t]\ny = \"x\"\nb = [1, 2]\n"),
+            (
+                "b.json",
+                "{\"z\": 1, \"a\": {\"y\": 2, \"b\": 3}, \"z\": 4}",
+            ),
+            ("bad.toml", "a = \n"),
+        ]);
+        let table = corpus.toml("a.toml").unwrap().unwrap();
+        assert_eq!(table.keys().collect::<Vec<_>>(), ["z", "a", "t"]);
+        let inner = table["t"].as_table().unwrap();
+        assert_eq!(inner.keys().collect::<Vec<_>>(), ["y", "b"]);
+        assert!(std::ptr::eq(table, corpus.toml("a.toml").unwrap().unwrap()));
+        let value = corpus.json("b.json").unwrap().unwrap();
+        let keys: Vec<_> = value.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["z", "a"]);
+        assert_eq!(value["z"], 4);
+        let inner: Vec<_> = value["a"].as_object().unwrap().keys().collect();
+        assert_eq!(inner, ["y", "b"]);
+        assert!(corpus.toml("bad.toml").is_err());
+        assert_eq!(corpus.toml("absent.toml").unwrap(), None);
+    }
+
+    #[test]
+    fn cargo_metadata_runs_once_per_directory_and_arguments() {
+        let fx = Fixture::new();
+        fx.commit(
+            &[
+                (
+                    "w/Cargo.toml",
+                    Some("[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"),
+                ),
+                ("w/src/lib.rs", Some("")),
+            ],
+            &[],
+        );
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let args = ["--no-deps", "--format-version", "1", "--offline"];
+        let first = corpus.cargo_metadata("w", &args).unwrap();
+        assert_eq!(first.code, Some(0), "{}", first.stderr);
+        let names: Vec<_> = first.json().unwrap()["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["probe"]);
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &corpus.cargo_metadata("w", &args).unwrap()
+        ));
+        let other = corpus
+            .cargo_metadata("w", &["--no-deps", "--format-version=1", "--offline"])
+            .unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &other));
+        let refused = corpus.cargo_metadata("absent", &args).unwrap_err();
+        assert!(
+            refused.to_string().contains("cargo metadata in"),
+            "{refused}"
+        );
+        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
+        assert!(commit.cargo_metadata("w", &args).is_err());
+        assert!(Corpus::in_memory([("a", "")])
+            .cargo_metadata("", &args)
+            .is_err());
     }
 }

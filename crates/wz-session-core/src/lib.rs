@@ -1244,9 +1244,9 @@ pub mod connect_endpoints;
 // and the `connect/endpoints` config write (`admin_connect`), under the features of the same
 // names there. This crate keeps what those modules read and never names the crate above it.
 
-// The keys of the documents wz serves that upstream does not, under the one root outside `@/`.
-// Documented in its own `//!`; a plain comment here for the reason noted at `event_ring`.
-#[cfg(feature = "alloc")]
+// The keys wz puts on the wire that upstream does not, under the one root of wz's interfaces.
+// Documented in its own `//!`; a plain comment here for the reason noted at `event_ring`. Not
+// behind `alloc`: an admin space with no heap names the surface leg from here too.
 pub mod wz_root;
 
 // Shared slice-based VLE decoder (the `SceCursor::read_vle_u64` borrowed-slice

@@ -2364,37 +2364,6 @@ mod tests {
             }
         }
 
-        /// The member under its retired name, stated by a document or by an insert, is no
-        /// statement of the member: the door stores it as zenoh's keys, and the open refuses the
-        /// config by the name of the member that is read. Turned red by a door that holds the
-        /// retired name as the member, or an open that drops it unread.
-        #[test]
-        fn the_retired_member_is_refused_at_the_open_naming_the_member_read() {
-            let refusal_of = |cfg: &z_owned_config_t| {
-                // SAFETY: a live owned config, only read here.
-                let state =
-                    unsafe { config_state(z_config_loan(cfg) as *mut _) }.expect("a live state");
-                let document = state.render_nested().expect("the config nests");
-                ZenohNodeConfig::from_json5(&document)
-                    .map(|_| ())
-                    .expect_err("the open refuses the retired member")
-                    .to_string()
-            };
-            // SAFETY: configs built through the C doors, each dropped here.
-            unsafe {
-                let (rc, cfg) = from_str(r#"{ wz: { policies: { "key-set": "open" } } }"#);
-                assert_eq!(rc, Z_OK);
-                let text = refusal_of(&cfg);
-                assert!(text.contains("belong in the member `zext`"), "{text}");
-                z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast());
-
-                let cfg = config_of(&[("wz/policies/key-set", "\"open\"")]);
-                let text = refusal_of(&cfg);
-                assert!(text.contains("belong in the member `zext`"), "{text}");
-                z_config_drop((&mut { cfg } as *mut z_owned_config_t).cast());
-            }
-        }
-
         /// What `zc_config_to_string` writes, `zc_config_from_str` reads back to the same member:
         /// the open resolves both alike, a member stated twice included.
         #[test]

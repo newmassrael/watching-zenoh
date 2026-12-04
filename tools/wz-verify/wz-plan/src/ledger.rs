@@ -1,0 +1,909 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The author receipt store and the plan it answers (RFC 0001 stage M2): a port of
+//! `scripts/lib/gate_ledger.py`, whose docstring says what a receipt is and what each plan
+//! selects. The lane set and the digest are read through `Provider`, the one adapter; the
+//! store is `<git common dir>/wz-receipts/<lane>/<d[0:2]>/<d>/<sha256 of the bytes>.json`.
+
+use crate::digest::{hex, sha, Digester};
+use crate::error::Error;
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use wz_corpus::py::{self, dumps, Dump, J};
+
+pub const STORE_DIR: &str = "wz-receipts";
+pub const CLONE_ID: &str = "clone-id";
+pub const SCHEMA: i64 = 1;
+pub const MODES: [&str; 3] = ["changed", "only-red", "all"];
+pub const CLASSES: [&str; 3] = ["D", "E", "S"];
+/// The variables that pin git to one repository: every call here names its repository with `-C`.
+const GIT_PINS: [&str; 7] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_PREFIX",
+];
+pub const REFUSAL_HEAD: &str = "verify-once: REFUSED --all:";
+
+fn ledger(message: String) -> Error {
+    Error::Ledger(message)
+}
+
+fn uncaught(kind: &str, err: impl std::fmt::Display) -> Error {
+    Error::Uncaught(format!("{kind}: {err}"))
+}
+
+/// `git`: stdout of `git -C root args`; with `check`, a failure is a LedgerError.
+pub fn git(root: &Path, args: &[&str], check: bool) -> Result<String, Error> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(args).stdin(Stdio::inherit());
+    for key in GIT_PINS {
+        cmd.env_remove(key);
+    }
+    let run = cmd.output().map_err(|e| uncaught("FileNotFoundError", e))?;
+    let stdout = py::decode_replace(&run.stdout);
+    if check && !run.status.success() {
+        let stderr = py::decode_replace(&run.stderr);
+        let said = if stderr.is_empty() { &stdout } else { &stderr };
+        let rc = run.status.code().unwrap_or(-1);
+        let said = match py::strip(said) {
+            "" => format!("exit {rc}"),
+            s => s.to_string(),
+        };
+        return Err(ledger(format!("git {} failed: {said}", args.join(" "))));
+    }
+    Ok(stdout)
+}
+
+pub fn resolve(root: &Path, rev: &str) -> Result<String, Error> {
+    let sha = py::strip(&git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{commit}}"),
+        ],
+        false,
+    )?)
+    .to_string();
+    if sha.is_empty() {
+        return Err(ledger(format!("{} names no commit", py::py_repr_str(rev))));
+    }
+    Ok(sha)
+}
+
+pub fn merge_base(root: &Path, base: &str, head: &str) -> Result<String, Error> {
+    let sha = py::strip(&git(root, &["merge-base", base, head], false)?).to_string();
+    if sha.is_empty() {
+        return Err(ledger(format!("{base} and {head} have no merge base")));
+    }
+    Ok(sha)
+}
+
+pub fn common_dir(root: &Path) -> Result<PathBuf, Error> {
+    Ok(PathBuf::from(py::strip(&git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        true,
+    )?)))
+}
+
+pub fn tree_is_clean(root: &Path) -> Result<bool, Error> {
+    Ok(py::strip(&git(root, &["status", "--porcelain"], true)?).is_empty())
+}
+
+/// The lane set G(t), each lane's class and unit, and D(L, t): what the plan reads of stage M1.
+pub trait Provider {
+    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error>;
+    fn digest(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        decls_from: Option<&str>,
+    ) -> Result<String, Error>;
+    /// None when the provider cannot say why.
+    fn explain(&mut self, base: &str, head: &str, lane_id: &str) -> Result<Option<String>, Error>;
+}
+
+/// `LaneDigest`: the digest module, where a tree it cannot read is a plan that cannot be made
+/// (exit 2, with the module's sentence).
+pub struct LaneDigest {
+    pub digester: Digester,
+}
+
+impl LaneDigest {
+    pub fn new(root: &Path) -> LaneDigest {
+        LaneDigest {
+            digester: Digester::new(root),
+        }
+    }
+}
+
+fn read<T>(got: Result<T, Error>) -> Result<T, Error> {
+    got.map_err(|err| match err {
+        Error::Digest(m) | Error::Graph(m) | Error::Git(m) => Error::Ledger(m),
+        other => other,
+    })
+}
+
+impl Provider for LaneDigest {
+    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error> {
+        read(self.digester.lanes(rev, &Default::default(), decls_from))
+    }
+
+    fn digest(
+        &mut self,
+        rev: &str,
+        lane_id: &str,
+        decls_from: Option<&str>,
+    ) -> Result<String, Error> {
+        read(self.digester.digest(rev, lane_id, None, decls_from))
+    }
+
+    fn explain(&mut self, base: &str, head: &str, lane_id: &str) -> Result<Option<String>, Error> {
+        read(self.digester.explain(base, head, lane_id, None)).map(Some)
+    }
+}
+
+/// The first `n` characters, as `s[:n]`.
+fn head_chars(s: &str, n: usize) -> &str {
+    s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
+}
+
+fn classes_repr() -> String {
+    format!(
+        "({})",
+        CLASSES
+            .iter()
+            .map(|c| py::py_repr_str(c))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn repr_of(value: Option<&J>) -> String {
+    value.map_or("None".to_string(), py::py_repr)
+}
+
+/// `lane_table`: G(rev) by lane id, each entry checked for the fields the plan reads.
+pub fn lane_table(
+    provider: &mut dyn Provider,
+    rev: &str,
+    decls_from: Option<&str>,
+) -> Result<IndexMap<String, J>, Error> {
+    let mut out: IndexMap<String, J> = IndexMap::new();
+    for lane in provider.lanes(rev, decls_from)? {
+        let lane_id = match lane.get("id") {
+            Some(J::Str(id)) if !id.is_empty() => id.clone(),
+            _ => {
+                return Err(ledger(format!(
+                    "the lane set at {} holds an entry with no id: {}",
+                    head_chars(rev, 12),
+                    py::py_repr(&lane)
+                )))
+            }
+        };
+        let class = lane
+            .get("class")
+            .and_then(J::as_str)
+            .filter(|c| CLASSES.contains(c));
+        let Some(class) = class else {
+            return Err(ledger(format!(
+                "lane {lane_id}: class {} is none of {}",
+                repr_of(lane.get("class")),
+                classes_repr()
+            )));
+        };
+        let named = lane
+            .get("unit")
+            .and_then(|u| u.get("name"))
+            .and_then(J::as_str)
+            == Some(lane_id.as_str());
+        if class != "S" && !(matches!(lane.get("unit"), Some(J::Dict(_))) && named) {
+            return Err(ledger(format!(
+                "lane {lane_id}: its unit is not a plan line named {lane_id}"
+            )));
+        }
+        if out.contains_key(&lane_id) {
+            return Err(ledger(format!("lane {lane_id} is in the lane set twice")));
+        }
+        out.insert(lane_id, lane);
+    }
+    Ok(out)
+}
+
+pub fn split_id(lane_id: &str) -> (String, Option<String>) {
+    crate::digest::split_id(lane_id)
+}
+
+pub fn store_root(root: &Path) -> Result<PathBuf, Error> {
+    Ok(common_dir(root)?.join(STORE_DIR))
+}
+
+/// `safe`: a lane name as one path segment.
+pub fn safe(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "_.-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn digest_dir(root: &Path, lane_id: &str, digest: &str) -> Result<PathBuf, Error> {
+    let (lane, _) = split_id(lane_id);
+    Ok(store_root(root)?
+        .join(safe(&lane))
+        .join(head_chars(digest, 2))
+        .join(digest))
+}
+
+fn token_hex(n: usize) -> Result<String, Error> {
+    let mut bytes = vec![0u8; n];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| uncaught("OSError", e))?;
+    Ok(hex(&bytes))
+}
+
+/// `publish`: write `data` at `path` by link(2) from a temporary name beside it; false when the
+/// name already existed. An existing file is never replaced.
+pub fn publish(path: &Path, data: &[u8]) -> Result<bool, Error> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| uncaught("OSError", e))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        token_hex(4)?
+    ));
+    std::fs::write(&tmp, data).map_err(|e| uncaught("OSError", e))?;
+    let linked = std::fs::hard_link(&tmp, path);
+    let removed = std::fs::remove_file(&tmp);
+    let published = match linked {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(e) => return Err(uncaught("OSError", e)),
+    };
+    removed.map_err(|e| uncaught("OSError", e))?;
+    Ok(published)
+}
+
+/// `encode`: a receipt's bytes.
+pub fn encode(record: &J) -> Vec<u8> {
+    (dumps(record, Dump::SORTED_COMPACT) + "\n").into_bytes()
+}
+
+pub fn write_receipt(root: &Path, record: &J) -> Result<PathBuf, Error> {
+    let data = encode(record);
+    let s = |k: &str| {
+        record
+            .get(k)
+            .map(|v| py::py_str(Some(v)))
+            .unwrap_or_default()
+    };
+    let path = digest_dir(root, &s("lane_id"), &s("digest"))?.join(format!("{}.json", sha(&data)));
+    publish(&path, &data)?;
+    Ok(path)
+}
+
+/// `int(x or 0)`, the order key of a receipt.
+fn int_or_zero(value: Option<&J>) -> Result<i128, Error> {
+    match value {
+        None | Some(J::Null) | Some(J::Bool(false)) => Ok(0),
+        Some(J::Bool(true)) => Ok(1),
+        Some(J::Int(n)) => Ok(*n as i128),
+        Some(J::Str(s)) if s.is_empty() => Ok(0),
+        Some(J::Str(s)) => {
+            let t = py::strip(s).replace('_', "");
+            t.parse::<i128>().map_err(|_| {
+                uncaught(
+                    "ValueError",
+                    format!(
+                        "invalid literal for int() with base 10: {}",
+                        py::py_repr_str(s)
+                    ),
+                )
+            })
+        }
+        Some(J::List(v)) if v.is_empty() => Ok(0),
+        Some(J::Dict(v)) if v.is_empty() => Ok(0),
+        Some(other) => Err(uncaught(
+            "TypeError",
+            format!(
+                "int() argument must be a string, a bytes-like object or a real number, not {}",
+                py::py_repr(other)
+            ),
+        )),
+    }
+}
+
+/// `receipts`: the sound receipts of one lane at one digest, oldest first. One whose bytes do not
+/// hash to its name, or that names another lane or digest, is reported and left out.
+pub fn receipts(root: &Path, lane_id: &str, digest: &str) -> Result<Vec<J>, Error> {
+    let here = digest_dir(root, lane_id, digest)?;
+    if !here.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&here)
+        .map_err(|e| uncaught("OSError", e))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".json"))
+        .collect();
+    names.sort();
+    let mut out: Vec<(i128, String, J)> = Vec::new();
+    for name in names {
+        let path = here.join(&name);
+        let data = std::fs::read(&path).map_err(|e| uncaught("OSError", e))?;
+        let record = serde_json::from_slice::<serde_json::Value>(&data)
+            .ok()
+            .map(|v| J::from_serde(&v));
+        let stem = &name[..name.len() - ".json".len()];
+        let sound = match &record {
+            Some(r @ J::Dict(_)) => {
+                sha(&data) == stem
+                    && r.get("digest") == Some(&J::s(digest))
+                    && r.get("lane_id") == Some(&J::s(lane_id))
+            }
+            _ => false,
+        };
+        let Some(record) = record.filter(|_| sound) else {
+            eprintln!(
+                "gate-ledger: ignored receipt {}: its bytes, digest or lane are not its key",
+                path.display()
+            );
+            continue;
+        };
+        let ns = int_or_zero(record.get("recorded_ns"))?;
+        let ended = py::py_str(record.get("ended"));
+        out.push((ns, ended, record));
+    }
+    out.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    Ok(out.into_iter().map(|(_, _, r)| r).collect())
+}
+
+fn verdict_of(record: &J) -> Option<&str> {
+    record.get("verdict").and_then(J::as_str)
+}
+
+/// `latest_verdict`: the newest receipt with a verdict (pass or fail).
+pub fn latest_verdict(root: &Path, lane_id: &str, digest: &str) -> Result<Option<J>, Error> {
+    Ok(receipts(root, lane_id, digest)?
+        .into_iter()
+        .filter(|r| matches!(verdict_of(r), Some("pass" | "fail")))
+        .last())
+}
+
+/// `clone_id`: a random id for this clone, made once; it names no host, path or person.
+pub fn clone_id(root: &Path) -> Result<String, Error> {
+    let path = store_root(root)?.join(CLONE_ID);
+    if !path.is_file() {
+        publish(&path, format!("{}\n", token_hex(8)?).as_bytes())?;
+    }
+    let text = std::fs::read(&path).map_err(|e| uncaught("OSError", e))?;
+    let text = String::from_utf8(text).map_err(|e| uncaught("UnicodeDecodeError", e))?;
+    Ok(py::strip(&text).to_string())
+}
+
+static LAST_NS: AtomicU64 = AtomicU64::new(0);
+
+/// `recorded_ns`: nanoseconds, strictly increasing within a process.
+pub fn recorded_ns() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let mut last = LAST_NS.load(Ordering::SeqCst);
+    loop {
+        let next = now.max(last + 1);
+        match LAST_NS.compare_exchange(last, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
+}
+
+/// `now`: UTC as `%Y-%m-%dT%H:%M:%SZ`.
+pub fn now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil date of a day count (Howard Hinnant's days_from_civil, inverted).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// One lane of a plan; its state is run, inherited, unchanged or deferred.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub lane: J,
+    pub id: String,
+    pub state: &'static str,
+    pub digest: String,
+    pub last: Option<J>,
+}
+
+impl Row {
+    fn new(lane: &J, state: &'static str, digest: &str, last: Option<J>) -> Row {
+        let id = lane.get("id").and_then(J::as_str).unwrap_or("").to_string();
+        Row {
+            lane: lane.clone(),
+            id,
+            state,
+            digest: digest.to_string(),
+            last,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub mode: String,
+    /// the base as given (a ref), not the merge base the plan compares with
+    pub base: String,
+    pub head: String,
+    pub rows: Vec<Row>,
+    pub refused: bool,
+}
+
+impl Plan {
+    pub fn to_run(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| r.state == "run")
+            .map(|r| r.id.clone())
+            .collect()
+    }
+}
+
+fn class_of(lane: &J) -> &str {
+    lane.get("class").and_then(J::as_str).unwrap_or("")
+}
+
+/// `make_plan`: the rows of one plan mode between a base and a head.
+pub fn make_plan(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    base: &str,
+    head: &str,
+    reason: Option<&str>,
+) -> Result<Plan, Error> {
+    if !MODES.contains(&mode) {
+        return Err(ledger(format!(
+            "mode {} is none of {}",
+            py::py_repr_str(mode),
+            MODES.join(", ")
+        )));
+    }
+    let head_sha = resolve(root, head)?;
+    let lanes = lane_table(provider, &head_sha, None)?;
+    let base_sha = if mode == "changed" {
+        merge_base(root, base, &head_sha)?
+    } else {
+        String::new()
+    };
+    let base_lanes = if base_sha.is_empty() {
+        IndexMap::new()
+    } else {
+        lane_table(provider, &base_sha, Some(&head_sha))?
+    };
+    let mut ids: Vec<&String> = lanes.keys().collect();
+    ids.sort();
+    let mut rows = Vec::new();
+    for lane_id in ids {
+        let lane = &lanes[lane_id];
+        if class_of(lane) == "S" {
+            if mode != "only-red" {
+                rows.push(Row::new(lane, "deferred", "", None));
+            }
+            continue;
+        }
+        let digest = provider.digest(&head_sha, lane_id, None)?;
+        let last = latest_verdict(root, lane_id, &digest)?;
+        let verdict = last.as_ref().and_then(verdict_of).map(str::to_string);
+        if mode == "all" {
+            rows.push(Row::new(lane, "run", &digest, last));
+        } else if mode == "only-red" {
+            if verdict.as_deref() == Some("fail") {
+                rows.push(Row::new(lane, "run", &digest, last));
+            }
+        } else if base_lanes.contains_key(lane_id)
+            && provider.digest(&base_sha, lane_id, Some(&head_sha))? == digest
+        {
+            rows.push(Row::new(lane, "unchanged", &digest, last));
+        } else if verdict.as_deref() == Some("pass") {
+            rows.push(Row::new(lane, "inherited", &digest, last));
+        } else {
+            rows.push(Row::new(lane, "run", &digest, last));
+        }
+    }
+    let mut refused = false;
+    if mode == "all" && reason.is_none_or(str::is_empty) {
+        for r in rows.iter().filter(|r| r.state == "run") {
+            if !receipts(root, &r.id, &r.digest)?.is_empty() {
+                refused = true;
+                break;
+            }
+        }
+    }
+    Ok(Plan {
+        mode: mode.to_string(),
+        base: base.to_string(),
+        head: head_sha,
+        rows,
+        refused,
+    })
+}
+
+/// Python's truth value of a JSON value.
+fn truthy(value: Option<&J>) -> bool {
+    match value {
+        None | Some(J::Null) | Some(J::Bool(false)) | Some(J::Int(0)) => false,
+        Some(J::Str(s)) => !s.is_empty(),
+        Some(J::List(v)) => !v.is_empty(),
+        Some(J::Dict(v)) => !v.is_empty(),
+        _ => true,
+    }
+}
+
+fn field(last: &J, key: &str) -> String {
+    py::py_str(last.get(key))
+}
+
+/// `describe`: one row of the printed plan.
+pub fn describe(row: &Row) -> String {
+    let id = &row.id;
+    match (row.state, &row.last) {
+        ("deferred", _) => {
+            return format!(
+                "  deferred   {id}  class S: judged by its sample after the merge, not here"
+            )
+        }
+        ("unchanged", _) => {
+            return format!(
+                "  unchanged  {id}  same inputs as the base; judged when the base was admitted"
+            )
+        }
+        ("inherited", Some(last)) => {
+            let said = if truthy(last.get("reason")) {
+                format!(", reason: {}", field(last, "reason"))
+            } else {
+                String::new()
+            };
+            return format!(
+                "  inherited  {id}  pass on {} (digest {}, {}{said})",
+                head_chars(&field(last, "commit"), 12),
+                head_chars(&row.digest, 12),
+                field(last, "ended")
+            );
+        }
+        _ => {}
+    }
+    let why = match &row.last {
+        None => format!("no verdict at digest {}", head_chars(&row.digest, 12)),
+        Some(last) if verdict_of(last) == Some("pass") => {
+            format!(
+                "pass on {} already; run again by --all --reason",
+                head_chars(&field(last, "commit"), 12)
+            )
+        }
+        Some(last) => format!(
+            "fail on {} at {} (exit {})",
+            head_chars(&field(last, "commit"), 12),
+            field(last, "ended"),
+            field(last, "exit")
+        ),
+    };
+    format!("  run        {id}  {why}")
+}
+
+/// `print_plan`: the plan as printed, each run row explained when a provider is given.
+pub fn print_plan(
+    plan: &Plan,
+    provider: Option<&mut dyn Provider>,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+) -> Result<(), Error> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in &plan.rows {
+        *counts.entry(r.state).or_default() += 1;
+    }
+    let summary = counts
+        .iter()
+        .map(|(s, n)| format!("{n} {s}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let summary = if summary.is_empty() {
+        "no lane".to_string()
+    } else {
+        summary
+    };
+    let base = if plan.base.is_empty() {
+        "-"
+    } else {
+        plan.base.as_str()
+    };
+    out(&format!(
+        "verify-once: {} {base}..{}: {summary}",
+        plan.mode,
+        head_chars(&plan.head, 12)
+    ));
+    let mut provider = provider;
+    for r in &plan.rows {
+        if r.state == "unchanged" {
+            continue;
+        }
+        out(&describe(r));
+        if let Some(p) = provider.as_deref_mut() {
+            if r.state == "run" && !plan.base.is_empty() {
+                if let Some(said) = p
+                    .explain(&plan.base, &plan.head, &r.id)?
+                    .filter(|s| !s.is_empty())
+                {
+                    out(&format!(
+                        "             {}",
+                        said.replace('\n', "\n             ")
+                    ));
+                }
+            }
+        }
+    }
+    if plan.refused {
+        let judged = plan
+            .rows
+            .iter()
+            .filter(|r| r.state == "run" && r.last.is_some())
+            .count();
+        err(&format!(
+            "{REFUSAL_HEAD} the receipt store already holds a verdict for {judged} of {} lane(s) at these exact inputs.",
+            plan.to_run().len()
+        ));
+        err("verify-once: run \x60bash scripts/verify-once.sh\x60 (the lanes whose inputs changed or failed) or \x60bash scripts/verify-once.sh --only-red\x60; a whole run is \x60bash scripts/verify-once.sh --all --reason '<why>'\x60, and every receipt keeps the reason.");
+    }
+    Ok(())
+}
+
+/// `is_exit`: an int that is not a bool.
+fn is_exit(value: Option<&J>) -> bool {
+    matches!(value, Some(J::Int(_)))
+}
+
+/// `list(x)` of a unit's argv.
+fn argv_list(unit: &J) -> Result<J, Error> {
+    match unit.get("argv") {
+        None => Ok(J::List(vec![])),
+        Some(J::List(items)) => Ok(J::List(items.clone())),
+        Some(J::Str(s)) => Ok(J::List(s.chars().map(|c| J::s(c.to_string())).collect())),
+        Some(J::Dict(items)) => Ok(J::List(
+            items.iter().map(|(k, _)| J::s(k.clone())).collect(),
+        )),
+        Some(other) => Err(uncaught(
+            "TypeError",
+            format!("{} object is not iterable", py::py_repr(other)),
+        )),
+    }
+}
+
+/// `record`: a receipt per lane the results name; a unit with no exit status is written
+/// unmeasured, which is no verdict. Returns the exit status.
+#[allow(clippy::too_many_arguments)]
+pub fn record(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    head: &str,
+    results: &Path,
+    ids: &[String],
+    reason: Option<&str>,
+    started: &str,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+) -> Result<i32, Error> {
+    let head_sha = resolve(root, head)?;
+    if resolve(root, "HEAD")? != head_sha || !tree_is_clean(root)? {
+        err("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD moved); no receipt is written for bytes that were not the ones judged");
+        return Ok(1);
+    }
+    let mut rows: IndexMap<String, J> = IndexMap::new();
+    if results.is_file() {
+        let data = std::fs::read(results).map_err(|e| uncaught("OSError", e))?;
+        let text = String::from_utf8(data).map_err(|e| uncaught("UnicodeDecodeError", e))?;
+        for line in py::splitlines(&text) {
+            if py::strip(line).is_empty() {
+                continue;
+            }
+            let value: serde_json::Value = serde_json::from_str(line)
+                .map_err(|e| uncaught("json.decoder.JSONDecodeError", e))?;
+            let row = J::from_serde(&value);
+            if !matches!(row, J::Dict(_)) {
+                return Err(uncaught(
+                    "AttributeError",
+                    "the results line is not an object",
+                ));
+            }
+            rows.insert(py::py_str(row.get("name")), row);
+        }
+    }
+    let lanes = lane_table(provider, &head_sha, None)?;
+    let executor = J::Dict(vec![
+        ("kind".into(), J::s("author")),
+        ("clone".into(), J::s(clone_id(root)?)),
+    ]);
+    let ended = now();
+    let mut failed = 0;
+    for lane_id in ids {
+        let (Some(lane), Some(row)) = (lanes.get(lane_id), rows.get(lane_id)) else {
+            let why = if lanes.contains_key(lane_id) {
+                "bx reported no unit of it"
+            } else {
+                "not in the lane set"
+            };
+            out(&format!("  NO RESULT  {lane_id}: {why}"));
+            failed += 1;
+            continue;
+        };
+        let exit_status = row.get("exit");
+        let measured = is_exit(exit_status);
+        let verdict = match exit_status {
+            Some(J::Int(0)) => "pass",
+            _ if measured => "fail",
+            _ => "unmeasured",
+        };
+        let (name, part) = split_id(lane_id);
+        let unit = lane
+            .get("unit")
+            .ok_or_else(|| uncaught("KeyError", "'unit'"))?;
+        let receipt = J::Dict(vec![
+            ("schema".into(), J::Int(SCHEMA)),
+            ("lane".into(), J::s(name)),
+            ("lane_id".into(), J::s(lane_id.clone())),
+            ("part_or_leg".into(), part.map_or(J::Null, J::s)),
+            (
+                "class".into(),
+                lane.get("class").cloned().unwrap_or(J::Null),
+            ),
+            (
+                "digest".into(),
+                J::s(provider.digest(&head_sha, lane_id, None)?),
+            ),
+            (
+                "manifest".into(),
+                lane.get("manifest").cloned().unwrap_or(J::Null),
+            ),
+            ("argv".into(), argv_list(unit)?),
+            ("verdict".into(), J::s(verdict)),
+            (
+                "exit".into(),
+                if measured {
+                    exit_status.cloned().unwrap_or(J::Null)
+                } else {
+                    J::Null
+                },
+            ),
+            ("ran".into(), J::Null),
+            ("log_sha256".into(), J::Null),
+            ("log_ref".into(), J::Null),
+            ("executor".into(), executor.clone()),
+            (
+                "tools".into(),
+                lane.get("tools").cloned().unwrap_or(J::Null),
+            ),
+            ("started".into(), J::s(started)),
+            ("ended".into(), J::s(ended.clone())),
+            ("commit".into(), J::s(head_sha.clone())),
+            ("recorded_ns".into(), J::Int(recorded_ns() as i64)),
+            ("mode".into(), J::s(mode)),
+            (
+                "reason".into(),
+                reason.filter(|r| !r.is_empty()).map_or(J::Null, J::s),
+            ),
+        ]);
+        write_receipt(root, &receipt)?;
+        let shown = if measured {
+            format!(" (exit {})", py::py_str(exit_status))
+        } else {
+            String::new()
+        };
+        out(&format!("  {verdict:<10} {lane_id}{shown}"));
+        if verdict != "pass" {
+            failed += 1;
+        }
+    }
+    Ok(if failed > 0 { 1 } else { 0 })
+}
+
+/// `summary_lines`: one line per lane the change moved: lane, digest, verdict, executor class.
+pub fn summary_lines(
+    root: &Path,
+    provider: &mut dyn Provider,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, Error> {
+    let plan = make_plan(root, provider, "changed", base, head, None)?;
+    let mut out = Vec::new();
+    for r in &plan.rows {
+        if r.state == "unchanged" || r.state == "deferred" {
+            continue;
+        }
+        let (verdict, executor) = match &r.last {
+            None => ("none".to_string(), "-".to_string()),
+            Some(last) => {
+                let executor = match last.get("executor") {
+                    Some(e @ J::Dict(_)) if truthy(Some(e)) => py::py_str(e.get("kind")),
+                    e if !truthy(e) => "None".to_string(),
+                    _ => {
+                        return Err(uncaught(
+                            "AttributeError",
+                            "the receipt's executor has no attribute 'get'",
+                        ))
+                    }
+                };
+                (field(last, "verdict"), executor)
+            }
+        };
+        out.push(format!("{} {} {verdict} {executor}", r.id, r.digest));
+    }
+    Ok(out)
+}
+
+/// `units_for_root`: the plan lines bx runs for the lanes asked for.
+pub fn units_for_root(
+    root: &Path,
+    provider: &mut dyn Provider,
+    head: &str,
+    ids: &[String],
+) -> Result<Vec<J>, Error> {
+    let lanes = lane_table(provider, &resolve(root, head)?, None)?;
+    let mut out = Vec::new();
+    for lane_id in ids {
+        let Some(lane) = lanes.get(lane_id) else {
+            return Err(ledger(format!(
+                "no lane {lane_id} in the lane set at {head}"
+            )));
+        };
+        if class_of(lane) == "S" {
+            return Err(ledger(format!(
+                "lane {lane_id} is class S: it is never judged here"
+            )));
+        }
+        out.push(
+            lane.get("unit")
+                .cloned()
+                .ok_or_else(|| uncaught("KeyError", "'unit'"))?,
+        );
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;
