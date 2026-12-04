@@ -858,3 +858,21 @@ them (section 6.2). Every step left waits on a lane that is still not on main:
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | P5's preconditions not met | blocked |
 | D3-10 | the door's wait and registry stand (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`, @ `mod callback_table {`) | blocked on D1.6 |
+
+### 11.6 D3-2 re-read after lane D9 (main `3e8febb7e2`)
+
+The branch merged main at `3e8febb7e2` (`9a91774b8e`), which holds lane D9's landing
+(`docs/design/d9-entity-relation.md`). D9 does not land the relation: its section 10 refuses every
+step by its readings (D9.1, the kind byte with `insert` and `undo` whole, +4,619 B client and +4,469 B
+api against its base; D9 complete at every ceiling still +2,645 B client) and folds the session tables
+and the engine's declaration back to main's, keeping the declaration's contract tests
+(`crates/wz-session-core/src/session_tables/tests.rs`). The tree keeps main's path: the engine's
+`declare_row` (`crates/wz-capi-coop/src/engine.rs` @ `fn declare_row(`), the port's key step
+(`crates/wz-capi-port/src/declare_request.rs` @ `struct OwnDeclaration<'k> {`) and L3's
+`SessionTables::declare_entity`; no `insert` of a relation exists.
+
+Section 6.1 found the one declare pays only as the relation's insert, where the hold and the row are one
+table operation; every other form read +928 to +2,032 B. With the relation refused, D3-2 has no form that
+does not rise, so it stays without code. It comes back only with a declaration path that is one table
+operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
+image rises. D3-8, which needs D3-2, stays blocked with it.
