@@ -3495,7 +3495,7 @@ fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
         .declare_queryable("q/2", Locality::Any, false, KeyForm::default(), 2)
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
-    assert!(tables.subscribers().len() < tables.subscribers().capacity());
+    assert!(tables.subscribers().len() < tables.subscribers_table().capacity());
     tables
         .declare_token("t/1", KeyForm::default())
         .expect("another kind admits");
