@@ -683,19 +683,6 @@ where
         }
     }
 
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        match self {
-            Self::Left(links) => links.owe_streams(owes),
-            Self::Right(links) => links.owe_streams(owes),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.owe_streams(owes);
-                both.program.owe_streams(owes);
-            }
-        }
-    }
-
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         match self {

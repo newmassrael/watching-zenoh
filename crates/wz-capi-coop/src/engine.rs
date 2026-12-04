@@ -12755,10 +12755,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             actions: wz_runtime_coop::link_cells::HeapCells,
         };
         links.lend_cells(cells.driver);
-        // A stream link keeps what its stream did not take only under the session's
-        // `tx-stream-owed` policy; told before the session dials or listens.
-        #[cfg(feature = "tx-stream-owed")]
-        links.owe_streams(policy.tx_stream_owed());
         // A stream dial is left under way only under the session's `dial-in-flight` policy, and
         // is made in the call that begins it otherwise; told before the session dials.
         #[cfg(feature = "dial-in-flight")]

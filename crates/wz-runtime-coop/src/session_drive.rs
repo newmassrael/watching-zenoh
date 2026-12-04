@@ -1606,17 +1606,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = cells;
     }
 
-    /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
-    /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
-    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
-    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
-    /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
-    /// link does.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        let _ = owes;
-    }
-
     /// Whether a stream dial the stack begins from now on is left under way, asked at each step
     /// for its connection ([`Self::begin_initiator`]), or connects and waits for its connection
     /// in the call that begins it, as zenoh-pico's open does: the `dial-in-flight` policy of the

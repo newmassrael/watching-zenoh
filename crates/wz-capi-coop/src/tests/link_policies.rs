@@ -3,7 +3,6 @@
 
 //! What a session tells its links of the policies of its links it opened with: under each policy
 //! on its links make their extension, and under the policy off they do as zenoh-pico's links do.
-//! `tx-stream-owed`: a stream link keeps what its stream did not take, or writes each frame whole.
 //! `dial-in-flight`: a stream dial is left under way, or connects and waits in the call that
 //! begins it. `dial-address-reader`: a dial reads the address its endpoint writes with wz's reader,
 //! or hands the resolver every host.
@@ -19,8 +18,6 @@ use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
 use wz_session_core::policy::DialInFlight;
 use wz_session_core::policy::SessionPolicy;
-#[cfg(feature = "tx-stream-owed")]
-use wz_session_core::policy::TxStreamOwed;
 
 use super::{client_config, host_links, PosixLinks, LOOPBACK};
 use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
@@ -28,8 +25,6 @@ use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
 /// What a session told its links of each policy, in the order told.
 #[derive(Debug, Default, Clone)]
 struct Heard {
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: Vec<bool>,
     #[cfg(feature = "dial-in-flight")]
     dials_in_flight: Vec<bool>,
     #[cfg(feature = "dial-address-reader")]
@@ -73,16 +68,6 @@ impl SessionLinks<LinkCount> for Told {
 
     fn lend_cells(&mut self, cells: <LinkCount as CountKind>::Cells) {
         self.inner.lend_cells(cells);
-    }
-
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.heard
-            .lock()
-            .expect("what was told")
-            .owes_streams
-            .push(owes);
-        self.inner.owe_streams(owes);
     }
 
     #[cfg(feature = "dial-in-flight")]
@@ -143,28 +128,6 @@ fn told_under(policy: SessionPolicy) -> Heard {
     );
     let told = heard.lock().expect("what was told").clone();
     told
-}
-
-/// A session tells its links, once and before it dials, the `tx-stream-owed` policy it opened
-/// with: on, its stream links keep what their streams did not take; off, the default, they write
-/// each frame whole. A value outside the build's domain has nothing to select. Turned red by an
-/// open that tells its links nothing (the links keep what they owe whatever the policy), or tells
-/// them anything but the policy.
-#[cfg(feature = "tx-stream-owed")]
-#[test]
-fn a_session_tells_its_links_to_keep_what_their_streams_did_not_take_only_under_its_policy() {
-    assert_eq!(
-        told_under(SessionPolicy::defaults()).owes_streams,
-        [SessionPolicy::defaults().tx_stream_owed()],
-        "the build's default"
-    );
-    for (value, owes) in [(TxStreamOwed::On, true), (TxStreamOwed::Off, false)] {
-        let mut policy = SessionPolicy::defaults();
-        if policy.select_tx_stream_owed(value).is_err() {
-            continue;
-        }
-        assert_eq!(told_under(policy).owes_streams, [owes], "{value:?}");
-    }
 }
 
 /// A session tells its links, once and before it dials, the `dial-in-flight` policy it opened

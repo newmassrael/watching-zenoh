@@ -24,15 +24,16 @@
 //!
 //! ## What the stream does not take
 //!
-//! With `tx-stream-owed` (on in a build that names nothing) a link may keep what its stream did
-//! not take: a send never waits for its stream, the part of a frame the stream did not take is owed
-//! in the frame's slot and written by the next step that finds the stream room, and a question of
-//! room waits for the stream within the message's own wait, as zenoh's queue does. A link does so
-//! unless the stack that makes it is told otherwise (`StreamFlow::owe_stream`): a session of
-//! the pico ABI tells it the `tx-stream-owed` policy it opened with. A link that does not, and
-//! every link of a build without it (the zenoh-pico preset's), writes its frame whole, waiting for
-//! the stream whenever it takes nothing, as zenoh-pico's link write does, and has room whenever it
-//! has a slot.
+//! No call waits for the stream to take bytes. A send writes what the stream takes now, and the
+//! part of a frame it did not take is owed in the frame's slot and written by the next step that
+//! finds the stream room (a send, a question of room, the loop's service); a question of room
+//! answers at once, from the slots the link has left. A send is made under the session's holds of
+//! its link (the conduit's lock, the face's send place, the link's send half), and the read that
+//! steps the link takes them too to answer its peer: a send that waited there for its peer to read
+//! would keep the read from reading, and two peers so held would wait on each other. zenoh-pico's
+//! link write waits in its socket's send under its transmit lock, and its read waits behind it; a
+//! message that may not be dropped and finds no slot here is the sender's to wait for, with none of
+//! those holds, and never the link's.
 //!
 //! ## The end of the stream
 //!
@@ -120,9 +121,8 @@ pub trait StreamSocket: Sized {
     fn write(&self, bytes: &[u8]) -> Result<usize, Self::Error>;
 
     /// Write every byte of `bytes`, waiting for room whenever the stream takes none: for a writer
-    /// that has nowhere to keep what a write leaves (a secure channel's records over the stream),
-    /// and for each frame of a link built without `tx-stream-owed`. A link built with it keeps the
-    /// rest of a frame itself and never waits here.
+    /// that has nowhere to keep what a write leaves (a secure channel's records over the stream).
+    /// A link keeps the rest of a frame itself and never waits here.
     fn write_all(&self, bytes: &[u8]) -> Result<(), Self::Error> {
         let mut rest = bytes;
         while !rest.is_empty() {
@@ -697,7 +697,6 @@ fn seal_length(bytes: &mut [u8], start: usize) -> Option<usize> {
 }
 
 /// The most frames a stream link owes its stream at once: one for each slot its book can lend.
-#[cfg(feature = "tx-stream-owed")]
 const OWED: usize = crate::link_region::LENT_SLOTS;
 
 /// How long a service turn waits for room to write, in microseconds.
@@ -708,7 +707,6 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// handed over behind one ([`StreamFlow::write_owed`]). Every frame a stream link writes lies in
 /// a slot it lent, a frame handed over as bytes included (`copied_send`), so what it owes is never
 /// kept anywhere else, and only the oldest is ever written in part.
-#[cfg(feature = "tx-stream-owed")]
 #[derive(Clone, Copy)]
 struct Owed {
     slot: TxSlot,
@@ -720,14 +718,12 @@ struct Owed {
 /// places from `head` on hold a frame, each written by its push and read once by its pop, so the
 /// ring is made without writing a place: a link made in its cell writes none of them. Each frame
 /// holds a slot of its own, and a link lends at most [`OWED`], so the ring is never full.
-#[cfg(feature = "tx-stream-owed")]
 struct OwedQueue {
     places: [MaybeUninit<Owed>; OWED],
     head: usize,
     len: usize,
 }
 
-#[cfg(feature = "tx-stream-owed")]
 impl OwedQueue {
     const fn new() -> Self {
         Self {
@@ -739,6 +735,11 @@ impl OwedQueue {
 
     fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// How many frames are owed.
+    fn len(&self) -> usize {
+        self.len
     }
 
     /// Put `owed` last; handed back when every place is taken.
@@ -834,10 +835,6 @@ pub struct StreamFlow<C: CellFlag = Cell<bool>> {
     /// Whether the link's owner waits on its stream ([`Self::wait_by_owner`]), so its loop does
     /// not.
     owner_waits: bool,
-    /// Whether a send may leave the part of a frame the stream did not take owed, for a later step
-    /// to write ([`Self::owe_stream`]); `false` writes each frame whole.
-    #[cfg(feature = "tx-stream-owed")]
-    owes_stream: bool,
 }
 
 /// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
@@ -899,12 +896,10 @@ use tx_half::{TxHalf, TxHold};
 /// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
-    #[cfg(feature = "tx-stream-owed")]
-    use core::cell::{Cell, RefCell};
+    use core::cell::RefCell;
 
     use wz_session_core::link::TxSlot;
 
-    #[cfg(feature = "tx-stream-owed")]
     use super::OwedQueue;
     use crate::atomic::{AtomicBool, Ordering};
     use crate::link_storage::{TxLender, TxRegion};
@@ -915,24 +910,17 @@ mod tx_half {
     /// what is owed before the peer's end. A session whose read steps its link on one thread while
     /// another sends on it reaches it from both, so each reach holds it first: the read only by a
     /// try, which leaves what is owed to the send that holds it, and a send by waiting for the
-    /// holder. With `tx-stream-owed` no holder waits inside its hold; without it a send holds it
-    /// while it writes its frame whole, as zenoh-pico's send holds its transmit lock.
+    /// holder. No holder waits for its stream inside its hold: what the stream does not take is
+    /// owed, so a hold is let go of within the writes it makes.
     pub(super) struct TxHalf<C: CellFlag> {
         /// Whether a [`TxHold`] of the half stands.
         held: AtomicBool,
         /// The memory the session encodes its frames into, and which of it is out.
         lender: TxLender<TxRegion<C>>,
-        /// Whether the stream took the last write whole without waiting
-        /// ([`super::StreamSocket::WRITES_NOW`]): the next frame is then not preceded by a
-        /// question of its room, the write itself being the question. `false` before the first
-        /// write and for a stream that cannot write without waiting, which is asked every time.
-        #[cfg(feature = "tx-stream-owed")]
-        room_known: Cell<bool>,
         /// What the link owes the stream, oldest first: the rest of a frame the stream took in
         /// part, and the frames handed over behind it. Written by the next step that finds the
         /// stream room (a send, a question of room, the loop's service), never by waiting inside a
         /// call.
-        #[cfg(feature = "tx-stream-owed")]
         owed: RefCell<OwedQueue>,
     }
 
@@ -942,9 +930,6 @@ mod tx_half {
             Self {
                 held: AtomicBool::new(false),
                 lender: TxLender::new(tx),
-                #[cfg(feature = "tx-stream-owed")]
-                room_known: Cell::new(false),
-                #[cfg(feature = "tx-stream-owed")]
                 owed: RefCell::new(OwedQueue::new()),
             }
         }
@@ -957,10 +942,9 @@ mod tx_half {
                 .map(|_| TxHold { half: self })
         }
 
-        /// The half, held, once a holder that has it now lets go: with `tx-stream-owed` no holder
-        /// waits for its stream while it holds the half, so this waits for writes that do not
-        /// wait; without it this waits for a send to write its frame whole. No reach of the half
-        /// is made from inside another's hold on the same thread: each step under a hold is
+        /// The half, held, once a holder that has it now lets go: no holder waits for its stream
+        /// while it holds the half, so this waits for writes that do not wait. No reach of the
+        /// half is made from inside another's hold on the same thread: each step under a hold is
         /// handed that hold.
         pub(super) fn hold(&self) -> TxHold<'_, C> {
             loop {
@@ -1003,14 +987,13 @@ mod tx_half {
 
         /// Whether the store has the memory for a slot now, as far as a pool goes
         /// ([`TxLender::claimable`]).
-        #[cfg(any(feature = "tx-stream-owed", feature = "session-unicast-accept"))]
         pub(super) fn claimable(&self) -> bool {
             self.hold().lender().claimable()
         }
     }
 
-    /// A hold of a link's [`TxHalf`], the one way to what it keeps: the book of its slots, what
-    /// the stream owes and what the last write said of the room. Let go of as it drops.
+    /// A hold of a link's [`TxHalf`], the one way to what it keeps: the book of its slots and
+    /// what the stream owes. Let go of as it drops.
     pub(super) struct TxHold<'a, C: CellFlag> {
         half: &'a TxHalf<C>,
     }
@@ -1021,14 +1004,7 @@ mod tx_half {
             &self.half.lender
         }
 
-        /// Whether the stream took the last write whole without waiting.
-        #[cfg(feature = "tx-stream-owed")]
-        pub(super) fn room_known(&self) -> &Cell<bool> {
-            &self.half.room_known
-        }
-
         /// What the link owes the stream.
-        #[cfg(feature = "tx-stream-owed")]
         pub(super) fn owed(&self) -> &RefCell<OwedQueue> {
             &self.half.owed
         }
@@ -1218,8 +1194,6 @@ impl<C: CellFlag> StreamFlow<C> {
                 lost: _,
                 error: _,
                 owner_waits: _,
-                #[cfg(feature = "tx-stream-owed")]
-                    owes_stream: _,
             } = driver;
         };
         let rx_len = rx_buf.capacity();
@@ -1251,8 +1225,6 @@ impl<C: CellFlag> StreamFlow<C> {
             core::ptr::addr_of_mut!((*at).lost).write(Lost::standing());
             core::ptr::addr_of_mut!((*at).error).write(FirstError::none());
             core::ptr::addr_of_mut!((*at).owner_waits).write(false);
-            #[cfg(feature = "tx-stream-owed")]
-            core::ptr::addr_of_mut!((*at).owes_stream).write(true);
             place.assume_init_mut()
         }
     }
@@ -1273,22 +1245,6 @@ impl<C: CellFlag> StreamFlow<C> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub fn wait_by_owner(&mut self) {
         self.owner_waits = self.socket.input_wait().is_some();
-    }
-
-    /// Whether the link keeps the part of a frame its stream did not take, owed for the next step
-    /// that finds the stream room, or writes each frame whole, waiting for its stream as
-    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the link serves,
-    /// told by the stack that makes it before the link carries a frame. A link no stack tells
-    /// keeps what it owes.
-    #[cfg(feature = "tx-stream-owed")]
-    pub fn owe_stream(&mut self, owes: bool) {
-        self.owes_stream = owes;
-    }
-
-    /// Whether the link keeps what its stream did not take ([`Self::owe_stream`]).
-    #[cfg(feature = "tx-stream-owed")]
-    pub fn owes_stream(&self) -> bool {
-        self.owes_stream
     }
 
     /// Whether the link's owner waits on its stream, so its loop does not: as the link was set
@@ -1546,17 +1502,18 @@ impl<C: CellFlag> StreamFlow<C> {
         sent
     }
 
-    /// [`Self::owes`], under `tx`, the hold of the send half. A link whose send writes each frame
-    /// whole owes no frame between calls, so what it owes is the framing's own units alone.
+    /// [`Self::owes`], under `tx`, the hold of the send half.
     fn owes_held(&self, tx: &TxHold<'_, C>) -> bool {
         // A queue being written owes what it held when the write began.
-        #[cfg(feature = "tx-stream-owed")]
-        if self.owes_stream && !tx.owed().try_borrow().is_ok_and(|owed| owed.is_empty()) {
-            return true;
-        }
-        #[cfg(not(feature = "tx-stream-owed"))]
-        let _ = tx;
-        self.framing.owes_control()
+        !tx.owed().try_borrow().is_ok_and(|owed| owed.is_empty()) || self.framing.owes_control()
+    }
+
+    /// Whether a write to the stream returns without waiting for it: always for a stream that
+    /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
+    /// it says it has room now. A write is made under the holds a send is made under, so one that
+    /// could wait for the peer is left owed for the next step instead.
+    fn may_write(&self) -> bool {
+        self.socket.writes_now() || self.socket.wait_writable(0).0
     }
 
     /// Write the framing's own units, once no frame is owed before them: `true` once nothing
@@ -1576,23 +1533,9 @@ impl<C: CellFlag> StreamFlow<C> {
 
     /// Write what the link owes the stream, oldest first, without waiting: `true` once nothing is
     /// owed (or the link has ended, which gives back whatever it held), `false` when the stream
-    /// took less than all of it, the rest still owed for the next step that finds it room. A link
-    /// whose send writes each frame whole owes only the framing's own units, written as far as the
-    /// stream takes them without waiting.
+    /// took less than all of it (or would not take bytes without waiting), the rest still owed for
+    /// the next step that finds it room.
     fn write_owed(&self, tx: &TxHold<'_, C>) -> bool {
-        #[cfg(feature = "tx-stream-owed")]
-        if self.owes_stream {
-            return self.write_owed_frames(tx);
-        }
-        if self.lost.get().is_some() {
-            return true;
-        }
-        self.write_control(tx)
-    }
-
-    /// [`Self::write_owed`] of a link that keeps what its stream did not take.
-    #[cfg(feature = "tx-stream-owed")]
-    fn write_owed_frames(&self, tx: &TxHold<'_, C>) -> bool {
         loop {
             if self.lost.get().is_some() {
                 self.drop_owed(tx);
@@ -1604,8 +1547,11 @@ impl<C: CellFlag> StreamFlow<C> {
             };
             let Some(front) = owed.front_mut() else {
                 drop(owed);
-                return self.write_control(tx);
+                return !self.framing.owes_control() || self.may_write() && self.write_control(tx);
             };
+            if !self.may_write() {
+                return false;
+            }
             // SAFETY: the slot is held by the link, out of its pool until the pop below or
             // `drop_owed` gives it back, so nothing writes it.
             let rest = unsafe { tx.lender().held(front.slot, front.from, front.end) };
@@ -1631,9 +1577,7 @@ impl<C: CellFlag> StreamFlow<C> {
 
     /// Give back everything the link holds for the stream: the link has ended, and nothing it
     /// owed will be written. Out of line: every way a link ends comes here, and the loop that
-    /// gives back slots is one body for all of them. A link whose send writes each frame whole
-    /// holds no frame for the stream once a send returns, so an end has nothing to give back.
-    #[cfg(feature = "tx-stream-owed")]
+    /// gives back slots is one body for all of them.
     #[inline(never)]
     fn drop_owed(&self, tx: &TxHold<'_, C>) {
         // No caller holds the queue across this call (`write_owed` lets it go before it fails),
@@ -1643,13 +1587,7 @@ impl<C: CellFlag> StreamFlow<C> {
                 tx.lender().release(done.slot);
             }
         }
-        tx.room_known().set(false);
     }
-
-    /// [`Self::drop_owed`] of a build whose links write each frame whole: no link holds a frame
-    /// for the stream once a send returns, so an end has nothing to give back.
-    #[cfg(not(feature = "tx-stream-owed"))]
-    fn drop_owed(&self, _tx: &TxHold<'_, C>) {}
 
     /// The stream failed a write with `error`: the link ends, REPORTED and not swallowed.
     fn fail(&self, tx: &TxHold<'_, C>, error: SocketFault) {
@@ -1658,32 +1596,12 @@ impl<C: CellFlag> StreamFlow<C> {
         self.drop_owed(tx);
     }
 
-    /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included.
-    /// A stream that writes without waiting ([`StreamSocket::WRITES_NOW`]) tries it: taken whole,
-    /// it says the stream had room, the slot goes back, and the next frame asks nothing; taken in
-    /// part or not at all, the rest is owed in the slot and the next frame asks the stream for
-    /// room. Behind something already owed it is owed whole, so frames leave in the order they
-    /// were handed over. Nothing waits here; a stream that cannot try is written by waiting.
-    ///
-    /// A link that does not keep what its stream did not take writes the frame whole
-    /// ([`Self::send_whole`]).
+    /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included,
+    /// as far as the stream takes it now: taken whole, the slot goes back; taken in part or not at
+    /// all, the rest is owed in the slot for the next step that finds the stream room. Behind
+    /// something already owed it is owed whole, so frames leave in the order they were handed
+    /// over, and a stream that would take it only by waiting is not written. Nothing waits here.
     fn send(&self, tx: &TxHold<'_, C>, slot: TxSlot, from: usize, end: usize) -> LinkSendOutcome {
-        #[cfg(feature = "tx-stream-owed")]
-        if self.owes_stream {
-            return self.send_owing(tx, slot, from, end);
-        }
-        self.send_whole(tx, slot, from, end)
-    }
-
-    /// [`Self::send`] of a link that keeps what its stream did not take.
-    #[cfg(feature = "tx-stream-owed")]
-    fn send_owing(
-        &self,
-        tx: &TxHold<'_, C>,
-        slot: TxSlot,
-        from: usize,
-        end: usize,
-    ) -> LinkSendOutcome {
         // Where the rest that is owed starts, and how much of the frame the stream took: the frame
         // is owed from one place, whether it waits whole or the stream took part of it.
         let (from, taken) = if self.lost.get().is_none() && !self.write_owed(tx) {
@@ -1693,19 +1611,17 @@ impl<C: CellFlag> StreamFlow<C> {
                 tx.lender().release(slot);
                 return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
             }
+            if !self.may_write() {
+                return self.owe(tx, Owed { slot, from, end }, 0);
+            }
             // SAFETY: the session handed the slot over and the link holds it: nothing writes it.
             let frame = unsafe { tx.lender().held(slot, from, end) };
             match self.socket.write(frame) {
                 Ok(taken) if taken >= frame.len() => {
                     tx.lender().release(slot);
-                    // A write that waited took the frame whole and says nothing of the room left.
-                    tx.room_known().set(self.socket.writes_now());
                     return LinkSendOutcome::Sent;
                 }
-                Ok(taken) => {
-                    tx.room_known().set(false);
-                    (from.saturating_add(taken), taken)
-                }
+                Ok(taken) => (from.saturating_add(taken), taken),
                 Err(e) => {
                     tx.lender().release(slot);
                     self.fail(tx, e);
@@ -1716,106 +1632,8 @@ impl<C: CellFlag> StreamFlow<C> {
         self.owe(tx, Owed { slot, from, end }, taken)
     }
 
-    /// Write the frame `from .. end` of `slot`, which the session handed over, prefix included,
-    /// whole: the send waits for the stream whenever it takes nothing, as zenoh-pico's link write
-    /// waits in its socket's send (`vendor/zenoh-pico/src/link/link.c` @
-    /// `z_result_t _z_link_send_wbuf(`), and the slot goes back once the frame has left or the
-    /// stream has failed. A link that has ended writes nothing and gives the slot back.
-    fn send_whole(
-        &self,
-        tx: &TxHold<'_, C>,
-        slot: TxSlot,
-        from: usize,
-        end: usize,
-    ) -> LinkSendOutcome {
-        let written = if self.lost.get().is_some() {
-            None
-        } else {
-            // SAFETY: the session handed the slot over and the link holds it until the release
-            // below, after the last read of the frame: nothing writes it meanwhile.
-            let frame = unsafe { tx.lender().held(slot, from, end) };
-            Some(self.write_whole(frame))
-        };
-        tx.lender().release(slot);
-        match written {
-            Some(Ok(())) => LinkSendOutcome::Sent,
-            Some(Err(e)) => {
-                self.fail(tx, e);
-                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-            }
-            None => LinkSendOutcome::Dropped(LinkDropCause::WriterGone),
-        }
-    }
-
-    /// Write what the framing owes and then `frame`, every byte, waiting for the stream whenever
-    /// it takes none: the framing's units go between frames, never inside one.
-    fn write_whole(&self, frame: &[u8]) -> Result<(), SocketFault> {
-        while !self
-            .framing
-            .write_control(&mut |bytes| self.socket.write(bytes))?
-        {
-            self.socket.wait_writable(SERVICE_WAIT_US);
-        }
-        let mut rest = frame;
-        while !rest.is_empty() {
-            let taken = self.socket.write(rest)?;
-            if taken == 0 {
-                self.socket.wait_writable(SERVICE_WAIT_US);
-            }
-            rest = rest.get(taken..).unwrap_or_default();
-        }
-        Ok(())
-    }
-
-    /// [`BoxedLinkDriver::wait_for_room`] of a link that keeps what its stream did not take. The
-    /// room is the stream's: the session asks before it builds a frame, and a stream that will not
-    /// take more bytes within the wait has none, as zenoh's queue has no batch for a message by its
-    /// deadline. A stream that took the last write whole without waiting is not asked, and a link
-    /// that still owes the stream part of a frame has room once that is written.
-    #[cfg(feature = "tx-stream-owed")]
-    fn wait_for_room_owing(&self, wait: RoomWait) -> RoomAnswer {
-        let wait_us = wait.wait_us();
-        // The send half is held for each write and let go of before any wait for the stream, so a
-        // service beside this question is never held up by its wait.
-        let owed_written = self.write_owed(&self.tx.hold());
-        if self.lost.get().is_some() {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
-        // A link of a pool whose every slot another link holds for a frame its stream has not
-        // finished has no slot for the next frame until that link's step writes it. It does not
-        // wait for that under the session's lock, where that step cannot run: it is congested now,
-        // and a droppable message is dropped at once, as zenoh-pico drops one that finds its
-        // transmit lock held (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-        // `return _z_mutex_try_lock(&ztc->_mutex_tx);`).
-        if owed_written && !self.tx.claimable() {
-            return RoomAnswer::at_once(LinkRoom::Congested);
-        }
-        if !owed_written {
-            let (room, waited_us) = self.socket.wait_writable(wait_us);
-            let room = if room && self.write_owed(&self.tx.hold()) {
-                LinkRoom::Free
-            } else {
-                LinkRoom::Congested
-            };
-            return RoomAnswer { room, waited_us };
-        }
-        if self.tx.hold().room_known().get() {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
-        let (room, waited_us) = self.socket.wait_writable(wait_us);
-        RoomAnswer {
-            room: if room {
-                LinkRoom::Free
-            } else {
-                LinkRoom::Congested
-            },
-            waited_us,
-        }
-    }
-
     /// Put `owed` behind what is owed already. `skip` is how much of its frame the stream has
     /// taken: none for a frame that waits whole behind another.
-    #[cfg(feature = "tx-stream-owed")]
     fn owe(&self, tx: &TxHold<'_, C>, owed: Owed, skip: usize) -> LinkSendOutcome {
         // A queue being written takes nothing more until the write ends: the frame is refused.
         let refused = match tx.owed().try_borrow_mut() {
@@ -1834,7 +1652,6 @@ impl<C: CellFlag> StreamFlow<C> {
     /// The link has nowhere to keep a frame it owes. One of which nothing was written is refused,
     /// as a frame the link lends no slot for is. One already begun on the stream cannot be: the
     /// stream's framing is lost with its rest, so the link ends.
-    #[cfg(feature = "tx-stream-owed")]
     fn cannot_owe(&self, tx: &TxHold<'_, C>, skip: usize) -> LinkSendOutcome {
         if skip == 0 {
             return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
@@ -1861,54 +1678,49 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
         ))
     }
 
-    // In a link that keeps what its stream did not take (`wait_for_room_owing`) the room is the
-    // stream's: the session asks before it builds a frame, and a stream that will not take more
-    // bytes within the wait has none, as zenoh's queue has no batch for a message by its deadline
-    // (`io/zenoh-transport/src/common/pipeline.rs` @
-    // `// Wait for an available batch until deadline`). A droppable message is then dropped and a
-    // blocking one closes the session, which is the session's decision and not the link's. The
-    // answer carries the time the stream's wait measured (`StreamSocket::wait_writable`),
-    // so a sender that keeps one deadline across several questions spends what was spent. A link
-    // that has ended answers room, so the send that follows reports the end.
-    // A stream that took the last write whole without waiting is not asked: the next write is
-    // tried first, and one it does not take whole makes the frame after it ask again
-    // (`send`). A link that still owes the stream part of a frame has room once that is
-    // written: the wait for the stream to take bytes is what lets it be, within the message's wait.
-    // Out of line where the link is reached through its table, which the session asks through the
-    // entry the trait derives from this one (`wait_for_room_for`): two entries, one body.
-    //
-    // A link whose send writes each frame whole waits for its stream inside the send, as
-    // zenoh-pico's does, so the stream is not asked here. What keeps a message from the link is
-    // the send half another send holds while it writes, as zenoh-pico's transmit lock is: a
-    // droppable message only tries it and is congested at once while it is held
+    // The question never waits: it is asked under the session's lock of the conduit, which the
+    // read that steps the link takes too to answer its peer, so a wait for the stream here would
+    // keep the stream's peer from being read. The link writes what it owes as far as the stream
+    // takes it now, and has room while its store has the memory for a slot (`claimable`): a frame
+    // the stream does not take is owed in its slot, so a stream that is full shows as slots that
+    // are out. Behind a frame still owed a droppable message has no room, as zenoh-pico drops one
+    // that finds its transmit lock held
     // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped waits for it
-    // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-    // `_z_mutex_lock(&ztc->_mutex_tx);`). A slot the session holds does not: its open batch takes
-    // the message, or is sent first and the slot lent again, as zenoh-pico's one write buffer
-    // held by a batch takes the next message or is flushed for it. So the link has room while its
-    // store has the memory for a slot (`claimable`), and is congested at once only while a pool
-    // its session's links share has none. A link that has ended answers room, so the send that
-    // follows reports the end.
+    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
+    // while the link lends a slot to owe it in. A message that finds no room is the sender's to
+    // wait for, with none of the session's holds. A link that has ended answers room, so the send
+    // that follows reports the end. Out of line where the link is reached through its table, which
+    // the session asks through the entry the trait derives from this one (`wait_for_room_for`):
+    // two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
-        #[cfg(feature = "tx-stream-owed")]
-        if self.owes_stream {
-            return self.wait_for_room_owing(wait);
-        }
-        if self.lost.get().is_some() {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
         let tx = if wait.is_droppable() {
             self.tx.try_hold()
         } else {
             Some(self.tx.hold())
         };
-        if tx.is_some_and(|held| held.lender().claimable()) {
-            RoomAnswer::at_once(LinkRoom::Free)
-        } else {
-            RoomAnswer::at_once(LinkRoom::Congested)
+        let Some(tx) = tx else {
+            return RoomAnswer::at_once(LinkRoom::Congested);
+        };
+        let owed_written = self.write_owed(&tx);
+        if self.lost.get().is_some() {
+            return RoomAnswer::at_once(LinkRoom::Free);
         }
+        // A frame still owed holds its slot: behind it a message that may not be dropped has room
+        // only while a slot is left to owe it in.
+        let behind = || {
+            !wait.is_droppable()
+                && tx
+                    .owed()
+                    .try_borrow()
+                    .is_ok_and(|owed| owed.len() < tx.lender().slots())
+        };
+        let room = (owed_written || behind()) && tx.lender().claimable();
+        RoomAnswer::at_once(if room {
+            LinkRoom::Free
+        } else {
+            LinkRoom::Congested
+        })
     }
 
     // The session encodes a batch straight into the driver's own storage behind the room its
@@ -1919,17 +1731,14 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     // slot, as zenoh-pico keeps one write buffer, finds it held by the batch it has just sent
     // whenever a message follows it (a Close after the drain of the open batch); so a link with no
     // slot free writes what it owes first, as far as the stream takes it without waiting, and lends
-    // the slot that frees. One the stream frees none for is refused, as before. A link whose send
-    // writes each frame whole keeps no slot past the send that wrote its frame, so one that finds
-    // none free has every slot with the session, and no write of its own here would give one back.
+    // the slot that frees. One the stream frees none for is refused, as before.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         let tx = self.tx.hold();
         if let Some(grant) = tx.lender().acquire(self.framing.headroom()) {
             return Some(grant);
         }
-        #[cfg(feature = "tx-stream-owed")]
-        if self.owes_stream && self.owes_held(&tx) && self.write_owed(&tx) {
+        if self.owes_held(&tx) && self.write_owed(&tx) {
             return tx.lender().acquire(self.framing.headroom());
         }
         None
@@ -2215,7 +2024,6 @@ mod tests {
     /// The ring of what a link owes keeps its frames oldest first across its end, refuses one past
     /// its places and hands it back, and lends its oldest where it lies. Turned red by a ring that
     /// reads a place no push wrote, or loses the order once it wraps.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn the_owed_ring_keeps_its_frames_in_order_across_its_end() {
         let owed = |n: u32| Owed {
@@ -2300,9 +2108,6 @@ mod tests {
         waited_writes: Cell<u32>,
         /// The next write that does not wait fails.
         write_fails: Cell<bool>,
-        /// How long a wait for room says it took, in microseconds; `None` answers as a stream
-        /// with no clock does.
-        room_took_us: Cell<Option<u64>>,
         /// What the next wait for room leaves the writes that do not wait taking, the peer having
         /// read meanwhile; `None` leaves them as they were.
         room_after_wait: Cell<Option<usize>>,
@@ -2370,11 +2175,7 @@ mod tests {
                 self.takes.set(Some(takes));
             }
             let room = !self.full.get() && self.takes.get() != Some(0);
-            let took = self
-                .room_took_us
-                .get()
-                .unwrap_or(if room { 0 } else { timeout_us });
-            (room, took)
+            (room, if room { 0 } else { timeout_us })
         }
 
         fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -2644,38 +2445,6 @@ mod tests {
     /// A link as [`link`] makes one, over a stream that writes without waiting.
     fn trying() -> Trying {
         StreamFlow::over(Pipe::<true>::default(), buffer(), slots())
-    }
-
-    /// [`trying`]'s link writing each frame whole: told the `tx-stream-owed` policy off, as every
-    /// link of a build without it is.
-    fn trying_whole() -> Trying {
-        let link = trying();
-        #[cfg(feature = "tx-stream-owed")]
-        let link = {
-            let mut link = link;
-            link.owe_stream(false);
-            link
-        };
-        link
-    }
-
-    /// A link keeps what its stream did not take until its stack tells it the policy off, and
-    /// writes each frame whole once told: a link no stack tells is a build's that names nothing.
-    /// Turned red by a link made writing whole, or one that does not take what it is told.
-    #[cfg(feature = "tx-stream-owed")]
-    #[test]
-    fn a_link_keeps_what_it_owes_until_told_the_policy_off() {
-        assert!(
-            trying().owes_stream(),
-            "a link told nothing keeps what it owes"
-        );
-        assert!(
-            !trying_whole().owes_stream(),
-            "a link told off writes whole"
-        );
-        let mut link = trying_whole();
-        link.owe_stream(true);
-        assert!(link.owes_stream(), "a link told on keeps what it owes");
     }
 
     fn batch(bytes: &[u8]) -> Vec<u8> {
@@ -3671,7 +3440,6 @@ mod tests {
     /// writes it. Turned red by a service that writes what is owed without holding the half
     /// (`StreamFlow::service` past a `TxHalf::try_hold` that found it held), or by `owes`
     /// reading the queue another holder has.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_service_beside_a_held_send_half_writes_nothing_of_what_is_owed() {
         let link = trying();
@@ -3855,79 +3623,72 @@ mod tests {
         assert_eq!(link.lost(), Some(LostCause::PeerClosed));
     }
 
-    /// The stream is the link's room: one that takes bytes within the wait has room, one that
-    /// does not has none, asked for exactly the message's wait, and a link that has ended has
-    /// room at once, so the send that follows reports the end.
-    #[cfg(feature = "tx-stream-owed")]
+    /// A question of room never waits for the stream: a link whose stream takes no bytes has room
+    /// at once while nothing is owed, and a frame sent then is owed whole, nothing written. Behind
+    /// it a droppable message has no room and one that may not be dropped has room while a slot is
+    /// left to owe it in; once every slot is owed it has none. Every ask of the stream is for no
+    /// wait, and a link that has ended has room at once, so the send that follows reports the
+    /// end. Turned red by a question that waits for the stream (a `wait_writable` of the message's
+    /// wait), or that answers room behind owed frames past the slots (`behind` without its count).
     #[test]
-    fn a_stream_that_takes_no_bytes_within_the_wait_has_no_room() {
+    fn a_question_of_room_never_waits_for_the_stream() {
         let link = link();
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Free)
-        );
         link.pipe().full.set(true);
+        let drop = RoomWait::Drop { wait_us: 1_000 };
+        let block = RoomWait::Block { wait_us: 5_000_000 };
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer {
-                room: LinkRoom::Congested,
-                waited_us: 1_000
-            }
+            link.wait_for_room(Priority::DEFAULT, drop),
+            RoomAnswer::at_once(LinkRoom::Free),
+            "nothing owed: room for a frame to be owed in"
         );
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
-            RoomAnswer {
-                room: LinkRoom::Congested,
-                waited_us: 5_000_000
-            }
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent
         );
-        assert_eq!(*link.pipe().room_waits.borrow(), [1_000, 1_000, 5_000_000]);
+        assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
+        assert!(link.owes(), "the frame is owed");
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, drop),
+            RoomAnswer::at_once(LinkRoom::Congested),
+            "a droppable message behind an owed frame"
+        );
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, block),
+            RoomAnswer::at_once(LinkRoom::Free),
+            "one that may not be dropped, a slot left"
+        );
+        assert_eq!(
+            link.send_blocking(b"other", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.wait_for_room(Priority::DEFAULT, block),
+            RoomAnswer::at_once(LinkRoom::Congested),
+            "every slot owed"
+        );
+        assert!(
+            link.pipe()
+                .room_waits
+                .borrow()
+                .iter()
+                .all(|&wait| wait == 0),
+            "the stream was asked for no wait: {:?}",
+            link.pipe().room_waits.borrow()
+        );
+        assert_eq!(link.pipe().waited_writes.get(), 0, "no write waited");
         link.end(LostCause::PeerClosed);
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 5_000_000 }),
+            link.wait_for_room(Priority::DEFAULT, block),
             RoomAnswer::at_once(LinkRoom::Free)
         );
-        assert_eq!(
-            link.pipe().room_waits.borrow().len(),
-            3,
-            "an ended link waits for nothing"
-        );
     }
 
-    /// The time a question of room reports is the time the stream's wait measured, room or none:
-    /// a sender that keeps one deadline across several questions spends what was spent, not the
-    /// whole wait nor none of it.
-    #[cfg(feature = "tx-stream-owed")]
+    /// A stream that writes without waiting is never asked for room: the write is the question,
+    /// as a non-blocking write is. CONTROL: a stream that cannot write without waiting is asked
+    /// before each write, for no wait. Turned red by a write made to a stream that would take it
+    /// only by waiting (`may_write` skipped), or a question that waits.
     #[test]
-    fn a_question_of_room_reports_the_wait_the_stream_measured() {
-        let link = link();
-        link.pipe().room_took_us.set(Some(370));
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer {
-                room: LinkRoom::Free,
-                waited_us: 370
-            },
-            "room found after 370 us"
-        );
-        link.pipe().full.set(true);
-        link.pipe().room_took_us.set(Some(990));
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Block { wait_us: 1_000 }),
-            RoomAnswer {
-                room: LinkRoom::Congested,
-                waited_us: 990
-            },
-            "none, after the 990 us the wait measured"
-        );
-    }
-
-    /// A stream that writes without waiting is asked for room before the first frame only, while it
-    /// takes each write whole: the write is the question, as a non-blocking write is. CONTROL: a
-    /// stream that cannot write without waiting is asked before every frame.
-    #[cfg(feature = "tx-stream-owed")]
-    #[test]
-    fn a_stream_that_takes_each_write_whole_is_asked_for_room_once() {
+    fn a_stream_that_writes_without_waiting_is_never_asked_for_room() {
         fn frames(link: &StreamFlow) {
             for _ in 0..3 {
                 assert_eq!(
@@ -3944,30 +3705,47 @@ mod tests {
         let control = link();
         frames(&control);
         assert_eq!(
-            control.pipe().room_waits.borrow().len(),
-            3,
-            "CONTROL: asked before every frame"
+            *control.pipe().room_waits.borrow(),
+            [0, 0, 0],
+            "CONTROL: asked before every write, for no wait"
         );
 
         let link = trying();
         frames(&link);
-        assert_eq!(
-            link.pipe().room_waits.borrow().len(),
-            1,
-            "asked before the first frame only"
-        );
+        assert!(link.pipe().room_waits.borrow().is_empty(), "never asked");
         assert_eq!(
             *link.pipe().writes.borrow(),
             [batch(b"frame"), batch(b"frame"), batch(b"frame")]
         );
     }
 
+    /// A stream that cannot write without waiting and says it has no room is not written: the
+    /// frame is owed whole and the send returns, and the next step that finds the stream room
+    /// writes it. Turned red by a send that writes such a stream whatever its room (`may_write`
+    /// skipped), which waits in the write with the session's holds held.
+    #[test]
+    fn a_send_to_a_stream_with_no_room_is_owed_and_written_by_the_next_step() {
+        let link = link();
+        link.pipe().full.set(true);
+        assert_eq!(
+            link.send_blocking(b"late", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
+        assert_eq!(link.pipe().waited_writes.get(), 0, "no write waited");
+        assert_eq!(*link.pipe().room_waits.borrow(), [0], "asked for no wait");
+        assert!(link.owes());
+        link.pipe().full.set(false);
+        link.service();
+        assert!(!link.owes());
+        assert_eq!(*link.pipe().writes.borrow(), [batch(b"late")]);
+    }
+
     /// A stream that takes half a frame and then would block leaves the call at once: the frame is
     /// handed over, its rest is the link's to finish, nothing is written by waiting, and the
-    /// question of room says there is none while the rest is owed. A frame handed over meanwhile
-    /// waits behind it. The next step that finds the stream room writes the rest, then that frame,
-    /// in order; a write taken whole after that makes the question of room unneeded again.
-    #[cfg(feature = "tx-stream-owed")]
+    /// question of room says a droppable message has none while the rest is owed, without asking
+    /// the stream. A frame handed over meanwhile waits behind it. The next step that finds the
+    /// stream room writes the rest, then that frame, in order.
     #[test]
     fn a_frame_taken_half_is_finished_by_the_next_step_before_any_new_frame() {
         let link = trying();
@@ -3987,10 +3765,7 @@ mod tests {
         );
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer {
-                room: LinkRoom::Congested,
-                waited_us: 1_000
-            },
+            RoomAnswer::at_once(LinkRoom::Congested),
             "no room while the rest is owed and the stream takes nothing"
         );
         assert_eq!(
@@ -4028,17 +3803,15 @@ mod tests {
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
             RoomAnswer::at_once(LinkRoom::Free)
         );
-        assert_eq!(
-            *link.pipe().room_waits.borrow(),
-            [1_000, 1_000],
-            "asked while owing and once after; a write taken whole again: not asked"
+        assert!(
+            link.pipe().room_waits.borrow().is_empty(),
+            "the stream was never asked"
         );
     }
 
     /// A lent frame the stream takes only in part keeps its slot out of the pool until the rest is
     /// written, so the session cannot be lent it again and write over the bytes still owed; once
     /// the stream has taken them the slot is back.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_lent_frame_keeps_its_slot_until_the_stream_has_taken_it_all() {
         let link = trying();
@@ -4146,7 +3919,6 @@ mod tests {
     /// links go on meanwhile through the slots left, each frame written whole, and once the slow
     /// stream takes the rest the slot is back.
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_slow_stream_keeps_its_slot_and_the_other_links_go_on() {
         let (tables, links) = pooled_tx_links(3, 2);
@@ -4183,7 +3955,6 @@ mod tests {
     /// step that frees the slot is the other link's. Once that link's stream takes the rest, the
     /// link has room and sends.
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_link_that_finds_every_slot_held_is_congested_at_once_and_waits_for_none() {
         let (tables, links) = pooled_tx_links(2, 1);
@@ -4317,7 +4088,6 @@ mod tests {
     /// writes what it owes when it is asked for a slot and lends the one that frees, with no step
     /// between: one slot serves the frame after a batch the stream has not finished. While the
     /// stream takes nothing, nothing is freed and the ask is refused.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_slot_asked_while_a_frame_is_owed_is_lent_once_the_stream_takes_it() {
         let link = trying();
@@ -4399,7 +4169,6 @@ mod tests {
     /// A stream that fails a write while the link owes it two frames ends the link with the
     /// failure kept, and every slot those frames held goes back. Turned red by a failed write that
     /// leaves the owed frames' slots held (`drop_owed` not reached from `fail`).
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_failed_write_ends_the_link_and_gives_back_every_slot_it_owed() {
         let link = trying();
@@ -4439,7 +4208,6 @@ mod tests {
     /// writes as much as the stream takes then, in order, and gives back the slots of what the
     /// stream did not take. Turned red by a close that waits for the stream, writes the second
     /// frame ahead of the rest of the first, or keeps a slot held.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_link_closed_while_it_owes_writes_what_the_stream_takes_and_gives_back_the_rest() {
         let link = trying();
@@ -4470,7 +4238,6 @@ mod tests {
     /// the slot that frees is lent to the next frame of bytes, written behind the rest. Turned red
     /// by a frame of bytes kept anywhere but a slot, written ahead of the rest owed, or refused in a
     /// way that ends the link.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_frame_handed_as_bytes_is_sent_from_a_slot_or_refused_when_none_is_free() {
         let link = trying();
@@ -4516,7 +4283,6 @@ mod tests {
     /// frame handed over as bytes is refused as one it lends no slot for, the link goes on, and it
     /// writes the frames it owes in the order they came. Turned red by a ring shorter than the
     /// slots a link lends, by a refusal that ends the link, or by owed frames written out of order.
-    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_link_whose_every_slot_is_owed_refuses_the_next_frame_and_goes_on() {
         let link: StreamFlow =
@@ -4548,46 +4314,14 @@ mod tests {
         assert_eq!(link.pipe().writes.borrow().concat(), expected);
     }
 
-    /// Under `tx-stream-owed` off a send writes its frame whole before it returns: a stream that
-    /// takes part of it and then nothing is waited on until it takes the rest, nothing is owed
-    /// once the call returns, and the frame's slot is back. Turned red by a send that leaves the
-    /// rest owed (the owed form's `send`), or keeps the slot past the write.
+    /// A link that owes nothing has room at once however full its stream is, also while every
+    /// slot is with the session, whose open batches take the message or are sent first and the
+    /// slot lent again, and has room once it has ended, so the send that follows reports the end.
+    /// Turned red by a question of room that waits for the stream, or one that counts the slots the
+    /// session holds (the book read in place of `claimable`), which answers congested below.
     #[test]
-    fn a_send_without_owed_frames_waits_until_the_stream_took_the_whole_frame() {
-        let link = trying_whole();
-        link.pipe().room_after_wait.set(Some(64));
-        assert_eq!(send_lent(&link, b"slow!", Some(3)), LinkSendOutcome::Sent);
-        let frame = batch(b"slow!");
-        assert_eq!(
-            *link.pipe().writes.borrow(),
-            [frame[..3].to_vec(), frame[3..].to_vec()],
-            "the part the stream took, then the rest once it had room"
-        );
-        assert_eq!(
-            *link.pipe().room_waits.borrow(),
-            [SERVICE_WAIT_US],
-            "one wait, when the stream took nothing"
-        );
-        assert!(!link.owes(), "nothing is owed once the send returns");
-        let one = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("the frame's slot is back");
-        let two = link
-            .tx_slot_acquire(16, Priority::DEFAULT)
-            .expect("and the other");
-        link.tx_slot_abort(one.slot);
-        link.tx_slot_abort(two.slot);
-    }
-
-    /// Under `tx-stream-owed` off the stream is not asked for room: a link has room at once however
-    /// full its stream is, also while every slot is with the session, whose open batches take the
-    /// message or are sent first and the slot lent again, and has room once it has ended, so the
-    /// send that follows reports the end. Turned red by a question of room that waits for the
-    /// stream (the owed form's `wait_for_room`), or one that counts the slots the session holds
-    /// (the book read in place of `claimable`), which answers congested below.
-    #[test]
-    fn a_link_without_owed_frames_has_room_whatever_slots_its_session_holds() {
-        let link = trying_whole();
+    fn a_link_that_owes_nothing_has_room_whatever_slots_its_session_holds() {
+        let link = trying();
         link.pipe().full.set(true);
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
@@ -4618,14 +4352,14 @@ mod tests {
         link.tx_slot_abort(two.slot);
     }
 
-    /// Under `tx-stream-owed` off a droppable message does not wait for a send that holds the send
-    /// half while it writes its frame whole: it is congested at once, the stream not asked, and
-    /// has room once that send lets go. Turned red by a question that answers without trying the
-    /// half (the store's `claimable` alone answers room here); one that waits for the half
-    /// whatever its message (`hold` in place of `try_hold`) never returns here.
+    /// A droppable message does not wait for a send that holds the send half: it is congested at
+    /// once, the stream not asked, and has room once that send lets go. Turned red by a question
+    /// that answers without trying the half (the store's `claimable` alone answers room here);
+    /// one that waits for the half whatever its message (`hold` in place of `try_hold`) never
+    /// returns here.
     #[test]
-    fn a_droppable_question_without_owed_frames_does_not_wait_for_a_send_under_way() {
-        let link = trying_whole();
+    fn a_droppable_question_does_not_wait_for_a_send_under_way() {
+        let link = trying();
         let under_way = link.tx.hold();
         assert_eq!(
             link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
@@ -4644,21 +4378,15 @@ mod tests {
         );
     }
 
-    /// Under `tx-stream-owed` off a link lent one slot, as the pico ABI lends its links one
+    /// A link lent one slot, as the pico ABI lends its links one
     /// (`LINK_TX_SLOTS`), has room while its session's open batch holds that slot: the message
     /// joins the batch, or sends it and takes the slot again, as zenoh-pico appends to the batch
     /// its one write buffer holds or flushes it first. Turned red by a question that counts the
     /// slot the session holds (the book read in place of `claimable`), which answers congested
     /// and has the session drop a blocking message and settle its expiry.
     #[test]
-    fn a_link_whose_one_slot_holds_its_sessions_open_batch_has_room_without_owed_frames() {
+    fn a_link_whose_one_slot_holds_its_sessions_open_batch_has_room() {
         let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
-        #[cfg(feature = "tx-stream-owed")]
-        let link = {
-            let mut link = link;
-            link.owe_stream(false);
-            link
-        };
         let open = link
             .tx_slot_acquire(16, Priority::DEFAULT)
             .expect("the one slot, for the session's open batch");
@@ -4683,22 +4411,14 @@ mod tests {
         link.tx_slot_abort(open.slot);
     }
 
-    /// Under `tx-stream-owed` off a link of a pool whose one slot another link holds is congested
-    /// at once, whatever the message may wait, and has room once the slot is back: the pool is the
+    /// A link of a pool whose one slot another link's open batch holds is congested at once,
+    /// whatever the message may wait, and has room once the slot is back: the pool is the
     /// session's other links', which no step of this one frees. Turned red by a question that does
     /// not ask its store (`claimable`) under the hold, which answers room below.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
-    fn a_link_of_a_pool_with_no_slot_left_is_congested_at_once_without_owed_frames() {
+    fn a_link_of_a_pool_with_no_slot_left_is_congested_at_once() {
         let (tables, links) = pooled_tx_links(2, 1);
-        #[cfg(feature = "tx-stream-owed")]
-        let links = {
-            let mut links = links;
-            for link in &mut links {
-                link.owe_stream(false);
-            }
-            links
-        };
         let held = links[0]
             .tx_slot_acquire(16, Priority::DEFAULT)
             .expect("the pool's one slot");
@@ -4725,12 +4445,12 @@ mod tests {
         );
     }
 
-    /// Under `tx-stream-owed` off a write the stream fails ends the link with the failure kept, and
-    /// the frame's slot goes back with it. Turned red by a failed write that keeps the slot (the
+    /// A write the stream fails ends the link with the failure kept, and the frame's slot goes
+    /// back with it. Turned red by a failed write that keeps the slot (the
     /// release skipped on the error), or that is not reported.
     #[test]
-    fn a_failed_write_without_owed_frames_ends_the_link_and_gives_back_its_slot() {
-        let link = trying_whole();
+    fn a_failed_write_ends_the_link_and_gives_back_its_slot() {
+        let link = trying();
         link.pipe().write_fails.set(true);
         assert_eq!(
             send_lent(&link, b"lost", None),
@@ -4832,8 +4552,7 @@ mod tests {
             }
         }
 
-        /// A link that keeps what its stream did not take, as one no stack tells otherwise is.
-        #[cfg(feature = "tx-stream-owed")]
+        /// A link over a stream that cannot write without waiting.
         fn link() -> crate::link_cells::CellRc<Heap> {
             crate::link_cells::CellRc::try_boxed(StreamFlow::with_buffers(
                 Pipe::<false>::default(),
@@ -4841,23 +4560,6 @@ mod tests {
                 TxRegion::heap(4, 2048),
             ))
             .expect("the heap has room")
-        }
-
-        /// [`link`]'s link writing each frame whole: told the `tx-stream-owed` policy off, as
-        /// every link of a build without it is.
-        fn whole_link() -> crate::link_cells::CellRc<Heap> {
-            let driver = StreamFlow::with_buffers(
-                Pipe::<false>::default(),
-                STREAM_RX_CAPACITY,
-                TxRegion::heap(4, 2048),
-            );
-            #[cfg(feature = "tx-stream-owed")]
-            let driver = {
-                let mut driver = driver;
-                driver.owe_stream(false);
-                driver
-            };
-            crate::link_cells::CellRc::try_boxed(driver).expect("the heap has room")
         }
 
         /// The session's parts and its handle on its actions, as the session's pump holds both.
@@ -4891,28 +4593,35 @@ mod tests {
             (actions, held)
         }
 
-        /// A droppable message on a stream that takes no more bytes waits its
-        /// `wait_before_drop` for them, is dropped, closes nothing and reaches nothing; once the
-        /// stream takes bytes again the next message is written.
-        #[cfg(feature = "tx-stream-owed")]
+        /// A droppable message on a stream that takes no more bytes is owed whole, nothing written
+        /// and nothing waited for; one behind it is dropped at once, closing nothing; once the
+        /// stream takes bytes again the owed one is written first, then the next. Turned red by a
+        /// question of room that waits for the stream within the message's wait, or a send that
+        /// writes a stream with no room.
         #[test]
-        fn a_droppable_message_on_a_full_stream_is_dropped_within_its_own_wait() {
+        fn a_droppable_message_on_a_full_stream_is_owed_and_the_next_dropped_at_once() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             link.pipe().full.set(true);
-            actions
-                .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
-                .expect("a congestion drop is not the caller's error");
-            assert_eq!(
-                *link.pipe().room_waits.borrow(),
-                [DROP_WAIT_US],
-                "the message waited `wait_before_drop` for the stream"
-            );
+            for key in ["home/owed", "home/drop"] {
+                actions
+                    .send_push_literal_qos(key, b"D", true, Priority::DEFAULT)
+                    .expect("a congestion drop is not the caller's error");
+            }
             assert!(
                 link.pipe().writes.borrow().is_empty(),
                 "nothing reached the stream"
+            );
+            assert!(
+                link.pipe()
+                    .room_waits
+                    .borrow()
+                    .iter()
+                    .all(|&wait| wait == 0),
+                "nothing waited for the stream: {:?}",
+                link.pipe().room_waits.borrow()
             );
             assert!(
                 !actions.take_congestion_close(),
@@ -4922,91 +4631,27 @@ mod tests {
             actions
                 .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
                 .expect("a stream that takes bytes is written");
-            assert_eq!(link.pipe().writes.borrow().len(), 1);
+            assert_eq!(
+                link.pipe().writes.borrow().len(),
+                2,
+                "the owed message, then the next; the one behind it was dropped"
+            );
         }
 
-        /// A blocking message on a stream that takes no more bytes waits its `wait_before_close`
-        /// for them and then has its session closed, as zenoh closes a transport a blocking
-        /// message found no room on; nothing reached the stream.
+        /// A blocking message on a stream that takes no more bytes is owed whole and its send
+        /// returns: nothing waits for the stream, nothing is written, and nothing closes. Once the
+        /// stream takes bytes the next send writes it first. Turned red by a question of room
+        /// that waits for the stream, which closes the session after the message's wait.
         ///
         /// The session reads a message's congestion control off the message's own QoS, as
         /// upstream does, so the Push here carries `Block` in its QoS extension. A session built
         /// without `pubsub-qos` writes no QoS on the Pushes it publishes, every one of which is
         /// then droppable, but it still honours the QoS of a Push that carries one; asking for
         /// `Block` through the publish metadata would hold this test to that feature.
-        #[cfg(feature = "tx-stream-owed")]
         #[test]
-        fn a_blocking_message_on_a_full_stream_closes_the_session_after_its_wait() {
+        fn a_blocking_message_on_a_full_stream_is_owed_and_closes_nothing() {
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = established(link(), &runtime);
-            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
-            let link = unsafe { held.pump().reference() };
-            link.pipe().full.set(true);
-            let mut push = wz_session_core::push_build::build_push_literal("home/block", b"B")
-                .expect("a literal Put encodes");
-            wz_session_core::declare_ext_qos::set_push_qos(
-                &mut push,
-                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
-            )
-            .expect("a message's extension chain takes its QoS");
-            let _ = actions.send_network_message_qos(
-                wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
-                    push,
-                )),
-                true,
-                false,
-                Priority::DEFAULT,
-            );
-            assert_eq!(
-                *link.pipe().room_waits.borrow(),
-                [CLOSE_WAIT_US],
-                "the message waited `wait_before_close` for the stream"
-            );
-            assert!(
-                link.pipe().writes.borrow().is_empty(),
-                "nothing reached the stream"
-            );
-            assert!(
-                actions.take_congestion_close(),
-                "the session's close is staged for its loop"
-            );
-        }
-
-        /// Under `tx-stream-owed` off a droppable message is not dropped for want of room on its
-        /// stream: the stream is not asked for room, and the message is written by a send that
-        /// waits for the stream, as zenoh-pico's dropping send writes once it holds its transmit
-        /// lock. Nothing closes. Turned red by a session whose link asks the stream for room (the
-        /// owed form's question), or that drops the message.
-        #[test]
-        fn a_droppable_message_on_a_full_stream_is_written_by_a_send_that_waits() {
-            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(whole_link(), &runtime);
-            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
-            let link = unsafe { held.pump().reference() };
-            link.pipe().full.set(true);
-            actions
-                .send_push_literal_qos("home/drop", b"D", true, Priority::DEFAULT)
-                .expect("the message is sent");
-            assert!(
-                link.pipe().room_waits.borrow().is_empty(),
-                "the stream was not asked for room"
-            );
-            assert_eq!(
-                link.pipe().writes.borrow().len(),
-                1,
-                "the message reached the stream"
-            );
-            assert!(!actions.take_congestion_close(), "nothing closes");
-        }
-
-        /// Under `tx-stream-owed` off a blocking message waits for its stream in the send and never
-        /// finds the link without room, so its session is not closed for congestion. Turned red by
-        /// a link that answers a question of room from the stream (the owed form's), which closes
-        /// the session after the message's wait.
-        #[test]
-        fn a_blocking_message_on_a_full_stream_is_written_and_closes_nothing() {
-            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-            let (actions, held) = established(whole_link(), &runtime);
             // SAFETY: the copy is read while the link's parts, which hold its sink, live.
             let link = unsafe { held.pump().reference() };
             link.pipe().full.set(true);
@@ -5026,17 +4671,30 @@ mod tests {
                     false,
                     Priority::DEFAULT,
                 )
-                .expect("the message is sent");
+                .expect("the message is handed over");
             assert!(
-                link.pipe().room_waits.borrow().is_empty(),
-                "the stream was not asked for room"
+                link.pipe().writes.borrow().is_empty(),
+                "nothing reached the stream"
             );
-            assert_eq!(
-                link.pipe().writes.borrow().len(),
-                1,
-                "the message reached the stream"
+            assert!(
+                link.pipe()
+                    .room_waits
+                    .borrow()
+                    .iter()
+                    .all(|&wait| wait == 0),
+                "nothing waited for the stream: {:?}",
+                link.pipe().room_waits.borrow()
             );
             assert!(!actions.take_congestion_close(), "nothing closes");
+            link.pipe().full.set(false);
+            actions
+                .send_push_literal_qos("home/next", b"N", true, Priority::DEFAULT)
+                .expect("a stream that takes bytes is written");
+            assert_eq!(
+                link.pipe().writes.borrow().len(),
+                2,
+                "the owed message, then the next"
+            );
         }
 
         /// Two conduits alternate reliable messages in one window over a stream link that holds

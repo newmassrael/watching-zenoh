@@ -31,13 +31,12 @@
 //! the program is writable. The remainder is bounded by the link's queue bound, the
 //! `APP_LINK_QUEUE_BYTES` of the session that opened it ([`SessionTransport`]): a write takes
 //! what the program takes and what the bound leaves room for behind what is held, and a write past
-//! that room takes less, as a socket's send does when its buffer is full. The writer then waits for
-//! room ([`StreamSocket::wait_writable`]) and writes the rest, so a program slower to take bytes
-//! than the session sends them holds the writer back and does not end the link. A link built
-//! without `tx-stream-owed` (the zenoh-pico preset) writes every frame so, asking no room before
-//! it, as zenoh-pico's link write waits for its socket. Only on a transport bound to a drive thread
-//! does nothing wait, since the program's events come on that thread after the call: there a write
-//! is held whole up to the bound and refused past it (zext.h, THE DRIVE OF A SESSION). Only this
+//! that room takes less, as a socket's send does when its buffer is full. The link then owes the
+//! rest and writes it once the stream has room ([`StreamSocket::wait_writable`]), so a program
+//! slower to take bytes than the session sends them holds the writer back and does not end the
+//! link. Only on a transport bound to a drive thread does nothing wait, since the program's events
+//! come on that thread after the call: there a write is held whole up to the bound and refused
+//! past it (zext.h, THE DRIVE OF A SESSION). Only this
 //! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
@@ -1650,8 +1649,7 @@ pub struct AppLinks<N: CountKind = OneTask> {
     /// session the links serve when it lent some, where every link claims its buffers and none
     /// allocates; the link's own otherwise, or always where the kind's buffers are the heap's.
     lent: N::Buffers,
-    /// How each link is set where it lies ([`Self::waited_by_owner`],
-    /// [`SessionLinks::owe_streams`]).
+    /// How each link is set where it lies ([`Self::waited_by_owner`]).
     making: LinkMaking,
     /// Where every link is placed ([`SessionLinks::lend_cells`]): in a cell of the session's
     /// table when it lent the links one, and none on the heap; on the heap otherwise.
@@ -1663,31 +1661,21 @@ pub struct AppLinks<N: CountKind = OneTask> {
 }
 
 /// How the links of an [`AppLinks`] are set where they lie, carried to the links a begun dial and
-/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]),
-/// and whether a stream link keeps what its stream did not take ([`SessionLinks::owe_streams`]).
+/// a listener make later: whether each is waited on by its owner ([`AppLinks::waited_by_owner`]).
 #[derive(Debug, Clone, Copy)]
 struct LinkMaking {
     owner_waits: bool,
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: bool,
 }
 
 impl LinkMaking {
-    /// Links waited on in their loop, a stream link keeping what its stream did not take where the
-    /// build can.
-    const DEFAULT: Self = Self {
-        owner_waits: false,
-        #[cfg(feature = "tx-stream-owed")]
-        owes_streams: true,
-    };
+    /// Links waited on in their loop.
+    const DEFAULT: Self = Self { owner_waits: false };
 
     /// A stream link as the links open it, set where it lies.
     fn stream<C: CellFlag>(self, link: &mut StreamFlow<C>) -> &mut StreamFlow<C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
-        #[cfg(feature = "tx-stream-owed")]
-        link.owe_stream(self.owes_streams);
         link
     }
 
@@ -1957,13 +1945,6 @@ where
     /// through `cells`.
     fn lend_cells(&mut self, cells: N::Cells) {
         self.cells = cells;
-    }
-
-    /// Every stream link opened from now on, and every one a listener opened after this takes,
-    /// keeps what its stream did not take as `owes` says.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.making.owes_streams = owes;
     }
 
     /// Every group the links join from now on takes its receive buffer through `groups`.
@@ -2355,8 +2336,7 @@ mod tests {
 
     /// A write past the room the link's bound leaves takes what fits and no more, and the link
     /// lives: what is held is the stream's send buffer, and the writer waits for room as over a
-    /// socket. `write_all`, the send of a link built without `tx-stream-owed` (the zenoh-pico
-    /// preset's), then writes every byte in order once the program is writable again. Turned red
+    /// socket. `write_all` then writes every byte in order once the program is writable again. Turned red
     /// by a write that fails past the bound, which ended a session over the program's transport
     /// whenever its peer read more slowly than it sent.
     #[test]

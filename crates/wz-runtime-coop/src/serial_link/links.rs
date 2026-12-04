@@ -1088,12 +1088,6 @@ where
         self.links.lend_cells(cells);
     }
 
-    // A serial link writes no stream of the policy's: the stack it wraps is told.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.links.owe_streams(owes);
-    }
-
     // A serial dial is the stack's own; the stack it wraps is told.
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
