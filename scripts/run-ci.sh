@@ -12739,7 +12739,11 @@ layer_c1g_cargo_test_observer() {
     # 12 -> 15, printed on 20ee0c0a1: the merged lanes' writers added three cases to this filter.
     # 15 -> 19, printed on 8a8f6cd664: the writer refactors from b106f42e6a to 3bb42ddc5d
     # (2026-11-27..30) added four cases; the hosted lane stopped at an earlier guard.
-    _runci_guarded_test C1g 19 \
+    # 19 -> 13, printed on 68483af59d: c88bec1f0c (2026-12-02) gated the one writer's
+    # declaration-kind cases on the kinds it lays out (session-multicast, or tx-lend-only with
+    # the declare kinds), which these three features do not carry; the --all-features leg
+    # below runs them.
+    _runci_guarded_test C1g 13 \
         cargo test -p wz-session-core --lib --features codec-declare,declare-final,codec-response-final --quiet -- lent_control:: || return 1
     wz_test_args wz-session-core lent_control_alloc
     _runci_guarded_test C1g 1 \
