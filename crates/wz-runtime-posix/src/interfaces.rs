@@ -710,7 +710,7 @@ pub fn unicast_addresses_of_interface(
 /// The system's index of the interface named `name`: what an IPv6 group is joined on and sent out
 /// of, where an IPv4 one names an address. A name the system does not know, or one with a NUL in
 /// it, which can name no interface, is [`IfaceResolveError::NotFound`]. Read by the one reader of
-/// an index by name, as a walk reads an entry's ([`index_of_name_bytes`]).
+/// an index by name, as a walk reads an entry's (`index_of_name_bytes`).
 #[cfg(unix)]
 pub fn interface_index_of_name(name: &str) -> Result<u32, IfaceResolveError> {
     match index_of_name_bytes(name.as_bytes()) {

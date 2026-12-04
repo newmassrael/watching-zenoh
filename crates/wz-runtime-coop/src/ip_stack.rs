@@ -66,6 +66,8 @@ use crate::session_drive::{LinkOpenError, LinkProto, Locator};
 use crate::stream_link::link_over;
 #[cfg(feature = "session-slot")]
 use crate::stream_link::link_over_in;
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+use crate::stream_link::DialPeer;
 #[cfg(any(feature = "session-slot", feature = "alloc"))]
 use crate::stream_link::NoDial;
 #[cfg(feature = "session-slot")]
@@ -716,8 +718,9 @@ where
     /// whose session's tables have no buffers left, is [`LinkOpenError::Exhausted`]; a connection
     /// the other end does not take is [`LinkOpenError::Refused`]; a protocol the links do not
     /// carry (a `tls/` dial on links given no secure channel) is [`LinkOpenError::Unsupported`],
-    /// before any buffer is claimed; buffers claimed before a refusal go back with it.
-    pub fn dial(&self, to: Locator) -> IpOpened<N, P, X> {
+    /// before any buffer is claimed; buffers claimed before a refusal go back with it. A stream is
+    /// dialled as an address of `peer` (`StreamDial::dial_for`).
+    pub fn dial(&self, to: Locator, peer: DialPeer<'_>) -> IpOpened<N, P, X> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -733,7 +736,7 @@ where
             LinkProto::Tcp if !D::CARRIED => Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-                let socket = self.dial.dial(ip.at)?;
+                let socket = self.dial.dial_for(ip.at, peer)?;
                 self.shape
                     .place
                     .stream::<P, X>(ErasedSocket::stream(socket), rx, tx)
@@ -741,7 +744,7 @@ where
             LinkProto::Tls if !L::CARRIED => Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.shape.buffers(STREAM_RX_CAPACITY)?;
-                let channel = self.tls.dial(ip.at)?;
+                let channel = self.tls.dial_for(ip.at, peer)?;
                 self.shape
                     .place
                     .stream::<P, X>(ErasedSocket::stream(channel), rx, tx)
@@ -823,7 +826,7 @@ where
     }
 
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
-        self.dial(to)
+        self.dial(to, DialPeer::NONE)
     }
 
     /// Every link these links open from now on, dialled or taken off a port that is listened on
@@ -890,9 +893,13 @@ where
     /// endpoint's text names and each of a host's (`crate::dial`), is begun by this one body.
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
-    fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
         if !self.shape.dials_in_flight {
-            return self.dial(to).map(LinkDial::from);
+            return self.dial(to, peer).map(LinkDial::from);
         }
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
@@ -916,12 +923,12 @@ where
                     .map(LinkDial::from)
             }
             LinkProto::Tcp => Ok(LinkDial(Dialing::Tcp(PendingStream {
-                socket: Some(self.dial.dial_started(ip.at)?),
+                socket: Some(self.dial.dial_started_for(ip.at, peer)?),
                 buffers: Some(buffers),
                 place: self.shape.place,
             }))),
             LinkProto::Tls => Ok(LinkDial(Dialing::Tls(PendingStream {
-                socket: Some(self.tls.dial_started(ip.at)?),
+                socket: Some(self.tls.dial_started_for(ip.at, peer)?),
                 buffers: Some(buffers),
                 place: self.shape.place,
             }))),
@@ -935,8 +942,18 @@ where
     /// begins at, the one an endpoint's text names and each of a host's, is begun by this one body.
     #[cfg(not(feature = "dial-in-flight"))]
     #[inline(never)]
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        self.dial(to, peer).map(Dialled::new)
+    }
+
+    /// A dial of `to` that no endpoint names: the one body of [`Self::begin_initiator_for`], with
+    /// no peer for a secure channel to check but the address.
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
-        self.dial(to).map(Dialled::new)
+        self.begin_initiator_for(to, DialPeer::NONE)
     }
 
     /// A `tcp/` listener over the stack's stream dial, a `tls/` one over its secure channel's
@@ -1496,6 +1513,18 @@ where
         to: Locator,
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, DialPeer::NONE, out)
+    }
+
+    /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a
+    /// stream is dialled as an address of `peer` (`StreamDial::dial_for`), as the heap profile
+    /// dials it, so a secure channel knows its server by the name the endpoint writes.
+    pub fn bind_initiator_in_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
@@ -1517,13 +1546,13 @@ where
             LinkProto::Tcp if !D::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tcp => {
                 let (rx, tx) = self.claim()?;
-                let socket = named(self.dial.dial(ip.at)?)?;
+                let socket = named(self.dial.dial_for(ip.at, peer)?)?;
                 LinkBody::stream_in(out, |place| link_over_in(place, socket, rx, tx));
             }
             LinkProto::Tls if !L::CARRIED => return Err(LinkOpenError::Unsupported),
             LinkProto::Tls => {
                 let (rx, tx) = self.claim()?;
-                let channel = named(self.tls.dial(ip.at)?)?;
+                let channel = named(self.tls.dial_for(ip.at, peer)?)?;
                 LinkBody::stream_in(out, |place| link_over_in(place, channel, rx, tx));
             }
         }
@@ -1603,6 +1632,15 @@ where
         out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
+    }
+
+    fn bind_in_for(
+        &mut self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut core::mem::MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, peer, out)
     }
 }
 
@@ -2066,6 +2104,64 @@ mod tests {
             tcp.peer_credential_zid(),
             None,
             "a plain connection proves nobody"
+        );
+    }
+
+    /// A dial of [`Channel`]s that counts the dials handed `endpoint` as the endpoint dialled.
+    #[cfg(feature = "session-slot")]
+    struct EndpointChannelDial {
+        endpoint: &'static str,
+        handed: core::cell::Cell<u32>,
+    }
+
+    #[cfg(feature = "session-slot")]
+    impl StreamDial for EndpointChannelDial {
+        type Stream = Channel;
+        fn dial(&self, to: SocketAddr) -> Result<Channel, LinkOpenError> {
+            self.dial_for(to, DialPeer::NONE)
+        }
+        fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Channel, LinkOpenError> {
+            if peer.endpoint() == self.endpoint {
+                self.handed.set(self.handed.get() + 1);
+            }
+            ChannelDial.dial(to)
+        }
+    }
+
+    #[cfg(feature = "session-slot")]
+    static PEER_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static PEER_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A slot dial hands the secure channel the endpoint it dials, as the heap profile's dial does
+    /// (`StreamDial::dial_for`), so the channel reads the name the endpoint writes by the one
+    /// reading; a bind made of an address alone hands it none. Turned red by a slot bind that dials
+    /// the channel by the address alone (`IpStack::bind_initiator_in_for` calling `dial`).
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_slot_dial_hands_the_channel_the_endpoint_it_dials() {
+        const ENDPOINT: &str = "tls/10.0.0.1:7447";
+        let mut stack = IpStack::<Datagrams, Dial>::new(NODE, &PEER_RX, &PEER_TX, Dial).with_tls(
+            EndpointChannelDial {
+                endpoint: ENDPOINT,
+                handed: core::cell::Cell::new(0),
+            },
+        );
+        let mut place = core::mem::MaybeUninit::uninit();
+        stack
+            .bind_in_for(Locator::tls(ROUTER), DialPeer::of(ENDPOINT), &mut place)
+            .expect("a secure stream link");
+        // SAFETY: `bind_in_for` answered `Ok`, so it wrote the place.
+        drop(unsafe { place.assume_init() });
+        assert_eq!(stack.tls.handed.get(), 1, "the endpoint is handed on");
+        let bare = stack
+            .bind(Locator::tls(ROUTER))
+            .expect("a secure stream link");
+        drop(bare);
+        assert_eq!(
+            stack.tls.handed.get(),
+            1,
+            "a bind of an address hands no endpoint"
         );
     }
 

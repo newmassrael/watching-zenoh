@@ -230,7 +230,8 @@ OWN_VOCABULARY = {
     "(`pubkey` / `usrpwd`). Held to Init and Open by the arm's guard, because "
     "`0x3` is a `Put`'s user `attachment` and those bytes can parse as a chain",
     "alice_segment": "the segment an InitSyn offers -- upstream's own field "
-    "name (`zenoh:zenoh-transport` `zenoh:unicast/establishment/ext/shm.rs`)",
+    "name (`zenoh:zenoh-transport` "
+    "`io/zenoh-transport/src/unicast/establishment/ext/shm/auth.rs` @ `pub(crate) alice_segment: AuthSegmentID,`)",
     "alice_challenge": "the InitAck's proof it could map that segment. The "
     "SAME wire position as `alice_segment` in the other half of the handshake, "
     "renamed because a reader told `alice_segment` on an ACK would have the "
@@ -256,7 +257,8 @@ OWN_VOCABULARY = {
     "`multi_link` because `Open` declares BOTH halves at `0x4` and only the "
     "ZBuf one has a body",
     "user": "the username in a usrpwd OpenSyn. Upstream's own field name "
-    "(zenoh `establishment/ext/auth/usrpwd.rs` `OpenSyn { user, hmac }`)",
+    "(zenoh "
+    "`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @ `Ok(OpenSyn { user, hmac })`)",
     "user_len": "that record's ZBuf length prefix, emitted so the walk TILES "
     "the body rather than leaving the two length bytes unaccounted for",
     "hmac": "the HMAC-SHA3-256 tag over the InitAck nonce -- upstream's own "

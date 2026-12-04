@@ -800,8 +800,8 @@ evidence.
   waits for D5.2, so the doors stay over the port's traits until both land.
 - **D3-10 waits on D1.6.** D1 is at D1.5 (the one reader), and D1.6 has no code yet.
 - **D3-7, placed by the coordinator.** `os`, `sync`, `tls_material` and the image's stand-ins
-  go to a new L0 crate, `wz-platform`, which depends on no workspace member but `wz-host-sync`
-  (`layer_direction_gate.py` rule 9). The program's time base goes to `wz-node-time`'s `time_base`
+  go to a new L0 crate, `wz-platform`. `wz-platform` depends on `wz-host-sync` and on no other
+  workspace member (`layer_direction_gate.py` rule 9). The program's time base goes to `wz-node-time`'s `time_base`
   under its `time-base` feature. The process's runtime limits go to
   `wz-session-core::process_limits` under `process-runtime`, over `wz-platform`'s lock (L3 over L0).
   The port keeps no re-export: callers name the owners, and the port's features forward.

@@ -374,20 +374,36 @@ fn resolve(
     })
 }
 
-/// Each `tls/` endpoint `open` states whose locator states keys of its own, with its role and
-/// what its locator states: the endpoints whose links are made of material of their own.
+/// Each `tls/` endpoint `open` states whose locator states keys of its own, with its role, its
+/// row among the endpoints of that role the engine is handed, and what its locator states: the
+/// endpoints whose links are made of material of their own.
 #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 fn own_endpoints<'a>(
     open: &crate::session::OpenConfig<'a>,
-) -> impl Iterator<Item = (TlsRole, LocatorTls<'a>)> + 'a {
+) -> impl Iterator<Item = (TlsRole, usize, LocatorTls<'a>)> + 'a {
     let listen = open.listen;
-    open.connect
-        .iter()
-        .map(|endpoint| (TlsRole::Dial, endpoint))
-        .chain(listen.map(|endpoint| (TlsRole::Listen, endpoint)))
-        .filter(|(_, endpoint)| is_tls(endpoint))
-        .map(|(role, endpoint)| (role, LocatorTls::read(endpoint)))
-        .filter(|(_, own)| own.states_any())
+    dial_rows(open.connect)
+        .enumerate()
+        .map(|(row, endpoint)| (TlsRole::Dial, row, endpoint))
+        .chain(listen.map(|endpoint| (TlsRole::Listen, 0, endpoint)))
+        .filter(|(_, _, endpoint)| is_tls(endpoint))
+        .map(|(role, row, endpoint)| (role, row, LocatorTls::read(endpoint)))
+        .filter(|(_, _, own)| own.states_any())
+}
+
+/// The connect locators of `connect` the open hands its engine, in the rows it writes them in:
+/// on the cooperative engine those pico's open opens a link to, as the open writes them
+/// (`crate::session::dialled_endpoints`), and on the tokio engine every one.
+#[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
+fn dial_rows<'a>(connect: crate::config::KeyValues<'a>) -> impl Iterator<Item = &'a str> + 'a {
+    #[cfg(not(feature = "engine-tokio"))]
+    {
+        crate::session::dialled_endpoints(connect)
+    }
+    #[cfg(feature = "engine-tokio")]
+    {
+        connect.iter()
+    }
 }
 
 /// The material of the session `cfg` opens and of each `tls/` endpoint `open` states whose
@@ -406,9 +422,10 @@ pub(crate) fn resolve_session_tls(
     let session = resolve(&Keys::of_session(cfg))?;
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
     let endpoints = own_endpoints(open)
-        .map(|(role, own)| {
+        .map(|(role, row, own)| {
             Ok(EndpointTls {
                 endpoint: String::from(own.locator),
+                row,
                 role,
                 tls: resolve(&Keys::of_endpoint(cfg, &own))?,
             })
@@ -461,7 +478,7 @@ pub(crate) fn tls_files_named(
     let mut files = Vec::new();
     files_of(&Keys::of_session(cfg), &mut files);
     #[cfg(any(feature = "transport-link-tls", feature = "tls-mbedtls"))]
-    for (_, own) in own_endpoints(open) {
+    for (_, _, own) in own_endpoints(open) {
         files_of(&Keys::of_endpoint(cfg, &own), &mut files);
     }
     #[cfg(not(any(feature = "transport-link-tls", feature = "tls-mbedtls")))]
@@ -557,15 +574,26 @@ mod tests {
         resolve_session_tls(cfg, &open)
     }
 
-    /// The material of the link of `endpoint` in `role`.
+    /// The material of the link of `endpoint` in `role`, the first of its role the engine is
+    /// handed.
     fn material_of<'a>(
         tls: &'a SessionTls,
         role: TlsRole,
         endpoint: &str,
     ) -> Option<&'a EndpointTls> {
+        material_in_row(tls, role, 0, endpoint)
+    }
+
+    /// The material of the link of `endpoint` in `role`, in `row` of those of its role.
+    fn material_in_row<'a>(
+        tls: &'a SessionTls,
+        role: TlsRole,
+        row: usize,
+        endpoint: &str,
+    ) -> Option<&'a EndpointTls> {
         tls.endpoints
             .iter()
-            .find(|own| own.role == role && own.endpoint == endpoint)
+            .find(|own| own.role == role && own.row == row && own.endpoint == endpoint)
     }
 
     /// pico's yes and no: a value is no when it opens with `0`, `n`, `N`, `f` or `F`, and every
@@ -766,6 +794,33 @@ mod tests {
         assert!(LocatorTls::read("tls/127.0.0.1:7447#enable_mtls=1;garbage").is_malformed());
         assert!(!LocatorTls::read("tls/127.0.0.1:7447#iface=lo;garbage").is_malformed());
         assert!(!LocatorTls::read("tls/127.0.0.1:7447").is_malformed());
+    }
+
+    /// Two dial locators that differ only in their config are one text to the engine, and each is
+    /// named by its row among the endpoints it dials, in the order the open dials them (the last
+    /// inserted first), with material of its own. Turned red by material named by the text alone,
+    /// where both rows would find the first's.
+    #[test]
+    fn two_dial_locators_of_one_text_are_named_by_their_rows() {
+        let tls = session_tls(&config(&[
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "tls/127.0.0.1:7447#root_ca_certificate_base64=U0VTU0lPTg==",
+            ),
+            (
+                Z_CONFIG_CONNECT_KEY,
+                "tls/127.0.0.1:7447#root_ca_certificate_base64=T1dO",
+            ),
+        ]))
+        .unwrap();
+        let roots = |row| {
+            material_in_row(&tls, TlsRole::Dial, row, "tls/127.0.0.1:7447")
+                .and_then(|own| own.tls.root_ca_pem.as_deref())
+        };
+        assert_eq!(roots(0), Some(b"OWN".as_slice()), "the last inserted");
+        assert_eq!(roots(1), Some(b"SESSION".as_slice()));
+        assert_eq!(roots(2), None, "no third row");
+        assert_eq!(tls.endpoints.len(), 2);
     }
 
     /// An endpoint whose locator names material that cannot be read refuses the open, as the

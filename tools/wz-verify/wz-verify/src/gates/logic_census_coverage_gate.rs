@@ -14,14 +14,14 @@
 //! 1. The crate and file populations are the corpus's: the tracked files and the untracked ones
 //!    git does not ignore, where the Python asks `git ls-files` (tracked only). An untracked
 //!    `crates/x/Cargo.toml` is a crate here and not there.
-//! 2. `-h` prints the usage line only, not argparse's whole help.
-//! 3. A failing selftest expectation prints its values in this port's rendering, which matches
+//! 2. A failing selftest expectation prints its values in this port's rendering, which matches
 //!    Python's `repr` for the lists, strings and booleans the cases compare, and for a set prints
 //!    its items sorted where Python's order follows the string hash.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
@@ -747,6 +747,16 @@ fn expectations() -> Vec<(&'static str, bool, String, String)> {
 /// The gate.
 pub struct LogicCensusCoverage;
 
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check"),
+    Arg::flag(&["--selftest"], "selftest"),
+])
+.description("R4542 (no register item) -- every crate is read by a slice of the logic census, or")
+.groups(&[Group {
+    dests: &["check", "selftest"],
+    required: true,
+}]);
+
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &LogicCensusCoverage;
 
@@ -812,117 +822,20 @@ impl Gate for LogicCensusCoverage {
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         let prog = prog(self);
-        let usage = format!("usage: {prog} [-h] (--check | --selftest)");
-        let given = match parse_flags(prog, &usage, &["--help", "--check", "--selftest"], argv) {
-            Ok(given) => given,
-            Err(report) => return report,
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
         };
-        match (given.contains("--check"), given.contains("--selftest")) {
-            (false, false) => Report::usage_error(
-                &usage,
-                prog,
-                "one of the arguments --check --selftest is required",
-            ),
-            (true, true) => {
-                let flag = |name: &str| {
-                    argv.iter().position(|a| {
-                        let a = a.split_once('=').map_or(a.as_str(), |(f, _)| f);
-                        a.len() > 2 && name.starts_with(a)
-                    })
-                };
-                let (first, second) = if flag("--check") <= flag("--selftest") {
-                    ("--check", "--selftest")
-                } else {
-                    ("--selftest", "--check")
-                };
-                Report::usage_error(
-                    &usage,
-                    prog,
-                    &format!("argument {second}: not allowed with argument {first}"),
-                )
-            }
-            (_, true) => self.selftest(cx),
-            (true, false) => self.check(cx),
-        }
-    }
-}
-
-/// What argparse makes of an argv for a parser of `store_true` flags only: the flags given, or
-/// the report its `error` (exit 2) or `-h` (exit 0) gives. An option may be abbreviated to a
-/// unique prefix; every argument it does not know is named in one error.
-fn parse_flags(
-    prog: &str,
-    usage: &str,
-    options: &[&'static str],
-    argv: &[String],
-) -> Result<BTreeSet<&'static str>, Report> {
-    let resolve = |flag: &str| -> Result<Option<&'static str>, String> {
-        if !flag.starts_with("--") || flag == "--" {
-            return Ok(None);
-        }
-        if let Some(exact) = options.iter().find(|o| **o == flag) {
-            return Ok(Some(exact));
-        }
-        let hits: Vec<&'static str> = options
-            .iter()
-            .copied()
-            .filter(|o| o.starts_with(flag))
-            .collect();
-        match hits.as_slice() {
-            [] => Ok(None),
-            [one] => Ok(Some(one)),
-            many => Err(format!(
-                "ambiguous option: {flag} could match {}",
-                many.join(", ")
-            )),
-        }
-    };
-    for arg in argv {
-        let flag = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
-        if let Err(message) = resolve(flag) {
-            return Err(Report::usage_error(usage, prog, &message));
-        }
-    }
-    let mut given = BTreeSet::new();
-    let mut unknown: Vec<&str> = Vec::new();
-    for arg in argv {
-        let (flag, attached) = match arg.split_once('=') {
-            Some((f, v)) if arg.starts_with("--") => (f, Some(v)),
-            _ => (arg.as_str(), None),
-        };
-        let resolved = if flag == "-h" {
-            Some("--help")
+        if args.flag("selftest") {
+            self.selftest(cx)
         } else {
-            resolve(flag).unwrap_or(None)
-        };
-        match (resolved, attached) {
-            (Some("--help"), None) => {
-                let mut report = Report::default();
-                report.out(usage);
-                return Err(report);
-            }
-            (Some(name), Some(value)) => {
-                let name = if name == "--help" { "-h/--help" } else { name };
-                return Err(Report::usage_error(
-                    usage,
-                    prog,
-                    &format!("argument {name}: ignored explicit argument '{value}'"),
-                ));
-            }
-            (Some(name), None) => {
-                given.insert(name);
-            }
-            (None, _) => unknown.push(arg),
+            self.check(cx)
         }
     }
-    if !unknown.is_empty() {
-        return Err(Report::usage_error(
-            usage,
-            prog,
-            &format!("unrecognized arguments: {}", unknown.join(" ")),
-        ));
+
+    fn cli(&self) -> Cli {
+        CLI
     }
-    Ok(given)
 }
 
 #[cfg(test)]

@@ -563,7 +563,10 @@ fi
 # Measured on this tree: 10.7s with the pin and 9.9s form-only for the anchor
 # gate, the two siblings under a second together. `hook_default_region_gate.py`
 # (gate 2c2 below) fails when this block drifts back under the boundary.
-if ! python3 scripts/lib/upstream_citation_anchor_gate.py --resolve-if-pinned; then
+#
+# The gate is the wz-verify port, run through scripts/wz-verify.sh. A port that does not build
+# refuses the push rather than falling back to the script.
+if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --resolve-if-pinned; then
     echo "" >&2
     echo "pre-push: [gate 2f] upstream citation FORM gate FAILED — a citation is" >&2
     echo "          bare, line-numbered, or missing its root. Write it as" >&2
@@ -710,7 +713,7 @@ if ! python3 scripts/lib/hook_default_region_gate.py; then
     echo "          Bypass with \`git push --no-verify\` only for genuine hotfixes." >&2
     _prepush_refuse
 fi
-if ! python3 scripts/lib/store_reason_citation_gate.py; then
+if ! bash scripts/wz-verify.sh store_reason_citation_gate; then
     echo "" >&2
     echo "pre-push: [gate 2c2x] store-reason citation gate FAILED — an atom reason's" >&2
     echo "          upstream claim is bare or line-numbered. Same form rule as 2f." >&2

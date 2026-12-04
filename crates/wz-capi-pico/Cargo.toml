@@ -69,6 +69,7 @@ feature-sets = [
         "e2e-supervision",
         "event-ring",
         "instance-key",
+        "link-tls",
         "message-catalog",
         "raweth-transport",
         "replay-cache",

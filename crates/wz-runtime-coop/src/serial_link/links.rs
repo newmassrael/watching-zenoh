@@ -848,9 +848,22 @@ where
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE)
+    }
+
+    // The wrapped stack's dial is handed the endpoint it reaches, as a secure channel there checks
+    // the server by it.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
         match to.as_serial() {
             Some(at) => self.dial_serial(at).map(SerialLinksDial::Serial),
-            None => self.links.begin_initiator(to).map(SerialLinksDial::Links),
+            None => self
+                .links
+                .begin_initiator_for(to, peer)
+                .map(SerialLinksDial::Links),
         }
     }
 

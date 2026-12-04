@@ -151,6 +151,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import rust_comments  # noqa: E402  -- after the path insert that finds it
+import upstream_citation_anchor_gate as anchor_gate  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 GATES = "scripts/lib"
@@ -265,7 +266,7 @@ BUDGET = {
 # asks whether the new citation is real, one fewer and the pin comes down in
 # the same commit. An author who wants to quiet an unresolved citation by
 # prefixing it still has to move a number and answer for it.
-DECLARED_UPSTREAM = 4
+DECLARED_UPSTREAM = 3
 
 
 class Fatal(Exception):
@@ -756,6 +757,22 @@ def sibling_keys(tree: ast.Module) -> frozenset[str]:
     return frozenset(keys)
 
 
+def claimed_tokens(text: str) -> list[str]:
+    """The backticked tokens of `text` that are this gate's to resolve.
+
+    An upstream citation the anchor gate grades against the pin (a span of
+    `anchor_gate.resolved_spans`) is that gate's claim, both halves of it: the
+    path is not a file of this tree and the needle is upstream's text, so no arm
+    here could answer either, and the gate that can already does.
+    """
+    spans = anchor_gate.resolved_spans(text)
+    return [
+        m.group(1)
+        for m in re.finditer(r"`([^`]+)`", text)
+        if not any(a <= m.start(1) and m.end(1) <= b for a, b in spans)
+    ]
+
+
 def classify(tree: ast.Module) -> dict[str, tuple[str, list[str]]]:
     """Table name -> (class, backticked tokens), for the tables that carry any."""
     assigns: dict[str, ast.Assign] = {}
@@ -772,7 +789,7 @@ def classify(tree: ast.Module) -> dict[str, tuple[str, list[str]]]:
             token
             for sub in ast.walk(node.value)
             if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
-            for token in re.findall(r"`([^`]+)`", sub.value)
+            for token in claimed_tokens(sub.value)
         ]
         if not tokens:
             continue
@@ -1000,6 +1017,16 @@ def selftest() -> int:
     got = _classes(plain)
     if got.get("TABLE") != "REASON":
         return fail(f"a table in a module with no selftest was classed {got.get('TABLE')!r}")
+
+    # An upstream citation the anchor gate grades is that gate's claim: neither
+    # half of `path` @ `needle` is a token here. The fixture's path is split
+    # in this source so that the line is not itself a citation.
+    anchored = (
+        "TABLE = {'k': 'cites `zenoh/src/api/' 'session.rs` @ `fn x()` and `something`'}\n"
+        "def main():\n    return TABLE\n"
+    )
+    if classify(ast.parse(anchored)).get("TABLE") != ("REASON", ["something"]):
+        return fail("the halves of an anchored upstream citation were read as tokens of this gate")
 
     # `.split` is a str method too, and `re.sub(P, '', SUBJECT)` passes its
     # subject as argument TWO. Neither makes a table a pattern.

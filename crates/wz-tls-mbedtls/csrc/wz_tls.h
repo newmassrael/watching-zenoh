@@ -147,20 +147,34 @@ struct wz_tls_session;
 int wz_tls_session_open(struct wz_tls_session **out, int role, const struct wz_tls_identity *own,
 			const struct wz_tls_io *io);
 
+/** What a client knows its server by (`wz_tls_session_open_chain`); copied by the open. */
+struct wz_tls_server_name {
+	/** A host name, NUL-terminated: sent as the server's name and matched against the
+	 * certificate's names. NULL for a server known by its address. */
+	const char *host;
+	/** The address dialled, 4 or 16 bytes in network order, read when `host` is NULL: matched
+	 * against the certificate's IP addresses and never sent, as no address is a server name. */
+	const unsigned char *address;
+	size_t address_len;
+	/** Whether the certificate must cover the name or the address; 0 forgives that mismatch
+	 * alone, the chain still verified against the roots. */
+	int check;
+};
+
 /**
  * A session of `role` that answers "who is the peer" by a certificate chain, as a TLS client
  * verifies a server and a server verifies a client under mutual TLS.
  *
  * A client verifies the server's chain against `trust` (required) and presents `own` only if it
- * has one (mutual TLS); it checks the server's name against `server_name` when that is not NULL
- * (the SAN must match; an address literal is matched as an IP address) and sends it as the server
- * name, and checks no name when it is NULL. A server presents `own` (required) and, when `trust`
+ * has one (mutual TLS); it knows the server by `name` (see `struct wz_tls_server_name`), and by
+ * none when that is NULL, sending no name and checking none. An address of neither 4 nor 16
+ * bytes is MBEDTLS_ERR_SSL_BAD_INPUT_DATA. A server presents `own` (required) and, when `trust`
  * is not NULL, requires the client's chain to verify against it; with NULL it asks for none.
  * `trust` and `own` must outlive the session.
  */
 int wz_tls_session_open_chain(struct wz_tls_session **out, int role,
 			      const struct wz_tls_identity *own, const struct wz_tls_trust *trust,
-			      const char *server_name, const struct wz_tls_io *io);
+			      const struct wz_tls_server_name *name, const struct wz_tls_io *io);
 
 /** Point the session at `io`'s context for the calls that follow. */
 void wz_tls_session_set_io_ctx(struct wz_tls_session *s, void *ctx);

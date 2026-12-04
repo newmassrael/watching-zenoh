@@ -3,7 +3,7 @@
 
 //! Query-dispatch seam: the inbound query as one record ([`QueryRef`]), the answer out
 //! ([`ReplyOut`]), the [`QuerySink`] trait a queryable registry dispatches through and the
-//! `alloc`-only [`BoxedQuerySink`] closure adapter.
+//! `alloc`-only `BoxedQuerySink` closure adapter.
 //!
 //! Model B (statechart-event) callback architecture, the
 //! request/response sibling of the one-way data-plane [`crate::sink`]
