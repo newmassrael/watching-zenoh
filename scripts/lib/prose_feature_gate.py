@@ -273,9 +273,12 @@ def scan(
         path = root / rel
         # The frozen ledger and the record of acknowledged reds are not subjects; see
         # the module doc.
+        # The verifier's sources (the gates' ports) read the tree: their
+        # fixtures spell commands no lane runs, as this file's do.
         if (
             rel.startswith("docs/.atomic/")
             or rel == "docs/hosted-red-acks.md"
+            or rel.startswith("tools/wz-verify/")
             or not path.is_file()
         ):
             continue

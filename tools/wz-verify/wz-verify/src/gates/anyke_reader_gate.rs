@@ -6,7 +6,8 @@
 //! wz's own code.
 //!
 //! The port of `scripts/lib/anyke_reader_gate.py`, whose docstring says why there are two
-//! readers (zenoh's and pico's rules differ on `_anyke=true`) and what a third copy cost.
+//! readers (zenoh's and pico's rules differ on `_anyke=true`), why both now live in
+//! `wz-session-core`'s `selector_params.rs`, and what a third copy cost.
 //!
 //! Deliberate differences:
 //!
@@ -399,6 +400,7 @@ mod tests {
             "{}",
             report.stderr
         );
+        assert_eq!(readers(), 2);
     }
 
     #[test]
@@ -427,8 +429,8 @@ mod tests {
         let gone = Corpus::in_memory([("crates/wz-x/src/test_only.rs", "// \"_anyke\"\n")]);
         let found = findings(&gone);
         assert_eq!(
-            found,
-            [format!(
+            gone[1],
+            format!(
                 "the declared reader {} does not exist; the baseline is stale",
                 OWNERS[0].0
             )]

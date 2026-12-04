@@ -147,7 +147,12 @@ fn scan(
     let mut findings = Vec::new();
     let mut unresolved = Vec::new();
     for rel in files {
-        if rel.starts_with("docs/.atomic/") || rel == "docs/hosted-red-acks.md" {
+        // The verifier's sources (the gates' ports) read the tree: their
+        // fixtures spell commands no lane runs, as the script's do.
+        if rel.starts_with("docs/.atomic/")
+            || rel == "docs/hosted-red-acks.md"
+            || rel.starts_with("tools/wz-verify/")
+        {
             continue;
         }
         let Some(text) = read(rel) else {
@@ -427,6 +432,7 @@ mod tests {
         let files = vec![
             "docs/.atomic/x.json".to_string(),
             "docs/hosted-red-acks.md".to_string(),
+            "tools/wz-verify/wz-verify/src/gates/x.rs".to_string(),
         ];
         let (n, findings, _) = scan(&files, |_| Some(line.clone()), &feats, &Dirs::new());
         assert_eq!((n, findings.len()), (0, 0));

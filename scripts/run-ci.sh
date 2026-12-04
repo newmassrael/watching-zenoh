@@ -2698,6 +2698,12 @@ layer_c0_test_discipline() {
     # shared body's cost to its callers and the rules, over synthetic files, and the committed rules table read
     # whole. The runs are a quiet host's, under callgrind.
     _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
+    # The upstream transport traces (`bx --command upstream-traces`, docs/formal/transport/upstream-traces.md):
+    # the reader of wz-analyze's document and each scenario's judgement over synthetic documents, an empty
+    # capture and a partial read among them, the loopback capture's pcap bytes and one-copy rule, and the
+    # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
+    # build host, in the namespace sandbox.
+    _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
@@ -10070,7 +10076,8 @@ layer_c1am_cargo_test_adminspace() {
     # `--no-default-features` is the build with no allocator.
     _runci_guarded_test "C1AM admin_connect no-alloc 12" 12 \
         cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet || return 1
-    _runci_guarded_test "C1AM json5_lex no-alloc 2" 2 \
+    # 2 -> 4 (67083221c3): the container walk's refusals and a malformed sequence in a string.
+    _runci_guarded_test "C1AM json5_lex no-alloc 4" 4 \
         cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet || return 1
     # The read-side resolver had NO guarded filter at all (only the write side did),
     # so `admin_read_permit_tests` was running in no lane — a population-0 hole on
@@ -13794,12 +13801,16 @@ layer_c1co_pico_client_dials_a_listener() {
 #                  (`configs/profiles/host-peer-ext-admin.conf`, resolved by `wz_config.py` on the
 #                  engine it chooses, the cooperative one), its unit tests and every integration
 #                  test target that build compiles: the doors, the layouts and the sessions over
-#                  the loopback of a 32-bit process.
+#                  the loopback of a 32-bit process. The merged target `it` is built with the
+#                  profile's limits and policies too, as the packager builds the library.
 #   3. pico-coop   the cooperative engine's build of the same planes (it carries no tokio
 #                  engine): its unit tests, over `wz-runtime-posix`'s host at 32 bits.
 #   4. coop-mutual-dial  two cooperative sessions dialling each other over real sockets, the
 #                  test Layer C1co runs at 64 bits, with its exact count.
 #   5. linked-crates  the unit tests of every crate of the workspace either engine links.
+#   6. coop-living  the cooperative engine's answer to a peer's liveliness interest over the
+#                  program's transport (`it`'s `app_transport_doors::living`), with the answering
+#                  capability and the config door that turns its policy on: exactly that test.
 #
 # The legs read the tree and not each other's builds, so the lane is a leg ledger: one red does
 # not hide the rest. Within a leg, `--no-fail-fast` does the same for test executables: a leg
@@ -13848,6 +13859,14 @@ layer_c1p32_pico_i686() {
         cargo test -p wz-capi-pico --target "$target" --no-default-features \
         --features "os-host,peer,multi-thread,link-udp,connectivity,object-pool,link-admission" \
         "${WZ_TEST_ARGS[@]}"
+    # The one build that holds the program's transport, the answering capability and the config
+    # door that turns its policy on, which the living test of `it` needs together; no leg above
+    # builds them in one form.
+    wz_test_args wz-capi-pico app_transport_doors \
+        living::a_peers_liveliness_interest_is_answered_with_the_listeners_token
+    _runci_leg coop-living -- _runci_guarded_test "C1p32 a peer's liveliness interest answered" 1 \
+        cargo test -p wz-capi-pico --target "$target" --no-default-features \
+        --features "$coop,interest-answer,config-policy,object-pool" "${WZ_TEST_ARGS[@]}"
     _runci_leg linked-crates -- _runci_guarded_test "C1p32 the crates the library links" + \
         cargo test --target "$target" --lib --no-fail-fast -p wz-abi-stamp -p wz-app-frame -p wz-app-schema -p wz-capi-core \
         -p wz-capi-coop -p wz-capi-port -p wz-codecs -p wz-ext-pubsub -p wz-host-net \
@@ -13860,21 +13879,30 @@ layer_c1p32_pico_i686() {
 # Leg 2 of Layer C1p32: the cargo arguments of the profile the Windows package is built from, as
 # the packager resolves them, and the tests of that build for `$1`.
 _c1p32_pico_profile_tests() {
-    local target="$1" resolved
-    local -a args=()
-    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-features pico \
+    local target="$1" resolved line
+    local -a args=() build_lines=() env_config=()
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico \
         configs/profiles/host-peer-ext-admin.conf)"; then
         echo "  C1p32 FAIL: profile host-peer-ext-admin did not resolve" >&2
         return 1
     fi
-    read -r -a args <<<"$resolved"
+    # The one resolver's build (`wz_config.py --resolve-build`): the cargo arguments on its first
+    # line, the limits and policies after.
+    mapfile -t build_lines <<<"$resolved"
+    read -r -a args <<<"${build_lines[0]}"
+    # The limits and policies go to cargo in the command, as its `[env]`: a run bx sends to another
+    # host carries none of the caller's environment but its own `BX_*` variables.
+    for line in "${build_lines[@]:1}"; do
+        [[ -n "$line" ]] || continue
+        env_config+=(--config "env.${line%%=*}=\"${line#*=}\"")
+    done
     _runci_guarded_test "C1p32 pico host-peer-ext-admin (the profile's engine)" + \
         cargo test -p wz-capi-pico --target "$target" "${args[@]}" --tests --no-fail-fast || return 1
     # `--tests` leaves out the merged executable `it`, which requires the pools' door
     # (`crates/wz-capi-pico/Cargo.toml`): the profile's build runs it with the door.
     _runci_guarded_test "C1p32 pico host-peer-ext-admin it (the profile's engine)" + \
-        cargo test -p wz-capi-pico --target "$target" "${args[@]}" --features object-pool \
-        --test it --no-fail-fast
+        cargo test -p wz-capi-pico --target "$target" "${args[@]}" "${env_config[@]}" \
+        --features object-pool --test it --no-fail-fast
 }
 
 # ─── Layer C1nh — what the pico C ABI allocates after a session opens ──────
@@ -13935,6 +13963,16 @@ layer_c1nh_no_heap_after_open() {
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
+    # The release's batches are wider than zenoh-pico's own, so this is the build whose program
+    # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
+    # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
+    # crosses links a session states down to that least bound.
+    _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
+        env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+    _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
+        env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
+        the_builds_bound_carries_a_whole_batch_of_either_kind
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it in its single-threaded arm counts what each of its two
     # processes allocates from the open on, in a reading of its own, which the gate reads with the

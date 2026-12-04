@@ -523,6 +523,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_policy_capabilities(data)
     out += validate_switches(data)
     out += validate_limit_presets(data)
+    out += validate_limit_derivations(data)
     out += validate_open_counts(data)
     out += validate_limit_readers(data)
     symbols = [c["kconfig"] for c in data["capability"]] + [l["kconfig"] for l in data["limit"]]
@@ -1726,7 +1727,7 @@ LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
-              "pico_preset", "open_count", "process_open_count"}
+              "pico_preset", "open_count", "process_open_count", "derived"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -1755,8 +1756,16 @@ LIMIT_UPSTREAM_NONE = "none"
 # docs/c-abi-engine-and-memory.md. One switch of the generated Kconfig makes every preset the
 # limit's default, and zenoh-pico's defconfig turns it on, so a build of the pico preset holds them
 # and every other build keeps the defaults.
-LIMIT_PRESET_KEYS = {"value", "reason"}
+LIMIT_PRESET_KEYS = {"value", "derived", "reason"}
 LIMIT_PRESET_SWITCH = "WZ_LIMITS_ZENOH_PICO"
+# A limit whose least value follows from others (`[limit.derived]`): `max_of`, the parameters whose
+# widest it holds, `plus`, the bytes it holds beyond that, and `reason`. The floor is no number a
+# build states: the one resolver computes it from the configuration's own values of `max_of`
+# (`derive_limits`), raises an unstated value to it and refuses a stated value under it, and the
+# generated Rust refuses a build whose environment no resolver wrote that states it under the floor
+# (`rust_floor_asserts`). A pico preset of such a limit is its floor at the presets of `max_of`
+# (`derived = true` in place of a `value`), so no preset number is written by hand either.
+LIMIT_DERIVED_KEYS = {"max_of", "plus", "reason"}
 # A session of the pico ABI whose config states no value of a limit opens at the build's bound, its
 # Kconfig value (`SessionLimits::BUILD`), and no session default lowers it: no preset table lives in
 # code, a build that needs fewer (an MCU image) states fewer in its own Kconfig, and a config only
@@ -1781,11 +1790,90 @@ UPSTREAM_KEY_RE = re.compile(r"[a-z0-9_]+(?:/[a-z0-9_]+)*")
 UPSTREAM_DEFAULT_CONFIG = ROOT / "crates" / "wz-zenoh" / "DEFAULT_CONFIG.json5"
 
 
+def derived_floor(lim: dict, value_of) -> int:
+    """The least value of a derived limit (`[limit.derived]`) where `value_of` gives each limit it
+    is derived from: the widest of them, plus its `plus`."""
+    rule = lim["derived"]
+    return max(value_of(lid) for lid in rule["max_of"]) + rule["plus"]
+
+
 def limit_presets(limits: list[dict]) -> dict[str, int]:
     """Each limit that states a pico preset (`[limit.pico_preset]`), to the preset's value, in the
-    order the limits are declared."""
-    return {lim["id"]: lim["pico_preset"]["value"] for lim in limits
-            if isinstance(lim.get("pico_preset"), dict)}
+    order the limits are declared. A derived preset (`derived = true`) is the limit's floor at the
+    pico values of the limits it is derived from: each one's own preset, or its default, which is
+    zenoh-pico's number where a value switch anchors to it."""
+    by_id = {lim["id"]: lim for lim in limits}
+
+    def pico_value(lid: str) -> int:
+        preset = by_id[lid].get("pico_preset")
+        return preset["value"] if isinstance(preset, dict) and "value" in preset \
+            else by_id[lid]["default"]
+
+    out: dict[str, int] = {}
+    for lim in limits:
+        preset = lim.get("pico_preset")
+        if not isinstance(preset, dict):
+            continue
+        out[lim["id"]] = derived_floor(lim, pico_value) if preset.get("derived") is True \
+            else preset["value"]
+    return out
+
+
+def validate_limit_derivations(data: dict) -> list[str]:
+    """A derived limit (`[limit.derived]`) names parameters of the declaration, none of them itself
+    or derived, a non-negative `plus` and a reason; and its default holds the floor at the most
+    each parameter's `range` admits, so a build that states nothing of it is never under it."""
+    out: list[str] = []
+    by_id = {lim.get("id"): lim for lim in data["limit"]}
+    for lim in data["limit"]:
+        if "derived" not in lim:
+            continue
+        lid = lim.get("id", "?")
+        where = f"limit `{lid}`"
+        rule = lim["derived"]
+        if not isinstance(rule, dict):
+            out.append(f"{where}: `derived` is a table of `max_of`, `plus` and `reason`")
+            continue
+        for key in sorted(set(rule) - LIMIT_DERIVED_KEYS):
+            out.append(f"{where}: `derived.{key}` is not a key a derivation has")
+        sources = rule.get("max_of")
+        plus = rule.get("plus")
+        if not isinstance(plus, int) or isinstance(plus, bool) or plus < 0:
+            out.append(f"{where}: `derived.plus` is not a non-negative integer")
+            plus = None
+        reason = rule.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            out.append(f"{where}: its derivation states no reason")
+        if not isinstance(sources, list) or not sources \
+                or not all(isinstance(s, str) for s in sources):
+            out.append(f"{where}: `derived.max_of` is not a list of limit ids")
+            continue
+        most: list[int] = []
+        for source in sources:
+            other = by_id.get(source)
+            if source == lid:
+                out.append(f"{where}: it is derived from itself")
+            elif other is None:
+                out.append(f"{where}: it is derived from `{source}`, which is no declared limit")
+            elif "derived" in other:
+                out.append(f"{where}: it is derived from `{source}`, which is derived itself; a "
+                           f"floor is read from stated values")
+            elif other.get("kind") != "parameter" or not isinstance(other.get("range"), list):
+                out.append(f"{where}: it is derived from `{source}`, which is no parameter with a "
+                           f"`range`, so its floor has no most")
+            else:
+                most.append(other["range"][-1])
+        default = lim.get("default")
+        if plus is not None and len(most) == len(sources) and isinstance(default, int) \
+                and default < max(most) + plus:
+            out.append(f"{where}: its default {default} is under {max(most) + plus}, the floor at "
+                       f"the most its `max_of` admit, so a build that states nothing of it could "
+                       f"be under its floor")
+        if "most" in lim and plus is not None and len(most) == len(sources) \
+                and lim["most"] < max(most) + plus:
+            out.append(f"{where}: its `most` {lim['most']} is under {max(most) + plus}, the floor "
+                       f"at the most its `max_of` admit")
+    return out
 
 
 def validate_limit_presets(data: dict) -> list[str]:
@@ -1813,7 +1901,14 @@ def validate_limit_presets(data: dict) -> list[str]:
             out.append(f"{where}: `pico_preset.{key}` is not a key a pico preset has")
         value = preset.get("value")
         default = lim.get("default")
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        if "derived" in preset:
+            # The preset is the limit's floor at the presets of what it is derived from.
+            if preset["derived"] is not True or "value" in preset:
+                out.append(f"{where}: a derived pico preset states `derived = true` and no "
+                           f"`value`")
+            elif "derived" not in lim:
+                out.append(f"{where}: its pico preset is derived, and it has no `[limit.derived]`")
+        elif not isinstance(value, int) or isinstance(value, bool) or value < 1:
             out.append(f"{where}: `pico_preset.value` is not a positive integer")
         elif isinstance(default, int) and value >= default:
             out.append(f"{where}: its pico preset {value} is not under its default {default}; a "
@@ -3552,6 +3647,8 @@ def emit_kconfig_limits(decl: dict) -> str:
         out.append("\thelp")
         for line in lim["help"].strip().splitlines():
             out.append(f"\t  {line}" if line else "\t")
+        if "derived" in lim:
+            out += ["\t"] + [f"\t  {line}" for line in derived_help(lim)]
         out.append("")
     out.append("endmenu")
     return "\n".join(out) + "\n"
@@ -3599,6 +3696,30 @@ def rust_unread_assert(lim: dict) -> list[str]:
     ]
 
 
+def derived_help(lim: dict) -> list[str]:
+    """The lines of a derived limit's help that state its floor, as the resolver holds it."""
+    rule = lim["derived"]
+    words = (f"At least the widest of {' and '.join(rule['max_of'])} plus {rule['plus']}: the "
+             f"resolver raises a value nothing states to it and refuses a value stated under it.")
+    return textwrap.wrap(words, width=80, break_long_words=False, break_on_hyphens=False)
+
+
+def rust_floor_asserts(lim: dict) -> list[str]:
+    """For a derived limit, the floor the resolver holds (`derive_limits`), made by the compiler for
+    a build whose environment no resolver wrote: a value under any of its `max_of` plus its
+    `plus` does not compile."""
+    lid, plus = lim["id"], lim["derived"]["plus"]
+    out = [f"// At least the widest of {' and '.join(lim['derived']['max_of'])}, plus {plus}."]
+    for source in lim["derived"]["max_of"]:
+        out += [
+            "const _: () = assert!(",
+            f"    {lid} >= {source}.saturating_add({plus}),",
+            f'    "{lid} is stated under {source} plus {plus}, the least it holds"',
+            ");",
+        ]
+    return out
+
+
 def emit_rust_limits(decl: dict) -> str:
     out = generated_header("//", "rust-limits") + [
         "",
@@ -3613,6 +3734,8 @@ def emit_rust_limits(decl: dict) -> str:
         out += rust_limit_const(lim["id"], lim["kconfig"], lim["default"])
         if "read_by" in lim:
             out += rust_unread_assert(lim)
+        if "derived" in lim:
+            out += rust_floor_asserts(lim)
     return "\n".join(out) + "\n"
 
 
@@ -3755,6 +3878,8 @@ def limit_spec_rust(lim: dict) -> list[str]:
     ty = "Quota" if bound else "usize"
     driven = f"Some(Driven::{camel(lim['driven'])})" if bound else "None"
     out = rust_doc(f"`{lid}`: {first_sentence(lim['help'])}", "")
+    if "derived" in lim:
+        out = derived_least_rust(lim) + out
     out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", f"pub struct {name};", "",
             f"impl LimitSpec for {name} {{", f"    type Value = {ty};",
             f"    const LIMIT: &'static str = {rust_word(lid)};",
@@ -3774,7 +3899,13 @@ def limit_spec_rust(lim: dict) -> list[str]:
         least, most = lim["range"]
         domain = (f"LimitDomain::of_parameter({least}, {most}, Self::CAPACITY, Self::DEFAULT, "
                   "DEFAULTS_ONLY)")
-    out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
+    if "derived" in lim:
+        # The floor the resolver holds a statement of the build to (`derive_limits`), held to a
+        # statement of a session as well: one under it is outside the domain. Laid out as rustfmt
+        # lays out a chain whose first link fills the line.
+        out += [f"    const DOMAIN: LimitDomain = {domain}", f"        .at_least({lid}_LEAST);"]
+    else:
+        out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
     out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim))
     out += ["}", ""]
     # An associated constant is evaluated only where it is used, so the domain's own refusal of a
@@ -3789,6 +3920,19 @@ def limit_spec_rust(lim: dict) -> list[str]:
     if bound:
         held.append("/// A table the bound limits keeps it so, and asks it [`Limited::admits`].")
     return out + held + alias_lines
+
+
+def derived_least_rust(lim: dict) -> list[str]:
+    """The floor of a derived limit (`[limit.derived]`) as the build's values make it, the const
+    its domain is held to (`LimitDomain::at_least`)."""
+    rule = lim["derived"]
+    named = " and ".join(f"`{source}`" for source in rule["max_of"])
+    doc = textwrap.wrap(f"The least `{lim['id']}` holds: the widest of {named}, plus {rule['plus']}.",
+                        width=RUST_MAX_WIDTH - 4, break_long_words=False, break_on_hyphens=False)
+    return ([f"/// {line}" for line in doc]
+            + [f"const {lim['id']}_LEAST: usize = crate::limit_binding::widest_plus(", "    &["]
+            + [f"        caps::{source}," for source in rule["max_of"]]
+            + ["    ],", f"    {rule['plus']},", ");", ""])
 
 
 def camel_limit(lid: str) -> str:
@@ -6032,7 +6176,41 @@ def resolve(fragments: list[pathlib.Path], kconfiglib=None, original: str | None
                             f"'{sym.str_value}'")
     if problems:
         raise PresetError("; ".join(problems))
+    problems = derive_limits(decl, kconf)
+    if problems:
+        raise PresetError("; ".join(problems))
     return kconf
+
+
+def derive_limits(decl: dict, kconf) -> list[str]:
+    """Hold each derived limit (`[limit.derived]`) of a merged configuration to its floor, read from
+    the values the configuration gives what it is derived from: a value a fragment states under
+    the floor is a problem, and a value nothing states is raised to the floor. Kconfig has no
+    arithmetic, so its default of the limit is the floor at the defaults (and under the pico preset
+    switch, at the presets) of what it is derived from, and this is where a configuration that
+    states those otherwise gets the limit they make. A limit whose symbol has no value (its
+    `read_by` capability is off) is read nowhere and is left alone."""
+    by_id = {lim["id"]: lim for lim in decl["limits"]}
+    problems: list[str] = []
+    for lim in decl["limits"]:
+        if "derived" not in lim:
+            continue
+        sym = kconf.syms[lim["kconfig"]]
+        if not sym.str_value:
+            continue
+        floor = derived_floor(lim, lambda lid: resolved_limit(kconf, by_id[lid]))
+        value = int(sym.str_value)
+        if value >= floor:
+            continue
+        sources = ", ".join(f"{lid} {resolved_limit(kconf, by_id[lid])}"
+                            for lid in lim["derived"]["max_of"])
+        if sym.user_value is not None:
+            problems.append(f"{sym.name} is stated as {value}, under {floor}, the least it holds: "
+                            f"the widest of {sources}, plus {lim['derived']['plus']}")
+        elif not sym.set_value(str(floor)) or sym.str_value != str(floor):
+            problems.append(f"{sym.name} cannot take {floor}, the least it holds ({sources}, plus "
+                            f"{lim['derived']['plus']})")
+    return problems
 
 
 def resolved_caps(decl: dict, kconf) -> set[str]:
@@ -7802,6 +7980,72 @@ def cmd_selftest() -> int:
                "limit": [{**sample["limit"][0], "pico_preset": {"value": 2, "reason": "r"}}],
                "upstream_switch": [{"original": "zenoh-pico", "class": "maps",
                                     "anchor": f"{LIMIT_ANCHOR}{sample['limit'][0]['id']}"}]})))
+    # A derived limit: its floor is the widest of two parameters plus two, and its pico preset is
+    # that floor at their presets, written by no hand.
+    base_limit = sample["limit"][0]
+    batch_a = {**base_limit, "id": "BATCH_A", "kconfig": "WZ_LIMIT_BATCH_A", "kind": "parameter",
+               "range": [1, 100], "default": 20, "pico_preset": {"value": 8, "reason": pico_bound}}
+    batch_b = {**base_limit, "id": "BATCH_B", "kconfig": "WZ_LIMIT_BATCH_B", "kind": "parameter",
+               "range": [1, 100], "default": 10}
+    queue = {**base_limit, "id": "QUEUE", "kconfig": "WZ_LIMIT_QUEUE", "default": 1000,
+             "derived": {"max_of": ["BATCH_A", "BATCH_B"], "plus": 2, "reason": "one batch whole"},
+             "pico_preset": {"derived": True, "reason": pico_bound}}
+    derived_limits = [batch_a, batch_b, queue]
+    expect("a derived pico preset is its floor at the presets of what it is derived from",
+           limit_presets(derived_limits)["QUEUE"] == 12)
+    derived_kconfig = emit_kconfig_limits({"limits": derived_limits})
+    expect("a derived limit's Kconfig defaults to that floor under the preset switch and states "
+           "its floor in its help",
+           f"config WZ_LIMIT_QUEUE\n\tint \"QUEUE\"\n\tdefault 12 if {LIMIT_PRESET_SWITCH}\n"
+           "\tdefault 1000\n" in derived_kconfig
+           and "At least the widest of BATCH_A and BATCH_B plus 2" in derived_kconfig)
+    derived_rust = emit_rust_limits({"limits": derived_limits})
+    expect("a derived limit under any of what it is derived from plus its plus does not compile",
+           all(f"const _: () = assert!(\n    QUEUE >= {s}.saturating_add(2),\n" in derived_rust
+               for s in ("BATCH_A", "BATCH_B"))
+           and "assert!" not in emit_rust_limits({"limits": [batch_a, batch_b]}))
+    derived_spec = "\n".join(limit_spec_rust(queue))
+    expect("a derived limit's domain refuses a statement under the floor the build's values of "
+           "what it is derived from make",
+           "const QUEUE_LEAST: usize = crate::limit_binding::widest_plus(\n    &[\n"
+           "        caps::BATCH_A,\n        caps::BATCH_B,\n    ],\n    2,\n);\n" in derived_spec
+           and "    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, "
+           "Self::DEFAULT, DEFAULTS_ONLY)\n        .at_least(QUEUE_LEAST);\n" in derived_spec
+           and "_LEAST" not in "\n".join(limit_spec_rust(batch_a)))
+
+    def derivation_problems(**rule: object) -> list[str]:
+        return validate_limit_derivations({"limit": [batch_a, batch_b, {
+            **queue, "derived": {**queue["derived"], **rule}}]})
+
+    expect("a derivation of parameters with a default over the most floor is held",
+           derivation_problems() == [] and validate_limit_presets(
+               {"limit": derived_limits, "upstream_switch": []}) == [])
+    for words, rule in (("which is no declared limit", {"max_of": ["NO_SUCH"]}),
+                        ("derived from itself", {"max_of": ["QUEUE"]}),
+                        ("not a non-negative integer", {"plus": -1}),
+                        ("states no reason", {"reason": " "}),
+                        ("not a key a derivation has", {"min": 1})):
+        expect(f"a derivation whose {next(iter(rule))} is wrong is refused ({words})",
+               any(words in p for p in derivation_problems(**rule)))
+    expect("a derivation from a limit that is derived itself is refused",
+           any("derived itself" in p for p in validate_limit_derivations({"limit": [
+               batch_a, batch_b, queue,
+               {**queue, "id": "TWICE", "derived": {**queue["derived"], "max_of": ["QUEUE"]}}]})))
+    expect("a derivation from a bound, which has no range, is refused",
+           any("no parameter with a `range`" in p for p in validate_limit_derivations({"limit": [
+               {**batch_a, "kind": "bound"}, batch_b, queue]})))
+    expect("a derived limit whose default is under the floor at the most its sources admit is "
+           "refused",
+           any("is under 102" in p for p in validate_limit_derivations({"limit": [
+               batch_a, batch_b, {**queue, "default": 50}]})))
+    expect("a derived pico preset of a limit with no derivation is refused, and so is one with a "
+           "value beside it",
+           any("no `[limit.derived]`" in p for p in validate_limit_presets({"limit": [
+               {key: value for key, value in queue.items() if key != "derived"}],
+               "upstream_switch": []}))
+           and any("no `value`" in p for p in validate_limit_presets({"limit": [
+               {**queue, "pico_preset": {"derived": True, "value": 12, "reason": pico_bound}}],
+               "upstream_switch": []})))
     long_name = "MAX_" + "X" * 80
     expect("a value line past rustfmt's width breaks after `=` as rustfmt does",
            rust_const(long_name, "limit(1)") == [f"pub(super) const {long_name}: usize =", "    limit(1);"])
@@ -9840,6 +10084,39 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                            for e in resolved_limit_env(decl, pico_own))
                    and {x["id"]: x["value"] for x in resolved_statement(
                        decl, "pico", pico_own, {})["limits"]}["TX_EXPIRY_CLOSE_AFTER"] == 0)
+            # The program transport's bound is derived from the two batches: zenoh-pico's own
+            # build holds one batch of 2,048 and its two length bytes, a build that widens a batch
+            # gets the bound that batch needs with nothing stated, and one that states the bound
+            # under it is refused.
+            queue_env = "WZ_LIMIT_APP_LINK_QUEUE_BYTES"
+
+            def queue_of(kconf) -> int:
+                return resolved_limit(kconf, next(lim for lim in decl["limits"]
+                                                  if lim["kconfig"] == queue_env))
+
+            wide = "CONFIG_WZ_LIMIT_PICO_UNICAST_BATCH_BYTES=65535\n" \
+                   "CONFIG_WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES=8192\n"
+            expect("zenoh-pico's own build bounds a program's link by one batch and its length",
+                   queue_of(pico_own) == 2050)
+            expect("a build that widens the batches and states no bound gets one batch of the "
+                   "widest and its length, in its environment",
+                   queue_of(resolve([preset(d, "wide.conf", wide, pico_head)])) == 65537
+                   and f"{queue_env}=65537" in resolved_limit_env(
+                       decl, resolve([preset(d, "wide2.conf", wide, pico_head)])))
+            expect("a group's batch alone widened raises the bound to it",
+                   queue_of(resolve([preset(
+                       d, "group.conf", "CONFIG_WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES=8192\n",
+                       pico_head)])) == 8194)
+            expect("a bound stated under the batches it carries is refused by name",
+                   refused([preset(d, "short.conf", wide + "CONFIG_WZ_LIMIT_APP_LINK_QUEUE_BYTES=2050\n",
+                                   pico_head)],
+                           "WZ_LIMIT_APP_LINK_QUEUE_BYTES is stated as 2050, under 65537"))
+            expect("a bound stated at or over its floor is kept",
+                   queue_of(resolve([preset(d, "over.conf", wide
+                                            + "CONFIG_WZ_LIMIT_APP_LINK_QUEUE_BYTES=70000\n",
+                                            pico_head)])) == 70000)
+            expect("the release profile's bound is one batch of its widest and its length",
+                   queue_of(resolve([PACKAGE_PICO_PROFILE])) == 65537)
             # The emitted tree of the global sample, read by the interpreter: the default option
             # leaves the off capability off, and the option that implies it turns it on.
             tree = d / "tree"

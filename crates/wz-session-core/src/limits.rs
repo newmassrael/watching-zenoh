@@ -403,50 +403,65 @@ mod enforcement {
         assert_eq!(transport.with(|table| table.queued_bytes(link)), build);
     }
 
-    /// `APP_LINK_QUEUE_BYTES` stated as two: the third byte is refused and nothing of it is
-    /// taken, while a link another session opened over the same transport keeps its own bound.
+    /// `APP_LINK_QUEUE_BYTES` stated at the least it holds, the wider batch and its two-byte
+    /// length: the byte past it is refused and nothing of it is taken, while a link another
+    /// session opened over the same transport keeps the build's bound. One byte under the least
+    /// is refused as a statement, so a session never holds a link short of one whole frame.
     #[cfg(all(feature = "app-link", target_has_atomic = "ptr"))]
     #[test]
     fn app_link_queue_bytes_stated_refuses_the_next() {
         use crate::app_link_table::{AppLinkKind, InboundRefusal};
-        held_to_two(
-            SessionLimits::select_app_link_queue_bytes,
-            AppLinkQueueBytes::DOMAIN.is_singleton(),
-            |limits| {
-                let session = app_transport(limits);
-                let link = session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447");
-                let transport = &session.transport;
-                transport
-                    .received(link, b"a", None)
-                    .expect("under the quota");
-                transport
-                    .received(link, b"b", None)
-                    .expect("under the quota");
-                assert_eq!(
-                    transport.received(link, b"c", None),
-                    Err(InboundRefusal::Full)
-                );
-                assert_eq!(transport.with(|table| table.queued_bytes(link)), 2);
-                let other = crate::app_transport::SessionTransport::new(
-                    std::sync::Arc::clone(transport),
-                    &SessionLimits::defaults(),
-                );
-                let wide = other.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447");
-                transport
-                    .received(wide, b"a", None)
-                    .expect("under the quota");
-                transport
-                    .received(wide, b"b", None)
-                    .expect("under the quota");
-                if caps::APP_LINK_QUEUE_BYTES >= 3 {
-                    assert_eq!(
-                        transport.received(wide, b"c", None),
-                        Ok(()),
-                        "the build's bound is the other session's"
-                    );
-                }
-            },
+        use crate::limit_binding::Outside;
+        let least = caps::PICO_UNICAST_BATCH_BYTES.max(caps::PICO_MULTICAST_BATCH_BYTES) + 2;
+        let mut limits = SessionLimits::defaults();
+        let under = limits
+            .select_app_link_queue_bytes(Quota::at_most(least - 1))
+            .expect_err("a link bound short of a whole frame is refused");
+        if let Outside::Pinned { .. } = under.why {
+            // A build that keeps its own value alone refuses every other one as pinned.
+            assert!(AppLinkQueueBytes::DOMAIN.is_singleton());
+            return;
+        }
+        assert!(
+            matches!(under.why, Outside::Below { least: held } if held == least),
+            "refused as under the least: {under}"
         );
+        assert_eq!(
+            AppLinkQueueBytes::DOMAIN.integers().map(|(held, _)| held),
+            Some(least)
+        );
+        limits
+            .select_app_link_queue_bytes(Quota::at_most(least))
+            .expect("the least itself is inside the domain");
+        let session = app_transport(&limits);
+        let link = session.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.1:7447");
+        let transport = &session.transport;
+        transport
+            .received(link, &std::vec![0u8; least - 1], None)
+            .expect("under the quota");
+        transport
+            .received(link, b"a", None)
+            .expect("the stated bound is reached, not passed");
+        assert_eq!(
+            transport.received(link, b"b", None),
+            Err(InboundRefusal::Full)
+        );
+        assert_eq!(transport.with(|table| table.queued_bytes(link)), least);
+        let other = crate::app_transport::SessionTransport::new(
+            std::sync::Arc::clone(transport),
+            &SessionLimits::defaults(),
+        );
+        let wide = other.begin_open(AppLinkKind::StreamDial, "tcp/192.0.2.2:7447");
+        transport
+            .received(wide, &std::vec![0u8; least], None)
+            .expect("under the quota");
+        if caps::APP_LINK_QUEUE_BYTES > least {
+            assert_eq!(
+                transport.received(wide, b"c", None),
+                Ok(()),
+                "the build's bound is the other session's"
+            );
+        }
     }
 
     /// `LINK_NOTED_REQUESTS` stated as two: a link remembers the last two queries it noted.

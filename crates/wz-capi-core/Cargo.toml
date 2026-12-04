@@ -100,6 +100,9 @@ default = [
     "dial-address-reader",
     # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
     "handshake-regions",
+    # A Close told to a peer whose lease expired, as zenoh-pico's lease task tells it
+    # (`lease-expiry-close`), a name this crate carries; each ABI crate turns the behaviour on.
+    "lease-expiry-close",
     # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
     "ext-body-rules",
     # A scouting message's mandatory extension read past, as zenoh reads it
@@ -443,6 +446,13 @@ dial-address-reader = []
 # The handshake's region extensions (`wz-capi-pico/handshake-regions`): this engine's runtime takes
 # the session core with its defaults, which read and decide them, so the feature only carries the
 handshake-regions = []
+# A Close told to a peer whose lease expired (`wz-capi-pico/lease-expiry-close`,
+# `wz-capi-c/lease-expiry-close`): each ABI's capability turns the session core's feature on
+# itself, so a build of it on this engine has it, and this feature only carries the capability's
+# name. Forwarding it here would give the zenoh
+# facade over this crate, whose default features name it, zenoh-pico's Close where zenoh sends
+# none.
+lease-expiry-close = []
 # The extension rules zenoh-pico's reader does not have (`wz-capi-pico/ext-body-rules`): this
 # engine's runtime takes the session core with its defaults, which have them, and a session and a
 # scouting window judge by them under the session's policy of that name, so the feature only

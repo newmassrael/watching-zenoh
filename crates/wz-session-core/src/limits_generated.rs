@@ -1280,6 +1280,16 @@ const _: LimitDomain = E2eSupervisedStreams::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type E2eSupervisedStreamsHeld = Limited<E2eSupervisedStreams, { E2eSupervisedStreams::HELD }>;
 
+/// The least `APP_LINK_QUEUE_BYTES` holds: the widest of `PICO_UNICAST_BATCH_BYTES` and
+/// `PICO_MULTICAST_BATCH_BYTES`, plus 2.
+const APP_LINK_QUEUE_BYTES_LEAST: usize = crate::limit_binding::widest_plus(
+    &[
+        caps::PICO_UNICAST_BATCH_BYTES,
+        caps::PICO_MULTICAST_BATCH_BYTES,
+    ],
+    2,
+);
+
 /// `APP_LINK_QUEUE_BYTES`: The most bytes one link of a transport the program supplies
 /// queues in either direction: what the program handed in and the session has not read, and
 /// what a session that cannot wait handed over and the program has not taken.
@@ -1292,7 +1302,8 @@ impl LimitSpec for AppLinkQueueBytes {
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
     const READ_FROM_SNAPSHOT: bool = true;
     const CAPACITY: Option<usize> = fixed_capacity(caps::APP_LINK_QUEUE_BYTES);
-    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY)
+        .at_least(APP_LINK_QUEUE_BYTES_LEAST);
     const DEFAULT: Quota = Quota::at_most(caps::APP_LINK_QUEUE_BYTES);
 }
 

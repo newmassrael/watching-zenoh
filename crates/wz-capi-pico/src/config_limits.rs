@@ -295,6 +295,37 @@ mod tests {
         assert_eq!(state(Some(past.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
     }
 
+    /// A link's receive bound is stated down to the wider batch and its two-byte length, the least
+    /// a link holds to take one whole frame in, and one byte under it is refused; the least itself
+    /// is the control. A build whose machines read no link bound refuses the name. Turned red by a
+    /// domain that has lost the floor of the derived limit, or a door that takes what it refuses.
+    #[test]
+    fn a_link_bound_is_stated_down_to_a_whole_frame_and_no_further() {
+        use wz_session_core::caps;
+        use wz_session_core::limit_binding::LimitSpec;
+        use wz_session_core::limits::AppLinkQueueBytes;
+
+        let least = caps::PICO_UNICAST_BATCH_BYTES.max(caps::PICO_MULTICAST_BATCH_BYTES) + 2;
+        let at = alloc::format!("APP_LINK_QUEUE_BYTES={least}");
+        let under = alloc::format!("APP_LINK_QUEUE_BYTES={}", least - 1);
+        assert_eq!(
+            state(Some(under.as_str())),
+            Err(Z_ERR_CONFIG_INVALID_VALUE),
+            "a link bound short of a whole frame is refused"
+        );
+        if !AppLinkQueueBytes::READ_FROM_SNAPSHOT {
+            assert_eq!(state(Some(at.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
+            return;
+        }
+        if AppLinkQueueBytes::DOMAIN.is_singleton() && caps::APP_LINK_QUEUE_BYTES != least {
+            // A build that keeps its own value alone refuses every other one.
+            assert_eq!(state(Some(at.as_str())), Err(Z_ERR_CONFIG_INVALID_VALUE));
+            return;
+        }
+        let stated = state(Some(at.as_str())).expect("the least itself is stated");
+        assert_eq!(stated.limits.app_link_queue_bytes(), Quota::at_most(least));
+    }
+
     /// A session's reassembly buffers are stated by `REASSEMBLY_CHAINS` as any count of what its
     /// open reserves: none, one, and the build's value itself, which the open lays out at; a count
     /// past the build's value is refused where the build bounds it. Turned red by a statement the

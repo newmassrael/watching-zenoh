@@ -3475,7 +3475,13 @@ fn a_kind_at_its_bound_is_refused_while_another_kind_admits() {
     assert_eq!(tables.tokens().iter().count(), 1);
     assert_eq!(tables.queryables().iter().count(), 1);
     assert_eq!(tables.liveliness_subscribers().iter().count(), 1);
-    assert_eq!(tables.subscribers_for("**", false).count(), 2);
+    // Asked on every row's own key, so the walk reads no other kind's row even where the key is
+    // that row's, and no wildcard is asked of a build that reads none.
+    let walked: usize = ["q/1", "t/1", "l/1", "s/1", "s/2"]
+        .into_iter()
+        .map(|key| tables.subscribers_for(key, false).count())
+        .sum();
+    assert_eq!(walked, 2);
     assert_eq!(tables.subscribers().len(), 5);
 }
 

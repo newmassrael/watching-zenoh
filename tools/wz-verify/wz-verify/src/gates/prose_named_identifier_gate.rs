@@ -1,0 +1,1345 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! `prose-name`: a name this tree's tooling prose spells as code must be a name this tree carries,
+//! and the upstream-family names its Rust prose cites are held as a set.
+//!
+//! The port of `scripts/lib/prose_named_identifier_gate.py`, whose docstring states the rule, the
+//! two derivations (where prose is, what a code span is) and the classification. Its output is
+//! that script's, byte for byte, on a tree where the two readers agree.
+//!
+//! This file is a tracked file of the tree the gate reads, and a line of it that is no prose can
+//! carry a name. So the names the gate holds absent (the keys of the absent table and the
+//! uncarried upstream set) are written here with their first underscore doubled and read through
+//! `spelled`: as written they match no name, and the verdict on the tree does not move because
+//! this file exists. For the same reason no test here spells one of them whole.
+//!
+//! Deliberate differences:
+//!
+//! 1. The files are the corpus's tracked files; the script splits `git ls-files` on whitespace,
+//!    so a path with a space is two paths to it.
+//! 2. The files a name is searched in are those whose text holds an ASCII word that begins with
+//!    it (any file that holds it, for a name with a character no word has), less the files git
+//!    reads as binary (a NUL in the first 8000 bytes); the script asks `git grep -l -I -F`. Every
+//!    file where a search can match is in both. A `diff` attribute that makes a text file binary
+//!    to git is not read here.
+//! 3. A Python file the tokenizer refuses keeps none of its comments as prose; the script keeps
+//!    the comments `tokenize` gave before it stopped.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::LazyLock;
+
+use wz_corpus::argparse::{Arg, Cli};
+use wz_corpus::ast::K;
+use wz_corpus::py::{basename, lstrip, strip, universal_newlines};
+use wz_corpus::pyre::{self, Re};
+use wz_corpus::{pyparse, pytok, Corpus, SourceFile};
+
+use crate::gate::{prog, Context, Gate, Report};
+use crate::text::{py_str, py_str_list, py_tuple};
+
+/// The script, whose pinned data resolves nothing.
+const SELF: &str = "scripts/lib/prose_named_identifier_gate.py";
+
+static CODE_SPAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]{1,160})`", pyre::NONE));
+static CONST: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$", pyre::NONE));
+static CALL: LazyLock<Re> = LazyLock::new(|| Re::new(r"^([a-z_][a-z0-9_]{2,})\(\)$", pyre::NONE));
+static BRACED: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$", pyre::NONE));
+static ASSIGNED: LazyLock<Re> =
+    LazyLock::new(|| Re::new(r"^([A-Za-z_][A-Za-z0-9_]*)=\S*$", pyre::NONE));
+static SPACES: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s+", pyre::NONE));
+
+const ALL_PROSE_SUFFIX: [&str; 3] = [".md", ".txt", ".json"];
+const CMAKE_NAMES: [&str; 1] = ["CMakeLists.txt"];
+const CMAKE_SUFFIX: [&str; 1] = [".cmake"];
+const HASH_SUFFIX: [&str; 5] = [".sh", ".yml", ".yaml", ".toml", ".cfg"];
+const SLASH_SUFFIX: [&str; 5] = [".rs", ".c", ".h", ".cpp", ".hpp"];
+
+/// The prose whose names are claims about this tree: its own tooling, by prefix and the
+/// suffixes it is read under (none: every file under the prefix).
+/// The Rust verifier (the gates' ports): never a carrier of a name it reads.
+const VERIFIER: &str = "tools/wz-verify/";
+
+const TOOLING: [(&str, &[&str]); 3] = [
+    ("scripts/", &[".py", ".sh"]),
+    (".githooks/", &[]),
+    (".github/", &[".yml", ".yaml"]),
+];
+
+const KINDS: [&str; 1] = ["foreign"];
+
+/// A name the gate holds absent, as this file writes it: its first underscore doubled.
+fn spelled(written: &str) -> String {
+    written.replacen("__", "_", 1)
+}
+
+/// A row of the absent table: name (written as `spelled` reads it), kind, owner, and the files
+/// whose prose names it.
+type AbsentRow = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+);
+
+const ABSENT: [AbsentRow; 3] = [
+    (
+        "RTLD__LOCAL",
+        "foreign",
+        Some("libloading"),
+        &[
+            "scripts/lib/crossimpl_corpus.py",
+            "scripts/lib/prose_named_identifier_gate.py",
+        ],
+    ),
+    (
+        "SCE__WORKSPACE_ROOT",
+        "foreign",
+        Some("sce-codegen"),
+        &[
+            "scripts/lib/prose_named_identifier_gate.py",
+            "scripts/verify-codegen.sh",
+        ],
+    ),
+    (
+        "ALGORITHM__MAP_BACKENDS",
+        "foreign",
+        Some("vendor/sce"),
+        &["scripts/verify-codegen.sh"],
+    ),
+];
+
+const UPSTREAM_PREFIXES: [&str; 3] = ["Z_", "ZC_", "ZENOH_"];
+
+/// The uncarried upstream set, each name written as `spelled` reads it.
+const UPSTREAM_UNCARRIED: [&str; 19] = [
+    "ZC__LOCALITY_DEFAULT",
+    "ZENOH__COMPILER_CLANG",
+    "ZENOH__COMPILER_GCC",
+    "Z__CONFIG_MULTICAST_LOCATOR_DEFAULT",
+    "Z__CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
+    "Z__CONFIG_SCOUTING_TIMEOUT_DEFAULT",
+    "Z__CONFIG_SCOUTING_WHAT_DEFAULT",
+    "Z__CONGESTION_CONTROL_DEFAULT",
+    "Z__JOIN_INTERVAL",
+    "Z__KEYEXPR_CANON_LONE_DOLLAR_STAR",
+    "Z__KEYEXPR_CANON_SUCCESS",
+    "Z__LINK_CAP_FLOW_DATAGRAM",
+    "Z__LINK_CAP_TRANSPORT_RAWETH",
+    "Z__LINK_CAP_TRANSPORT_UNICAST",
+    "Z__PROTO_VERSION",
+    "Z__QUERY_TARGET_DEFAULT",
+    "Z__SAMPLE_KIND_DEFAULT",
+    "Z__SELECTOR_TIME",
+    "Z__ZID_LENGTH",
+];
+
+/// The script's module-level assignments whose content is pinned data.
+const PINNED_DATA: [&str; 7] = [
+    "ABSENT",
+    "UPSTREAM_UNCARRIED",
+    "FIXTURES",
+    "BASE_UPSTREAM",
+    "BASE_TOOLING",
+    "BASE_ABSENT",
+    "FIXTURE_PINS",
+];
+
+/// One row of the absent table, read.
+#[derive(Clone, Debug)]
+struct Absent {
+    kind: String,
+    owner: Option<String>,
+    paths: Vec<String>,
+}
+
+impl Absent {
+    fn foreign(owner: &str, path: &str) -> Absent {
+        Absent {
+            kind: "foreign".to_string(),
+            owner: Some(owner.to_string()),
+            paths: vec![path.to_string()],
+        }
+    }
+}
+
+/// The absent table, by name.
+type AbsentTable = BTreeMap<String, Absent>;
+
+fn absent_table() -> AbsentTable {
+    ABSENT
+        .iter()
+        .map(|(name, kind, owner, paths)| {
+            (
+                spelled(name),
+                Absent {
+                    kind: kind.to_string(),
+                    owner: owner.map(str::to_string),
+                    paths: paths.iter().map(|p| p.to_string()).collect(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn upstream_uncarried() -> BTreeSet<String> {
+    UPSTREAM_UNCARRIED.iter().map(|n| spelled(n)).collect()
+}
+
+fn is_tooling(rel: &str) -> bool {
+    TOOLING.iter().any(|(prefix, suffixes)| {
+        rel.starts_with(prefix)
+            && (suffixes.is_empty() || suffixes.iter().any(|s| rel.ends_with(s)))
+    })
+}
+
+/// `os.path.splitext(rel)[1]`.
+fn extension(rel: &str) -> &str {
+    let name = basename(rel);
+    let Some(dot) = name.rfind('.') else {
+        return "";
+    };
+    if name[..dot].chars().all(|c| c == '.') {
+        return "";
+    }
+    &name[dot..]
+}
+
+/// The `#` comments plus the docstrings `ast` reports, by line.
+fn python_prose(text: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    if let Ok(comments) = pytok::comments(text) {
+        lines.extend(comments.iter().map(|c| c.start.0 as usize));
+    }
+    let Ok(tree) = pyparse::parse(text) else {
+        return lines;
+    };
+    for id in tree.walk(tree.root) {
+        let body = match tree.kind(id) {
+            K::Module { body } | K::FunctionDef { body, .. } | K::ClassDef { body, .. } => body,
+            _ => continue,
+        };
+        let Some(&first) = body.first() else {
+            continue;
+        };
+        let K::Expr(value) = tree.kind(first) else {
+            continue;
+        };
+        if tree.const_str(*value).is_none() {
+            continue;
+        }
+        if let Some(span) = tree.span(*value) {
+            lines.extend(span.line as usize..=span.end_line.max(span.line) as usize);
+        }
+    }
+    lines
+}
+
+/// The lines the script's pinned-data assignments cover.
+fn pinned_data_lines(text: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    let Ok(tree) = pyparse::parse(text) else {
+        return lines;
+    };
+    for &node in tree.body() {
+        let targets: Vec<usize> = match tree.kind(node) {
+            K::Assign { targets, .. } => targets.clone(),
+            K::AnnAssign { target, .. } => vec![*target],
+            _ => continue,
+        };
+        let pinned = targets
+            .iter()
+            .any(|t| tree.name_id(*t).is_some_and(|id| PINNED_DATA.contains(&id)));
+        if pinned {
+            if let Some(span) = tree.span(node) {
+                lines.extend(span.line as usize..=span.end_line.max(span.line) as usize);
+            }
+        }
+    }
+    lines
+}
+
+fn hash_lines(body: &[&str]) -> BTreeSet<usize> {
+    body.iter()
+        .enumerate()
+        .filter(|(_, line)| lstrip(line).starts_with('#'))
+        .map(|(i, _)| i + 1)
+        .collect()
+}
+
+/// The lines of a file that are prose, by its language.
+fn prose_lines(rel: &str, text: &str) -> BTreeSet<usize> {
+    let body: Vec<&str> = text.split('\n').collect();
+    let suffix = extension(rel);
+    if suffix == ".py" {
+        return python_prose(text);
+    }
+    if CMAKE_NAMES.contains(&basename(rel)) || CMAKE_SUFFIX.contains(&suffix) {
+        return hash_lines(&body);
+    }
+    if ALL_PROSE_SUFFIX.contains(&suffix) {
+        return (1..=body.len()).collect();
+    }
+    if HASH_SUFFIX.contains(&suffix) || (rel.starts_with(".githooks/") && suffix.is_empty()) {
+        return hash_lines(&body);
+    }
+    if SLASH_SUFFIX.contains(&suffix) {
+        return body
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| {
+                let line = lstrip(line);
+                line.starts_with("//") || line.starts_with('*') || line.starts_with("/*")
+            })
+            .map(|(i, _)| i + 1)
+            .collect();
+    }
+    BTreeSet::new()
+}
+
+/// The name a code span spells, or none when the span is a quotation.
+fn span_name(span: &str) -> Option<String> {
+    let collapsed = SPACES.sub_str(span, " ");
+    let text = strip(&collapsed);
+    let braced = BRACED.match_(text).map(|c| c.g(1).to_string());
+    let text = match braced {
+        Some(inner) => inner,
+        None => text.strip_prefix('$').unwrap_or(text).to_string(),
+    };
+    let assigned = ASSIGNED.match_(&text).map(|c| c.g(1).to_string());
+    let text = assigned.unwrap_or(text);
+    if CONST.match_(&text).is_some() {
+        return Some(text);
+    }
+    CALL.match_(&text).map(|call| call.g(1).to_string())
+}
+
+/// One file as the gate reads it: its lines, its prose lines and its pinned-data lines.
+struct Read {
+    lines: Vec<String>,
+    prose: BTreeSet<usize>,
+    pinned: BTreeSet<usize>,
+}
+
+/// `name -> files`.
+type NameSites = BTreeMap<String, BTreeSet<String>>;
+
+/// Whether git reads a file as binary: a NUL in its first 8000 bytes.
+fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8000)].contains(&0)
+}
+
+/// Whether `c` is a byte of an ASCII word.
+fn is_word_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Every ASCII word of every UTF-8 file, and the files (by index) that hold it.
+fn word_index(files: &[SourceFile]) -> BTreeMap<String, Vec<usize>> {
+    let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, file) in files.iter().enumerate() {
+        let Ok(bytes) = file.bytes() else {
+            continue;
+        };
+        if std::str::from_utf8(bytes).is_err() {
+            continue;
+        }
+        let words: BTreeSet<&[u8]> = bytes
+            .split(|c| !is_word_byte(*c))
+            .filter(|w| !w.is_empty())
+            .collect();
+        for word in words {
+            let word = String::from_utf8_lossy(word).into_owned();
+            index.entry(word).or_default().push(i);
+        }
+    }
+    index
+}
+
+/// The tracked files, read once, split into prose lines and code lines.
+struct Tree<'a> {
+    corpus: &'a Corpus,
+    /// The tree the gate guards, read as the script reads its own root: the files a name is
+    /// searched in are those git greps, and the script's pinned data resolves nothing. A
+    /// fixture searches every file and has no pinned data.
+    real: bool,
+    cache: RefCell<HashMap<String, Rc<Read>>>,
+    carried: RefCell<HashMap<String, bool>>,
+    words: OnceCell<BTreeMap<String, Vec<usize>>>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(corpus: &'a Corpus, real: bool) -> Tree<'a> {
+        Tree {
+            corpus,
+            real,
+            cache: RefCell::new(HashMap::new()),
+            carried: RefCell::new(HashMap::new()),
+            words: OnceCell::new(),
+        }
+    }
+
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        self.corpus.files().iter().map(SourceFile::path)
+    }
+
+    /// The text the script reads: none for a file that is not UTF-8.
+    fn text(&self, rel: &str) -> String {
+        self.corpus
+            .file(rel)
+            .and_then(|f| f.bytes().ok())
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map(universal_newlines)
+            .unwrap_or_default()
+    }
+
+    fn read(&self, rel: &str) -> Rc<Read> {
+        if let Some(read) = self.cache.borrow().get(rel) {
+            return Rc::clone(read);
+        }
+        let text = self.text(rel);
+        let pinned = if self.real && rel == SELF {
+            pinned_data_lines(&text)
+        } else {
+            BTreeSet::new()
+        };
+        let read = Rc::new(Read {
+            lines: text.split('\n').map(str::to_string).collect(),
+            prose: prose_lines(rel, &text),
+            pinned,
+        });
+        self.cache
+            .borrow_mut()
+            .insert(rel.to_string(), Rc::clone(&read));
+        read
+    }
+
+    /// Maximal runs of consecutive prose lines, joined back into text.
+    fn prose_runs(&self, rel: &str) -> Vec<String> {
+        let read = self.read(rel);
+        let mut runs = Vec::new();
+        let mut current: Vec<&str> = Vec::new();
+        for (i, line) in read.lines.iter().enumerate() {
+            if read.prose.contains(&(i + 1)) {
+                current.push(line);
+            } else if !current.is_empty() {
+                runs.push(current.join("\n"));
+                current.clear();
+            }
+        }
+        if !current.is_empty() {
+            runs.push(current.join("\n"));
+        }
+        runs
+    }
+
+    /// Adds to `out` the names `rel`'s prose spells as code that `keep` accepts.
+    fn spans_of(&self, rel: &str, keep: impl Fn(&str) -> bool, out: &mut NameSites) {
+        for run in self.prose_runs(rel) {
+            for m in CODE_SPAN.finditer(&run) {
+                if let Some(name) = span_name(m.g(1)).filter(|name| keep(name)) {
+                    out.entry(name).or_default().insert(rel.to_string());
+                }
+            }
+        }
+    }
+
+    /// `name -> the tooling files whose prose spells it as code`.
+    fn named(&self) -> NameSites {
+        let mut out = NameSites::new();
+        for rel in self.paths().filter(|rel| is_tooling(rel)) {
+            self.spans_of(rel, |_| true, &mut out);
+        }
+        out
+    }
+
+    /// `name -> the crates/** Rust files whose prose spells it as code`, of the upstream families.
+    fn rust_named(&self) -> NameSites {
+        let mut out = NameSites::new();
+        for rel in self
+            .paths()
+            .filter(|rel| rel.starts_with("crates/") && rel.ends_with(".rs"))
+        {
+            self.spans_of(
+                rel,
+                |name| UPSTREAM_PREFIXES.iter().any(|p| name.starts_with(p)),
+                &mut out,
+            );
+        }
+        out
+    }
+
+    /// Whether the name, or a longer identifier it heads, is on a line that resolves.
+    fn carries(&self, name: &str) -> bool {
+        if let Some(&known) = self.carried.borrow().get(name) {
+            return known;
+        }
+        let carried = !self.non_prose_hits(name, true).is_empty();
+        self.carried.borrow_mut().insert(name.to_string(), carried);
+        carried
+    }
+
+    /// Every file that carries the name outside prose.
+    fn carrier_sites(&self, name: &str) -> BTreeSet<String> {
+        self.non_prose_hits(name, false)
+    }
+
+    fn non_prose_hits(&self, name: &str, first_only: bool) -> BTreeSet<String> {
+        let pattern = Re::new(
+            &format!(r"\b{}(?:_[A-Za-z0-9]+)*\b", pyre::escape(name)),
+            pyre::NONE,
+        );
+        let mut hits = BTreeSet::new();
+        for rel in self.grep_files(name) {
+            // The verifier is a reader of the tree, as the script's pinned data
+            // is: its ports' fixtures spell names in code position and carry
+            // none of them.
+            if rel.starts_with(VERIFIER) {
+                continue;
+            }
+            let read = self.read(&rel);
+            for (i, line) in read.lines.iter().enumerate() {
+                if read.prose.contains(&(i + 1)) || read.pinned.contains(&(i + 1)) {
+                    continue;
+                }
+                if pattern.search(line).is_some() {
+                    hits.insert(rel.clone());
+                    if first_only {
+                        return hits;
+                    }
+                    break;
+                }
+            }
+        }
+        hits
+    }
+
+    /// Every file whose prose spells the name as a code span.
+    fn prose_sites(&self, name: &str) -> BTreeSet<String> {
+        let mut sites = NameSites::new();
+        for rel in self.grep_files(name) {
+            self.spans_of(&rel, |n| n == name, &mut sites);
+        }
+        sites.remove(name).unwrap_or_default()
+    }
+
+    /// The files a search for `needle` reads: in a fixture every file; in the tree every text
+    /// file a match can be in.
+    fn grep_files(&self, needle: &str) -> Vec<String> {
+        if !self.real {
+            return self.paths().map(str::to_string).collect();
+        }
+        let files = self.corpus.files();
+        let held = |i: &usize| {
+            files[*i]
+                .bytes()
+                .is_ok_and(|bytes| !is_binary(bytes) && contains(bytes, needle.as_bytes()))
+        };
+        let found: BTreeSet<usize> = if needle.bytes().all(is_word_byte) {
+            let words = self.words.get_or_init(|| word_index(files));
+            words
+                .range(needle.to_string()..)
+                .take_while(|(word, _)| word.starts_with(needle))
+                .flat_map(|(_, at)| at.iter().copied())
+                .collect()
+        } else {
+            (0..files.len()).collect()
+        };
+        found
+            .into_iter()
+            .filter(held)
+            .map(|i| files[i].path().to_string())
+            .collect()
+    }
+}
+
+/// Where this tree ties `name` to `owner`, or none.
+fn foreign_witness(tree: &Tree, name: &str, owner: &str) -> Option<String> {
+    let carriers = tree.carrier_sites(owner);
+    tree.prose_sites(name)
+        .into_iter()
+        .find(|site| carriers.contains(site))
+        .map(|site| format!("`{site}` spells the name in prose and carries `{owner}`"))
+}
+
+/// The upstream-family axis: (findings, family size, uncarried size).
+fn upstream_findings(tree: &Tree, pinned: &BTreeSet<String>) -> (Vec<String>, usize, usize) {
+    let named = tree.rust_named();
+    let mut findings = Vec::new();
+    if named.is_empty() {
+        findings.push(
+            "no upstream-family name is spelled as code in any Rust prose. This tree reimplements \
+             that API and its own comments cite it constantly, so an empty population is a broken \
+             derivation, not a clean result"
+                .to_string(),
+        );
+        return (findings, 0, 0);
+    }
+    for prefix in UPSTREAM_PREFIXES {
+        let members: Vec<&String> = named.keys().filter(|n| n.starts_with(prefix)).collect();
+        if !members.iter().any(|n| tree.carries(n)) {
+            findings.push(format!(
+                "prefix `{prefix}` has no CARRIED member among the {} name(s) our prose spells \
+                 with it, so it names nothing this tree implements and is not an upstream family \
+                 this axis can speak about -- drop it, or carry one",
+                members.len()
+            ));
+        }
+    }
+    let uncarried: BTreeSet<&String> = named.keys().filter(|n| !tree.carries(n)).collect();
+    for name in uncarried.iter().filter(|n| !pinned.contains(**n)) {
+        let sites: Vec<&str> = named[*name].iter().take(2).map(String::as_str).collect();
+        findings.push(format!(
+            "{}: our prose cites upstream `{name}` and this tree does not carry it. Either provide \
+             it, or stop naming it as ours. If it is deliberately absent, add it to \
+             UPSTREAM_UNCARRIED in this commit so the set stays the record of what we do not \
+             provide",
+            sites.join(", ")
+        ));
+    }
+    for name in pinned.iter().filter(|n| !uncarried.contains(n)) {
+        findings.push(format!(
+            "UPSTREAM_UNCARRIED pins `{name}` and it is no longer uncarried -- this tree now \
+             provides it, or the sentence citing it went. Take it out of the set in the same \
+             commit; a pin that outlives its reason is how a set becomes a list nobody reads"
+        ));
+    }
+    let count = uncarried.len();
+    (findings, named.len(), count)
+}
+
+/// The findings of one absent row, given the names tooling prose spells and those of them
+/// nothing carries.
+fn absent_findings(
+    tree: &Tree,
+    name: &str,
+    row: &Absent,
+    named: &NameSites,
+    unresolved: &NameSites,
+) -> Vec<String> {
+    let mut findings = Vec::new();
+    if !KINDS.contains(&row.kind.as_str()) {
+        findings.push(format!(
+            "ABSENT[{name}] declares kind `{}`, which is not one of {}. An unclassified row is a \
+             FAIL, not a pass.",
+            row.kind,
+            py_tuple(&KINDS)
+        ));
+        return findings;
+    }
+    let Some(naming) = named.get(name) else {
+        findings.push(format!(
+            "ABSENT[{name}] is declared but no tooling prose spells that name any more. Drop the \
+             row in the commit that dropped the sentence."
+        ));
+        return findings;
+    };
+    if !unresolved.contains_key(name) {
+        findings.push(format!(
+            "ABSENT[{name}] says this tree does not carry the name, and it now does. The row \
+             outlived its reason -- drop it."
+        ));
+        return findings;
+    }
+    let pins: BTreeSet<&String> = row.paths.iter().collect();
+    if pins != naming.iter().collect::<BTreeSet<_>>() {
+        let pins: Vec<&String> = pins.into_iter().collect();
+        let naming: Vec<&String> = naming.iter().collect();
+        findings.push(format!(
+            "ABSENT[{name}] pins {} and the prose naming it is {}. A second file picking up the \
+             name is a new claim, not a covered one.",
+            py_str_list(&pins),
+            py_str_list(&naming)
+        ));
+    }
+    if row.kind == "foreign" {
+        match row.owner.as_deref().filter(|o| !o.is_empty()) {
+            None => findings.push(format!(
+                "ABSENT[{name}] is `foreign` and names no owner. A foreign name excuses itself by \
+                 the foreigner this tree actually talks to."
+            )),
+            Some(owner) if !tree.carries(owner) => findings.push(format!(
+                "ABSENT[{name}] is `foreign` to `{owner}`, and `{owner}` occurs nowhere in this \
+                 tree outside prose. Then the tree does not talk to it and the row is prose about \
+                 prose."
+            )),
+            Some(owner) if foreign_witness(tree, name, owner).is_none() => findings.push(format!(
+                "ABSENT[{name}] is `foreign` to `{owner}` and nothing TIES them: no file and \
+                     no cargo package holds both the prose that spells `{name}` and `{owner}` \
+                     outside prose. `{owner}` being live somewhere is the foreigner existing, not \
+                     this name belonging to it -- see `foreign_witness`."
+            )),
+            Some(_) => {}
+        }
+    }
+    findings
+}
+
+/// The gate over `tree`, with the absent table and the upstream pin it runs under.
+fn check_tree(tree: &Tree, absent: &AbsentTable, pinned: &BTreeSet<String>) -> Report {
+    let mut report = Report::default();
+    let named = tree.named();
+    if named.is_empty() {
+        report.code = 1;
+        report.err(
+            "prose-name gate FAIL: no code span in any tooling prose. An empty population agrees \
+             with every rule here, so it is a floor and not a pass -- if the last one really went, \
+             this gate goes in the same commit.",
+        );
+        return report;
+    }
+    let unresolved: NameSites = named
+        .iter()
+        .filter(|(name, _)| !tree.carries(name))
+        .map(|(name, paths)| (name.clone(), paths.clone()))
+        .collect();
+    let mut findings = Vec::new();
+    for (name, paths) in unresolved.iter().filter(|(n, _)| !absent.contains_key(*n)) {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        findings.push(format!(
+            "{}: prose spells `{name}` as code and nothing in this tree carries that name. A \
+             discarded design that survives as a name sends the next reader looking for it, or is \
+             read as evidence that something is handled. Make the name real, describe what the \
+             code actually does, or classify it in ABSENT.",
+            paths.join(", ")
+        ));
+    }
+    for (name, row) in absent {
+        findings.extend(absent_findings(tree, name, row, &named, &unresolved));
+    }
+    for kind in KINDS {
+        if !absent.values().any(|row| row.kind == kind) {
+            findings.push(format!(
+                "kind `{kind}` is declared and no row uses it. A kind nothing exercises is a way \
+                 out that no case ever justified -- drop it in the commit that stops using it."
+            ));
+        }
+    }
+    let (upstream, family, uncarried) = upstream_findings(tree, pinned);
+    findings.extend(upstream);
+    if !findings.is_empty() {
+        report.code = 1;
+        for line in findings {
+            report.err(format!("prose-name gate FAIL: {line}"));
+        }
+        return report;
+    }
+    report.out(format!(
+        "prose-name: OK -- {} name(s) spelled as code in tooling prose; {} carried by this tree, \
+         {} classified absent, all {} and each TIED to its owner by a file that holds both. Rust \
+         prose cites {family} upstream-family name(s); {} carried, {uncarried} pinned as not \
+         provided by this tree.",
+        named.len(),
+        named.len() - unresolved.len(),
+        absent.len(),
+        KINDS.join("/"),
+        family - uncarried
+    ));
+    report
+}
+
+// ---- The selftest's fixtures ------------------------------------------------------------------
+
+/// A fixture: its name, its files, and whether it must pass.
+type Fixture = (&'static str, Vec<(&'static str, &'static str)>, bool);
+
+const CLAIM: &str = r##""""A gate whose prose names `SELFTEST_ONLY_ALPHA`, which it does not have."""
+
+
+def rule(line):
+    return line.startswith("#")
+"##;
+
+const NAMES_RULE: &str = r##""""A gate whose prose names `rule()`."""
+
+
+def rule(line):
+    return line.startswith("#")
+"##;
+
+const SHELL_CLAIM: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "# The lane arms `WZ_SELFTEST_ONLY_REQUIRE=1` and turns a skip into a failure.\n",
+    "echo hello\n",
+);
+
+const CMAKE_SHELL: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "# The build sizes its rings by `CONFIG_WZ_SELFTEST_ONLY_ROWS`.\n",
+    "echo hello\n",
+);
+
+const UPSTREAM_MISSING: &str = concat!(
+    "//! Upstream has `Z_SELFTEST_MISSING`; we do not.\n",
+    "pub fn f() {}\n",
+);
+
+/// The fixtures, in the order the script runs them (sorted by name).
+fn fixtures() -> Vec<Fixture> {
+    let mut out: Vec<Fixture> = vec![
+        ("claim", vec![("scripts/lib/g.py", CLAIM)], false),
+        (
+            "good",
+            vec![(
+                "scripts/lib/g.py",
+                r##""""A gate whose prose names `SELFTEST_ONLY_BETA` and `rule()`.
+
+The environment name `SELFTEST_ONLY_GAMMA` is carried by a value-position
+string below, and `SELFTEST_ONLY_DELTA` only as the head of a longer one.
+"""
+
+import os
+
+SELFTEST_ONLY_BETA = 1
+
+
+def rule(line):
+    if os.environ.get("SELFTEST_ONLY_GAMMA"):
+        return SELFTEST_ONLY_DELTA_WIDE
+    return line.startswith("#")
+
+
+SELFTEST_ONLY_DELTA_WIDE = 2
+"##,
+            )],
+            true,
+        ),
+        (
+            "foreign-owner-absent",
+            vec![(
+                "scripts/lib/g.py",
+                r##""""A gate whose prose names `SELFTEST_ONLY_GHOSTOWNED`, filed against an owner
+this tree does not have. The owner is deliberately NOT written in a code span
+anywhere: a span asserts the name exists, and its existing is the thing under
+test -- spell it and this case reds as a dangling name instead, which is what
+the pinned reason caught on the first run.
+"""
+
+
+def rule(line):
+    return line.startswith("#")
+"##,
+            )],
+            false,
+        ),
+        (
+            "foreign-unwitnessed",
+            vec![(
+                "scripts/lib/g.py",
+                r##""""A gate whose prose names `SELFTEST_ONLY_STRANDED` and files it against
+`selftestowner` -- which really is live in this tree, in another file, and
+never anywhere near this name.
+"""
+
+
+def rule(line):
+    return line.startswith("#")
+"##,
+            )],
+            false,
+        ),
+        (
+            "foreign-witnessed-abroad",
+            vec![
+                (
+                    "scripts/lib/g.py",
+                    r##""""A gate whose prose names `SELFTEST_ONLY_LOADED`, opened through
+`selftestloader`, which this file never spells in code.
+"""
+
+
+def rule(line):
+    return line.startswith("#")
+"##,
+                ),
+                (
+                    "crates/z/src/lib.rs",
+                    concat!(
+                        "//! The loader opens each object with `SELFTEST_ONLY_LOADED`,\n",
+                        "//! which is its flag and not ours.\n",
+                        "\n",
+                        "pub fn open() -> u8 {\n",
+                        "    selftestloader::flag()\n",
+                        "}\n",
+                    ),
+                ),
+            ],
+            true,
+        ),
+        (
+            "ledger-rescue",
+            vec![
+                ("scripts/lib/g.py", CLAIM),
+                (
+                    "docs/.atomic/workspace.atomic.json",
+                    concat!(
+                        "{\"entry\": \"the round that removed `SELFTEST_ONLY_ALPHA` from ",
+                        "the docstring\"}\n",
+                    ),
+                ),
+            ],
+            false,
+        ),
+        (
+            "empty",
+            vec![(
+                "scripts/lib/g.py",
+                r##""""A gate whose prose names nothing at all."""
+
+
+def rule(line):
+    return line.startswith("#")
+"##,
+            )],
+            false,
+        ),
+        ("shell-claim", vec![("scripts/run.sh", SHELL_CLAIM)], false),
+        (
+            "shell-carried",
+            vec![(
+                "scripts/run.sh",
+                concat!(
+                    "#!/usr/bin/env bash\n",
+                    "# The lane arms `WZ_SELFTEST_ONLY_REQUIRE=1` and turns a skip into a failure.\n",
+                    "WZ_SELFTEST_ONLY_REQUIRE=1 echo hello\n",
+                ),
+            )],
+            true,
+        ),
+        (
+            "cmake-carried",
+            vec![
+                ("scripts/run.sh", CMAKE_SHELL),
+                (
+                    "deploy/n/CMakeLists.txt",
+                    concat!(
+                        "# The rows the image keeps.\n",
+                        "list(APPEND env WZ_ROWS=${CONFIG_WZ_SELFTEST_ONLY_ROWS})\n",
+                    ),
+                ),
+            ],
+            true,
+        ),
+        (
+            "cmake-comment-only",
+            vec![
+                ("scripts/run.sh", CMAKE_SHELL),
+                (
+                    "deploy/n/CMakeLists.txt",
+                    concat!(
+                        "# The rows the image keeps (CONFIG_WZ_SELFTEST_ONLY_ROWS).\n",
+                        "list(APPEND env WZ_ROWS=4)\n",
+                    ),
+                ),
+            ],
+            false,
+        ),
+        (
+            "md-does-not-rescue",
+            vec![
+                ("scripts/run.sh", SHELL_CLAIM),
+                ("README.md", "`WZ_SELFTEST_ONLY_REQUIRE` is documented here.\n"),
+            ],
+            false,
+        ),
+        (
+            "upstream-pinned",
+            vec![("crates/y/src/lib.rs", UPSTREAM_MISSING)],
+            true,
+        ),
+        (
+            "upstream-unpinned",
+            vec![("crates/y/src/lib.rs", UPSTREAM_MISSING)],
+            false,
+        ),
+        ("upstream-pin-outlived", vec![], false),
+        ("upstream-empty", vec![("scripts/lib/g.py", NAMES_RULE)], false),
+        (
+            "out-of-scope-prose",
+            vec![
+                (
+                    "crates/x/src/lib.rs",
+                    concat!(
+                        "//! Upstream calls this `AF_SELFTEST_ONLY`.\n",
+                        "pub fn f() {}\n",
+                    ),
+                ),
+                ("scripts/lib/g.py", NAMES_RULE),
+            ],
+            true,
+        ),
+    ];
+    out.sort_by(|a, b| a.0.cmp(b.0));
+    out
+}
+
+/// Written into every fixture but the one about an empty upstream population.
+const BASE_UPSTREAM: (&str, &str) = (
+    "crates/base/src/lib.rs",
+    concat!(
+        "//! Ours mirrors upstream `Z_SELFTEST_CARRIED`, `ZC_SELFTEST_CARRIED`\n",
+        "//! and `ZENOH_SELFTEST_CARRIED` -- one per declared prefix, because a\n",
+        "//! prefix with no carried member is refused and a fixture that omits\n",
+        "//! one would be testing that refusal instead of the axis.\n",
+        "pub const Z_SELFTEST_CARRIED: u8 = 1;\n",
+        "pub const ZC_SELFTEST_CARRIED: u8 = 2;\n",
+        "pub const ZENOH_SELFTEST_CARRIED: u8 = 3;\n",
+    ),
+);
+
+/// Written into every fixture but the one about an empty tooling population.
+const BASE_TOOLING: (&str, &str) = (
+    "scripts/lib/base.py",
+    r##""""A gate whose prose names `rule()`, which it has, and `SELFTEST_ONLY_ABROAD`,
+which it does not -- that one belongs to `selftestowner`, invoked below.
+
+The absent name is here so every fixture EXERCISES the one kind, which the
+kind vocabulary now requires: a kind no row uses fails, so a fixture set that
+never files a row would be testing that failure instead of the case.
+"""
+
+
+def rule(line):
+    return line.startswith("#") and selftestowner
+
+
+selftestowner = 1
+"##,
+);
+
+/// The upstream pin each fixture runs under; absent means the empty set.
+fn fixture_pins(name: &str) -> BTreeSet<String> {
+    match name {
+        "upstream-pinned" => BTreeSet::from(["Z_SELFTEST_MISSING".to_string()]),
+        "upstream-pin-outlived" => BTreeSet::from(["Z_SELFTEST_GHOST".to_string()]),
+        _ => BTreeSet::new(),
+    }
+}
+
+/// Which base a fixture must not get, because that empty population is the case.
+fn fixture_no_base(name: &str) -> Option<&'static str> {
+    match name {
+        "upstream-empty" => Some("upstream"),
+        "empty" => Some("tooling"),
+        _ => None,
+    }
+}
+
+/// The absent row a fixture runs with on top of the base row: name and owner, filed against
+/// `scripts/lib/g.py`.
+fn fixture_absent(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "foreign-owner-absent" => Some(("SELFTEST_ONLY_GHOSTOWNED", "selftestnobody")),
+        "foreign-unwitnessed" => Some(("SELFTEST_ONLY_STRANDED", "selftestowner")),
+        "foreign-witnessed-abroad" => Some(("SELFTEST_ONLY_LOADED", "selftestloader")),
+        _ => None,
+    }
+}
+
+/// The sentence each red fixture is about.
+const FIXTURE_REASON: [(&str, &str); 11] = [
+    ("claim", "SELFTEST_ONLY_ALPHA"),
+    ("cmake-comment-only", "CONFIG_WZ_SELFTEST_ONLY_ROWS"),
+    ("empty", "no code span in any tooling prose"),
+    ("ledger-rescue", "SELFTEST_ONLY_ALPHA"),
+    ("md-does-not-rescue", "WZ_SELFTEST_ONLY_REQUIRE"),
+    ("shell-claim", "WZ_SELFTEST_ONLY_REQUIRE"),
+    ("upstream-empty", "no upstream-family name"),
+    ("upstream-pin-outlived", "Z_SELFTEST_GHOST"),
+    ("upstream-unpinned", "Z_SELFTEST_MISSING"),
+    (
+        "foreign-owner-absent",
+        "occurs nowhere in this tree outside prose",
+    ),
+    ("foreign-unwitnessed", "nothing TIES them"),
+];
+
+/// The gate run over one fixture's tree, under that fixture's absent table and pin.
+fn run_fixture(name: &str, files: &[(&str, &str)]) -> Report {
+    let omit = fixture_no_base(name);
+    let mut absent = AbsentTable::new();
+    if omit != Some("tooling") {
+        absent.insert(
+            "SELFTEST_ONLY_ABROAD".to_string(),
+            Absent::foreign("selftestowner", "scripts/lib/base.py"),
+        );
+    }
+    if let Some((row, owner)) = fixture_absent(name) {
+        absent.insert(row.to_string(), Absent::foreign(owner, "scripts/lib/g.py"));
+    }
+    let mut all: Vec<(&str, &str)> = Vec::new();
+    if omit != Some("upstream") {
+        all.push(BASE_UPSTREAM);
+    }
+    if omit != Some("tooling") {
+        all.push(BASE_TOOLING);
+    }
+    for &(rel, body) in files {
+        all.retain(|(r, _)| *r != rel);
+        all.push((rel, body));
+    }
+    let corpus = Corpus::in_memory(all);
+    check_tree(&Tree::new(&corpus, false), &absent, &fixture_pins(name))
+}
+
+fn selftest() -> Report {
+    let mut report = Report::default();
+    let fixtures = fixtures();
+    let reds: BTreeSet<&str> = fixtures
+        .iter()
+        .filter(|(_, _, want_pass)| !want_pass)
+        .map(|(name, _, _)| *name)
+        .collect();
+    let reasons: BTreeMap<&str, &str> = FIXTURE_REASON.iter().copied().collect();
+    for name in reds.iter().filter(|n| !reasons.contains_key(**n)) {
+        report.err(format!(
+            "prose-name selftest {name}: WRONG -- a fixture that must go RED pins no reason, so it \
+             only asserts that SOMETHING failed"
+        ));
+        report.code = 1;
+    }
+    for name in reasons.keys().filter(|n| !reds.contains(**n)) {
+        report.err(format!(
+            "prose-name selftest {name}: WRONG -- a reason is pinned for a fixture that is not a \
+             RED case (it passes, or it is gone)"
+        ));
+        report.code = 1;
+    }
+    for (name, files, want_pass) in &fixtures {
+        let run = run_fixture(name, files);
+        let mut ok = (run.code == 0) == *want_pass;
+        let mut detail = String::new();
+        if let Some(&why) = reasons.get(name).filter(|_| !*want_pass) {
+            if !run.stderr.contains(why) {
+                ok = false;
+                detail = format!(" -- expected the finding about {}", py_str(why));
+            }
+        }
+        report.out(format!(
+            "prose-name selftest {name}: rc={} want={} {}{detail}",
+            run.code,
+            if *want_pass { "pass" } else { "fail" },
+            if ok { "ok" } else { "WRONG" }
+        ));
+        if !ok {
+            report.code = 1;
+        }
+    }
+    report
+}
+
+/// The gate.
+pub struct ProseNamedIdentifier;
+
+/// The gate, as the registry finds it.
+pub const GATE: &dyn Gate = &ProseNamedIdentifier;
+
+const CLI: Cli = Cli::new(&[
+    Arg::flag(&["--check"], "check").help("walk this tree"),
+    Arg::flag(&["--selftest"], "selftest").help("drive fixtures"),
+])
+.description("prose-named identifier gate");
+
+impl Gate for ProseNamedIdentifier {
+    fn python(&self) -> &'static str {
+        SELF
+    }
+
+    fn check(&self, cx: &Context) -> Report {
+        match cx.corpus() {
+            Ok(corpus) => check_tree(
+                &Tree::new(corpus, true),
+                &absent_table(),
+                &upstream_uncarried(),
+            ),
+            Err(e) => Report::refused(format!("prose-name gate FAIL: {e}")),
+        }
+    }
+
+    fn selftest(&self, _cx: &Context) -> Report {
+        selftest()
+    }
+
+    fn cli(&self) -> Cli {
+        CLI
+    }
+
+    fn main(&self, cx: &Context, argv: &[String]) -> Report {
+        let prog = prog(self);
+        let args = match CLI.parse(prog, argv) {
+            Ok(args) => args,
+            Err(stop) => return stop.into(),
+        };
+        if args.flag("check") == args.flag("selftest") {
+            return CLI
+                .error(prog, "pass exactly one of --check / --selftest")
+                .into();
+        }
+        if args.flag("selftest") {
+            return self.selftest(cx);
+        }
+        self.check(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(name: &str) -> Vec<(&'static str, &'static str)> {
+        fixtures()
+            .into_iter()
+            .find(|f| f.0 == name)
+            .expect("a fixture of that name")
+            .1
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_every_fixture_holds() {
+        let report = selftest();
+        assert_eq!(report.code, 0, "{}\n{}", report.stdout, report.stderr);
+        assert_eq!(report.stdout.lines().count(), 17);
+        assert!(report.stdout.lines().all(|l| l.ends_with(" ok")));
+        assert!(report
+            .stdout
+            .starts_with("prose-name selftest claim: rc=1 want=fail ok\n"));
+        assert!(report.stderr.is_empty());
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_a_claim_names_its_name() {
+        let run = run_fixture("claim", &fixture("claim"));
+        assert_eq!(run.code, 1);
+        assert_eq!(
+            run.stderr,
+            concat!(
+                "prose-name gate FAIL: scripts/lib/g.py: prose spells `SELFTEST_ONLY_ALPHA` as ",
+                "code and nothing in this tree carries that name. A discarded design that ",
+                "survives as a name sends the next reader looking for it, or is read as evidence ",
+                "that something is handled. Make the name real, describe what the code actually ",
+                "does, or classify it in ABSENT.\n",
+            )
+        );
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_a_clean_tree_says_what_it_counted() {
+        let run = run_fixture("good", &fixture("good"));
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert_eq!(
+            run.stdout,
+            concat!(
+                "prose-name: OK -- 5 name(s) spelled as code in tooling prose; 4 carried by this ",
+                "tree, 1 classified absent, all foreign and each TIED to its owner by a file ",
+                "that holds both. Rust prose cites 3 upstream-family name(s); 3 carried, 0 ",
+                "pinned as not provided by this tree.\n",
+            )
+        );
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_reads_a_span_as_a_name_or_a_quotation() {
+        assert_eq!(span_name("WZ_X_REQUIRE=1").as_deref(), Some("WZ_X_REQUIRE"));
+        assert_eq!(span_name("$WZ_X").as_deref(), Some("WZ_X"));
+        assert_eq!(span_name("${WZ_X}").as_deref(), Some("WZ_X"));
+        assert_eq!(span_name("rule()").as_deref(), Some("rule"));
+        assert_eq!(span_name(" rule() ").as_deref(), Some("rule"));
+        assert_eq!(span_name("SKIP"), None);
+        assert_eq!(span_name("|| { x; }"), None);
+        assert_eq!(span_name("WZ_\n  X"), None);
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_reads_prose_by_language() {
+        let py = "\"\"\"Doc.\n\nmore\"\"\"\nx = 1  # note\n\ndef f():\n    \"\"\"One.\"\"\"\n";
+        assert_eq!(
+            python_prose(py).into_iter().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 7]
+        );
+        assert_eq!(
+            prose_lines("deploy/x/CMakeLists.txt", "# a\nb\n")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(prose_lines("a.md", "x\ny").len(), 2);
+        assert_eq!(
+            prose_lines(".githooks/pre-push", "# a\nb")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(
+            prose_lines("a.rs", "//! a\n  * b\nc")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(prose_lines("a.bin", "# a").is_empty());
+        assert_eq!(extension(".githooks/pre-push"), "");
+        assert_eq!(extension("a/.hidden"), "");
+        assert_eq!(extension("a/b.tar.gz"), ".gz");
+        assert!(is_tooling(".githooks/pre-push"));
+        assert!(is_tooling("scripts/x.sh"));
+        assert!(!is_tooling("scripts/x.rs"));
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_skips_the_scripts_pinned_data() {
+        let text = "ABSENT = {\n    \"X\": 1,\n}\nY = 2\nFIXTURES: dict = {}\n";
+        assert_eq!(
+            pinned_data_lines(text).into_iter().collect::<Vec<_>>(),
+            [1, 2, 3, 5]
+        );
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_writes_no_held_name_whole() {
+        for (written, _, _, _) in ABSENT {
+            assert!(written.contains("__"), "{written}");
+            assert!(!spelled(written).contains("__"));
+        }
+        for written in UPSTREAM_UNCARRIED {
+            assert!(written.contains("__"), "{written}");
+        }
+        assert_eq!(upstream_uncarried().len(), UPSTREAM_UNCARRIED.len());
+        assert!(absent_table().keys().all(|k| !k.contains("__")));
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_searches_the_files_a_name_could_be_in() {
+        let corpus = Corpus::in_memory([
+            ("a.sh", "X=1 WZ_ALPHA_BETA=2\n"),
+            ("b.sh", "XWZ_ALPHA\n"),
+            ("c.bin", "WZ_ALPHA\u{0}\n"),
+            ("d.sh", "sce-codegen run\n"),
+        ]);
+        let tree = Tree::new(&corpus, true);
+        assert_eq!(tree.grep_files("WZ_ALPHA"), ["a.sh"]);
+        assert_eq!(tree.grep_files("sce-codegen"), ["d.sh"]);
+        assert!(tree.carries("WZ_ALPHA"));
+        assert!(!tree.carries("WZ_GAMMA"));
+    }
+
+    #[test]
+    fn prose_named_identifier_gate_parses_its_flags_as_argparse_does() {
+        let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
+        let none = GATE.main(&cx, &[]);
+        assert_eq!(none.code, 2);
+        assert!(none
+            .stderr
+            .ends_with("error: pass exactly one of --check / --selftest\n"));
+        let help = GATE.main(&cx, &["-h".to_string()]);
+        assert_eq!(help.code, 0);
+        assert!(help.stdout.contains("prose-named identifier gate"));
+        assert!(help.stdout.contains("--check     walk this tree"));
+    }
+}

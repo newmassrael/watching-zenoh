@@ -146,6 +146,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("concurrent-reads", &["core", "pico"]),
     ("reassembly-router", &["core", "pico"]),
     ("handshake-regions", &["core", "pico"]),
+    ("lease-expiry-close", &["core", "pico", "c"]),
     ("ext-body-rules", &["core", "pico"]),
     ("outbound-key-canon", &["core", "pico"]),
     ("scouting-ext-read-past", &["core", "pico"]),

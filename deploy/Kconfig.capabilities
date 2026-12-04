@@ -982,6 +982,13 @@ config WZ_CAP_HANDSHAKE_REGIONS
 	  The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced.
 	  Exported by: pico.
 
+config WZ_CAP_LEASE_EXPIRY_CLOSE
+	bool "lease-expiry-close"
+	default y
+	help
+	  A session whose peer's lease expired tells the peer with a Close carrying EXPIRED before it lets the link go, as zenoh-pico's lease task does. Off, as zenoh's transport ends such a link, the expiry ends the link with nothing on the wire, as a lost link ends.
+	  Exported by: pico, c.
+
 config WZ_CAP_EXT_BODY_RULES
 	bool "ext-body-rules"
 	default y

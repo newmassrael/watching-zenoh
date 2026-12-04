@@ -56,6 +56,11 @@ body opens a ledger:
   NO-STOP   no `python3 scripts/lib/<m>.py ... || return 1`; inside a ledger a gate
             is a leg, and a gate never needs to stop its lane
 
+A gate run through its wz-verify port (`bash scripts/wz-verify.sh <m> ...`) is
+gate <m> in every rule here and in the census below: the port judges with the
+same module's rules, so moving a gate to its port changes neither its
+independence nor its place among the legs.
+
 For every other lane:
 
   STRAY     no `_runci_leg` (it would run with no ledger to record it)
@@ -100,12 +105,18 @@ RUN_CI = ROOT / "scripts" / "run-ci.sh"
 
 DISPATCH = re.compile(r"^run_layer ([A-Za-z0-9]+) (layer_[a-z0-9_]+) \|\| overall=1$", re.M)
 LEG_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-GATE_CMD = re.compile(r"^\s*python3\s+scripts/lib/([A-Za-z0-9_]+)\.py\b")
+#: A gate runs as its script or as its wz-verify port (scripts/wz-verify.sh), which
+#: is named by the module it ports; either way it is the same gate of that module.
+GATE_CMD = re.compile(
+    r"^\s*(?:python3\s+scripts/lib/([A-Za-z0-9_]+)\.py|bash\s+scripts/wz-verify\.sh\s+([A-Za-z0-9_]+))(?=\s|$)"
+)
 STOP_GUARD = re.compile(r"\|\|\s*return\s+1\b")
 OPEN = re.compile(r"^\s*_runci_legs_open\b")
 LEG = re.compile(r"^\s*_runci_leg\s")
 CLOSE_BARE = "_runci_legs_close"
 SCRIPT_GATE = re.compile(r"^scripts/lib/([A-Za-z0-9_]+)\.py$")
+PORT = "scripts/wz-verify.sh"
+PORT_GATE = re.compile(r"^[A-Za-z0-9_]+$")
 
 #: Lanes whose independent gates still stop at the first red, each with what it
 #: takes to move it. Shrinks only: the census fails a lane here that stopped
@@ -193,10 +204,13 @@ def parse_leg(line: str) -> tuple[str, list[str], list[str], str]:
 
 
 def gate_module(cmd: list[str]) -> str | None:
+    """The gate module a leg's command runs, by its script or by its wz-verify port."""
     if len(cmd) >= 2 and cmd[0] == "python3":
         m = SCRIPT_GATE.match(cmd[1])
         if m:
             return m.group(1)
+    if len(cmd) >= 3 and cmd[0] == "bash" and cmd[1] == PORT and PORT_GATE.match(cmd[2]):
+        return cmd[2]
     return None
 
 
@@ -205,7 +219,7 @@ def stop_gate_modules(code: list[tuple[int, str]]) -> list[tuple[int, str]]:
     for n, line in code:
         m = GATE_CMD.match(line)
         if m and STOP_GUARD.search(line):
-            found.append((n, m.group(1)))
+            found.append((n, m.group(1) or m.group(2)))
     return found
 
 
@@ -265,7 +279,7 @@ def check_ledger(lane: str, code: list[tuple[int, str]]) -> tuple[list[str], int
         if selftest and name != selftest and selftest in declared:
             if not _reaches(deps, selftest, deps_of):
                 out.append(
-                    f"{where}: runs `{module}.py` and does not lean on `{selftest}`, "
+                    f"{where}: runs gate `{module}` and does not lean on `{selftest}`, "
                     "declared above it; a gate that fails its own fixtures grades "
                     "nothing"
                 )
@@ -273,7 +287,7 @@ def check_ledger(lane: str, code: list[tuple[int, str]]) -> tuple[list[str], int
         deps_of[name] = deps
     for n, module in stop_gate_modules(code):
         out.append(
-            f"Layer {lane} (line {n}): `{module}.py ... || return 1` inside a ledger "
+            f"Layer {lane} (line {n}): gate `{module} ... || return 1` inside a ledger "
             "lane; make it a leg"
         )
     if not declared:
@@ -501,7 +515,20 @@ def selftest() -> int:
     expect("a stop-at-first gate inside a ledger lane",
            clean.replace("    _runci_legs_close\n",
                          "    python3 scripts/lib/four.py || return 1\n    _runci_legs_close\n", 1),
-           "`four.py ... || return 1` inside a ledger lane")
+           "gate `four ... || return 1` inside a ledger lane")
+    expect("a port's stop-at-first gate inside a ledger lane",
+           clean.replace("    _runci_legs_close\n",
+                         "    bash scripts/wz-verify.sh four --check || return 1\n"
+                         "    _runci_legs_close\n", 1),
+           "gate `four ... || return 1` inside a ledger lane")
+    expect("a port's grade that does not lean on its own selftest",
+           clean.replace("--after one.selftest -- python3 scripts/lib/one.py --check",
+                         "-- bash scripts/wz-verify.sh one --check"),
+           "does not lean on `one.selftest`")
+    expect("a port's grade that leans on its own selftest",
+           clean.replace("-- python3 scripts/lib/one.py --check",
+                         "-- bash scripts/wz-verify.sh one --check"),
+           None)
     expect("a leg in a lane with no ledger",
            clean.replace("    return 0\n}\n", "    _runci_leg x -- true\n    return 0\n}\n", 1),
            "in a lane with no ledger")
@@ -509,6 +536,14 @@ def selftest() -> int:
                               "python3 scripts/lib/five.py || return 1")
     expect("two independent gates that stop at the first red", two_gates,
            "run 2 independent gates")
+    expect("a gate and a port's gate that stop at the first red",
+           clean.replace("python3 scripts/lib/three.py || return 1",
+                         "bash scripts/wz-verify.sh five --check || return 1"),
+           "run 2 independent gates")
+    expect("a script and its own port are one gate, not two",
+           clean.replace("python3 scripts/lib/three.py || return 1",
+                         "bash scripts/wz-verify.sh three --check || return 1"),
+           None)
     expect("the same lane, carried in BASELINE", two_gates, None, {"B": "why"})
     expect("a BASELINE lane that stopped matching", clean,
            "no longer stops between independent", {"B": "why"})
