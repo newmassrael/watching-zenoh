@@ -1500,6 +1500,44 @@ fn a_get_whose_last_leg_is_not_sent_ends_at_once_and_is_handed_out_once() {
     });
 }
 
+/// A get whose one leg is its last and whose request its link refused is refused, and told so: its
+/// callback is told it was refused and handed nothing, though the forget of its last leg ended
+/// the get answered and the ended gets are handed out between that hold and the call's return,
+/// as another thread's step may (`Takes::hands_out_mid_issue`). The CONTROL is the first get,
+/// issued and open. Turned red by a refusal not marked in the hold whose forget ended the get
+/// (`refuse_get_in` in `CoopEngine::ask_legs`'s walk of the links, or in its hold of the legs
+/// no link took): the hand-out tells the get answered.
+#[test]
+fn a_get_refused_after_its_last_leg_ended_it_is_told_refused_whatever_runs_between() {
+    each_seed(|seed| {
+        use wz_capi_port::GetOutcome;
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        sim.lose_writes_to(STAND_IN_AT);
+        let (issued, first) = ask(&engine, "demo/g/a", &remote_get(), None);
+        assert_eq!(issued, Ok(1), "CONTROL: the first get's leg is written");
+        assert!(!ended(&first), "CONTROL: the first get is open");
+
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(true, Ordering::SeqCst);
+        let (refused, told) = ask_told(&engine, "demo/g/b", &remote_get(), None);
+        engine
+            .takes
+            .hands_out_mid_issue
+            .store(false, Ordering::SeqCst);
+        assert_eq!(refused, Err(Refusal::Unavailable), "the get is told why");
+        assert!(told.dropped(), "the get ended before it returned");
+        assert_eq!(told.end(), Some(GetOutcome::Refused));
+        assert_eq!(
+            told.after_drop.load(Ordering::SeqCst),
+            0,
+            "told before the drop"
+        );
+    });
+}
+
 /// A session that sends to each of its peers passes over a face whose link ended under it, which
 /// no read has let go of yet, as over a face that is not up: a get whose one face it is asks
 /// nobody and ends before it returns. A client's one link is its session's, and its get is
@@ -1637,8 +1675,8 @@ struct Told {
 
 impl Told {
     fn end(&self) -> Option<wz_capi_port::GetOutcome> {
-        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, TimedOut};
-        [Answered, TimedOut, Cancelled, Closed]
+        use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, Refused, TimedOut};
+        [Answered, TimedOut, Cancelled, Closed, Refused]
             .into_iter()
             .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
     }

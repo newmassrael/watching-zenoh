@@ -118,6 +118,14 @@ impl ReplyRow {
         self.shown.cancelled.store(true, Ordering::Release);
     }
 
+    /// Refuse the get, with the session held, in the hold that decides the call answers an error:
+    /// no call of its callback hands anything from here, and its callback is told it was refused
+    /// whatever end its retirement notes after (`ReplyCallback::refuse`).
+    pub(crate) fn refuse(&self) {
+        self.cancel();
+        self.sink.refuse();
+    }
+
     /// Tell the get's callback how the get ended, with the session held, as its row is retired.
     pub(crate) fn end_as(&self, end: GetOutcome) {
         self.sink.note_end(end);
