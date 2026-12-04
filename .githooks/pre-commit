@@ -346,6 +346,32 @@ if [[ -n "$staged_lock_subject" ]]; then
     fi
 fi
 
+# ─── Check 8: every staged shell script parses (2026-12-05) ───────
+# grades: index-content
+#
+# A script that no longer parses fails every lane that sources it, and nothing
+# local refused it: Layer L parses `scripts/run-ci.sh` only when a lock subject
+# is staged (Check 7), so a commit touching the script alone went through. MEASURED,
+# 2026-12-05: an apostrophe in a quoted `${var:-default}` left run-ci.sh unparsable
+# and reached the integration branch. `bash -n` reads the STAGED BYTES, so the
+# check grades what this commit carries, in milliseconds a file.
+staged_shell=$(_staged_matching '(\.sh$|^\.githooks/[^/]+$)' 'ACMR') || exit 1
+if [[ -n "$staged_shell" ]]; then
+    shell_bad=0
+    while IFS= read -r sh_path; do
+        [[ -n "$sh_path" ]] || continue
+        if ! sh_err="$(git show ":$sh_path" | bash -n 2>&1)"; then
+            echo "pre-commit: $sh_path does not parse as staged (bash -n):" >&2
+            printf '  %s\n' "$sh_err" >&2
+            shell_bad=1
+        fi
+    done <<<"$staged_shell"
+    if (( shell_bad )); then
+        echo "  Fix the script and stage it again." >&2
+        exit 1
+    fi
+fi
+
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
 # grades: worktree
 #
