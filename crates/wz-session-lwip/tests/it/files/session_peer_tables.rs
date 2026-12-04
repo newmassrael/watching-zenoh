@@ -26,9 +26,10 @@
 // Fixed-memory step S9a -- the tables a peer writes live in the session slot: two
 // real sessions in two slots, a flood through one handle refused and counted
 // there and not in the other, and a slot that comes back empty. It needs the slot
-// (the file is empty without it) and the session halves a pair of sessions is
-// built from.
+// (the file is empty without it), the session halves a pair of sessions is built
+// from, and the heap the test's boxed sink and growable tables are made on.
 #![cfg(all(
+    feature = "alloc",
     feature = "session-unicast-open",
     feature = "session-unicast-accept",
     feature = "pubsub-put",
