@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Repay a feature-combination defect: the tokio-engine pico library built without queryable did not compile. The matching listener's remote-queryables arm was gated by declare-queryable, while the application's queryable registry it read exists only with query-queryable. Its local half now reads that registry only where the registry exists and is false elsewhere, the rule the querier's watch already seeds by, so no build gains a field.
+'''
+changes = '''
+- runtime-tokio: a matching vote reads local queryables only where they exist
+'''
+verification = '''
+wz-capi-pico's ffi tests passed by name (5) in the tokio-engine form without queryable, which failed to compile before. Every other lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
