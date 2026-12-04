@@ -321,7 +321,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
         match c {
             '\t' => {
                 let pad = 8 - column % 8;
-                munged.extend(std::iter::repeat(' ').take(pad));
+                munged.extend(std::iter::repeat_n(' ', pad));
                 column += pad;
             }
             '\n' | '\r' => {
@@ -726,51 +726,68 @@ pub fn py_repr_str(s: &str) -> String {
 mod tests {
     use super::*;
 
-    /// Each text with what CPython 3.12's `int()` (none: refused; `Some(None)`: read, past an
-    /// `i64`) and `float()` (its `repr`) give for it.
+    /// What CPython 3.12's `int()` gives for a text.
+    #[derive(Clone, Copy)]
+    enum Int {
+        Refused,
+        Read(i64),
+        PastI64,
+    }
+    use Int::{PastI64, Read, Refused};
+
+    /// Each text with what CPython 3.12's `int()` and `float()` (its `repr`, none: refused)
+    /// give for it.
     #[test]
     fn py_int_and_float_read_what_python_reads() {
-        let cases: &[(&str, Option<Option<i64>>, Option<&str>)] = &[
-            (" 12 ", Some(Some(12)), Some("12.0")),
-            ("1_000", Some(Some(1000)), Some("1000.0")),
-            ("1__0", None, None),
-            ("_1", None, None),
-            ("1_", None, None),
-            ("+7", Some(Some(7)), Some("7.0")),
-            ("-0", Some(Some(0)), Some("-0.0")),
-            ("", None, None),
-            (" ", None, None),
-            ("0x10", None, None),
-            ("012", Some(Some(12)), Some("12.0")),
-            ("1.5", None, Some("1.5")),
-            ("abc", None, None),
-            ("99999999999999999999", Some(None), Some("1e+20")),
-            (" -2.5e3 ", None, Some("-2500.0")),
-            ("1_0.2_5", None, Some("10.25")),
-            ("1_.5", None, None),
-            ("1._5", None, None),
-            (".5", None, Some("0.5")),
-            ("5.", None, Some("5.0")),
-            (".", None, None),
-            ("e5", None, None),
-            ("1e", None, None),
-            ("1e+_5", None, None),
-            ("1e_5", None, None),
-            ("INF", None, Some("inf")),
-            ("-Infinity", None, Some("-inf")),
-            ("nan", None, Some("nan")),
-            ("+NaN", None, Some("nan")),
-            ("infx", None, None),
-            ("1E5", None, Some("100000.0")),
-            ("0x1p3", None, None),
-            ("1_e5", None, None),
-            ("1e5_0", None, Some("1e+50")),
-            ("+.5e-3", None, Some("0.0005")),
-            ("\t7\n", Some(Some(7)), Some("7.0")),
+        let cases: &[(&str, Int, Option<&str>)] = &[
+            (" 12 ", Read(12), Some("12.0")),
+            ("1_000", Read(1000), Some("1000.0")),
+            ("1__0", Refused, None),
+            ("_1", Refused, None),
+            ("1_", Refused, None),
+            ("+7", Read(7), Some("7.0")),
+            ("-0", Read(0), Some("-0.0")),
+            ("", Refused, None),
+            (" ", Refused, None),
+            ("0x10", Refused, None),
+            ("012", Read(12), Some("12.0")),
+            ("1.5", Refused, Some("1.5")),
+            ("abc", Refused, None),
+            ("99999999999999999999", PastI64, Some("1e+20")),
+            (" -2.5e3 ", Refused, Some("-2500.0")),
+            ("1_0.2_5", Refused, Some("10.25")),
+            ("1_.5", Refused, None),
+            ("1._5", Refused, None),
+            (".5", Refused, Some("0.5")),
+            ("5.", Refused, Some("5.0")),
+            (".", Refused, None),
+            ("e5", Refused, None),
+            ("1e", Refused, None),
+            ("1e+_5", Refused, None),
+            ("1e_5", Refused, None),
+            ("INF", Refused, Some("inf")),
+            ("-Infinity", Refused, Some("-inf")),
+            ("nan", Refused, Some("nan")),
+            ("+NaN", Refused, Some("nan")),
+            ("infx", Refused, None),
+            ("1E5", Refused, Some("100000.0")),
+            ("0x1p3", Refused, None),
+            ("1_e5", Refused, None),
+            ("1e5_0", Refused, Some("1e+50")),
+            ("+.5e-3", Refused, Some("0.0005")),
+            ("\t7\n", Read(7), Some("7.0")),
         ];
         for (text, want_int, want_float) in cases {
-            assert_eq!(is_int(text), want_int.is_some(), "is_int({text:?})");
-            assert_eq!(int(text), want_int.flatten(), "int({text:?})");
+            assert_eq!(
+                is_int(text),
+                !matches!(want_int, Refused),
+                "is_int({text:?})"
+            );
+            let read = match *want_int {
+                Read(n) => Some(n),
+                Refused | PastI64 => None,
+            };
+            assert_eq!(int(text), read, "int({text:?})");
             let got = float(text);
             match want_float {
                 None => assert_eq!(got, None, "float({text:?})"),

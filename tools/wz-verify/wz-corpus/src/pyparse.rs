@@ -1401,8 +1401,7 @@ impl Parser {
         }
         let start = self.pos;
         let mut left = self.binary(level + 1)?;
-        loop {
-            let Tok::Op(o) = self.tok() else { break };
+        while let Tok::Op(o) = self.tok() {
             let Some(&(_, op)) = LEVELS[level].iter().find(|(s, _)| s == o) else {
                 break;
             };
