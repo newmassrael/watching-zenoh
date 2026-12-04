@@ -84,11 +84,6 @@ class Exemption(NamedTuple):
 
 
 EXEMPT: dict[tuple[str, str], Exemption] = {
-    ("wz-session-mcu", "pool-monitor"): Exemption(
-        "forward",
-        "the high-water marks of the runtime's and the session core's tables, each turned on by a "
-        "leg of its own crate; the shell lists the pools with or without it",
-    ),
     ("wz-runtime-coop", "interest-answer"): Exemption(
         "forward",
         "the answering end of a peer's Interest, the session core's feature of the same name, which "
