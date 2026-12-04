@@ -40,6 +40,8 @@ use crate::qos::Priority;
 use crate::sample::EncodingHint;
 use crate::sample::{EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, TimestampHint};
 use crate::send_wire_error::SendWireError;
+#[cfg(feature = "publish-statements")]
+use crate::session_zid::SessionZid;
 
 /// Options bundle for a publish. Carries the locality routing predicate
 /// (`allowed_destination`), the reliability and the [`SampleKind`] discriminator that selects Put
@@ -84,6 +86,14 @@ pub struct PublishOptions<'a> {
     /// when every link promised room.
     #[cfg(feature = "publish-statements")]
     pub atomic_tx: bool,
+    /// The one node the publish is sent to (as `targeted-query` addresses a query): `None` (the
+    /// default, and upstream's behaviour) sends to every link that wants it. A publish addressed
+    /// to a node goes on the link that reaches that node and on no other, to no multicast group
+    /// and not to the session's own subscribers; a node no link reaches is sent nothing, and the
+    /// publish is never widened to the others. The identity is the node's as the handshake gave
+    /// the link ([`crate::peer_target`]). Held by value, so options kept past their call keep it.
+    #[cfg(feature = "publish-statements")]
+    pub target_peer: Option<SessionZid>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -213,6 +223,8 @@ impl<'a> PublishOptions<'a> {
             admission_retry: self.admission_retry,
             #[cfg(feature = "publish-statements")]
             atomic_tx: self.atomic_tx,
+            #[cfg(feature = "publish-statements")]
+            target_peer: self.target_peer,
             reliability: self.reliability,
             kind: self.kind,
             timestamp: self.timestamp.clone(),
@@ -247,6 +259,8 @@ impl<'a> PublishOptions<'a> {
             admission_retry,
             #[cfg(feature = "publish-statements")]
             atomic_tx,
+            #[cfg(feature = "publish-statements")]
+            target_peer,
             reliability,
             kind,
             timestamp,
@@ -269,6 +283,8 @@ impl<'a> PublishOptions<'a> {
                 admission_retry,
                 #[cfg(feature = "publish-statements")]
                 atomic_tx,
+                #[cfg(feature = "publish-statements")]
+                target_peer,
                 reliability,
                 kind,
                 timestamp,
@@ -355,6 +371,30 @@ impl<'a> PublishOptions<'a> {
     pub fn with_atomic_tx(mut self) -> Self {
         self.atomic_tx = true;
         self
+    }
+
+    /// Address the publish to the node `zid` names alone ([`Self::target_peer()`]). The entry point
+    /// admits it by the session's policy before it reaches an engine, and an engine that cannot
+    /// send to one node refuses it by name.
+    #[cfg(feature = "publish-statements")]
+    pub fn with_target_peer(mut self, zid: SessionZid) -> Self {
+        self.target_peer = Some(zid);
+        self
+    }
+
+    /// The one node the publish is addressed to, `None` for every node: always `None` in a build
+    /// without `publish-statements`, which holds no target, so an engine reads it whatever the
+    /// build.
+    #[inline]
+    pub fn target_peer(&self) -> Option<&[u8]> {
+        #[cfg(feature = "publish-statements")]
+        {
+            self.target_peer.as_ref().map(SessionZid::as_slice)
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            None
+        }
     }
 
     /// Pin the reliability hint.
@@ -749,9 +789,9 @@ impl<'a> PublishOptions<'a> {
     }
 
     /// The first statement these options make beside what they send, in the order a set of
-    /// links, a retry, the all-or-none form: `None` for a publish that states none, as the
-    /// defaults do. What an engine that honours none of them refuses a publish by, and what keeps
-    /// a publish off the plain lane ([`Self::plain_put_params`]).
+    /// links, a retry, the all-or-none form, a target node: `None` for a publish that states
+    /// none, as the defaults do. What an engine that honours none of them refuses a publish by,
+    /// and what keeps a publish off the plain lane ([`Self::plain_put_params`]).
     #[cfg(feature = "publish-statements")]
     pub fn statement(&self) -> Option<PublishStatement> {
         if self.links.is_restricted() {
@@ -760,6 +800,8 @@ impl<'a> PublishOptions<'a> {
             Some(PublishStatement::AdmissionRetry)
         } else if self.atomic_tx {
             Some(PublishStatement::AtomicTx)
+        } else if self.target_peer.is_some() {
+            Some(PublishStatement::TargetPeer)
         } else {
             None
         }
@@ -785,6 +827,8 @@ pub enum PublishStatement {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
+    /// The one node a publish is addressed to ([`PublishOptions::target_peer()`]).
+    TargetPeer,
 }
 
 /// Whether this build sends a plain Put from borrowed bytes, which is the one answer
@@ -797,7 +841,7 @@ pub enum PublishStatement {
 pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 
 /// The facts a plain Put is sent from ([`PublishOptions::plain_put_params`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlainPutParams {
     /// Where the Put may go: the wire, this session's own subscribers, or both.
     pub destination: Locality,
@@ -809,6 +853,26 @@ pub struct PlainPutParams {
     pub express: bool,
     /// The priority conduit it rides.
     pub priority: Priority,
+}
+
+impl PlainPutParams {
+    /// Options that make this plain Put, for a holder that sends it the general way: a put with
+    /// each fact laid over it, of which [`PublishOptions::plain_put_params`] answers these facts
+    /// again. A Put that carries no QoS byte and rides another conduit than the default's (a
+    /// build without `pubsub-qos`, whose byte never reaches the wire) keeps its conduit in a
+    /// byte the wire leaves out, as the options it was read off kept it.
+    pub fn options(&self) -> PublishOptions<'static> {
+        let qos = self.qos.or_else(|| {
+            (self.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+        });
+        PublishOptions {
+            allowed_destination: self.destination,
+            reliability: Reliability::from_reliable_bool(self.reliable),
+            qos,
+            ..PublishOptions::put()
+        }
+    }
 }
 
 /// W3 (SCE pin 7a94d084a) — typed reject from the literal / direct-aliased publish path (the
@@ -880,6 +944,13 @@ pub enum PublishError {
     /// ([`SendWireError::FeatureDisabled`]). No wire bytes were emitted. An engine's own publish
     /// runs its loopback leg alone in such a build and does not answer it.
     FeatureDisabled,
+    /// The publication may not be dropped, its link took nothing within the deadline its queue
+    /// states, and the `tx-expiry-keeps-session` policy kept the session: the message was dropped
+    /// and the caller is told ([`SendWireError::Expired`]). No wire bytes of it were emitted. Kept
+    /// apart from [`Self::TransportUnavailable`], which a fan-out reads as a link that is down and
+    /// skips: read so, the put would be answered as sent and never reach the peer. Under upstream's
+    /// behaviour the session closes instead, and this is never answered.
+    Expired,
     /// The session's owner asks its sends to try for room and the Push's link had none now
     /// ([`SendWireError::NoRoom`]). No wire bytes were emitted and nothing was counted as a drop;
     /// the publication is its caller's to send again once the link has room.
@@ -939,6 +1010,11 @@ impl core::fmt::Display for PublishError {
                 "PublishError: this build has no Push codec (codec-push is off); \
                  the Push was not emitted"
             ),
+            PublishError::Expired => write!(
+                f,
+                "PublishError: the link took nothing within the deadline and the \
+                 session was kept; the Push was dropped"
+            ),
             PublishError::NoRoom => write!(
                 f,
                 "PublishError: the session tries for room and the link had none \
@@ -968,17 +1044,19 @@ impl From<SendWireError> for PublishError {
             // folds into the two classes this type already distinguishes, as the codec's and
             // the reassembly slot's bounds do above, rather than adding a variant that only one
             // feature of this crate defines: an engine in another crate matches this type
-            // exhaustively and cannot name that feature. A dry pool and a gone writer are
-            // moments the same send may get past (the pool refills, the session re-establishes);
-            // a frame past the link's budget is a message that can never be sent as it is.
+            // exhaustively and cannot name that feature. A dry pool, a full buffer and a gone
+            // writer are moments the same send may get past (the pool refills, the buffer drains,
+            // the session re-establishes); a frame past the link's budget is a message that can
+            // never be sent as it is.
             #[cfg(feature = "tx-lend-only")]
             SendWireError::LinkRefused(cause) => match cause {
-                crate::link::LinkDropCause::NoTxSlot | crate::link::LinkDropCause::WriterGone => {
-                    PublishError::TransportUnavailable
-                }
+                crate::link::LinkDropCause::NoTxSlot
+                | crate::link::LinkDropCause::NoRoom
+                | crate::link::LinkDropCause::WriterGone => PublishError::TransportUnavailable,
                 crate::link::LinkDropCause::Oversize => PublishError::ExceedsCapacity,
             },
             SendWireError::HeldConduit => PublishError::HeldConduit,
+            SendWireError::Expired => PublishError::Expired,
             SendWireError::NoRoom => PublishError::NoRoom,
         }
     }
@@ -1229,6 +1307,22 @@ mod plain_put_tests {
         assert!(text.contains("codec-push"), "{text}");
     }
 
+    /// A blocking send that expired on a session the policy kept is a publish refused as expired,
+    /// not as a link that is down, which a fan-out skips and answers as sent. Turned red by an arm
+    /// that folds the expiry into `TransportUnavailable`.
+    #[test]
+    fn an_expired_send_is_a_publish_refused_as_expired() {
+        assert_eq!(
+            PublishError::from(SendWireError::Expired),
+            PublishError::Expired
+        );
+        assert_ne!(
+            PublishError::from(SendWireError::Expired),
+            PublishError::from(SendWireError::TransportUnavailable),
+            "CONTROL: a link that is down keeps its own answer"
+        );
+    }
+
     /// A send a session that tries for room found none for is a publish and a declaration that
     /// found none, each still its caller's, not a refusal of another kind. Turned red by an arm of
     /// either projection that maps it elsewhere.
@@ -1276,6 +1370,32 @@ mod plain_put_tests {
             SENDS_PLAIN_PUTS
         );
         assert!(PublishOptions::del().plain_put_params().is_none());
+    }
+
+    /// The options a plain way makes are read back as that plain way, whatever it says of its
+    /// destination, reliability, priority, congestion and express: a holder that sends a plain
+    /// Put the general way sends the same Put. Turned red by a fact `PlainPutParams::options`
+    /// leaves out.
+    #[cfg(all(feature = "codec-push", feature = "pubsub-qos"))]
+    #[test]
+    fn the_options_of_a_plain_way_are_that_plain_way() {
+        let made = [
+            PublishOptions::put(),
+            PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_reliability(Reliability::BestEffort),
+            PublishOptions::put()
+                .with_priority(Priority::RealTime)
+                .with_congestion_control(CongestionControl::Block)
+                .with_express(true),
+            PublishOptions::put()
+                .with_locality(Locality::SessionLocal)
+                .with_priority(Priority::Background),
+        ];
+        for options in made {
+            let params = options.plain_put_params().expect("a plain put");
+            assert_eq!(params.options().plain_put_params(), Some(params));
+        }
     }
 
     #[cfg(feature = "publish-statements")]
@@ -1370,6 +1490,37 @@ mod plain_put_tests {
                 .statement(),
             Some(PublishStatement::Links),
             "a set of links is named first"
+        );
+    }
+
+    /// A publish addressed to one node names it as its statement, leaves the plain lane, which
+    /// writes to every face, and keeps the node through a clone and through the options kept past
+    /// their call. Turned red by a target that goes unnamed, or one a kept copy drops.
+    #[cfg(feature = "publish-statements")]
+    #[test]
+    fn a_publish_addressed_to_one_node_names_it_and_keeps_it() {
+        let node = SessionZid::new(&[0xc7, 0xd1]).expect("a zid");
+        assert_eq!(PublishOptions::put().target_peer(), None);
+        let addressed = PublishOptions::put().with_target_peer(node);
+        assert_eq!(addressed.target_peer(), Some(&[0xc7, 0xd1][..]));
+        assert_eq!(addressed.statement(), Some(PublishStatement::TargetPeer));
+        assert!(addressed.plain_put_params().is_none());
+        assert_eq!(
+            addressed.clone().target_peer,
+            Some(node),
+            "it survives a clone"
+        );
+        let (kept, _, _) = addressed.lend_apart();
+        assert_eq!(kept.target_peer, Some(node), "a kept copy keeps it");
+        let (owned, _) = addressed.into_owned_parts();
+        assert_eq!(owned.target_peer, Some(node), "an owned copy keeps it");
+        assert_eq!(
+            PublishOptions::put()
+                .with_target_peer(node)
+                .with_atomic_tx()
+                .statement(),
+            Some(PublishStatement::AtomicTx),
+            "a target is named after the all-or-none form"
         );
     }
 

@@ -9,6 +9,7 @@
 //! spellings resolved "path or base64" before this value was made is not (the reading is
 //! `wz-tls-pem`'s).
 
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The TLS material a C-ABI `z_open` carries, already RESOLVED to PEM bytes.
@@ -41,10 +42,12 @@ pub struct CapiTlsConfig {
     /// leaves a `tls/...` dial without TLS material, which the runtime reports
     /// as an unsupported dial rather than silently dialing in the clear.
     pub root_ca_pem: Option<Vec<u8>>,
-    /// Whether the peer cert's SAN must match the dialed host (pico
-    /// `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`). pico's own default is
-    /// `false`, and the stock examples rely on it: they dial a numeric
-    /// `tls/127.0.0.1:<port>` while their bundled cert names `localhost`.
+    /// Whether the peer cert must name the dialed host (pico
+    /// `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`, zenoh's `verify_name_on_connect`). Both
+    /// upstreams check the name unless told not to; the stock pico examples state `"false"`
+    /// themselves, as they dial a numeric `tls/127.0.0.1:<port>` while their bundled cert names
+    /// `localhost`. [`Default`] leaves it `false` as part of the cert-free value a non-TLS open
+    /// passes; an edge that reads TLS keys states it itself.
     pub verify_name_on_connect: bool,
     /// The client cert a MUTUAL-TLS dial presents (pico
     /// `Z_CONFIG_TLS_CONNECT_CERTIFICATE{,_BASE64}_KEY` + its private key),
@@ -87,6 +90,65 @@ impl core::fmt::Debug for CapiTlsConfig {
             .field("listen_key_pem", &PemSize(&self.listen_key_pem))
             .field("require_client_auth", &self.require_client_auth)
             .finish()
+    }
+}
+
+/// The half of a link a value of TLS material is made for: the end that dials, or the end that
+/// listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsRole {
+    /// The end that dials an endpoint.
+    Dial,
+    /// The end that listens on an endpoint.
+    Listen,
+}
+
+/// The material of one endpoint whose locator states TLS keys of its own, already laid over the
+/// session's by the edge that holds the key spellings.
+#[derive(Debug, Clone)]
+pub struct EndpointTls {
+    /// The endpoint's text as the engine is handed it: what its dial or its listen names it by.
+    pub endpoint: String,
+    /// Whether the endpoint is dialled or listened on.
+    pub role: TlsRole,
+    /// The material a link of the endpoint is made of.
+    pub tls: CapiTlsConfig,
+}
+
+/// The TLS material of a session's links: the session's own, and that of each endpoint whose
+/// locator states keys of its own.
+///
+/// zenoh-pico reads a `tls/` locator's `#` config with its link's keys and fills each key the
+/// locator leaves out from the session's config before the link is made, for a dial and a listen
+/// alike, so an endpoint's material differs from its neighbour's only by what its own locator
+/// states. The merge is the edge's, which knows the key spellings; an engine only asks which
+/// material a link of an endpoint is made of ([`Self::for_link`]).
+#[derive(Debug, Clone, Default)]
+pub struct SessionTls {
+    /// The material the session's keys state: what a link of an endpoint without keys of its own
+    /// is made of, and every link of an endpoint the session found rather than was told.
+    pub session: CapiTlsConfig,
+    /// The endpoints whose locator states keys of its own, each with its merged material.
+    pub endpoints: Vec<EndpointTls>,
+}
+
+impl SessionTls {
+    /// The material a link of `endpoint` in `role` is made of: the endpoint's own when its locator
+    /// stated keys, the session's otherwise. `endpoint` is the text the engine was handed.
+    pub fn for_link(&self, role: TlsRole, endpoint: &str) -> &CapiTlsConfig {
+        self.endpoints
+            .iter()
+            .find(|own| own.role == role && own.endpoint == endpoint)
+            .map_or(&self.session, |own| &own.tls)
+    }
+}
+
+impl From<CapiTlsConfig> for SessionTls {
+    fn from(session: CapiTlsConfig) -> Self {
+        Self {
+            session,
+            endpoints: Vec::new(),
+        }
     }
 }
 
@@ -143,5 +205,36 @@ mod tests {
         };
         assert_eq!(cert_only.client_auth_pair(), None, "a half is not a pair");
         assert_eq!(CapiTlsConfig::default().client_auth_pair(), None);
+    }
+
+    /// An endpoint whose locator stated keys is made of its own material in the role it was
+    /// stated for, and every other link of the session's. Turned red by a lookup that ignores the
+    /// role or the endpoint's text.
+    #[test]
+    fn a_link_is_made_of_its_endpoints_material_in_its_role_and_else_the_sessions() {
+        let tls = SessionTls {
+            session: CapiTlsConfig {
+                root_ca_pem: Some(b"session".to_vec()),
+                ..CapiTlsConfig::default()
+            },
+            endpoints: alloc::vec![EndpointTls {
+                endpoint: String::from("tls/127.0.0.1:7447"),
+                role: TlsRole::Dial,
+                tls: CapiTlsConfig {
+                    root_ca_pem: Some(b"own".to_vec()),
+                    ..CapiTlsConfig::default()
+                },
+            }],
+        };
+        let roots = |role, endpoint| tls.for_link(role, endpoint).root_ca_pem.as_deref().unwrap();
+        assert_eq!(roots(TlsRole::Dial, "tls/127.0.0.1:7447"), b"own");
+        assert_eq!(roots(TlsRole::Listen, "tls/127.0.0.1:7447"), b"session");
+        assert_eq!(roots(TlsRole::Dial, "tls/127.0.0.1:7448"), b"session");
+        let plain = SessionTls::from(CapiTlsConfig::default());
+        assert!(plain.endpoints.is_empty());
+        assert!(plain
+            .for_link(TlsRole::Dial, "tls/127.0.0.1:7447")
+            .root_ca_pem
+            .is_none());
     }
 }

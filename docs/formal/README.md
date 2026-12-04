@@ -34,6 +34,9 @@ promises those levels will be held to.
 | `PicoApiService*.cfg` | bounded exploration | One of each over one session; three samples of one publisher on two keys in every class; two tokens and two liveliness subscribers; two gets reaching two queryables; one configuration per assumption taken out |
 | `conn-events/` | 1 and 2, with its own manifest | `ConnEventsService` (what a connectivity listener of a pico C ABI session may rely on: an attach for every face attached when it registers, then every change of each place in order, none twice) and `ConnEvents` (two slots a place, one sequence, one deliverer, the registration's history), their configurations and `conn-events/models.json`, and the inductive invariant `IndInv` Apalache checks at three sizes (`apalache/` holds its obligations for manual runs, outside the judge); its README says what each part keeps |
 | `app-transport/` | 1 and 2, with its own manifest | `AppTransportService` (what a program that supplies a session's transport and the session may rely on: one call of the session's at a time on a link, the next bytes offered in order, a run handed in taken whole or not at all, drained only before the close, no close on a link the program ended, no call after release) and `AppTransport` (the table of a transport's links, the host, the writers and reader, the program as environment), their configurations and `app-transport/models.json`; its README says what each part keeps and the four defects of the table the model found, fixed 2026-12-01 |
+| `DeclarationReplicaService.tla` | 1, promise | What a peer reached through a face or a group may rely on of a session's declarations: told the state once while its destination is up, then every change of a row its link set admits; with the exclusion switch, a told peer holds exactly that state and never an entity without its key expression |
+| `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/d4-declarations-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
+| `DeclarationReplicas*.cfg` | bounded exploration | Two destinations, one key expression, two entities (one limited to one destination), five operations; one configuration per part taken out |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -228,6 +231,26 @@ directory of its own because the judge reads the modules beside the manifest it 
 0146: the paths of a models manifest are read relative to its directory) and refuses a module there
 that its manifest does not declare, so the gate runs the judge once on each manifest under
 `docs/formal`.
+
+### A session's declarations at its peers (2026-12-02)
+
+Written before the code of lane D4 (`docs/design/d4-declarations-once.md`, section 8.1), as its
+acceptance asks. Run by hand with TLC 1.7.4: the base holds (1,482 distinct states) and each
+configuration below breaks what it names. The run without `Exclusion` is the zenoh-pico preset's
+form (the ruling of 2026-12-02 on R1 of that design: off in the preset, on in wz's release
+profiles); it still refines the service, whose promise without the switch does not hold `Exact`.
+
+| Part (constant) | What it keeps | Without it TLC is to find | Promise |
+|---|---|---|---|
+| `Exclusion` | a destination that refuses a delta is excluded and told the state again when it returns | a synced peer that lacks a row (`Exact`) | kept (the preset's own) |
+| `Synced` | a delta waits for the destination's transfer | a row told twice, by the delta and by the transfer (`AtMostOnce`) | broken |
+| `KeysFirst` | the transfer sends key expressions before the entities that name them | an entity told before its key expression (`InOrder`) | broken |
+
+Not modelled: the paced transfer (its cursor keeps the order and the once of the one-lap form,
+and is compiled only where the pacing policy is reachable), the Interests a peer asks (a filtered
+transfer), the caller's refusal where a declaration fails whole (local admission, a client's one
+destination), and the queue a send waits in. A destination's refusal undoes nothing elsewhere, in
+the model as in the engine.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 

@@ -981,7 +981,8 @@ jobs:
   # engine alone and beside a transport the program supplies, which opens no socket of the
   # host's; and a single-threaded C program run as two processes on one loopback port, a
   # listening session with a subscriber and a queryable and a client that puts and gets until
-  # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh).
+  # the answer says its put arrived (`WZ_PICO_PROGRAM_ROLES`, scripts/pico-c-program.sh); then the
+  # crate's own tests in the build the release DLL is made from, without `std`.
   #
   # A job of its own and not steps of `capi`, for the reason `capi-examples` is: that job's
   # budget is spent by what it gates, and a cooperative build is a second build of the library.
@@ -991,7 +992,7 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 180
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1154,6 +1155,66 @@ jobs:
           WZ_PICO_PROGRAM_ROLES: listen dial
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_coop_single_thread.c "a single-threaded pico C program on the library without std" peer,query,queryable
 
+      # The pico ABI crate's tests, its door tests among them, in the build the Windows release DLL
+      # is made from: the profile `host-peer-ext-admin` resolved by the pinned Kconfig interpreter as
+      # the packager resolves it (`wz_config.py --resolve-build`: its cargo arguments and the limits
+      # and policies it sets), on the cooperative engine without `std`, where the `capi` job runs the
+      # crate's default build (docs/release-proof-pico-windows.md, W13). `--tests` runs every test
+      # target that build enables, the merged `it` among them. A filter or a feature list that runs
+      # no test is no pass, so the summary lines are counted and `it` must have run. Last, because
+      # it builds the library with another feature list in the shared target directory. Not on
+      # macOS, for the reason the step before it gives.
+      - name: the pico ABI crate's tests in the release build without std (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os != 'macOS' }}
+        timeout-minutes: 60
+        continue-on-error: true
+        shell: bash
+        run: |
+          # --resolve-build prints the cargo arguments, then a NAME=value line per limit and policy.
+          verdict() {
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1"
+            echo "capi-coop on ${RUNNER_OS}: the pico ABI crate's tests in the release build: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! resolved="$(python scripts/lib/wz_config.py --resolve-build pico configs/profiles/host-peer-ext-admin.conf)"; then
+            verdict "the profile did not resolve: FAIL"
+            exit 1
+          fi
+          args="$(head -n 1 <<<"$resolved")"
+          case "$args" in
+            "--no-default-features --features "*) ;;
+            *) verdict "the profile resolved to no feature list ($args): FAIL"; exit 1 ;;
+          esac
+          features=",${args#--no-default-features --features },"
+          case "$features" in
+            *,os-host,*) ;;
+            *) verdict "the profile is not on the cooperative engine ($args): FAIL"; exit 1 ;;
+          esac
+          case "$features" in
+            *,std,*|*,engine-tokio,*) verdict "the profile links std ($args): FAIL"; exit 1 ;;
+          esac
+          build_env=()
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then build_env+=("$line"); fi
+          done < <(tail -n +2 <<<"$resolved")
+          echo "the release build: $args"
+          [ "${#build_env[@]}" -eq 0 ] || printf 'the release build: %s\n' "${build_env[@]}"
+          read -r -a cargo_args <<<"$args"
+          log="$(mktemp)"
+          rc=0
+          (cd crates && env "${build_env[@]}" cargo test -p wz-capi-pico "${cargo_args[@]}" --tests --no-fail-fast) \
+            > "$log" 2>&1 || rc=$?
+          cat "$log"
+          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
+          targets="$(grep -c '^test result: ' "$log" || true)"
+          merged=no
+          if grep -Eq 'Running tests[/\\]it[/\\]main\.rs' "$log"; then merged=yes; fi
+          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$merged" = yes ]; then
+            verdict "PASS (ran=$ran in $targets targets)"
+          else
+            verdict "FAIL (rc=$rc, ran=$ran in $targets targets, it ran: $merged)"
+            exit 1
+          fi
+
   # The C examples of the pico C ABI (crates/wz-capi-pico/examples/c/), on Linux and on
   # Windows: the policy profile a session opens under, the build's and one a configuration
   # document chooses when the session opens, the three transport configs over
@@ -1169,11 +1230,12 @@ jobs:
   # A job of its own and not steps of `capi`: that job's budget is spent by what it gates,
   # and Linux is not one of its hosts. The examples are the program set of the release package
   # (`package-windows`), so every example builds the library the package ships: the profile
-  # `host-peer-ext` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
+  # `host-peer-ext-admin` resolved by the pinned Kconfig interpreter, on the engine it chooses (the
   # cooperative one, `WZ_PICO_ENGINE`), in the form a release ships, without `std`
   # (`WZ_PICO_FORM`: `os-host` on Linux and on Windows, the `capi-nostd` profile;
   # owner, 2026-11-23, docs/c-abi-engine-and-memory.md E7), as ONE feature list
-  # (`WZ_EXAMPLE_FEATURES`), so the library is built once; the profile example's second run builds
+  # (`WZ_EXAMPLE_FEATURES`) with the limits and policies the profile sets in the job's environment,
+  # so the library is built once, as the release DLL's build; the profile example's second run builds
   # it again with the policy's build default on, last, because that build replaces the first. Both
   # runs also open sessions from documents that name their profile, whose answers must not follow
   # the build's default.
@@ -1259,26 +1321,42 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: ./.github/actions/kconfig-interpreter
 
-      # The profile's list without `os-host`: scripts/pico-c-program.sh names the engine itself
-      # (`WZ_PICO_ENGINE=coop` puts `os-host` in front of the program's capabilities), and the
-      # library a release ships is built from the same list (`library_features` of
-      # scripts/lib/pico_windows_package.py). A profile that no longer resolves to that engine fails
-      # here, and not as an example that ran against another build.
-      - name: the package's feature list
+      # The release package's build, every example's: the profile's list without `os-host`, since
+      # scripts/pico-c-program.sh names the engine itself (`WZ_PICO_ENGINE=coop` puts `os-host` in
+      # front of the program's capabilities), and the limits and policies the profile sets, which
+      # that script builds the library with from the environment. The library a release ships is
+      # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
+      # through `wz_config.resolved_build`), so an example here runs against the release DLL's
+      # build and not the profile's features over the build's default limits. A profile that no
+      # longer resolves to that engine fails here, and not as an example that ran against another
+      # build.
+      - name: the package's build
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         shell: bash
         run: |
-          args="$(python scripts/lib/wz_config.py --resolve-features pico configs/profiles/host-peer-ext.conf)"
+          set -euo pipefail
+          args="$(python scripts/lib/wz_config.py --resolve-features pico configs/profiles/host-peer-ext-admin.conf)"
           features=",${args#--no-default-features --features },"
           case "$features" in
             *,os-host,*) ;;
-            *) echo "host-peer-ext does not resolve to the cooperative engine: $args" >&2; exit 1 ;;
+            *) echo "host-peer-ext-admin does not resolve to the cooperative engine: $args" >&2; exit 1 ;;
           esac
           features="${features//,os-host,/,}"
           features="${features#,}"
           features="${features%,}"
           echo "the package's features: $features"
           echo "WZ_EXAMPLE_FEATURES=$features" >> "$GITHUB_ENV"
+          env_lines="$(python scripts/lib/wz_config.py --resolve-env configs/profiles/host-peer-ext-admin.conf)"
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then
+              case "$line" in
+                WZ_LIMIT_*=*|WZ_POLICY_*=*) ;;
+                *) echo "--resolve-env printed a line that is no limit or policy: $line" >&2; exit 1 ;;
+              esac
+              echo "the package's build states: $line"
+              echo "$line" >> "$GITHUB_ENV"
+            fi
+          done <<< "$env_lines"
 
       # The group of the transport example needs an interface the host carries multicast
       # on: the loopback on Linux; on Windows, whose loopback adapter carries no group, the
@@ -1379,15 +1457,33 @@ jobs:
         shell: bash
         run: bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_platform_surface.c "every platform export" "$WZ_EXAMPLE_FEATURES"
 
+      # The package's check program (crates/wz-capi-pico/tests/c/package_check.c), which the Windows
+      # package test runs against each package, here against the same build on Linux: the digest of
+      # the profile's statement, which the library must answer, the catalog sample the package ships,
+      # and `--every`, so a check this build leaves out fails the run rather than being printed as
+      # not run; the build has room for the fragmentation check (a message past one batch, rejoined
+      # whole). Linux only: the Windows row's run is the package test of `package-windows`.
+      # Observed, as every new program of this job starts, until two consecutive hosted runs read it
+      # green.
+      - name: the package's check program, every check run (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Linux' }}
+        timeout-minutes: 15
+        continue-on-error: true
+        shell: bash
+        run: |
+          statement="$(python scripts/lib/wz_config.py --resolve-conformance-statement pico configs/profiles/host-peer-ext-admin.conf)"
+          digest="$(printf '%s' "$statement" | python -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"
+          echo "the statement's digest: $digest"
+          bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/package_check.c "the package's check program, every check run" "$WZ_EXAMPLE_FEATURES" "$digest" crates/wz-app-frame/catalog/synthetic.json5 --every
+
       # Last: the policy's build default rebuilds the library, and every later step would
-      # run against this profile instead of the upstream one.
+      # run against this build instead of the package's. The value is stated on the command, so it
+      # holds over whatever the package's build put in the job's environment.
       - name: example, profiles chosen at open over a build defaulting to timestamp opt-in (gated)
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 40
         shell: bash
-        env:
-          WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN: "on"
-        run: bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
+        run: WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN=on bash scripts/pico-c-program.sh crates/wz-capi-pico/examples/c/profiles.c "example of profiles chosen at open over a build defaulting to timestamp opt-in" "$WZ_EXAMPLE_FEATURES"
 
   # The Windows packages of the pico C ABI library (scripts/lib/pico_windows_package.py), one per
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
@@ -1397,7 +1493,7 @@ jobs:
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
-  # profile `host-peer-ext` (configs/profiles/), resolved by the pinned Kconfig interpreter, which
+  # profile `host-peer-ext-admin` (configs/profiles/), resolved by the pinned Kconfig interpreter, which
   # is installed here by the hashes scripts/requirements-kconfig.txt pins. The Rust target of each
   # width is installed with the toolchain, from rust-toolchain.toml.
   #
@@ -1429,7 +1525,8 @@ jobs:
   # once two consecutive hosted runs read every row green, each with every verdict line of its test
   # PASS (Platform runs 44891883427 and 44895098014, from the job logs). The `single` rows are one because they are what a release ships:
   # a release run fails on the same red, so the lane that reads every push holds them to the same
-  # verdict rather than observing a form the release already judges.
+  # verdict rather than observing a form the release already judges. The one step that is not a gate
+  # is the programs under AddressSanitizer, observed until its first runs are read.
   #
   # No Rust cache: the package is built with full debug information in both profiles, which no
   # entry of the cached workspace was built with.
@@ -1488,6 +1585,29 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # The package's examples and check program compiled with MSVC's AddressSanitizer
+      # (`/fsanitize=address`) and run against each build's DLL as it ships, which is not
+      # instrumented (`pico_windows_package.py --test ZIP --sanitizer address`): a verdict line per
+      # program and build, the release form's rows alone, as they are the DLL a release ships. After
+      # the uploads, so it never keeps a package from being uploaded. OBSERVED until it reads green on
+      # two consecutive main runs on both widths, as deploy/soft_jobs.json promises.
+      - name: the package's C programs under AddressSanitizer against the nostd DLL (observed)
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+          WZ_PACKAGE_OUT: ${{ steps.package.outputs.directory }}
+        run: |
+          # the package's C programs under AddressSanitizer
+          out="$(cygpath -u "$WZ_PACKAGE_OUT")"
+          set -- "$out"/*-windows-"$WZ_PACKAGE_ARCH"-*.zip
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            echo "pico-package-test on Windows $WZ_PACKAGE_ARCH under AddressSanitizer: the build left no single zip in $out: FAIL" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python scripts/lib/pico_windows_package.py --test "$(cygpath -w "$1")" --sanitizer address
+
       # The size gate's client, for this width: the DLL's sizes read from its own section table.
       # Printed, gating nothing yet; after the package's test and its upload, so a measurement never stands in for
       # the test and a failing one never keeps the package from being uploaded.
@@ -1536,7 +1656,7 @@ jobs:
 
       # The like-for-like verdict of the same DLL (docs/upstream-parity.md D9): the release DLL counts
       # wz's own doors and behaviours, which zenoh-pico has no switch of, on wz's side alone. Its twin
-      # (`configs/profiles/host-peer.conf`: the zenoh-pico preset with the switches of zenoh-pico's
+      # (`configs/profiles/host-peer-admin.conf`: the zenoh-pico preset with the switches of zenoh-pico's
       # the release turns on) is held to WIN; each door over it to a size budget of its own, a ratchet
       # at its reading until what it adds is within the budget, then a lock at the budget; and each
       # behaviour over it to a ratchet (D9 rule 10). The twin and each door and behaviour over it alone
@@ -1552,6 +1672,70 @@ jobs:
         run: |
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
+
+  # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
+  # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested
+  # by the action `package-windows` runs, as the release workflow's `windows-packages` builds them: the
+  # zip extracted and held to its manifest and to its one threading arm (its build statement, its
+  # config.h and the door of that arm its library exports), the layout pins compiled against its
+  # headers, and its example, a program of one session per process, run as two processes, and the
+  # check program, for both builds. Observed, as each new package has started: the job is
+  # `continue-on-error` until two consecutive hosted runs read both rows green, and then a red fails
+  # the run as `package-windows` does (the release workflow's rows already fail the release on
+  # one). It reads no size: the ceiling's rows hold the
+  # multi-threaded release DLL, and the single-threaded library's rows are not declared yet
+  # (docs/release-proof-pico-windows.md W04). No Rust cache, as for `package-windows`.
+  package-windows-single-thread:
+    name: pico library package ${{ matrix.arch }} single single-thread (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    continue-on-error: true
+    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: build the package and run its regression test
+        id: package
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: ${{ matrix.arch }}
+          form: single
+          arm: single-thread
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-package-${{ matrix.arch }}-single-single-thread
+          path: |
+            ${{ steps.package.outputs.directory }}/*.zip
+            ${{ steps.package.outputs.directory }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the symbols kept apart
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-symbols-${{ matrix.arch }}-single-single-thread
+          path: |
+            ${{ steps.package.outputs.symbols }}/*.zip
+            ${{ steps.package.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
 
   # zenoh-pico's preset as a Windows package (`pico_windows_package.py --build OUT --preset zenoh-pico`):
   # the library of the build the host benches measure as arm W, configs/zenoh-pico_defconfig alone,
@@ -1705,7 +1889,9 @@ jobs:
     name: zenoh-pico's programs on the release DLL ${{ matrix.arch }} (windows-latest)
     needs: package-windows
     runs-on: windows-latest
-    timeout-minutes: 200
+    # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
+    # the restore and routed cases among them minutes each.
+    timeout-minutes: 330
     if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
     strategy:
       fail-fast: false
@@ -1759,8 +1945,97 @@ jobs:
           path: ${{ runner.temp }}/pico-package
 
       - name: zenoh-pico's own programs on the release DLL (observed)
-        timeout-minutes: 180
+        timeout-minutes: 300
         continue-on-error: true
+        shell: bash
+        env:
+          WZ_PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          temp="$(cygpath -u "$RUNNER_TEMP")"
+          verdict() {
+            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
+            echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
+            verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
+            exit 1
+          fi
+          set -- "$temp"/pico-package/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
+          if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+            verdict "the download holds no single nostd package of this width: NOT-MEASURED"
+            exit 1
+          fi
+          python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
+            --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")"
+
+  # zenoh-pico's programs of its single-threaded arm on the release's single-threaded library
+  # (scripts/lib/pico_upstream_programs.py reads the package's arm from its header and plays that arm's
+  # scenarios: what upstream's own build of the arm runs, the API tests that need no network, the
+  # examples of that arm of each set and tests/single_thread.py), the package
+  # `package-windows-single-thread` built and tested, of each width, as `pico-upstream-windows` runs
+  # the multi-threaded one, zenoh-pico built in the same arm as the control. Observed while it is new,
+  # the whole job (deploy/soft_jobs.json), until two consecutive main runs read every verdict line of
+  # both widths PASS.
+  pico-upstream-windows-single-thread:
+    name: zenoh-pico's single-threaded programs on the release DLL ${{ matrix.arch }} (windows-latest)
+    needs: package-windows-single-thread
+    runs-on: windows-latest
+    timeout-minutes: 150
+    continue-on-error: true
+    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, x86]
+    steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --system core.longpaths true
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        shell: bash
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Set up Python (the runner and the configuration reader are python)
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .github/python-version
+
+      # The router's version is read from the script that owns it and its channel from that
+      # release's own toolchain file, as the interop job reads them.
+      - name: Read the router's pin (version from the builder script, channel from its release)
+        shell: bash
+        run: |
+          version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eclipse-zenoh/zenoh/${version}/rust-toolchain.toml" > zenoh-toolchain.toml
+          channel="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' zenoh-toolchain.toml | head -1)"
+          [ -n "$channel" ] || { echo "::error::zenoh ${version} declares no toolchain channel"; exit 1; }
+          echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
+          echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
+          echo "router pin: zenohd ${version} on channel ${channel}"
+
+      - name: Install the router's Rust toolchain
+        shell: bash
+        run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
+
+      - name: Download the single-threaded release package of this width
+        uses: actions/download-artifact@v4
+        with:
+          name: pico-windows-package-${{ matrix.arch }}-single-single-thread
+          path: ${{ runner.temp }}/pico-package
+
+      - name: zenoh-pico's own single-threaded programs on the release DLL (observed)
+        timeout-minutes: 120
         shell: bash
         env:
           WZ_PACKAGE_ARCH: ${{ matrix.arch }}

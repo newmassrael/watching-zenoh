@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! The worst-case memory of a session through its C doors (`zext_session_memory`,
-//! `zext_session_memory_row`): a session that listens and one that dials it.
+//! The worst-case memory of a session through its C doors (`zext_session_get_memory`,
+//! `zext_session_get_memory_row`): a session that listens and one that dials it.
 //!
 //! What is held: the total is the sum of the rows that are bounded, and a report is bounded only
 //! when every row is; the rows of the tables are the session core's for the limits the session
@@ -18,7 +18,8 @@ use std::ffi::{CStr, CString};
 
 use wz_capi_pico::result::Z_EINVAL;
 use wz_capi_pico::session_memory::{
-    zext_session_memory, zext_session_memory_row, zext_session_memory_row_t, zext_session_memory_t,
+    zext_session_get_memory, zext_session_get_memory_row, zext_session_memory_row_t,
+    zext_session_memory_t,
 };
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_loaned_session_t, z_open,
@@ -63,12 +64,12 @@ struct Row {
 
 unsafe fn report(session: *const z_loaned_session_t) -> (zext_session_memory_t, Vec<Row>) {
     let mut summary = zext_session_memory_t::default();
-    assert_eq!(zext_session_memory(session, &mut summary), Z_OK);
+    assert_eq!(zext_session_get_memory(session, &mut summary), Z_OK);
     let rows = (0..summary.rows)
         .map(|index| {
             let mut door: zext_session_memory_row_t = std::mem::zeroed();
             door.struct_size = std::mem::size_of::<zext_session_memory_row_t>();
-            assert_eq!(zext_session_memory_row(session, index, &mut door), Z_OK);
+            assert_eq!(zext_session_get_memory_row(session, index, &mut door), Z_OK);
             Row {
                 part: CStr::from_ptr(door.part).to_str().unwrap().to_owned(),
                 basis: CStr::from_ptr(door.basis).to_str().unwrap().to_owned(),
@@ -142,20 +143,17 @@ fn the_total_is_the_sum_of_the_bounded_rows() {
                     "session memory {role}: {} ({}): {} x {} = {}",
                     row.part, row.basis, door.count, door.entry_bytes, door.total_bytes
                 );
-                if door.bounded == 1 {
+                if door.bounded {
                     assert_eq!(door.total_bytes, door.count * door.entry_bytes, "{row:?}");
                     sum += door.total_bytes;
                 } else {
-                    assert_eq!((door.count, door.total_bytes, door.enforced), (0, 0, 0));
+                    assert_eq!((door.count, door.total_bytes, door.enforced), (0, 0, false));
                 }
             }
             eprintln!("session memory {role}: total {}", summary.total_bytes);
             assert_eq!(summary.total_bytes, sum);
-            assert_eq!(
-                summary.bounded,
-                u8::from(rows.iter().all(|row| row.door.bounded == 1))
-            );
-            assert!(summary.enforced <= summary.bounded);
+            assert_eq!(summary.bounded, rows.iter().all(|row| row.door.bounded));
+            assert!(!summary.enforced || summary.bounded);
         }
     });
 }
@@ -177,7 +175,7 @@ fn the_tables_are_the_session_cores_rows_for_the_limits_the_session_opened_under
             assert_eq!(door.basis.as_bytes(), core.basis.to_bytes());
             assert_eq!(door.door.entry_bytes, core.entry_bytes, "{door:?}");
             assert_eq!(door.door.count, core.total().and(core.count).unwrap_or(0));
-            assert_eq!(door.door.bounded, u8::from(core.total().is_some()));
+            assert_eq!(door.door.bounded, core.total().is_some());
         }
     });
 }
@@ -188,7 +186,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
     with_two_sessions(|listener, dialer| {
         let (_, dialled) = unsafe { report(dialer) };
         let handle = row(&dialled, "session handle");
-        assert_eq!((handle.door.bounded, handle.door.count), (1, 1));
+        assert_eq!((handle.door.bounded, handle.door.count), (true, 1));
         assert!(handle.basis.is_empty());
 
         // A config that states no limit opens at the build's values.
@@ -198,7 +196,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         assert_eq!(
             (queue.door.bounded, queue.door.count, queue.door.entry_bytes),
             (
-                1,
+                true,
                 queued_batches(&limits),
                 limits.pico_unicast_batch_bytes()
             )
@@ -242,11 +240,11 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
         let reassembly = row(&listened, "link reassembly");
         #[cfg(feature = "engine-tokio")]
         {
-            assert_eq!(
-                reassembly.door.bounded, 0,
+            assert!(
+                !reassembly.door.bounded,
                 "the tokio engine bounds no accepted link"
             );
-            assert_eq!(listening.bounded, 0);
+            assert!(!listening.bounded);
         }
         #[cfg(not(feature = "engine-tokio"))]
         {
@@ -265,7 +263,7 @@ fn a_dialling_session_holds_one_link_and_a_listener_its_engines_bound() {
             assert_eq!(shared, chains, "one pool, whatever the faces");
             assert_eq!(
                 (reassembly.door.bounded, reassembly.door.count),
-                (1, shared),
+                (true, shared),
                 "a listener's links share the session's one pool"
             );
             // The listener's links read and encode into buffers of the advertised batch; where
@@ -296,29 +294,29 @@ fn a_row_past_the_last_and_null_arguments_are_refused() {
     let _program = crate::programs::admit();
     with_two_sessions(|_listener, dialer| unsafe {
         let mut summary = zext_session_memory_t::default();
-        assert_eq!(zext_session_memory(dialer, &mut summary), Z_OK);
+        assert_eq!(zext_session_get_memory(dialer, &mut summary), Z_OK);
         let mut out: zext_session_memory_row_t = std::mem::zeroed();
         out.struct_size = std::mem::size_of::<zext_session_memory_row_t>();
         out.entry_bytes = 7;
         assert_eq!(
-            zext_session_memory_row(dialer, summary.rows, &mut out),
+            zext_session_get_memory_row(dialer, summary.rows, &mut out),
             Z_EINVAL
         );
         assert_eq!(out.entry_bytes, 7, "a refused row leaves out as it was");
         assert_eq!(
-            zext_session_memory(dialer, std::ptr::null_mut()),
+            zext_session_get_memory(dialer, std::ptr::null_mut()),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_session_memory(std::ptr::null(), &mut summary),
+            zext_session_get_memory(std::ptr::null(), &mut summary),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_session_memory_row(dialer, 0, std::ptr::null_mut()),
+            zext_session_get_memory_row(dialer, 0, std::ptr::null_mut()),
             Z_ERR_NULL
         );
         assert_eq!(
-            zext_session_memory_row(std::ptr::null(), 0, &mut out),
+            zext_session_get_memory_row(std::ptr::null(), 0, &mut out),
             Z_ERR_NULL
         );
     });
@@ -336,7 +334,7 @@ const LOWERED_BATCH_BYTES: usize = 1031;
 #[test]
 fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
     let _program = crate::programs::admit();
-    use wz_capi_pico::config_policy::zext_config_document;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
     use wz_capi_pico::z_config_drop;
 
@@ -363,7 +361,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
             ),
             Z_OK
         );
-        let stated = zext_config_document(z_config_loan_mut(&mut cfg), document.as_ptr());
+        let stated = zext_config_apply_document(z_config_loan_mut(&mut cfg), document.as_ptr());
         if !selectable {
             assert_eq!(stated, Z_ERR_CONFIG_INVALID_VALUE);
             z_config_drop(z_config_move(&mut cfg));
@@ -378,7 +376,7 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
         let queue = row(&rows, "link transmit queues");
         assert_eq!(
             (queue.door.bounded, queue.door.count, queue.door.entry_bytes),
-            (1, queued_batches(&lowered), LOWERED_BATCH_BYTES)
+            (true, queued_batches(&lowered), LOWERED_BATCH_BYTES)
         );
         assert_eq!(
             queue.door.total_bytes,
@@ -398,14 +396,11 @@ fn a_document_that_lowers_the_batch_size_is_the_batch_the_report_counts() {
 
         let sum: usize = rows
             .iter()
-            .filter(|row| row.door.bounded == 1)
+            .filter(|row| row.door.bounded)
             .map(|row| row.door.total_bytes)
             .sum();
         assert_eq!(summary.total_bytes, sum);
-        assert_eq!(
-            summary.bounded,
-            u8::from(rows.iter().all(|row| row.door.bounded == 1))
-        );
+        assert_eq!(summary.bounded, rows.iter().all(|row| row.door.bounded));
 
         z_session_drop(z_session_move(&mut dialer));
         z_session_drop(z_session_move(&mut listener));

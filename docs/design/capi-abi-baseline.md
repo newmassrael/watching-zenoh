@@ -1,9 +1,11 @@
-# The C ABI baseline: what is frozen, how it is read, and what may change
+# The C ABI baseline: what is held, how it is read, and what may change
 
 Pays the last condition of `debt-capi-surface-not-frozen`: "the ABI baseline is committed and a gate
 fails any change to it that is not an addition the size field covers". This note fixes the shape
 of that baseline and of its gate before either is written. The surface was frozen at revision 7,
-once the debts that changed an existing door were paid (section 5).
+once the debts that changed an existing door were paid (section 5). The owner's ruling of 2026-12-04
+ended the freeze: no baseline is ever frozen, the surface only grows within one ABI major, and a
+break moves the major (section 10).
 
 ## 1. What a program depends on
 
@@ -29,16 +31,27 @@ text for one target. So each fact is read from what a compiler or a linker produ
 | Fact | Read from |
 |---|---|
 | exported names | the built library: `nm -D --defined-only` (ELF), the export table (PE) |
-| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a dump), kept to the declarations in the shipped include trees |
+| the functions declared | the compiler's AST of the shipped headers (its own frontend command, `zig cc -###`, with the action changed to a JSON dump), kept to the declarations whose names are expanded in the shipped include trees |
 | prototypes, layouts, enumerators | DWARF of a probe object: the shipped headers compiled with `-g`, one translation unit holding a variable of each function's pointer type (clang leaves an unused declaration out of DWARF) |
-| integer macros | the same compiler's `-E -dD`, kept to the macros the shipped headers define, each evaluated as an enumerator by the probe |
+| integer macros | the same compiler's `-E -dD`, kept to the public macros the shipped headers define (`Z_`, `ZP_`, `ZEXT_`, and the arm's capability macros `WZ_FEATURE_*`), each evaluated as an enumerator by the probe |
+| the linkage a C++ program asks for | the undefined symbols (`readelf --syms`) of a C++ object of the same headers (section 7) |
+
+A declaration belongs to the header its name is expanded in. Neither the start of its source range
+nor the spelling of its name says that: a function returning `bool` starts with stdbool.h's macro,
+spelled in the compiler's own header, and a name a macro pastes (`z_internal_##name##_check`) is
+spelled in the compiler's scratch space. Reading the range's start once kept every function that
+returns `bool` out of the population. The JSON dump states each macro location's expansion beside
+its spelling, so the gate reads the expansion of the name. A place the compiler names that is no
+file (`<built-in>`, `<command line>`, `<scratch space>`) is in no shipped tree, though joined to
+the probe's directory it reads as a path inside it: every location the gate reads, of a
+declaration or of a line marker, counts only when it is a file that exists.
 
 This is how libabigail reads an ABI (DWARF of the artifact). libabigail itself is not used, because it is
 not installed here and is not pinned. The probe is the only reading that sees a header as a
 consumer's compiler sees it: through the `config.h` of the library's arm, with the target's data
 model.
 
-## 3. Which builds are frozen
+## 3. Which builds are held
 
 The probe is compiled once for each pair of arm and target.
 
@@ -48,7 +61,7 @@ The probe is compiled once for each pair of arm and target.
   - every registered profile whose base is `zenoh-pico`.
 
   The arm decides `config.h` (`wz_config.pico_config_header`) and the exported set. The arm
-  list is derived. An arm with no baseline is a failure, so a new shipped arm is frozen on
+  list is derived. An arm with no baseline is a failure, so a new shipped arm is held on
   purpose.
 - **Targets.** Each target has its own data model:
   - `x86_64-linux-gnu` (LP64), on platform `linux-x86_64-glibc`;
@@ -64,8 +77,8 @@ The probe is compiled once for each pair of arm and target.
   catalogue (`deploy/wz-config.toml`, `[[platform]]`) provides every facility the arm's
   capabilities may ask for (`os_needs`, read with `wz_config.platform_gaps`). A raw Ethernet arm
   is therefore held on Linux and not on Windows, by the same declaration the entry contract reads.
-  When the catalogue cannot say, the pair is **not judged**. That is printed, it is not a pass,
-  and no baseline may be frozen while such a pair remains. Every target's platform has a row,
+  When the catalogue cannot say, the pair is **not judged**. That is printed, and it is not a pass.
+  Every target's platform has a row,
   so every pair is judged today. The Windows row (`windows-x86_64-msvc`, libc `msvc`) states
   the facilities wz's own Windows code provides: threads, TCP and UDP sockets, multicast, the
   file system, entropy, the wall clock, the interface list and name resolution. It does not
@@ -128,22 +141,40 @@ numbers, and the gate checks that it did:
 - **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
   `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
   `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
-- **Breaks** before the freeze are allowed only with a reason line in the baseline's `changes`
-  list. After the freeze they are refused unless the family's major number moves, which is a new
-  library name.
+- **Breaks** require the ABI major to move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in
+  `revision.rs`), which is a new library name, the revision to move with it, and a reason line in
+  the baseline's `changes` list (section 10). Within a major a break is refused, but for the
+  erratum of section 5.
 
-## 5. Before and after the freeze
+## 5. The freeze, and its end
 
-The baseline carries `frozen: false` until `debt-capi-surface-not-frozen`'s other debts are paid.
-The gate runs from now on:
-- additions are recorded and the revision moves;
-- a break must say why, so no break goes in unseen.
+Until `debt-capi-surface-not-frozen`'s other debts were paid, a break was accepted with a reason
+alone. The commit that paid the debt marked every baseline `frozen` (`--freeze`, at revision 7;
+owner 2026-12-02: the interface is fixed first), and from then on the gate refused every break of
+section 4. The owner's ruling of 2026-12-04 ended the freeze for good: the C ABI always takes the
+long-term-correct structure, whatever it costs. No baseline carries `frozen`, the gate has no
+`--freeze` and no one-time re-baseline, and a break is judged by the ABI major (section 10).
 
-The commit that pays the debt sets `frozen: true` in every baseline file, with
-`capi_abi_baseline_gate.py --freeze`, which refuses unless `--check` passes with every pair judged.
-From then on, the gate refuses every break of section 4, and `--check` refuses a baseline that was
-unfrozen. Owner 2026-12-02: the interface is fixed first; the behaviour and size debts are repaid
-against it. The freeze was made at revision 7.
+**An erratum.** A major holds what a program can link. A function the headers declared and the
+arm never exported could not be linked by any program, so dropping its declaration from that arm
+breaks no program and does not move the major. The gate does not leave that judgement to a person.
+A baseline loses functions within its major only when all three of these hold, and both `--write`
+and `--check` (on a committed baseline's change) prove them:
+1. every break is a function's removal: no type, prototype, member, enumerator or macro changed;
+2. the extension headers (`zext.h` and the `zext/` headers it includes) still declare each
+   removed function, only under `#if` blocks of the file that declares it that name capability
+   macros (`WZ_FEATURE_*`, `Z_FEATURE_*`) and nothing else, and the arm's own `config.h` turns
+   them off. The gate proves the second half with the preprocessor: it puts a marker line before
+   each declaration in a copy of the file that declares it, places the copies of every extension
+   header ahead of the shipped ones, preprocesses them as the probe reads that arm and target, and
+   the marker must be gone;
+3. `--reason` names why.
+
+The change is recorded in the baseline's `changes` as
+`{"erratum": "declared, never exported by this arm", "functions": [...]}` with its reason. Every
+other break within a major is refused: it moves the major. That the arm's library exports exactly what
+`zext.h` declares under its `config.h` is the export side of the same statement, and
+`scripts/pico-additional-forms.sh` holds it on the built libraries.
 
 ## 6. Tests of the gate
 
@@ -154,6 +185,160 @@ the host's compiler:
 - a sized struct that gained a middle member is refused;
 - a closed enum that gained a value is refused;
 - an arm with no baseline is refused;
-- a target with no compiler is reported as deferred.
+- a target with no compiler is reported as deferred;
+- a fixture declared inside `extern "C"` links every function by its C name, the same fixture
+  without it fails by the function's name, and a static inline function, which the object
+  defines, is not a finding;
+- a fixture only C reads (`restrict`) fails as a C++ compile, with the compiler's words;
+- a format 1 baseline of the same headers holds without a revision move and is rewritten as their
+  format 2 facts, and a committed change of format is judged against the headers' reading
+  (section 8);
+- a function returning stdbool.h's `bool`, one a shipped macro declares under a pasted name, and
+  one a macro of a header outside the shipped tree declares in a shipped header are read; one that
+  outside header declares itself is not;
+- an array member is spelled with its length in each dimension;
+- the arm's capability macros (`WZ_FEATURE_*`) and `ZEXT_HAS_*` are in the population, another
+  `WZ_` macro is not. A program compiles by them (`#if WZ_FEATURE_X == 1`), so a capability that
+  goes or changes its value is a break of the arm, as any macro is;
+- a function declared under a capability guard the arm turns off is dropped within its major as
+  an erratum; the same removal is refused when the arm's `config.h` turns the guard on, when a
+  prototype changed beside it, and without a reason;
+- a break within the major is refused, with a reason too; with the major and the revision moved
+  and a reason it is accepted and recorded under the new major; with the major moved it is refused
+  without a reason or without the revision moved, as an addition is without the revision moved;
+  the major moved back is refused; the header's `ZEXT_ABI_MAJOR` moved is accepted with the major
+  and refused without; a committed break is judged by the major its baseline records;
+- a baseline belongs to the major it records, or, written before baselines recorded one, to the
+  `ZEXT_ABI_MAJOR` its macros state; one that states neither is refused; a baseline whose major
+  or revision is not the source's, or that holds a key `--write` does not write (`frozen`), is a
+  finding.
+
+- the header rules (section 9) on one fixture header: each kind of finding by its exact line, and
+  nothing else (a sized struct, a filled one, bit-fields that fill their unit, a struct of another
+  prefix, a function, a capability statement and a function-like macro under a guard, error names
+  a macro or an enumerator defines).
 
 The gate joins the pre-push list beside `drop_in_header_gate.py` and `run-ci.sh`.
+
+## 7. C++ linkage
+
+A C++ program includes the same headers and links the same library. It links a function by its C
+name only when the header declares it inside `extern "C"`; otherwise the compiler asks the linker
+for a mangled name the library does not export. A compile-only check (`-fsyntax-only`) does not
+see that, because the failure is the linker's. `zext.h` once shipped without the block, and a C++
+program failed to link every `zext_*` door.
+
+So `--check` reads each arm's linkage from an object:
+- **The translation unit.** One C++17 source (`-std=c++17`, without GNU extensions, as a compiler
+  other than clang or gcc reads the headers) includes `probe_head.c`, the same prelude the C probe
+  compiles, under the arm's `config.h`. It holds a global of each function's address, over the
+  functions the C probe accepted (the ones it dropped are not functions).
+- **The compiler and the target.** `zig c++` (the pinned zig) on `x86_64-linux-gnu` alone.
+  Linkage is spelled by the header text, not by the target, and that target's object is ELF, read
+  by `readelf` as the DWARF is. Its Itanium C++ ABI mangles a free function as
+  `_Z<length><name>...`, so a mangled symbol names its function without a demangler. The arms'
+  baselines record one function set on every target, so no target declares a function the others
+  do not.
+- **The verdict.** Each function must appear among the object's symbols by its C name. A function
+  the object asks for by a mangled name fails, with its name, as declared without C linkage. A
+  function the object defines (a `static inline` of the headers) asks the linker for nothing and
+  is not a finding. Headers that do not compile as C++ fail with the compiler's words.
+
+The check reads linkage only. Whether the library exports each name is the export table's
+question (section 2), and `--write` does not record linkage: a baseline holds what may change,
+and C linkage may not.
+
+## 8. The baseline's format
+
+A baseline records the format its facts are spelled in (`version`). Changing the notation is not
+changing the ABI, and the gate proves that rather than leaving it to a reading of the diff.
+
+- **Format 2** writes a pointer's own qualifier after its star, as C does (`char *const`), and
+  keys a struct, union or enum that a typedef of its own name names as `struct <T>` on every
+  target.
+- **Format 1** wrote every qualifier in front, so `char *const` and `const char *` were both
+  `const char *`, and keyed such a type by its tag. A Windows target's compiler gives an anonymous
+  struct its typedef's name as a tag, so the same struct had two keys across targets.
+
+Format 1 loses information, so its text cannot be turned back into format 2's. The probe instead
+spells the headers in both notations from one reading of their DWARF. A baseline of format 1 is
+compared with the headers' format 1 spelling, so a change of notation alone is no change, and every
+change format 1 can see is judged as before. `--write` rewrites the baseline in format 2 and
+records `format 2: notation` in its `changes`. `--check` judges a committed change of format
+against the headers' own reading in both notations: the rewritten baseline must be the headers'
+format 2 facts, and the old one must hold against their format 1 facts. Without the pinned compiler
+that judgement is deferred.
+
+An array is spelled with its length in each dimension (`uint8_t[16]`, `uint8_t[2][3]`), read from
+each subrange's `DW_AT_count`, which clang writes, or its `DW_AT_upper_bound`; `[]` is left for
+an array that states none, a flexible array member. Both notations spell arrays so. Baselines
+written while the gate read the upper bound alone spell every array `[]`, so their next rewrite
+records each array's length as a break.
+
+## 9. Header rules
+
+The baseline holds what may change; four rules hold what the headers must be, and `--check` fails
+on each finding, on every arm and target, naming the arms and targets it holds on. A finding is the
+headers' to fix, not the rule's to relax. "zext's headers" below are the extension headers the
+probe includes: `zext.h` and every `zext/` header it includes, each read by its own lines (the
+probe's line markers name them), and a finding names the header and line it stands at.
+
+1. **A sized struct's size is a `size_t` at offset 0.** Section 4 lets a struct grow only when its
+   first member is `size_t struct_size`; a `struct_size` that is narrower or elsewhere makes a
+   struct that looks sized and is not. Read from DWARF: the member's offset and its type's name.
+2. **A `zext_` struct or union has no implicit padding.** A byte no member names cannot be set by a
+   program, need not be cleared by a compiler and cannot be given a meaning by a later revision,
+   since a program built before it left it as it was. Every bit is a member, `reserved_*` where it
+   means nothing yet. Read from DWARF: each member's bits (a bit-field's own offset and width, the
+   members of an anonymous struct or union in its place, a union's arms over one another), and
+   every bit of the size no member holds is a finding, with the member it precedes or "at its end".
+3. **A `WZ_FEATURE_*` guard in zext's headers encloses functions only.** A type or a constant
+   costs the library nothing, and one that comes and goes with a capability makes two arms'
+   programs compile by different layouts and values; a door, which the library carries, is what an
+   arm leaves out. Read from the AST (each declaration's kind and the line its name is expanded
+   at, section 2) and from the headers' `#if` lines, as the erratum reads guards (section 5). An
+   object-like macro under such a guard is a finding too, except one that states the capability
+   itself (`WZ_FEATURE_*`, `ZEXT_HAS_*`); a function-like macro is not. A declaration is seen
+   on the arms that turn its guard on, so a guard no arm turns on is not read.
+4. **A documented error code has a name a program can compare with.** Every error name a comment
+   of zext's headers names (`Z_EINVAL` and zenoh-pico's other `Z_E*`, `Z_ERR_*`, `_Z_ERR_*`,
+   `ZEXT_ERR_*`) must be an integer constant a shipped header defines for that arm: the probe
+   evaluates each as an enumerator, as it evaluates macros, and the compiler names those it cannot.
+
+## 10. The ABI major
+
+There is no freeze, ever (owner's ruling, 2026-12-04; rule R0 of `docs/design/zext-conventions.md`).
+The C ABI takes the long-term-correct structure whenever it is found, whatever the cost, and the
+gate's one rule is:
+
+- **Within one ABI major, only additions** (section 4), each moving the revision.
+- **A break moves the major.** The major is one constant, `WZ_CAPI_PICO_ABI_MAJOR` in
+  `crates/wz-capi-pico/src/revision.rs`, beside the revision. The Windows package names the DLL
+  with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
+  `wz.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
+  time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
+  compile-time check, held equal to the constant by a unit test of the ABI crate. A library of a new
+  major is a new file, so no program built against the old major loads it, and both install side by
+  side. A break also needs `--reason`, and the revision moves with it. The major never moves back.
+- **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
+  recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
+  `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
+- `--write` refuses a break whose major did not move (unless it is the erratum of section 5) and an
+  addition whose revision did not; `--check` refuses a baseline whose major or revision is not the
+  source's, one that holds a key `--write` does not write, and a committed baseline change that
+  `--write` would have refused, judged at the major and revision that baseline records.
+
+**The revision does not restart under a new major.** It stays one monotone integer (rule V1), as
+libtool's `current` interface number counts on across incompatible changes (its `age` is what
+resets) and Vulkan's `VK_HEADER_VERSION` kept counting from 1.2 into 1.3. Semantic versioning
+restarts its minor under a new major because a reader compares the two as a pair; a program reads
+the revision alone (`#if ZEXT_ABI_REVISION >= N`, V1). Kept monotone, a "since revision N" note
+names one surface whatever the major, and a program's test keeps its meaning when the program is
+rebuilt against a later major, where a count restarted at 1 would turn such a test off without a
+word. The major alone says which library a program can load; the
+revision orders the headers. The pair (major, revision) is what `zext_version_info` answers and
+the DLL's version resource carries (`major.revision`).
+
+The re-baseline of revision 12 (the extension's final form) was made under the earlier form of R0,
+before any release, by a one-time path the gate no longer has; its entries stay in each baseline's
+`changes` as history.

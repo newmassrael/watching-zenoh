@@ -136,6 +136,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -241,6 +242,11 @@ pub(crate) struct ReplyMarshal {
     /// The Err blob, meaningful iff `!is_ok`.
     err_payload: crate::bytes::ByteBuf,
     loaned_err_payload: z_loaned_bytes_t,
+    /// The node and entity the Response names in its responder extension, all zero for a
+    /// Response that names none: what `z_reply_replier_id` answers. Not the sample's source,
+    /// which a router or a queryable stating its own source info makes another node's.
+    #[cfg(feature = "unstable-api")]
+    replier: crate::entity::z_entity_global_id_t,
 }
 
 impl ReplyMarshal {
@@ -252,14 +258,15 @@ impl ReplyMarshal {
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
     unsafe fn new(view: &dyn ReplyView) -> Self {
-        let kind = view.kind();
+        let view = ReplyRef::of(view);
+        let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
         // blob and belongs on the err arm, not the sample.
         let (sample_payload, err_payload) = match kind {
-            ReplyKind::Put => (view.payload(), crate::bytes::ByteBuf::new()),
+            ReplyKind::Put => (view.payload, crate::bytes::ByteBuf::new()),
             ReplyKind::Del => (&[][..], crate::bytes::ByteBuf::new()),
-            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload())),
+            ReplyKind::Err => (&[][..], crate::bytes::ByteBuf::lent(view.payload)),
         };
         let sample_kind = match kind {
             // Only Put/Del reach a sample; the Err arm's value is inert (the C
@@ -268,7 +275,7 @@ impl ReplyMarshal {
             _ => wz_session_core::sample::SampleKind::Put,
         };
         let mut sample = wz_session_core::sink::SampleRef::new(
-            view.keyexpr(),
+            view.keyexpr,
             sample_payload,
             sample_kind,
             wz_session_core::reliability::Reliability::default(),
@@ -279,23 +286,22 @@ impl ReplyMarshal {
         // attachment invisible to upstream's own `z_get_attachment.c`.
         //
         // An ERROR's encoding is the one exception to "rides the inner body":
-        // it rides the error itself, and `ReplyView::err_encoding` is the only
-        // reader of it. `z_reply_err_encoding` answers from this sample, so
-        // reading `put_encoding` for an error answered the default encoding
-        // whatever the peer sent (pico's answers what the error carried:
-        // `vendor/zenoh-pico/src/api/api.c` @ `z_reply_err_encoding`).
-        sample.attachment = view.attachment();
-        sample.encoding = if is_ok {
-            view.put_encoding()
-        } else {
-            view.err_encoding()
-        };
-        // Read where the view holds them: every view states its stamp as parts.
-        sample.timestamp = view.timestamp_parts().map(|stamp| (stamp.time, stamp.zid));
+        // it rides the error itself, and the record holds the error's for an Err.
+        // `z_reply_err_encoding` answers from this sample, so reading the value's
+        // encoding for an error answered the default encoding whatever the peer sent
+        // (pico's answers what the error carried: `vendor/zenoh-pico/src/api/api.c` @
+        // `z_reply_err_encoding`).
+        sample.attachment = view.attachment;
+        sample.encoding = view.encoding;
+        sample.timestamp = view.timestamp.map(|stamp| (stamp.time, stamp.zid));
         // A reply carries a source identity: `has_source_info` is computed off the shared
         // push-body `_commons` before the `_is_put` split
         // (`vendor/zenoh-pico/src/protocol/codec/message.c:259-261`).
-        sample.source_info = view.source_info();
+        sample.source_info = view.source_info;
+        #[cfg(feature = "link-peer")]
+        {
+            sample.link_peer = view.link_peer;
+        }
         Self {
             is_ok,
             sample: SampleMarshal::unbound(),
@@ -305,7 +311,16 @@ impl ReplyMarshal {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
             },
+            #[cfg(feature = "unstable-api")]
+            replier: replier_of(view.responder),
         }
+    }
+
+    /// The node at the far end of the link the reply came over, when its engine named one, on
+    /// either arm: the reply's own, which a kept reply copied with its parts.
+    #[cfg(feature = "link-peer")]
+    pub(crate) fn link_peer(&self) -> Option<wz_session_core::session_zid::SessionZid> {
+        self.parts.link_peer()
     }
 
     /// Point every cached view at this marshal's own fields. MUST run only once
@@ -350,8 +365,29 @@ impl ReplyMarshal {
                 handle: core::ptr::null_mut(),
                 _pad: [core::ptr::null_mut(); 3],
             });
+            #[cfg(feature = "unstable-api")]
+            core::ptr::addr_of_mut!((*at).replier).write(self.replier);
         }
         Ok(())
+    }
+}
+
+/// The replier a Response's responder extension names, as zenoh-pico reads it into the reply
+/// (`vendor/zenoh-pico/src/session/rx.c` @
+/// `_z_entity_global_id_t replier_id = {.zid = resp->_ext_responder._zid,`): the zid zero-padded
+/// to its sixteen bytes, and all zero for a Response with no such extension, as pico's decoder
+/// leaves it.
+#[cfg(feature = "unstable-api")]
+fn replier_of(responder: Option<(&[u8], u32)>) -> crate::entity::z_entity_global_id_t {
+    match responder {
+        Some((zid, eid)) => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t::from_wire(zid),
+            eid,
+        },
+        None => crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t::empty(),
+            eid: 0,
+        },
     }
 }
 
@@ -417,7 +453,7 @@ crate::abi::impl_boxed_element!(
 ///
 /// # Safety
 /// `reply` must be null or a pointer this crate handed to a reply callback.
-unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
+pub(crate) unsafe fn reply_marshal<'a>(reply: *const z_loaned_reply_t) -> Option<&'a ReplyMarshal> {
     if reply.is_null() {
         return None;
     }
@@ -1254,8 +1290,8 @@ pub(crate) unsafe fn parameters_in<'a>(
 }
 
 /// Where a get is asked from: a session, with the get's key, its options, the node it is
-/// addressed to (`zext_get_to_peer`) or the code that refusal answers (`Ok(None)` for every `z_*`
-/// door) and the set of links it is limited to (`zext_get_on_links`, [`DoorLinks::NONE`] for
+/// addressed to (`zext_get`'s destination) or the code that refusal answers (`Ok(None)` for every
+/// `z_*` door) and the set of links it is limited to (`zext_get`'s links, [`DoorLinks::NONE`] for
 /// every other door), or a querier, with the get's options. The one difference between the get
 /// doors, which [`get_door`] reads.
 pub(crate) enum GetFrom {
@@ -1292,19 +1328,21 @@ pub(crate) struct GetSource<'a> {
     pub(crate) asked_for: GetFor,
 }
 
-/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get_to_peer`), the
+/// Whom a get is asked for beside its key: the node it is addressed to (`zext_get`), the
 /// write filter of the querier asking, by which the engine decides the links the get goes out on
 /// as the session's `write-filter-scope` says
 /// ([`wz_capi_port::SessionEngine::get_through_filter`]), and the set of links the get or its
-/// querier was limited to (`zext_get_on_links`, `zext_declare_querier_on_links`). None of them,
+/// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
     pub(crate) target_peer: Option<Vec<u8>>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
+    /// What a wz door adds to its twin: where the get's end is told (`crate::get_end`).
+    pub(crate) ext: crate::get_end::GetExt,
 }
 
-/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get_to_peer`,
+/// The one body of every get door (`z_get`, `z_get_with_parameters_substr`, `zext_get`,
 /// `z_querier_get`, `z_querier_get_with_parameters_substr`, `z_liveliness_get`): the moved parts of the options taken,
 /// the closure adopted, what the get asks under read from where it is asked ([`GetFrom`]), the
 /// closure counted where its owner waits for it, the ask lent and issued.
@@ -1318,12 +1356,34 @@ pub(crate) struct GetFor {
 /// # Safety
 /// The pointers `from` carries are null or valid values of their types; `parameters` is null or
 /// readable for `parameters_len` bytes; `callback` is null or a valid moved reply closure.
-#[inline(never)]
+#[inline]
 pub(crate) unsafe fn get_door(
     from: GetFrom,
     parameters: *const core::ffi::c_char,
     parameters_len: usize,
     callback: *mut z_moved_closure_reply_t,
+) -> ZResult {
+    get_door_told(
+        from,
+        parameters,
+        parameters_len,
+        callback,
+        crate::get_end::GetExt::NONE,
+    )
+}
+
+/// [`get_door`] of a wz door, handed what it adds to its twin (`crate::get_end`): the get's end
+/// told where `ext` says, and the door's own refusal answered once the closure is adopted.
+///
+/// # Safety
+/// As [`get_door`]'s; the door's half of a told get, when `ext` names one, stands for the call.
+#[inline(never)]
+pub(crate) unsafe fn get_door_told(
+    from: GetFrom,
+    parameters: *const core::ffi::c_char,
+    parameters_len: usize,
+    callback: *mut z_moved_closure_reply_t,
+    ext: crate::get_end::GetExt,
 ) -> ZResult {
     let mut moved = match &from {
         GetFrom::Session { options, .. } => GetMoved::of_get(*options),
@@ -1337,6 +1397,14 @@ pub(crate) unsafe fn get_door(
         Ok(adopted) => adopted,
         Err(code) => return code,
     };
+    #[cfg(any(
+        feature = "get-options",
+        feature = "get-to-peer",
+        feature = "switch-doors"
+    ))]
+    if ext.refused() != Z_OK {
+        return ext.refused();
+    }
     let source = match from {
         GetFrom::Session {
             zs,
@@ -1370,14 +1438,16 @@ pub(crate) unsafe fn get_door(
                 options,
                 closure,
                 moved.token.take(),
+                ext,
             )
         }
     };
     // A refusal drops the closure adopted above, so the get is reported over with nothing sent.
-    let source = match source {
+    let mut source = match source {
         Ok(source) => source,
         Err(code) => return code,
     };
+    source.asked_for.ext = ext;
     // A get on a session the application drives while no link of it is up is refused and
     // counted, as a put is (`wz_capi_coop::CoopEngine::write_unlinked`).
     #[cfg(not(feature = "engine-tokio"))]
@@ -1416,7 +1486,7 @@ pub(crate) unsafe fn asked_on_session<'a, 'k>(
 ) -> Result<(&'a EngineHold, &'k str), ZResult> {
     let handle = crate::session::open_session_handle(zs)?;
     crate::session::count_in_session(zs, closure);
-    let ke = crate::keyexpr::outbound_keyexpr(keyexpr)?;
+    let ke = crate::keyexpr::outbound_keyexpr(keyexpr, handle.ext.key_gate())?;
     Ok((crate::session::engine_held(handle), ke))
 }
 
@@ -1454,6 +1524,7 @@ unsafe fn session_source<'a>(
             target_peer,
             filter: None,
             links,
+            ext: crate::get_end::GetExt::NONE,
         },
     })
 }
@@ -1562,7 +1633,7 @@ impl PicoQueryQos {
 /// The caller has already adopted the C closure, so `closure` owns the
 /// `drop(context)` from here: every path below completes the get.
 ///
-/// `asked_for.target_peer` is the node the get is addressed to (`zext_get_to_peer`),
+/// `asked_for.target_peer` is the node the get is addressed to (`zext_get`'s destination),
 /// already admitted by the build's `targeted-query` policy; `None` is the get
 /// every `z_*` entry point asks. An engine that cannot address a get to one node
 /// asks no link and the get answers `ZEXT_ERR_UNSUPPORTED`, completed with no
@@ -1581,6 +1652,7 @@ pub(crate) fn issue_get(
         target_peer,
         filter,
         links,
+        ext,
     } = asked_for;
     let written = parameters_has_anyke(ask.parameters);
     let anyke = appends_anyke(written, ask.accept_replies);
@@ -1595,7 +1667,7 @@ pub(crate) fn issue_get(
     // acceptance it reads off the options in the session's dialect, zenoh-pico's for this ABI, so
     // the door judges none.
 
-    // A target reaches here only from `zext_get_to_peer`, which admitted it by the session's
+    // A target reaches here only from `zext_get`'s destination, admitted by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be handed
     // one. Read as a `const` item, the domain is decided when the crate is compiled, so a build
     // that allows only off has no addressed path below: off costs nothing. (A plain call of a
@@ -1610,12 +1682,13 @@ pub(crate) fn issue_get(
         // Set where the options lie, so the whole options value is not moved through a builder.
         opts.target_peer = Some(target_peer);
     }
-    fan_get(
+    fan_get_told(
         engine,
         crate::object_slot::Kind::Get,
         closure,
         keyexpr,
         token,
+        ext,
         &mut |asked, fan, leg| {
             let ask = wz_capi_port::GetAsk {
                 keyexpr: asked,
@@ -1664,6 +1737,8 @@ pub(crate) fn issue_get(
 pub(crate) type IssueGet<'a> =
     dyn FnMut(&str, Option<&CancellableFan>, ReplyCallback) -> Result<usize, Refusal> + 'a;
 
+// Its tests ask a session of the cooperative engine that listens.
+#[cfg(all(test, not(feature = "engine-tokio"), feature = "peer"))]
 pub(crate) fn fan_get(
     engine: &EngineHold,
     kind: crate::object_slot::Kind,
@@ -1672,6 +1747,39 @@ pub(crate) fn fan_get(
     token: Option<TokenRef>,
     issue: &mut IssueGet<'_>,
 ) -> ZResult {
+    fan_get_told(
+        engine,
+        kind,
+        closure,
+        keyexpr,
+        token,
+        crate::get_end::GetExt::NONE,
+        issue,
+    )
+}
+
+/// [`fan_get`], the get's end told through the door's half `ext` names, when it names one: an
+/// engine that keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before it takes a
+/// place, and the place made keeps how the end reaches the program (`crate::get_end::ToldEnd`),
+/// which the door is told of.
+pub(crate) fn fan_get_told(
+    engine: &EngineHold,
+    kind: crate::object_slot::Kind,
+    closure: CReplyClosure,
+    keyexpr: &str,
+    token: Option<TokenRef>,
+    ext: crate::get_end::GetExt,
+    issue: &mut IssueGet<'_>,
+) -> ZResult {
+    // SAFETY: the door's half stands for the door's call, which this one is within.
+    #[cfg(feature = "get-options")]
+    let door = unsafe { ext.door() };
+    #[cfg(feature = "get-options")]
+    if door.is_some() && !engine.tells_get_ends() {
+        return crate::result::ZEXT_ERR_UNSUPPORTED;
+    }
+    #[cfg(not(feature = "get-options"))]
+    let _ = ext;
     let Some(slot) = crate::object_slot::Slot::<GetRecord>::take_entity(engine, kind) else {
         return crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
     };
@@ -1698,10 +1806,16 @@ pub(crate) fn fan_get(
                 program: core::mem::ManuallyDrop::new(GetPlace {
                     closure,
                     fan: cancellable.then(CancellableFan::new),
+                    #[cfg(feature = "get-options")]
+                    told: door.map(crate::get_end::DoorTold::told_end),
                 }),
             });
         })
     };
+    #[cfg(feature = "get-options")]
+    if let Some(door) = door {
+        door.placed(place);
+    }
     // SAFETY: the place was filled just above and no callback of it is made yet, so it stands
     // here; the fan read here does not move until the place is given back, which drops it, and
     // the engine reads it only while it holds the get's callback.
@@ -1748,6 +1862,9 @@ pub(crate) fn fan_get(
 pub(crate) struct GetPlace {
     closure: CReplyClosure,
     fan: Option<CancellableFan>,
+    /// How the get's end reaches a program that asked to be told it (`crate::get_end`).
+    #[cfg(feature = "get-options")]
+    told: Option<crate::get_end::ToldEnd>,
 }
 
 /// The get's one reply callback over its place: it hands each reply the get's row admitted to
@@ -1765,9 +1882,25 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
         let get = unsafe { &(*context.cast::<GetRecord>()).program };
         fire_reply(&get.closure, view);
     }
+    /// # Safety
+    /// `context` is a place the callback holds.
+    #[cfg(feature = "get-options")]
+    unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
+        // SAFETY: the caller's: the place stands while the callback holds it.
+        if let Some(told) = unsafe { told_of(context.cast::<GetRecord>()) } {
+            told.note(end);
+        }
+    }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // closure through a shared borrow, which the plane's `Sync` argument admits from
-    // any thread (`CReplyClosure`), and `end_get` runs once, after the last call.
+    // any thread (`CReplyClosure`), and `end_get` runs once, after the last call. `told` reads
+    // an atomic of the place alone, from any thread, under the engine's locks.
+    #[cfg(feature = "get-options")]
+    if unsafe { told_of(place) }.is_some() {
+        return unsafe {
+            ReplyCallback::raw_told(call, place.cast::<c_void>(), Some(end_get), told)
+        };
+    }
     unsafe { ReplyCallback::raw(call, place.cast::<c_void>(), Some(end_get)) }
 }
 
@@ -1783,12 +1916,51 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
 #[inline(never)]
 unsafe fn end_get(context: *mut c_void) {
     let place = context.cast::<GetRecord>();
+    // A told get's place is held by the door as well while it runs: the hold let go of last
+    // tells the end, before the closure and its registration go.
+    #[cfg(feature = "get-options")]
+    // SAFETY: the caller's: the place stands until the last hold is let go of.
+    if let Some(told) = unsafe { told_of(place) } {
+        if !told.let_go() {
+            return;
+        }
+        // SAFETY: the last hold was let go of just above.
+        unsafe { told.tell() };
+    }
     // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
     // and the place given back after it.
     unsafe {
         core::mem::ManuallyDrop::drop(&mut (*place).program);
         crate::object_slot::release_entity(place);
     }
+}
+
+/// How the end of the get whose place is `place` reaches its program, when it was asked to be told.
+///
+/// # Safety
+/// `place` holds a filled record of the program's kind, standing for `'a`.
+#[cfg(feature = "get-options")]
+unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldEnd> {
+    // SAFETY: the caller's.
+    let program: &'a GetPlace = unsafe { &(*place).program };
+    program.told.as_ref()
+}
+
+/// The door of a told get lets go of its hold on the get's place `place`, its call having
+/// answered `code` (`crate::get_end::DoorTold`): an error settles the get's end, and the hold let
+/// go of last tells it and gives the place back ([`end_get`]).
+///
+/// # Safety
+/// `place` holds a filled record of a told get whose door's hold is not let go of yet; not read
+/// after this call.
+#[cfg(feature = "get-options")]
+pub(crate) unsafe fn door_lets_go(place: *mut GetRecord, code: ZResult) {
+    // SAFETY: the caller's: the door's hold keeps the place.
+    if let Some(told) = unsafe { told_of(place) } {
+        told.settle(code);
+    }
+    // SAFETY: the caller's: this is the door's one letting go.
+    unsafe { end_get(place.cast::<c_void>()) };
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the
@@ -2141,11 +2313,14 @@ pub unsafe extern "C" fn z_reply_clone(
 /// The global id of the entity that sent a reply (pico
 /// `z_reply_replier_id`), `false` when the reply carried none.
 ///
-/// The BOOLEAN return is upstream's shape and it is load-bearing: a reply's
-/// replier id rides the response's source_info, which is optional, so "absent"
-/// has to be distinguishable from "the zero id". A program that ignored the
-/// return and printed `out_id` would print zeros for an anonymous replier,
-/// which is why upstream does not fold the two.
+/// The id is the one the Response names in its responder extension, for an Ok
+/// reply and an Err alike, and not the source of the reply's sample: a reply
+/// routed through a node, or one whose queryable stated a source info of its own,
+/// names a source other than its replier. `false`, with `out_id` left as it
+/// was, where the id names neither a node nor an entity, as pico's
+/// `_z_entity_global_id_check` judges it (`vendor/zenoh-pico/src/api/api.c` @
+/// `if (_z_entity_global_id_check(&reply->data.replier_id)) {`): a Response with
+/// no responder extension, whose id pico leaves all zero.
 ///
 /// # Safety
 /// `reply` must be null or a live loaned reply; `out_id` must be null or valid
@@ -2160,21 +2335,14 @@ pub unsafe extern "C" fn z_reply_replier_id(
         if out_id.is_null() {
             return false;
         }
-        *out_id = crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t::empty(),
-            eid: 0,
-        };
         let Some(marshal) = reply_marshal(reply) else {
             return false;
         };
-        // The sample half carries the source triple; an Err reply's inert
-        // sample has none, which reads as absent — the honest answer.
-        let sample = marshal.sample.as_loaned();
-        let info = crate::pubsub::z_sample_source_info(sample);
-        if info.is_null() {
+        let replier = marshal.replier;
+        if replier.zid.id == crate::zid::z_id_t::empty().id && replier.eid == 0 {
             return false;
         }
-        *out_id = crate::pubsub::z_source_info_id(info);
+        *out_id = replier;
         true
     })
 }
@@ -2209,6 +2377,47 @@ mod tests {
             self.time
                 .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] })
         }
+    }
+
+    /// A reply names the node at the far end of its link where its engine stated one, and a copy
+    /// kept past its callback keeps it; a reply its engine stated none for is answered as one of no
+    /// link. Turned red by a marshal that does not read it off its view (`ReplyMarshal::new`) or a
+    /// kept copy that drops it (`SampleParts::write_kept`).
+    #[cfg(feature = "link-peer")]
+    #[test]
+    fn a_reply_and_its_kept_copy_name_the_link_peer() {
+        use crate::result::{ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_OK};
+        let read = |marshal: &ReplyMarshal| {
+            let mut out = crate::zid::z_id_t { id: [0; 16] };
+            let loaned = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+            // SAFETY: a reply this crate marshalled, and an out of this frame.
+            let code = unsafe { crate::link_peer::zext_reply_get_link_peer(loaned, &mut out) };
+            (code, out.id)
+        };
+        let mut id = [0u8; 16];
+        id[..4].copy_from_slice(&[0xc1; 4]);
+        let (named, none) = if crate::link_peer::CARRIED {
+            ((Z_OK, id), ZEXT_ERR_NOT_FOUND)
+        } else {
+            ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
+        };
+        let view = Stamped { time: Some(42) };
+        let linked = wz_session_core::link_peer::LinkedReply {
+            inner: &view,
+            link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+        };
+        // SAFETY: the marshal is dropped before `linked` and `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(&linked) };
+        marshal.bind();
+        assert_eq!(read(&marshal), named);
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        assert_eq!(read(&kept), named, "the kept copy keeps it");
+        // SAFETY: the marshal is dropped before `view`.
+        let mut plain = unsafe { ReplyMarshal::new(&view) };
+        plain.bind();
+        assert_eq!(read(&plain).0, none, "a reply of no link");
     }
 
     /// A reply's payload is read where the view holds it, with nothing copied for the callback,
@@ -2287,6 +2496,158 @@ mod tests {
                 "a refused clone leaves its destination null"
             );
         }
+    }
+
+    /// A reply whose Response names `responder` in its responder extension and whose sample
+    /// names `source` as its source: two nodes once a router forwards the reply, or once the
+    /// queryable states a source info of its own.
+    #[cfg(feature = "unstable-api")]
+    struct Answered {
+        kind: ReplyKind,
+        responder: Option<(&'static [u8], u32)>,
+        source: Option<wz_session_core::sample::SourceInfo>,
+    }
+
+    #[cfg(feature = "unstable-api")]
+    impl ReplyView for Answered {
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            1
+        }
+        fn keyexpr(&self) -> &str {
+            "demo/answered"
+        }
+        fn kind(&self) -> ReplyKind {
+            self.kind
+        }
+        fn payload(&self) -> &[u8] {
+            b"v"
+        }
+        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            None
+        }
+        fn source_info(&self) -> Option<&wz_session_core::sample::SourceInfo> {
+            self.source.as_ref()
+        }
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            self.responder
+        }
+    }
+
+    /// What `z_reply_replier_id` answers for a reply `marshal` holds: whether it named one, and
+    /// the id it left, which starts as a pattern no reply names.
+    #[cfg(feature = "unstable-api")]
+    fn replier_answer(marshal: &ReplyMarshal) -> (bool, [u8; 16], u32) {
+        let mut out = crate::entity::z_entity_global_id_t {
+            zid: crate::zid::z_id_t { id: [0xa5; 16] },
+            eid: 0xa5a5,
+        };
+        let at = marshal as *const ReplyMarshal as *const z_loaned_reply_t;
+        // SAFETY: a bound marshal, as a callback is lent it, and a writable id.
+        let named = unsafe { z_reply_replier_id(at, &mut out) };
+        (named, out.zid.id, out.eid)
+    }
+
+    /// The replier of a reply as its marshal is built for the callback.
+    #[cfg(feature = "unstable-api")]
+    fn replier_of_view(view: &Answered) -> (bool, [u8; 16], u32) {
+        // SAFETY: the marshal is dropped before `view`.
+        let mut marshal = unsafe { ReplyMarshal::new(view) };
+        marshal.bind();
+        replier_answer(&marshal)
+    }
+
+    #[cfg(feature = "unstable-api")]
+    fn padded(zid: &[u8]) -> [u8; 16] {
+        let mut id = [0u8; 16];
+        for (to, from) in id.iter_mut().zip(zid) {
+            *to = *from;
+        }
+        id
+    }
+
+    /// The replier is the node and entity the Response's responder extension names, not the
+    /// source of the reply's sample, for an Ok reply and an Err alike, and a reply kept past its
+    /// callback names the same one. Turned red by a door that answers the sample's source info
+    /// (`z_reply_replier_id`), by a marshal that does not read the view's responder
+    /// (`ReplyMarshal::new`), or by a kept copy that does not carry it (`deep_copy_into`).
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_replier_is_the_responder_the_response_names_not_the_sample_source() {
+        let routed = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x11, 0x22][..], 7)),
+            source: Some(wz_session_core::sample::SourceInfo::new(
+                &[0x99, 0x88],
+                3,
+                1,
+            )),
+        };
+        assert_eq!(
+            replier_of_view(&routed),
+            (true, padded(&[0x11, 0x22]), 7),
+            "the responder, zero-padded, not the source"
+        );
+        let err = Answered {
+            kind: ReplyKind::Err,
+            ..routed
+        };
+        assert_eq!(
+            replier_of_view(&err),
+            (true, padded(&[0x11, 0x22]), 7),
+            "an Err reply names its replier too"
+        );
+
+        let full = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x33; 16][..], u32::MAX)),
+            source: None,
+        };
+        // SAFETY: the marshal is dropped before `full`; the copy owns what it holds.
+        let mut marshal = unsafe { ReplyMarshal::new(&full) };
+        marshal.bind();
+        let mut kept = marshal.deep_copy().expect("room for the copy");
+        drop(marshal);
+        kept.bind();
+        assert_eq!(
+            replier_answer(&kept),
+            (true, [0x33; 16], u32::MAX),
+            "a kept reply names the replier its Response named"
+        );
+    }
+
+    /// A Response that names no responder has no replier, whatever source its sample names, and
+    /// the id is left as it was; one whose responder is the all-zero id with entity 0 has none
+    /// either, as pico judges it, while one with a zero zid and an entity names that entity.
+    /// Turned red by a door that answers the sample's source info for a reply with no
+    /// responder, or one that answers `true` for an id that names nothing.
+    #[cfg(feature = "unstable-api")]
+    #[test]
+    fn a_reply_with_no_responder_names_no_replier() {
+        let anonymous = Answered {
+            kind: ReplyKind::Put,
+            responder: None,
+            source: Some(wz_session_core::sample::SourceInfo::new(&[0x99], 3, 1)),
+        };
+        assert_eq!(
+            replier_of_view(&anonymous),
+            (false, [0xa5; 16], 0xa5a5),
+            "no replier, and the id left as it was"
+        );
+        let zero = Answered {
+            kind: ReplyKind::Put,
+            responder: Some((&[0x00][..], 0)),
+            source: None,
+        };
+        assert_eq!(replier_of_view(&zero), (false, [0xa5; 16], 0xa5a5));
+        let entity_only = Answered {
+            kind: ReplyKind::Del,
+            responder: Some((&[0x00][..], 5)),
+            source: None,
+        };
+        assert_eq!(replier_of_view(&entity_only), (true, [0u8; 16], 5));
+        // SAFETY: a null reply is refused before anything is read.
+        let named = unsafe { z_reply_replier_id(core::ptr::null(), core::ptr::null_mut()) };
+        assert!(!named);
     }
 
     /// The time word the reply's sample answers `z_sample_timestamp` with.

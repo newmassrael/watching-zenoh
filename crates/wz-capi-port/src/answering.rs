@@ -17,20 +17,20 @@
 use core::cell::Cell;
 use core::ptr;
 
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
 use crate::{QueryRow, Refusal, CALL_ROWS};
 
 /// How the engine of a call keeps its query past it, made from the query the call was handed: the
 /// row the keep answers, or `None`, keeping nothing, where the engine finds no query to keep.
-pub type Keep<'a> = &'a dyn Fn(&dyn QueryView) -> Result<Option<QueryRow>, Refusal>;
+pub type Keep<'a> = &'a dyn Fn(&QueryRef<'_>) -> Result<Option<QueryRow>, Refusal>;
 
 /// One call of a queryable's callback, in the frame of the dispatch that makes it.
 struct Call<'a> {
     /// The engine the query arrived on, as it names itself to a reply by row.
     engine: usize,
     row: QueryRow,
-    query: &'a dyn QueryView,
+    query: &'a QueryRef<'a>,
     /// The dispatch's responder, lent for the call: written only through [`reply`], by the
     /// thread the call runs on, one reply at a time.
     out: *mut (dyn ReplyOut + 'a),
@@ -72,7 +72,7 @@ impl Drop for Writing<'_> {
 /// `call` returns, and `keep`, how a keep by that row keeps the query.
 pub fn answering<R>(
     engine: usize,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     keep: Keep<'_>,
     call: impl FnOnce(QueryRow) -> R,
@@ -84,7 +84,7 @@ pub fn answering<R>(
     });
     let row = QueryRow {
         generation: CALL_ROWS | count,
-        rid: query.rid(),
+        rid: query.rid,
     };
     let record = Call {
         engine,
@@ -149,44 +149,25 @@ mod tests {
     use super::*;
     use alloc::string::String;
     use alloc::vec::Vec;
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, ReplyError};
     use wz_session_core::sample::QosLevel;
 
-    /// A query whose key is `demo/q`, of the request id it holds.
-    struct Query(u32);
-
-    impl QueryView for Query {
-        fn keyexpr(&self) -> &str {
-            "demo/q"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            self.0
-        }
-        fn qos(&self) -> QosLevel {
-            QosLevel::DEFAULT
-        }
+    /// A query whose key is `demo/q`, of the request id `rid`.
+    fn query(rid: u32) -> QueryRef<'static> {
+        QueryRef::new(rid, "demo/q", QosLevel::DEFAULT)
     }
 
     /// A responder that notes each payload it is handed, named by the responder it is.
     struct Noted(&'static str, Vec<String>);
 
     impl ReplyOut for Noted {
-        fn reply(&mut self, payload: &[u8]) {
-            let text = String::from_utf8_lossy(payload);
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            let text = String::from_utf8_lossy(parts.body.bytes().unwrap_or_default());
             self.1.push(alloc::format!("{}:{text}", self.0));
+            Ok(())
         }
-        fn reply_del(&mut self) {}
-        fn reply_err(
-            &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
+        fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
@@ -195,11 +176,16 @@ mod tests {
         }
     }
 
+    /// Stage a Put of `payload` into `out`.
+    fn put(out: &mut dyn ReplyOut, payload: &[u8]) {
+        let _ = out.send(AnswerParts::put(payload));
+    }
+
     /// A keep that answers the row `7` of the query's request id.
-    fn kept(query: &dyn QueryView) -> Result<Option<QueryRow>, Refusal> {
+    fn kept(query: &QueryRef<'_>) -> Result<Option<QueryRow>, Refusal> {
         Ok(Some(QueryRow {
             generation: 7,
-            rid: query.rid(),
+            rid: query.rid,
         }))
     }
 
@@ -211,15 +197,15 @@ mod tests {
     #[test]
     fn a_reply_by_a_calls_row_is_written_into_its_responder_and_no_other() {
         let mut out = Noted("out", Vec::new());
-        let row = answering(1, &Query(5), &mut out, &kept, |row| {
-            assert_eq!(reply(1, row, |out| out.reply(b"mine")), Some(()), "CONTROL");
-            assert_eq!(reply(2, row, |out| out.reply(b"other engine")), None);
+        let row = answering(1, &query(5), &mut out, &kept, |row| {
+            assert_eq!(reply(1, row, |out| put(out, b"mine")), Some(()), "CONTROL");
+            assert_eq!(reply(2, row, |out| put(out, b"other engine")), None);
             let stale = QueryRow {
                 generation: row.generation.wrapping_add(1),
                 ..row
             };
-            assert_eq!(reply(1, stale, |out| out.reply(b"other call")), None);
-            assert_eq!(keep(1, row), kept(&Query(5)));
+            assert_eq!(reply(1, stale, |out| put(out, b"other call")), None);
+            assert_eq!(keep(1, row), kept(&query(5)));
             assert_eq!(keep(2, row), Ok(None));
             row
         });
@@ -227,7 +213,7 @@ mod tests {
         assert_ne!(row.generation & CALL_ROWS, 0, "a call's row has the bit");
         assert_eq!(row.rid, 5);
         assert_eq!(
-            reply(1, row, |out| out.reply(b"late")),
+            reply(1, row, |out| put(out, b"late")),
             None,
             "the call returned"
         );
@@ -243,22 +229,22 @@ mod tests {
     #[test]
     fn nested_calls_are_innermost_in_turn_and_a_panic_puts_the_outer_back() {
         let mut outer = Noted("outer", Vec::new());
-        answering(1, &Query(1), &mut outer, &kept, |outer_row| {
+        answering(1, &query(1), &mut outer, &kept, |outer_row| {
             let mut inner = Noted("inner", Vec::new());
-            answering(1, &Query(2), &mut inner, &kept, |inner_row| {
-                assert_eq!(reply(1, inner_row, |out| out.reply(b"a")), Some(()));
-                assert_eq!(reply(1, outer_row, |out| out.reply(b"b")), None);
+            answering(1, &query(2), &mut inner, &kept, |inner_row| {
+                assert_eq!(reply(1, inner_row, |out| put(out, b"a")), Some(()));
+                assert_eq!(reply(1, outer_row, |out| put(out, b"b")), None);
             });
             assert_eq!(inner.1, ["inner:a"]);
-            assert_eq!(reply(1, outer_row, |out| out.reply(b"c")), Some(()));
+            assert_eq!(reply(1, outer_row, |out| put(out, b"c")), Some(()));
             let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut lost = Noted("lost", Vec::new());
-                answering(1, &Query(3), &mut lost, &kept, |_| {
+                answering(1, &query(3), &mut lost, &kept, |_| {
                     panic!("the callback panics")
                 });
             }));
             assert!(unwound.is_err());
-            assert_eq!(reply(1, outer_row, |out| out.reply(b"d")), Some(()));
+            assert_eq!(reply(1, outer_row, |out| put(out, b"d")), Some(()));
         });
         assert_eq!(outer.1, ["outer:c", "outer:d"]);
         assert!(
@@ -274,13 +260,13 @@ mod tests {
     #[test]
     fn a_reply_inside_a_reply_is_refused() {
         let mut out = Noted("out", Vec::new());
-        answering(1, &Query(4), &mut out, &kept, |row| {
+        answering(1, &query(4), &mut out, &kept, |row| {
             let inner = reply(1, row, |out| {
-                out.reply(b"first");
-                reply(1, row, |out| out.reply(b"second"))
+                put(out, b"first");
+                reply(1, row, |out| put(out, b"second"))
             });
             assert_eq!(inner, Some(None), "the second reply is refused");
-            assert_eq!(reply(1, row, |out| out.reply(b"third")), Some(()));
+            assert_eq!(reply(1, row, |out| put(out, b"third")), Some(()));
         });
         assert_eq!(out.1, ["out:first", "out:third"]);
     }

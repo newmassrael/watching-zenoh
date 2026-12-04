@@ -72,7 +72,7 @@ Each red in its gate's own sentence, then its cause.
   `keyexpr_canon::outbound_key_gate`: `check_outbound_keyexpr_pico_safe` where the build has the
   gate, every key admitted where it has not. `keyexpr_canon` is a module the extension layer may
   name (`SESSION_CORE_LIBRARY`), so the replay doors call it where they are, and the core's
-  `pico_safe_key` maps its refusal to `Z_ERR_INVALID` and decides nothing of its own.
+  `pico_safe_key` maps its refusal to `Z_EINVAL` and decides nothing of its own.
 - S7: `ping` reports a refused write as it reports a refused dial (`Unanswered`), so the
   refused client's outcome is "not answered" whichever the listener's close met; the vouched
   halves read their answer through `carried`, which fails naming a refused dial or a refused
@@ -109,8 +109,8 @@ receive instructions of the pico-compare subprofile are expected unchanged.
 The doors' library built apart (`wz-capi-pico-ext`, `scripts/pico-additional-forms.sh`) links a
 session core of its own, which no feature of that crate builds with `outbound-key-canon`. Its
 replay doors read the gate off there, whatever the core they run over was built with: a key a
-zenoh-pico peer aborts on is refused by the core's declare with the same `Z_ERR_INVALID`, later;
+zenoh-pico peer aborts on is refused by the core's declare with the same `Z_EINVAL`, later;
 a key not in canon form by the core's view constructor with `Z_EINVAL`, where the doors built
-into the core answer `Z_ERR_INVALID`. Whether that crate forwards the switch, as it forwards
+into the core answer `Z_EINVAL`. Whether that crate forwards the switch, as it forwards
 `unstable-api` and `query`, and in which of its builds, is a decision this lane leaves here; the
 forms script hands it the features of the core's list that it declares.

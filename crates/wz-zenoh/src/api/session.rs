@@ -472,7 +472,7 @@ impl RouterKeys {
 #[cfg(feature = "engine-tokio")]
 pub(crate) type AdminQueryHandler = Arc<
     dyn Fn(
-            &dyn wz_session_core::query_sink::QueryView,
+            &wz_session_core::query_sink::QueryRef<'_>,
             &mut dyn wz_session_core::query_sink::ReplyOut,
         ) + Send
         + Sync,
@@ -1078,16 +1078,14 @@ impl Engine {
     fn host_admin_queryable(&self, key: &str, handler: AdminQueryHandler) {
         use wz_capi_port::{QueryRow, QueryableSink};
         use wz_runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE;
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
         match self {
             Engine::Router(router) => {
                 router.node.forwarder().register_local_queryable(
                     key,
                     ADMIN_QUERYABLE_COMPLETE,
-                    Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                        handler(view, out)
-                    }),
+                    Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| handler(view, out)),
                 );
             }
             Engine::Tokio(state) => {
@@ -1096,9 +1094,9 @@ impl Engine {
                 // held weakly, as the queryable lives in it.
                 let engine = state.shared.as_engine();
                 let answering = Arc::downgrade(&engine);
-                let sink = QueryableSink::shared(move |view: &dyn QueryView, row: QueryRow| {
+                let sink = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
                     if let Some(engine) = answering.upgrade() {
-                        let _ = engine.answer_query(row, view.keyexpr(), &mut |out| {
+                        let _ = engine.answer_query(row, view.keyexpr, &mut |out| {
                             handler(view, out);
                         });
                     }
@@ -1108,6 +1106,7 @@ impl Engine {
                     tokio_engine::wire_key_of(0, None),
                     None,
                     wz_capi_port::EntityOrder::Queryable {
+                        history: false,
                         complete: ADMIN_QUERYABLE_COMPLETE,
                         allowed_origin: tokio_engine::engine_locality(Locality::Any),
                         sink,
@@ -1449,6 +1448,7 @@ impl Engine {
                         links,
                         None,
                         wz_capi_port::EntityOrder::Queryable {
+                            history: false,
                             complete,
                             allowed_origin: tokio_engine::engine_locality(origin),
                             sink: tokio_engine::queryable_sink(
@@ -2042,7 +2042,7 @@ mod tokio_engine {
         runtime::{
             locality::Locality as EngineLocality,
             qos::{CongestionControl as EngineCongestion, Priority as EnginePriority},
-            query_sink::{QueryAnswer, QueryView, ReplyMeta, ReplyOut},
+            query_sink::{QueryRef, ReplyMeta, ReplyOut},
             reply_sink::{ReplyKind, ReplyView},
             sample::{EncodingHint, QosLevel, SampleKind as EngineSampleKind, TimestampHint},
             session::{InterestForm, PublishOptions, QueryOptions},
@@ -2054,6 +2054,7 @@ mod tokio_engine {
         EntityRow, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, SessionEngine,
         SharedLivelinessFn, SubscriberSink,
     };
+    use wz_session_core::{sink::SampleRef, value_records::ReplyRef};
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::{
         core::{CongestionControl, EndPoints, ExprId, Parameters, WhatAmI},
@@ -2590,11 +2591,6 @@ mod tokio_engine {
         })
     }
 
-    /// The encoding a hint says; none is the default one.
-    fn encoding_from(hint: Option<&EncodingHint>) -> Encoding {
-        encoding_of_parts(hint.map(|hint| (hint.packed_id, hint.schema.as_deref())))
-    }
-
     /// The encoding the parts of a hint say, as a view of a reply borrows them: the packed id and
     /// the schema; none is the default one.
     fn encoding_of_parts(parts: Option<(u32, Option<&[u8]>)>) -> Encoding {
@@ -2622,8 +2618,13 @@ mod tokio_engine {
 
     /// The timestamp a hint says, when its id is one.
     pub(super) fn timestamp_from(hint: &TimestampHint) -> Option<uhlc::Timestamp> {
-        let id = uhlc::ID::try_from(hint.zid.as_slice()).ok()?;
-        Some(uhlc::Timestamp::new(uhlc::NTP64(hint.time), id))
+        timestamp_of_parts(hint.time, &hint.zid)
+    }
+
+    /// The timestamp its parts say, the time and the clock's id, when the id is one.
+    fn timestamp_of_parts(time: u64, id: &[u8]) -> Option<uhlc::Timestamp> {
+        let id = uhlc::ID::try_from(id).ok()?;
+        Some(uhlc::Timestamp::new(uhlc::NTP64(time), id))
     }
 
     /// The quality of service a level of the engine says.
@@ -2855,28 +2856,29 @@ mod tokio_engine {
     /// The payload of a sample the engine hands up: the buffer of shared memory it is when the
     /// reader of this crate made it ([`crate::api::shm::transport`]), the bytes copied out of the
     /// frame otherwise.
-    fn payload_of_view(view: &dyn SampleView) -> ZBytes {
+    fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
         #[cfg(feature = "shared-memory")]
-        if let Some(shared) = view
-            .payload_shared()
+        if let Some(shared) = sample
+            .payload_shared
             .and_then(crate::api::shm::transport::payload_of)
         {
             return shared;
         }
-        ZBytes::from(view.payload().to_vec())
+        ZBytes::from(sample.payload.to_vec())
     }
 
-    /// The value of a Put reply the engine hands up, as [`payload_of_view`] reads a sample's: the
-    /// buffer of shared memory it is when the reader of this crate made it, the bytes otherwise.
-    fn payload_of_reply(view: &dyn ReplyView) -> ZBytes {
+    /// The value of a Put reply the engine hands up, as [`payload_of_sample`] reads a sample's:
+    /// the buffer of shared memory it is when the reader of this crate made it, the bytes
+    /// otherwise.
+    fn payload_of_reply(reply: &ReplyRef<'_>) -> ZBytes {
         #[cfg(feature = "shared-memory")]
-        if let Some(shared) = view
-            .payload_shared()
+        if let Some(shared) = reply
+            .payload_shared
             .and_then(crate::api::shm::transport::payload_of)
         {
             return shared;
         }
-        ZBytes::from(view.payload().to_vec())
+        ZBytes::from(reply.payload.to_vec())
     }
 
     /// The buffer of shared memory a message whose payload is `payload` is sent from: the payload
@@ -2966,50 +2968,53 @@ mod tokio_engine {
         )
     }
 
-    /// The value of a query the engine hands up, as [`payload_of_view`] reads a sample's: the
+    /// The value of a query the engine hands up, as [`payload_of_sample`] reads a sample's: the
     /// buffer of shared memory it is when the reader of this crate made it, the bytes otherwise.
-    fn value_of_query(view: &dyn QueryView) -> Option<ZBytes> {
+    fn value_of_query(query: &QueryRef<'_>) -> Option<ZBytes> {
         #[cfg(feature = "shared-memory")]
-        if let Some(shared) = view
-            .payload_shared()
+        if let Some(shared) = query
+            .payload_shared
             .and_then(crate::api::shm::transport::payload_of)
         {
             return Some(shared);
         }
-        view.payload().map(|payload| ZBytes::from(payload.to_vec()))
+        query.payload.map(|payload| ZBytes::from(payload.to_vec()))
     }
 
     fn sample_of(
         view: &dyn SampleView,
         #[cfg(feature = "unstable")] receive: Option<&TimestampSource>,
     ) -> ZResult<Sample> {
-        let key_expr = KeyExpr::try_from(view.keyexpr().to_owned())?;
-        let kind = match view.kind() {
+        let sample = SampleRef::of(view);
+        let key_expr = KeyExpr::try_from(sample.keyexpr.to_owned())?;
+        let kind = match sample.kind {
             EngineSampleKind::Put => SampleKind::Put,
             EngineSampleKind::Del => SampleKind::Delete,
         };
-        let encoding = encoding_from(view.encoding());
-        let timestamp = view.timestamp().and_then(timestamp_from);
-        let qos = view.qos().map_or_else(QoS::default, qos_from);
+        let encoding = encoding_of_parts(sample.encoding);
+        let timestamp = sample
+            .timestamp
+            .and_then(|(time, zid)| timestamp_of_parts(time, zid));
+        let qos = sample.qos.map_or_else(QoS::default, qos_from);
         Ok(Sample {
             key_expr,
-            payload: payload_of_view(view),
+            payload: payload_of_sample(&sample),
             kind,
             encoding,
             timestamp,
             qos,
             #[cfg(feature = "unstable")]
-            reliability: match view.reliability() {
+            reliability: match sample.reliability {
                 EngineReliability::BestEffort => zenoh_protocol::core::Reliability::BestEffort,
                 EngineReliability::Reliable => zenoh_protocol::core::Reliability::Reliable,
             },
             #[cfg(feature = "unstable")]
-            source_info: view.source_info().and_then(source_info_from),
-            attachment: view.attachment().map(|bytes| ZBytes::from(bytes.to_vec())),
+            source_info: sample.source_info.and_then(source_info_from),
+            attachment: sample.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
             #[cfg(feature = "unstable")]
-            timestamp_stack: view
-                .ts_stack()
-                .and_then(|stack| received_stack(stack, view.routed(), receive)),
+            timestamp_stack: sample
+                .ts_stack
+                .and_then(|stack| received_stack(stack, sample.routed, receive)),
         })
     }
 
@@ -3111,7 +3116,7 @@ mod tokio_engine {
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
             promotion,
         });
-        QueryableSink::shared(move |view: &dyn QueryView, row: QueryRow| {
+        QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
             // A closed or gone session keeps nothing, and a reply on it would send nothing.
             let kept = match delivery
                 .engine
@@ -3121,7 +3126,7 @@ mod tokio_engine {
                 Ok(kept) => kept.map(|row| KeptQuery {
                     engine: delivery.engine.clone(),
                     row,
-                    key: view.keyexpr().into(),
+                    key: view.keyexpr.into(),
                 }),
                 Err(Refusal::Closed) => None,
                 Err(refusal) => {
@@ -3179,7 +3184,7 @@ mod tokio_engine {
     /// session keeps, which answers nothing), its large replies copied into shared memory as
     /// `promotion` says.
     fn query_of(
-        view: &dyn QueryView,
+        query: &QueryRef<'_>,
         kept: Option<KeptQuery>,
         zid: ZenohId,
         eid: Id,
@@ -3190,22 +3195,24 @@ mod tokio_engine {
     ) -> ZResult<Query> {
         // A reply to a query of the session itself crosses no link, and nothing is copied for it.
         #[cfg(all(feature = "unstable", feature = "shared-memory"))]
-        let promotion = promotion.filter(|_| !view.is_local());
-        let key_expr = KeyExpr::try_from(view.keyexpr().to_owned())?;
+        let promotion = promotion.filter(|_| !query.is_local);
+        let key_expr = KeyExpr::try_from(query.keyexpr.to_owned())?;
         let parameters = Parameters::from(
-            view.parameters()
+            query
+                .parameters
                 .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
                 .unwrap_or_default(),
         );
-        let value = value_of_query(view).map(|payload| (payload, encoding_from(view.encoding())));
-        let attachment = view.attachment().map(|bytes| ZBytes::from(bytes.to_vec()));
+        let value =
+            value_of_query(query).map(|payload| (payload, encoding_of_parts(query.encoding)));
+        let attachment = query.attachment.map(|bytes| ZBytes::from(bytes.to_vec()));
         // The stack the query arrives with: what the nodes it crossed recorded on it, and what
         // this node records on receiving it (its routing first, when the query came in over a
         // link). Every reply starts from it.
         #[cfg(feature = "unstable")]
-        let wire_query = !view.is_local();
+        let wire_query = !query.is_local;
         #[cfg(feature = "unstable")]
-        let received = view.ts_stack().map(|stack| {
+        let received = query.ts_stack.map(|stack| {
             let mut stack = protocol_stack_of(stack);
             if wire_query {
                 timestamps.record(&mut stack, interception_point::ROUTE);
@@ -3253,9 +3260,9 @@ mod tokio_engine {
             inner: Arc::new(QueryInner {
                 key_expr: key_expr.into_owned(),
                 parameters: parameters.into_owned(),
-                qos: qos_from(view.qos()),
+                qos: qos_from(query.qos),
                 #[cfg(feature = "unstable")]
-                source_info: view.source_info().and_then(source_info_from),
+                source_info: query.source_info.and_then(source_info_from),
                 #[cfg(feature = "unstable")]
                 timestamp_stack,
                 replier,
@@ -3266,8 +3273,7 @@ mod tokio_engine {
     }
 
     /// Write what `answer` says into the engine's responder of a query, as the queryable `eid` of
-    /// the session `zid`, a large reply copied into shared memory as `promotion` says: one answer
-    /// of the session core's, written by its one body (`QueryAnswer::write_to`).
+    /// the session `zid`, a large reply copied into shared memory as `promotion` says.
     fn write_answer(
         out: &mut dyn ReplyOut,
         answer: &Answer,
@@ -3279,22 +3285,22 @@ mod tokio_engine {
         >,
     ) -> ZResult<()> {
         let zid = zenoh_protocol::core::ZenohIdProto::from(zid);
-        let zid_bytes = zid.to_le_bytes();
-        let responder = &zid_bytes[..zid.size()];
-        // Each reply goes out with the timestamp stack it was given, when its query was
+        out.with_responder(&zid.to_le_bytes()[..zid.size()], eid);
+        // The reply goes out with the timestamp stack it was given, when its query was
         // instrumented.
+        #[cfg(feature = "unstable")]
+        if let Some(stack) = stack {
+            out.with_ts_stack(stack);
+        }
         match answer {
             Answer::Err { payload, encoding } => {
                 let hint = encoding_hint_of(encoding);
-                let payload = payload.to_bytes();
-                let meta = ReplyMeta::new().with_encoding(hint.as_ref().map(|hint| hint.view()));
-                let reply = QueryAnswer::err(&payload, meta).with_responder(responder, eid);
-                #[cfg(feature = "unstable")]
-                let reply = reply.with_ts_stack(stack);
-                // An Err names no key, so none is refused.
-                reply
-                    .write_to(out)
-                    .map_err(|refusal| zerror!("an error reply was refused: {refusal}").into())
+                let _ = out.send_err(wz_session_core::query_sink::ErrParts::new(
+                    hint.as_ref().map(|hint| hint.packed_id >> 1),
+                    hint.as_ref().and_then(|hint| hint.schema.as_deref()),
+                    &payload.to_bytes(),
+                ));
+                Ok(())
             }
             Answer::Sample(sample) => {
                 let hint = encoding_hint_of(&sample.encoding);
@@ -3327,20 +3333,19 @@ mod tokio_engine {
                 #[cfg(feature = "shared-memory")]
                 let meta = meta.with_shared(shared.as_ref());
                 let key = sample.key_expr.as_str();
-                let payload;
-                let reply = match sample.kind {
+                match sample.kind {
                     SampleKind::Put => {
-                        payload = sample.payload.to_bytes();
-                        QueryAnswer::put(key, &payload, meta)
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
+                            key,
+                            &sample.payload.to_bytes(),
+                            meta,
+                        ))
                     }
-                    SampleKind::Delete => QueryAnswer::del(key, meta),
-                };
-                let reply = reply.with_responder(responder, eid);
-                #[cfg(feature = "unstable")]
-                let reply = reply.with_ts_stack(stack);
-                reply
-                    .write_to(out)
-                    .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
+                    SampleKind::Delete => out.send(
+                        wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
+                    ),
+                }
+                .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
             }
         }
     }
@@ -3805,6 +3810,106 @@ mod tokio_engine {
     }
 
     #[cfg(test)]
+    mod record_tests {
+        use super::*;
+        use wz_session_core::reply_stage::TimestampParts;
+
+        /// `text/plain` with the schema `utf8`, as its packed id and its schema's bytes.
+        const TEXT_UTF8: (u32, Option<&[u8]>) = ((4 << 1) | 1, Some(b"utf8"));
+
+        /// A sample that holds its timestamp and its encoding only where they lie, with no hint
+        /// built over them, is given to the application with both.
+        #[test]
+        fn a_sample_holding_its_timestamp_and_encoding_as_parts_is_given_both() {
+            let mut view = SampleRef::new(
+                "demo/k",
+                b"v",
+                EngineSampleKind::Put,
+                wz_capi_core::runtime::Reliability::Reliable,
+            );
+            view.timestamp = Some((0x1234, &[1, 2, 3][..]));
+            view.encoding = Some(TEXT_UTF8);
+            view.attachment = Some(b"a");
+
+            let sample = sample_of(
+                &view,
+                #[cfg(feature = "unstable")]
+                None,
+            )
+            .expect("the key is one");
+
+            assert_eq!(sample.key_expr().as_str(), "demo/k");
+            assert_eq!(sample.payload().to_bytes().as_ref(), b"v");
+            assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+            let stamp = sample.timestamp().expect("the timestamp it holds as parts");
+            assert_eq!(stamp.get_time().as_u64(), 0x1234);
+            assert_eq!(
+                sample.attachment().map(|a| a.to_bytes().into_owned()),
+                Some(b"a".to_vec())
+            );
+        }
+
+        /// A reply whose timestamp lies only as parts, its encoding on the arm its kind is.
+        struct PartsReply {
+            kind: ReplyKind,
+        }
+
+        impl ReplyView for PartsReply {
+            fn rid(&self) -> wz_session_core::wire_id::RequestId {
+                1
+            }
+            fn keyexpr(&self) -> &str {
+                "demo/r"
+            }
+            fn kind(&self) -> ReplyKind {
+                self.kind
+            }
+            fn payload(&self) -> &[u8] {
+                b"body"
+            }
+            fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+                (self.kind == ReplyKind::Err).then_some(TEXT_UTF8)
+            }
+            fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+                (self.kind == ReplyKind::Put).then_some(TEXT_UTF8)
+            }
+            fn timestamp_parts(&self) -> Option<TimestampParts<'_>> {
+                Some(TimestampParts {
+                    time: 0x99,
+                    zid: &[5, 6],
+                })
+            }
+        }
+
+        /// A Put reply's sample carries the value's encoding and the timestamp it holds as parts.
+        #[test]
+        fn a_put_replys_sample_carries_its_encoding_and_timestamp() {
+            let reply = reply_of(&PartsReply {
+                kind: ReplyKind::Put,
+            })
+            .expect("the key is one");
+            let sample = reply.result().expect("a Put is a sample");
+            assert_eq!(sample.encoding().to_string(), "text/plain;utf8");
+            assert_eq!(
+                sample.timestamp().map(|stamp| stamp.get_time().as_u64()),
+                Some(0x99)
+            );
+        }
+
+        /// An Err reply is an error with the error's encoding.
+        #[test]
+        fn an_err_reply_is_an_error_with_its_encoding() {
+            let reply = reply_of(&PartsReply {
+                kind: ReplyKind::Err,
+            })
+            .expect("an error needs no key");
+            let error = reply.result().expect_err("an Err is an error");
+            assert_eq!(error.encoding().to_string(), "text/plain;utf8");
+            assert_eq!(error.payload().to_bytes().as_ref(), b"body");
+        }
+    }
+
+    #[cfg(test)]
     mod encoding_tests {
         use super::*;
 
@@ -3820,7 +3925,7 @@ mod tokio_engine {
             });
             let hint = encoding_hint_of(&api).expect("not the default encoding");
             assert_eq!(hint.schema.as_deref(), Some(raw.as_slice()));
-            let back = encoding_from(Some(&hint));
+            let back = encoding_of_parts(Some((hint.packed_id, hint.schema.as_deref())));
             assert_eq!(back.to_string(), "text/plain;unknown(non-utf8)");
             let wire: zenoh_protocol::core::Encoding = back.into();
             assert_eq!(wire.schema.map(|s| s.as_slice().to_vec()), Some(raw));
@@ -4144,19 +4249,20 @@ mod tokio_engine {
     /// As with a sample, the payload is copied out of the frame. The qualities a response does
     /// not carry read as upstream reads them: the default quality of service, and no timestamp.
     fn reply_of(view: &dyn ReplyView) -> ZResult<Reply> {
+        let reply = ReplyRef::of(view);
         // The stack of the response as the application is given it: what the nodes it crossed
         // recorded, and what this node recorded when the response arrived (the query's
         // `ReplyArrival` did, ahead of any consolidation).
         #[cfg(feature = "unstable")]
-        let timestamp_stack = view.ts_stack().and_then(|stack| {
+        let timestamp_stack = reply.ts_stack.and_then(|stack| {
             crate::api::timestamp_stack::TimestampStack::try_from(&protocol_stack_of(stack)).ok()
         });
-        let result = match view.kind() {
+        let result = match reply.kind {
             ReplyKind::Err => {
                 #[allow(unused_mut)] // only an instrumented reply sets the stack
                 let mut error = ReplyError::new(
-                    ZBytes::from(view.payload().to_vec()),
-                    encoding_of_parts(view.err_encoding()),
+                    ZBytes::from(reply.payload.to_vec()),
+                    encoding_of_parts(reply.encoding),
                 );
                 #[cfg(feature = "unstable")]
                 {
@@ -4165,20 +4271,22 @@ mod tokio_engine {
                 Err(error)
             }
             kind => Ok(Sample {
-                key_expr: KeyExpr::try_from(view.keyexpr().to_owned())?,
-                payload: payload_of_reply(view),
+                key_expr: KeyExpr::try_from(reply.keyexpr.to_owned())?,
+                payload: payload_of_reply(&reply),
                 kind: match kind {
                     ReplyKind::Del => SampleKind::Delete,
                     _ => SampleKind::Put,
                 },
-                encoding: encoding_of_parts(view.put_encoding()),
-                timestamp: view.timestamp().and_then(timestamp_from),
-                qos: view.qos().map_or_else(QoS::default, qos_from),
+                encoding: encoding_of_parts(reply.encoding),
+                timestamp: reply
+                    .timestamp
+                    .and_then(|stamp| timestamp_of_parts(stamp.time, stamp.zid)),
+                qos: reply.qos.map_or_else(QoS::default, qos_from),
                 #[cfg(feature = "unstable")]
                 reliability: zenoh_protocol::core::Reliability::Reliable,
                 #[cfg(feature = "unstable")]
-                source_info: view.source_info().and_then(source_info_from),
-                attachment: view.attachment().map(|bytes| ZBytes::from(bytes.to_vec())),
+                source_info: reply.source_info.and_then(source_info_from),
+                attachment: reply.attachment.map(|bytes| ZBytes::from(bytes.to_vec())),
                 #[cfg(feature = "unstable")]
                 timestamp_stack,
             }),
@@ -4186,7 +4294,7 @@ mod tokio_engine {
         Ok(Reply {
             result,
             #[cfg(feature = "unstable")]
-            replier_id: view.responder().and_then(|(zid, eid)| {
+            replier_id: reply.responder.and_then(|(zid, eid)| {
                 let zid = zenoh_protocol::core::ZenohIdProto::try_from(zid).ok()?;
                 Some(zenoh_protocol::core::EntityGlobalIdProto { zid, eid })
             }),
@@ -4336,6 +4444,19 @@ mod tokio_engine {
             FanoutError::HeldConduit => zerror!(
                 "the publication on {} was dropped: another sender held its conduit and the \
                  session's queue profile drops such a publication at once and reports it",
+                publication.key
+            )
+            .into(),
+            FanoutError::Expired => zerror!(
+                "the publication on {} was dropped: its link took nothing of it within the \
+                 deadline, and the session's tx-expiry-keeps-session policy kept the session",
+                publication.key
+            )
+            .into(),
+            FanoutError::RetriedChain => zerror!(
+                "the publication on {} states a retry, and on a link it is a chain of \
+                 fragments longer than that link's queue holds, which only a send that waits \
+                 begins: it was not sent on that link",
                 publication.key
             )
             .into(),

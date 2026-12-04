@@ -43,7 +43,7 @@
 *	W	@caller	*>::key
 *	W	@caller	*KeyRef as core::ops::drop::Drop>::drop
 *	W	@caller	wz_runtime_coop::link_cells::*
-*	W	@caller	*host_sys::Held*
+*	W	@caller	*wz_host_sync::in_place::*
 *	W	@caller	*callback_table*
 *	W	@caller	*CountIn*
 *	W	@caller	*wz_session_core::slot_map::*
@@ -196,7 +196,9 @@ get	P	executor	_z_executor_*
 get	P	executor	_z_background_executor_*
 get	P	executor	_z_fut_*
 # the batch read from the stream and walked to its records
-get	W	read	*StreamDriver*
+get	W	read	*LinkBody*
+get	W	read	*StreamFlow*
+get	W	read	*DatagramFlow*
 get	W	read	*UdpDriver*
 get	W	read	*LinkSession*>::take_input*
 get	W	read	*UnicastRx*

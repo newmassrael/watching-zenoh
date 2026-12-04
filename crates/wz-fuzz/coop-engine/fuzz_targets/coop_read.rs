@@ -47,7 +47,7 @@ use wz_session_core::limits::SessionLimits;
 use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{SessionPolicy, SnResolution};
-use wz_session_core::query_sink::QueryView;
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
@@ -159,6 +159,8 @@ impl SessionDatagramLink for Fed {
 fn config() -> CoopConfig {
     CoopConfig {
         endpoints: vec!["udp/127.0.0.1:7447".to_owned()],
+        dial_set: wz_capi_coop::DialSet::FirstAnswering,
+        persistence: wz_capi_coop::OpenPersistence::default(),
         whatami: WhatAmI::Client,
         zid: Some(SessionZid::from([0xb1; 4])),
         owned_address: None,
@@ -219,9 +221,10 @@ fuzz_target!(|data: &[u8]| {
         WireKey::literal(),
         None,
         EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(|_query: &dyn QueryView, _row: QueryRow| {}),
+            sink: QueryableSink::shared(|_query: &QueryRef<'_>, _row: QueryRow| {}),
         },
     );
 

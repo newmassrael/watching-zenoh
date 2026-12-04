@@ -25,16 +25,16 @@ use core::ffi::c_void;
 
 use wz_capi_port::observation::{clock, Refusal};
 
-use crate::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 
 /// What a registered clock is read through: the time since the Unix epoch, as whole seconds and
-/// the nanoseconds within the second.
+/// the nanoseconds within the second, then the context it was registered with.
 ///
-/// Returns 0 with both outputs written, or any other value when the clock cannot say what time it
-/// is (not set, not yet synchronised, its bus silent). It is called from whichever thread
+/// Returns `Z_OK` with both outputs written, or any other code when the clock cannot say what
+/// time it is (not set, not yet synchronised, its bus silent). It is called from whichever thread
 /// stamps, possibly several at once, and must be safe to call that way.
 #[allow(non_camel_case_types)]
-pub type zext_clock_read_fn = clock::ReadFn;
+pub type zext_clock_read_fn = clock::ReadContextLastFn;
 
 /// The event `zext_clock_report` carries.
 #[allow(non_camel_case_types)]
@@ -51,7 +51,7 @@ pub const ZEXT_CLOCK_HOLDOVER_EXPIRED: zext_clock_event_t = clock::HOLDOVER_EXPI
 fn code(refusal: Refusal) -> ZResult {
     match refusal {
         Refusal::Full => Z_ERR_OVERFLOW,
-        Refusal::Invalid | Refusal::Unavailable => Z_ERR_INVALID,
+        Refusal::Invalid | Refusal::Unavailable => Z_EINVAL,
     }
 }
 
@@ -66,15 +66,15 @@ fn code(refusal: Refusal) -> ZResult {
 /// registered, and `context` must stay valid for as long. `out_handle` must be null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn zext_clock_source_register(
+    out_handle: *mut u32,
     read: Option<zext_clock_read_fn>,
     context: *mut c_void,
-    out_handle: *mut u32,
 ) -> ZResult {
     crate::ffi::guarded(|| {
         let Some(read) = read else {
             return Z_ERR_NULL;
         };
-        match clock::register(read, context) {
+        match clock::register_context_last(read, context) {
             Ok(handle) => {
                 if !out_handle.is_null() {
                     *out_handle = handle;
@@ -86,7 +86,7 @@ pub unsafe extern "C" fn zext_clock_source_register(
     })
 }
 
-/// Remove a clock registered earlier. `Z_ERR_INVALID` for a handle that is not registered.
+/// Remove a clock registered earlier. `Z_EINVAL` for a handle that is not registered.
 ///
 /// After it returns the library no longer calls the callback, and the program may release the
 /// context. A call already running on another thread may still be inside the callback. With no
@@ -103,7 +103,7 @@ pub extern "C" fn zext_clock_source_unregister(handle: u32) -> ZResult {
 
 /// Tell the library whether the registered clock follows a reference: one of
 /// `ZEXT_CLOCK_SYNC_ACQUIRED`, `ZEXT_CLOCK_SYNC_LOST` and `ZEXT_CLOCK_HOLDOVER_EXPIRED`.
-/// `Z_ERR_INVALID` for another value. Reporting what is already so is not an error.
+/// `Z_EINVAL` for another value. Reporting what is already so is not an error.
 #[no_mangle]
 pub extern "C" fn zext_clock_report(event: zext_clock_event_t) -> ZResult {
     crate::ffi::guarded(|| match clock::report(event) {
@@ -120,11 +120,11 @@ mod tests {
     fn a_null_callback_is_refused_and_an_unknown_handle_and_event_are_invalid() {
         unsafe {
             assert_eq!(
-                zext_clock_source_register(None, core::ptr::null_mut(), core::ptr::null_mut()),
+                zext_clock_source_register(core::ptr::null_mut(), None, core::ptr::null_mut()),
                 Z_ERR_NULL
             );
         }
-        assert_eq!(zext_clock_source_unregister(u32::MAX), Z_ERR_INVALID);
-        assert_eq!(zext_clock_report(99), Z_ERR_INVALID);
+        assert_eq!(zext_clock_source_unregister(u32::MAX), Z_EINVAL);
+        assert_eq!(zext_clock_report(99), Z_EINVAL);
     }
 }

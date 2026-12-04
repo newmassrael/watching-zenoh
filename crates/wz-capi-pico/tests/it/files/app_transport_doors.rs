@@ -24,10 +24,11 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::app_transport::{
-    zext_config_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
+    zext_config_set_transport, zext_internal_transport_check, zext_link_kind_t, zext_link_result_t,
     zext_link_t, zext_loaned_transport_t, zext_owned_transport_t, zext_transport_accepted,
     zext_transport_drop, zext_transport_event, zext_transport_loan, zext_transport_move,
     zext_transport_new, zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED,
@@ -101,6 +102,10 @@ struct Pipe {
     drops: AtomicUsize,
     /// A send that found its pair gone.
     orphan_sends: AtomicUsize,
+    /// Set while a test cuts a pair and then tells each end how it went: a send that finds its
+    /// pair gone would block meanwhile, as a stack's does that has not heard its peer went, so no
+    /// send's answer ends a link before the test has said how it ended.
+    holding: AtomicBool,
     /// Set while the pipe refuses new dials.
     refusing: AtomicBool,
     /// Whether the dialling side's stream sends are answered partly and with would-blocks.
@@ -113,17 +118,47 @@ struct Pipe {
     drained: AtomicUsize,
     /// What a side's transport answered each hand-over it did not take (`zext_transport_received`).
     refusals: Mutex<Vec<ZResult>>,
+    /// The threads that tell a transport of a link a moment after the call that began it (a dial
+    /// up, a stream writable again), which reach the transport through its slot.
+    later_threads: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl Pipe {
+    /// The loan of `side`'s transport, or null once the program dropped it, which every call
+    /// refuses by name.
     fn loan(&self, side: Side) -> *const zext_loaned_transport_t {
-        let raw = *self
-            .transports
-            .lock()
-            .unwrap()
-            .get(&side)
-            .expect("both transports are made before any session opens");
-        unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) }
+        match self.transports.lock().unwrap().get(&side) {
+            Some(&raw) => unsafe { zext_transport_loan(raw as *const zext_owned_transport_t) },
+            None => std::ptr::null(),
+        }
+    }
+
+    /// Run `tell` on a thread of its own a moment from now, as a program's own thread reports a
+    /// link's state after the call that asked has answered.
+    fn later(self: &Arc<Self>, tell: impl FnOnce(&Pipe) + Send + 'static) {
+        let pipe = Arc::clone(self);
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2));
+            tell(&pipe);
+        });
+        self.later_threads.lock().unwrap().push(thread);
+    }
+
+    /// Wait for every thread [`Self::later`] started: one still running when a transport's slot
+    /// is freed would loan the freed slot. An event such a thread tells can make the session send
+    /// again, and that send can start another thread, so the set is taken until it stays empty.
+    fn settle(&self) {
+        loop {
+            let threads = std::mem::take(&mut *self.later_threads.lock().unwrap());
+            if threads.is_empty() {
+                return;
+            }
+            for thread in threads {
+                thread
+                    .join()
+                    .expect("a thread that tells a transport later ends");
+            }
+        }
     }
 
     fn peer_of(&self, side: Side, link: u64) -> Option<u64> {
@@ -197,9 +232,7 @@ unsafe extern "C" fn on_open(
                 return ZEXT_LINK_CLOSED;
             }
             // Reported up from the program's own thread, after open has answered.
-            let pipe = Arc::clone(pipe);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2));
+            pipe.later(move |pipe| {
                 let _ = zext_transport_event(
                     pipe.loan(Side::Dialling),
                     link,
@@ -276,6 +309,9 @@ unsafe extern "C" fn on_send(
     }
     let Some(peer) = pipe.peer_of(ctx.side, link) else {
         pipe.orphan_sends.fetch_add(1, Ordering::SeqCst);
+        if pipe.holding.load(Ordering::SeqCst) {
+            return ZEXT_LINK_WOULD_BLOCK;
+        }
         return ZEXT_LINK_CLOSED;
     };
     // A datagram is handed over whole, with the address the other side knows this one by.
@@ -301,9 +337,7 @@ unsafe extern "C" fn on_send(
         let n = pipe.dialler_sends.fetch_add(1, Ordering::SeqCst);
         if n % 7 == 3 {
             pipe.blocks.fetch_add(1, Ordering::SeqCst);
-            let pipe = Arc::clone(pipe);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(2));
+            pipe.later(move |pipe| {
                 let _ =
                     zext_transport_event(pipe.loan(Side::Dialling), link, ZEXT_LINK_EVENT_WRITABLE);
             });
@@ -384,8 +418,14 @@ fn make_transport(pipe: &Arc<Pipe>, side: Side) -> *mut zext_owned_transport_t {
     owned
 }
 
-/// Release the program's reference to a transport and free its slot.
-fn drop_transport(owned: *mut zext_owned_transport_t) {
+/// Release the program's reference to a transport and free its slot, once no thread the pipe
+/// started can reach it, and take the slot out of the pipe so that no later loan finds it.
+fn drop_transport(pipe: &Pipe, owned: *mut zext_owned_transport_t) {
+    pipe.settle();
+    pipe.transports
+        .lock()
+        .unwrap()
+        .retain(|_, slot| *slot != owned as usize);
     unsafe {
         zext_transport_drop(zext_transport_move(owned));
         assert!(!zext_internal_transport_check(owned));
@@ -404,7 +444,7 @@ fn config_over(key: u8, locator: &str, transport: *mut zext_owned_transport_t) -
             Z_OK
         );
         assert_eq!(
-            zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+            zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
             Z_OK
         );
         cfg
@@ -823,8 +863,8 @@ fn two_sessions_joined_by_the_programs_transport_carry_a_put_a_sequence_and_a_qu
         z_close(z_session_loan_mut(&mut listener), std::ptr::null());
         z_session_drop(z_session_move(&mut listener));
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -866,7 +906,7 @@ fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         assert_eq!(
-            zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
+            zext_config_set_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(transport)),
             Z_OK
         );
         let mut session: z_owned_session_t = std::mem::zeroed();
@@ -876,7 +916,7 @@ fn an_open_over_the_transport_refuses_what_it_does_not_carry_by_name() {
         );
     }
     assert_eq!(pipe.dials.load(Ordering::SeqCst), 0, "nothing was opened");
-    drop_transport(transport);
+    drop_transport(&pipe, transport);
     assert_eq!(
         pipe.drops.load(Ordering::SeqCst),
         1,
@@ -899,7 +939,43 @@ fn a_dial_the_program_refuses_fails_the_open_and_leaves_no_link() {
         0,
         "a refused link is not closed again"
     );
-    drop_transport(transport);
+    drop_transport(&pipe, transport);
+    wait_until("the transport to drop", Duration::from_secs(10), || {
+        pipe.drops.load(Ordering::SeqCst) == 1
+    });
+}
+
+/// The program drops its transport while one of its own threads is about to tell an event
+/// through it: the drop waits for that thread, whose event is refused by name, and a loan taken
+/// after the drop is null rather than the freed slot.
+#[test]
+fn a_transport_the_program_drops_waits_for_the_events_its_threads_still_tell() {
+    let _program = crate::programs::admit();
+    let pipe = Arc::new(Pipe::default());
+    let transport = make_transport(&pipe, Side::Dialling);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let teller = Arc::clone(&told);
+    pipe.later(move |pipe| {
+        // A link closed since is refused by name; the event is then moot.
+        let code = unsafe {
+            zext_transport_event(pipe.loan(Side::Dialling), 42, ZEXT_LINK_EVENT_CONNECTED)
+        };
+        teller.lock().unwrap().push(code);
+    });
+    drop_transport(&pipe, transport);
+    assert_eq!(
+        told.lock().unwrap().as_slice(),
+        [ZEXT_ERR_LINK_UNKNOWN],
+        "the thread told its event before the transport went"
+    );
+    assert!(
+        pipe.later_threads.lock().unwrap().is_empty(),
+        "no thread is left"
+    );
+    assert!(
+        pipe.loan(Side::Dialling).is_null(),
+        "a dropped transport lends nothing"
+    );
     wait_until("the transport to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 1
     });
@@ -956,10 +1032,10 @@ fn the_programs_calls_are_refused_by_name() {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         assert_eq!(
-            zext_config_transport(z_config_loan_mut(&mut cfg), loan),
+            zext_config_set_transport(z_config_loan_mut(&mut cfg), loan),
             Z_OK
         );
-        drop_transport(transport);
+        drop_transport(&pipe, transport);
         assert_eq!(
             pipe.drops.load(Ordering::SeqCst),
             0,
@@ -1163,8 +1239,8 @@ fn a_client_session_opens_over_the_programs_transport_on_the_builds_engine() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1255,8 +1331,8 @@ fn a_get_between_two_open_sessions_over_the_programs_transport_ends_at_once() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1285,8 +1361,8 @@ fn a_datagram_pair_carries_a_put_and_a_get() {
         close(dialler);
         close(listener);
     }
-    drop_transport(dialling);
-    drop_transport(listening);
+    drop_transport(&pipe, dialling);
+    drop_transport(&pipe, listening);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1315,8 +1391,8 @@ fn a_two_member_group_carries_a_put_and_a_get() {
         );
         close(one);
     }
-    drop_transport(second);
-    drop_transport(first);
+    drop_transport(&pipe, second);
+    drop_transport(&pipe, first);
     wait_until("both transports to drop", Duration::from_secs(10), || {
         pipe.drops.load(Ordering::SeqCst) == 2
     });
@@ -1328,7 +1404,15 @@ fn a_two_member_group_carries_a_put_and_a_get() {
 /// question is answered with none. The listener reads the answer from the tokens its tables hold,
 /// with no second record of them, so a session that answered from an empty record turns the first
 /// assertion red.
-#[cfg(feature = "liveliness-get")]
+///
+/// Only a session that answers a peer's Interest on a unicast face has the case: the tokio engine,
+/// and the cooperative one built with `interest-answer`. Without it the cooperative engine answers
+/// none, as zenoh-pico's unicast session answers none, which the library's facts name
+/// (`BEYOND_PRESET_INTEREST_ANSWER`, `src/revision.rs`).
+#[cfg(all(
+    feature = "liveliness-get",
+    any(feature = "interest-answer", feature = "engine-tokio")
+))]
 mod living {
     use super::*;
     use wz_capi_pico::liveliness::{
@@ -1454,8 +1538,8 @@ mod living {
             close(dialler);
             close(listener);
         }
-        drop_transport(dialling);
-        drop_transport(listening);
+        drop_transport(&pipe, dialling);
+        drop_transport(&pipe, listening);
         wait_until("both transports to drop", Duration::from_secs(10), || {
             pipe.drops.load(Ordering::SeqCst) == 2
         });
@@ -1465,20 +1549,22 @@ mod living {
 /// Why a link went, through the program's transport: the program fails one end of a link with a
 /// cause (`zext_transport_failed`) and closes the other end with no cause, and each session's
 /// link events listener of wz's door (`zext_declare_link_events_listener`) reads, in its
-/// `DELETE`, the cause its link went for (`zext_link_event_cause`).
+/// `DELETE`, the cause its link went for (`zext_link_event_get_cause`).
 #[cfg(feature = "link-event-cause")]
 mod link_cause {
     use super::*;
     use wz_capi_pico::app_transport::zext_transport_failed;
+    use wz_capi_pico::closures::{
+        zext_closure_link_event_with_cause, zext_closure_link_event_with_cause_move,
+        zext_loaned_link_event_with_cause_t, zext_owned_closure_link_event_with_cause_t,
+    };
     use wz_capi_pico::connectivity::{
-        z_link_event_kind, z_link_event_loan, z_link_events_listener_move,
-        z_owned_link_events_listener_t, z_undeclare_link_events_listener,
-        zext_declare_link_events_listener,
+        z_link_event_kind, z_link_events_listener_move, z_owned_link_events_listener_t,
+        z_undeclare_link_events_listener, zext_declare_link_events_listener,
     };
     use wz_capi_pico::link_cause::{
-        zext_link_cause_t, zext_link_event_cause, zext_link_event_with_cause_callback_t,
-        zext_link_event_with_cause_t, ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET,
-        ZEXT_LINK_CAUSE_UNSTATED,
+        zext_link_cause_t, zext_link_event_get_cause, zext_link_event_get_event,
+        ZEXT_LINK_CAUSE_CLOSED_BY_PEER, ZEXT_LINK_CAUSE_RESET, ZEXT_LINK_CAUSE_UNSTATED,
     };
     use wz_capi_pico::{z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT};
 
@@ -1486,7 +1572,7 @@ mod link_cause {
     type Told = Mutex<Vec<(z_sample_kind_t, u8, i32)>>;
 
     unsafe extern "C" fn on_link_event(
-        event: *const zext_link_event_with_cause_t,
+        event: *const zext_loaned_link_event_with_cause_t,
         context: *mut c_void,
     ) {
         let told = &*(context as *const Told);
@@ -1496,8 +1582,8 @@ mod link_cause {
             reserved: [0; 3],
             native: -1,
         };
-        assert_eq!(zext_link_event_cause(event, &mut cause), Z_OK);
-        let kind = z_link_event_kind(z_link_event_loan(&(*event).event));
+        assert_eq!(zext_link_event_get_cause(event, &mut cause), Z_OK);
+        let kind = z_link_event_kind(zext_link_event_get_event(event));
         told.lock().unwrap().push((kind, cause.kind, cause.native));
     }
 
@@ -1510,18 +1596,22 @@ mod link_cause {
         session: &z_owned_session_t,
     ) -> (Arc<Told>, z_owned_link_events_listener_t) {
         let told = Arc::new(Told::default());
-        let callback = zext_link_event_with_cause_callback_t {
-            struct_size: core::mem::size_of::<zext_link_event_with_cause_callback_t>(),
-            call: Some(on_link_event),
-            drop: Some(release),
-            context: Arc::into_raw(Arc::clone(&told)) as *mut c_void,
-        };
+        let mut callback: zext_owned_closure_link_event_with_cause_t = std::mem::zeroed();
+        assert_eq!(
+            zext_closure_link_event_with_cause(
+                &mut callback,
+                Some(on_link_event),
+                Some(release),
+                Arc::into_raw(Arc::clone(&told)) as *mut c_void,
+            ),
+            Z_OK
+        );
         let mut listener: z_owned_link_events_listener_t = std::mem::zeroed();
         assert_eq!(
             zext_declare_link_events_listener(
                 z_session_loan(session),
                 &mut listener,
-                &callback,
+                zext_closure_link_event_with_cause_move(&mut callback),
                 std::ptr::null_mut(),
             ),
             Z_OK
@@ -1568,6 +1658,7 @@ mod link_cause {
             wait_for_peer(&dialler);
             let (dialler_told, mut dialler_links) = listen_links(&dialler);
             let (listener_told, mut listener_links) = listen_links(&listener);
+            pipe.holding.store(true, Ordering::SeqCst);
             let (link, peer) = {
                 let mut peers = pipe.peers.lock().unwrap();
                 let (&(_, link), &peer) = peers
@@ -1592,6 +1683,7 @@ mod link_cause {
                 zext_transport_event(pipe.loan(Side::Listening), peer, ZEXT_LINK_EVENT_CLOSED),
                 Z_OK
             );
+            pipe.holding.store(false, Ordering::SeqCst);
             wait_until_told(
                 "both ends to be told their link went",
                 Duration::from_secs(10),
@@ -1629,8 +1721,8 @@ mod link_cause {
             close(dialler);
             close(listener);
         }
-        drop_transport(dialling);
-        drop_transport(listening);
+        drop_transport(&pipe, dialling);
+        drop_transport(&pipe, listening);
         wait_until("both transports to drop", Duration::from_secs(10), || {
             pipe.drops.load(Ordering::SeqCst) == 2
         });

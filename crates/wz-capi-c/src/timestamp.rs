@@ -66,15 +66,14 @@ impl z_timestamp_t {
         }
     }
 
-    /// Project a wz [`TimestampHint`](wz_runtime_tokio::sample::TimestampHint)
-    /// into the C struct. The hint's zid is the ON-WIRE byte count (zenoh
-    /// transmits a zid prefix, not always 16), so a short one is copied into
-    /// the low bytes and the rest stays zero.
-    pub(crate) fn from_hint(hint: &wz_runtime_tokio::sample::TimestampHint) -> Self {
+    /// A timestamp's parts, its time and its clock's zid, as the C struct. The zid is the
+    /// ON-WIRE byte count (zenoh transmits a zid prefix, not always 16), so a short one is copied
+    /// into the low bytes and the rest stays zero.
+    pub(crate) fn from_parts(time: u64, zid: &[u8]) -> Self {
         let mut out = Self::empty();
-        out._time = hint.time;
-        let n = hint.zid.len().min(Z_ID_SIZE);
-        out._id[..n].copy_from_slice(&hint.zid[..n]);
+        out._time = time;
+        let n = zid.len().min(Z_ID_SIZE);
+        out._id[..n].copy_from_slice(&zid[..n]);
         out
     }
 
@@ -229,7 +228,7 @@ mod tests {
             let zid: Vec<u8> = (1..=width as u8).collect();
             let hint =
                 wz_runtime_tokio::sample::TimestampHint::new(0x0000_1234_8000_0000, &zid).unwrap();
-            let back = z_timestamp_t::from_hint(&hint).to_hint();
+            let back = z_timestamp_t::from_parts(hint.time, &hint.zid).to_hint();
             assert_eq!(back, hint, "round trip failed at zid width {width}");
         }
     }

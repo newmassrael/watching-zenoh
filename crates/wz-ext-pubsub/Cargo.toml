@@ -83,7 +83,9 @@ advanced-history = ["advanced-recovery"]
 # source takes the row met longest ago among those that hold nothing back, as zenoh-pico's
 # subscriber keeps its sources; no retention job is started and no source carries the bookkeeping.
 # The tokio runtime's `ext-pubsub-advanced-recovery` turns it on, and the pico ABI's
-# `advanced-source-retention` capability (off in the zenoh-pico preset).
+# `advanced-source-retention` capability (off in the zenoh-pico preset). A subscriber of a build
+# with it still keeps its sources when its host asks for no sweep (`sweeps_sources`), as a pico
+# session does unless its policy of that name is on.
 advanced-retention = ["advanced-recovery"]
 # The subscriber hosted on an engine's port (`advanced_subscriber::host`): its declarations, its
 # gets, its two periodic jobs and its teardown, over `SessionEngine` alone, so the cooperative

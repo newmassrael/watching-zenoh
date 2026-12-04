@@ -299,12 +299,16 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: crate::tests::answering(client.holder(), move |query, out| {
-                        into.lock().unwrap().push(query.keyexpr().to_owned());
-                        out.reply_keyed(query.keyexpr(), b"answer")
-                            .expect("a reply on the query's own key");
+                        into.lock().unwrap().push(query.keyexpr.to_owned());
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"answer",
+                        ))
+                        .expect("a reply on the query's own key");
                     }),
                 },
             )
@@ -347,10 +351,10 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
     });
 }
 
-/// A get's allocations counted, where the build lays its tables out: where they take their memory
-/// on use the get's first row is the allocator's, so a count of the get's allocations is not one
-/// of its key's.
-#[cfg(not(wz_on_use))]
+/// A get's allocations counted. A build whose tables take their memory on use (`wz_on_use`)
+/// takes each table's rows from the allocator the first time it is used, by that form's contract,
+/// so there a first get is asked and ended before the get that is counted; a build whose tables
+/// are laid out at the open counts the session's first get.
 mod shared_get_allocations {
     use std::sync::atomic::AtomicUsize;
 
@@ -367,8 +371,12 @@ mod shared_get_allocations {
     /// key, the rest read where the key lies, so it is asked with no allocation. The CONTROL is the
     /// form the link names this key in: the dictionary's prefix and the rest, not the literal.
     ///
-    /// Turned red by a key on the link that copies the rest (`WireKey::aliased` over `String::from`
-    /// in `wz_capi_port::wire_on_link`).
+    /// On use, the keyexpr the pending get keeps is a key of its own allocation too
+    /// (`wz_session_core::on_use::HeapKey`, the reply registry's `keys`), so there the get takes
+    /// that one allocation and no other: the rest copied would be a second.
+    ///
+    /// Turned red by a key on the link that copies the rest (a `String` made of the choice's rest in
+    /// the engine's `get_names_on_link`).
     #[test]
     fn a_get_by_a_shared_id_and_the_rest_allocates_nothing() {
         each_seed(|seed| {
@@ -387,9 +395,8 @@ mod shared_get_allocations {
                 .cast_mut()
                 .cast::<core::ffi::c_void>();
             let opts = remote_get();
-            let mut issued = Ok(0);
-            let allocations = super::super::redial_heap::counted(|| {
-                issued = listener.get(
+            let ask = || {
+                listener.get(
                     wz_capi_port::GetAsk {
                         keyexpr: "lab/q/x",
                         wire: &WireKey::literal(),
@@ -397,12 +404,23 @@ mod shared_get_allocations {
                     },
                     None, // SAFETY: the counter is a static, which outlives every get.
                     unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_end)) },
-                );
-            });
+                )
+            };
+            #[cfg(wz_on_use)]
+            {
+                let ended = SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(ask(), Ok(1), "the first get's one leg");
+                sim.turns_until("the first get to end", || {
+                    SHARED_GET_ENDS.load(std::sync::atomic::Ordering::SeqCst) > ended
+                });
+            }
+            let mut issued = Ok(0);
+            let allocations = super::super::redial_heap::counted(|| issued = ask());
             assert_eq!(issued, Ok(1), "one leg for the one face");
+            let kept_key = u64::from(cfg!(wz_on_use));
             assert_eq!(
-                allocations, 0,
-                "a get by a shared id and the rest is asked with no allocation"
+                allocations, kept_key,
+                "a get by a shared id and the rest is asked with no allocation past the key it keeps"
             );
         });
     }
@@ -664,11 +682,15 @@ fn reply_key_under(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: crate::tests::answering(&engine, move |query, out| {
-                    out.reply_keyed(query.keyexpr(), b"answer")
-                        .expect("a reply on the query's own key");
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"answer",
+                    ))
+                    .expect("a reply on the query's own key");
                 }),
             },
         )
@@ -976,7 +998,7 @@ fn a_publishers_bare_put_is_planned_where_its_link_names_its_key_by_the_declarat
             for _ in 0..4 {
                 assert!(
                     matches!(
-                        listener.publish_filtered(filter, b"v", None),
+                        listener.publish_filtered(filter, b"v", super::bare()),
                         FilteredPut::Sent(Ok(_))
                     ),
                     "the bare put goes plain"

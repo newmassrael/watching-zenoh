@@ -36,7 +36,7 @@ they are kept one this way:
   both by its name at its place, and each accepted catalog is accepted by both;
 * the rules that depend on what a PROFILE says (the e2e and segment profile documents themselves,
   whether the header values build a frame for each node, whether the profile's message cell can
-  carry the senders) are the reader's alone: the schema lists their words in `x-wz-reader-only`,
+  carry the senders) are the reader's alone: the schema lists their words in `x-zext-reader-only`,
   and the selftest holds that this script does not refuse those corpus cases. Every table this
   script writes carries a test that reads it back through `Catalog::from_table`, which runs every
   rule of the reader on it, so an image's own tests judge its tables by the reader.
@@ -497,14 +497,14 @@ class Judge:
         ref = node.get("$ref")
         if ref == "#/$defs/uint":
             n = uint(value, path)
-            span = node.get("x-wz-range")
+            span = node.get("x-zext-range")
             if span is not None:
                 lo, hi = self.bound(span[0]), self.bound(span[1])
                 if n < lo:
-                    raise Refused(node.get("x-wz-refusal-below", "value_out_of_range"), path,
+                    raise Refused(node.get("x-zext-refusal-below", "value_out_of_range"), path,
                                   f"{n} is below {lo}")
                 if n > hi:
-                    raise Refused(node.get("x-wz-refusal-above", "value_out_of_range"), path,
+                    raise Refused(node.get("x-zext-refusal-above", "value_out_of_range"), path,
                                   f"{n} is above {hi}")
             return
         if ref is not None:
@@ -523,7 +523,7 @@ class Judge:
     def shape_object(self, value, node: dict, path: str) -> None:
         if not isinstance(value, Obj):
             raise Refused("wrong_type", path, f"expected an object, found {describe(value)}")
-        if "x-wz-document" in node:
+        if "x-zext-document" in node:
             # Another reader's document: judged by the reader, under its word.
             return
         members = node.get("properties", {})
@@ -563,11 +563,11 @@ class Judge:
         most = node.get("maxItems")
         if most is not None and len(value) > most:
             raise Refused("value_out_of_range", path, f"at most {most} items")
-        limit = node.get("x-wz-limit-items")
+        limit = node.get("x-zext-limit-items")
         if limit is not None and len(value) > self.limit(limit):
-            raise Refused(node["x-wz-refusal-items"], path,
+            raise Refused(node["x-zext-refusal-items"], path,
                           f"{len(value)} items, and the build's {limit} is {self.limit(limit)}")
-        if node.get("x-wz-key-values"):
+        if node.get("x-zext-key-values"):
             for j, item in enumerate(value):
                 if isinstance(item, Num) or not isinstance(item, str):
                     uint(item, at(path, j))
@@ -585,9 +585,9 @@ class Judge:
             raise Refused("empty", path, "the text is empty")
         pattern = node.get("pattern")
         if pattern is not None and not re.fullmatch(pattern, value):
-            raise Refused(node.get("x-wz-refusal", "wrong_type"), path,
+            raise Refused(node.get("x-zext-refusal", "wrong_type"), path,
                           f"`{value}` does not match {pattern}")
-        if node.get("x-wz-key-expr"):
+        if node.get("x-zext-key-expr"):
             problem = literal_key_problem(value)
             if problem is not None:
                 raise Refused("key_expr", path, f"`{value}` {problem}")
@@ -1061,8 +1061,8 @@ def _selftest() -> int:
 
     # The schema's words are this script's and the reader's own, each once.
     schema = load_schema()
-    words = list(schema["x-wz-refusals"])
-    reader_only = schema["x-wz-reader-only"]
+    words = list(schema["x-zext-refusals"])
+    reader_only = schema["x-zext-reader-only"]
     expect("the schema names each refusal once", len(words) == len(set(words)))
     expect("every word this script raises is the schema's, and the rest are the reader's",
            sorted(RAISED) == sorted(w for w in words if w not in reader_only))

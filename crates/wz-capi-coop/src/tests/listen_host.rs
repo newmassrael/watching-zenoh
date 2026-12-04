@@ -20,6 +20,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::declare_form::InterestAsk;
@@ -735,11 +736,15 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         WireKey::literal(),
         None,
         wz_capi_port::EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
             sink: crate::tests::answering(&peer.0, move |query, out| {
-                out.reply_keyed(query.keyexpr(), b"a")
-                    .expect("a reply on the query's key");
+                out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                    query.keyexpr,
+                    b"a",
+                ))
+                .expect("a reply on the query's key");
             }),
         },
     )
@@ -769,12 +774,72 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
     );
 }
 
+/// A dialler whose read counts a reach of its faces as it gathers its wait, which changes
+/// nothing, still has every get it asks answered: a move of the links a read's own hold makes
+/// after the look that bounds its wait is served by a later look. CONTROL: a get asked before any
+/// such move is answered. Turned red by a read that waits out a move made under its own hold,
+/// whose look the session then owes and no read makes.
+#[test]
+fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
+    const GETS: usize = 8;
+    let (listener, endpoint) = listening(|_| {});
+    listener
+        .declare_entity_on_wire(
+            "demo/mv/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: false,
+                allowed_origin: Locality::Any,
+                sink: crate::tests::answering(&listener.0, |query, out| {
+                    out.send(AnswerParts::keyed(query.keyexpr, b"a"))
+                        .expect("a reply on the query's key");
+                }),
+            },
+        )
+        .expect("the engine has queryables in this build");
+    let peer = Stepped::new(open_with(CoopConfig {
+        whatami: WhatAmI::Peer,
+        endpoints: vec![endpoint.clone()],
+        zid: config_zid(0xc3),
+        ..client_config()
+    }));
+    until("the dialler's face", || listener.faces_up() == 1);
+    let answered = |n: usize| {
+        let (issued, leg) = ask(&peer, "demo/mv/x", &remote_get(), None, None);
+        assert!(issued.is_ok(), "get {n} is asked: {issued:?}");
+        until_reporting("the get to end", &[("dialler", &peer)], || {
+            leg.lock().unwrap().ended
+        });
+        let replies = leg.lock().unwrap().replies.len();
+        replies
+    };
+    // The listener's queryable reaches the dialler at a time of its own: the first get that is
+    // answered is the CONTROL.
+    until("the CONTROL get to be answered", || answered(0) == 1);
+    for n in 1..=GETS {
+        peer.takes.moves_at_waits.store(1, Ordering::SeqCst);
+        assert_eq!(
+            answered(n),
+            1,
+            "get {n}, asked after a read counted a move, is answered"
+        );
+    }
+}
+
+// The costs of a round trip below are the face-locks form's: in the one-lock form the read's step
+// holds the session's lock and takes it again after each callback returns (`DirectSink`), so a
+// trip there costs takes of the lock this model does not count.
+#[cfg(not(wz_one_lock))]
 /// The key a round trip's ask is put on, which the answering side's subscriber hears.
 const PING: &str = "demo/rtt/ping";
 
+#[cfg(not(wz_one_lock))]
 /// The key a round trip's answer is put on, which the asking side's subscriber hears.
 const PONG: &str = "demo/rtt/pong";
 
+#[cfg(not(wz_one_lock))]
 /// What one side of a round trip made, read off what its engine counts of itself (`Takes`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Work {
@@ -802,6 +867,7 @@ struct Work {
     dues: usize,
 }
 
+#[cfg(not(wz_one_lock))]
 impl Work {
     /// What `side` counted of itself so far.
     fn of(side: &Engine) -> Self {
@@ -838,6 +904,7 @@ impl Work {
     }
 }
 
+#[cfg(not(wz_one_lock))]
 /// What each side of a steady round trip makes for its one message in and its one message out,
 /// against zenoh-pico's read task and put on the same trip. zenoh-pico's read task waits once in
 /// `select` (`vendor/zenoh-pico/src/transport/unicast/read.c` @
@@ -868,11 +935,13 @@ const ONE_TRIP: Work = Work {
     dues: 0,
 };
 
+#[cfg(not(wz_one_lock))]
 /// The quiet waits `side`'s read task began.
 fn begun(side: &Engine) -> usize {
     side.takes.quiet_waits_begun.load(Ordering::Acquire)
 }
 
+#[cfg(not(wz_one_lock))]
 /// One round trip from rest to rest: `ping` puts on [`PING`], and the trip is over once `heard`
 /// moved past where it stood and each side's read task waits again in a quiet wait begun since.
 /// What each side made of it, the asking side's first.
@@ -895,6 +964,7 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
     (Work::of(ping).since(asked), Work::of(pong).since(answered))
 }
 
+#[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
 /// bound ([`ONE_TRIP`]), and neither read task takes the session's lock after its callback
@@ -1080,14 +1150,14 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
     );
 }
 
-/// A program's read made while the read task sits in the reader's seat reads nothing and returns
-/// within its bound, the session's wait bound for a read of no bound of its own: it waits for the
-/// seat, not on the links, and is refused it. CONTROL: the read task waits in a quiet read, so it
-/// sits in the seat. Turned red by a read that waits on the links beside the task (`seat_refusals`
-/// unmoved, `readers_most` past one), or one that waits for the seat past its bound.
+/// A program's read made while the read task sits in the reader's seat reads nothing and answers
+/// at once: it waits neither on the links nor for the seat, however long the session's wait bound.
+/// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
+/// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
+/// that waits for the seat (its bound, which is long).
 #[test]
-fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
-    const BOUND_MS: u32 = 300;
+fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
+    const BOUND_MS: u32 = 5_000;
     let (listener, endpoint) = listening(|config| {
         config.idle_wait_ms = BOUND_MS;
         config.lease_ms = 60_000;
@@ -1108,8 +1178,8 @@ fn a_program_read_beside_the_read_task_reads_nothing_within_its_bound() {
         "the program's read found the seat taken and read nothing"
     );
     assert!(
-        took < Duration::from_millis(u64::from(BOUND_MS) * 10),
-        "the program's read returned within its bound of {BOUND_MS} ms ({took:?})"
+        took < Duration::from_millis(u64::from(BOUND_MS) / 2),
+        "the program's read answered at once, not after the bound of {BOUND_MS} ms ({took:?})"
     );
     assert_eq!(
         listener.takes.readers_most.load(Ordering::SeqCst),
@@ -1243,14 +1313,14 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
 
 /// A peer's write filter on `key`, which holds the peer's writes back until a subscriber of the
 /// other side's on the key is told to it: whether it was told.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn told_of<'p>(peer: &'p Engine, key: &str) -> impl Fn() -> bool + 'p {
     let filter = filter_on(peer, key);
     move || !peer.write_filter_active(filter)
 }
 
 /// A subscriber of `session`'s on `key` that hears nothing it counts.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn subscribe(session: &Engine, key: &str) {
     session
         .declare_entity_on_wire(
@@ -1268,7 +1338,7 @@ fn subscribe(session: &Engine, key: &str) {
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
 /// it held one.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn holding_place_beside<'s>(
     scope: &'s std::thread::Scope<'s, '_>,
     listener: &'s Engine,
@@ -1296,7 +1366,7 @@ fn holding_place_beside<'s>(
 /// CONTROL is that no peer knew a subscriber before. Turned red by an operation that holds every
 /// face's place across its decision (`CoopEngine::live_on_link`), which tells neither peer while
 /// one place is held.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1334,7 +1404,7 @@ fn a_declarations_leg_to_one_face_is_written_while_another_faces_place_is_held()
 /// ticket, then the later's. The CONTROL is the free face, written each at once. Turned red by a
 /// writer that writes a face whatever its ticket (`plan::FaceLegs::at_turn`), or a turn that a
 /// written leg does not pass on.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1396,7 +1466,7 @@ fn a_faces_legs_are_written_in_the_order_of_their_decisions() {
 /// the face that stays is told and the operation returns once the gone face's place comes free.
 /// The CONTROL is the face that stays, told while the other's place is held. Turned red by a leg
 /// written on a link that went (`plan::FaceLegs::on_its_link`).
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1444,7 +1514,7 @@ fn a_leg_to_a_face_that_went_before_its_write_reaches_no_link() {
 /// face's reply. Turned red by a written-faces report that counts a leg its link never took
 /// (`GetSend::told` from the plan's write), or by a gone face's place left owed in the get's row,
 /// which keeps the get standing until its deadline.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1459,13 +1529,14 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: crate::tests::answering(
                         &peer.as_ref().expect("the peer stands").0,
                         move |query, out| {
                             asked.fetch_add(1, Ordering::SeqCst);
-                            out.reply_keyed(query.keyexpr(), b"b")
+                            out.send(AnswerParts::keyed(query.keyexpr, b"b"))
                                 .expect("a reply on the query's key");
                         },
                     ),
@@ -1518,7 +1589,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
 /// and the refused face's peer is asked nothing. The CONTROL is both faces still up after. Turned
 /// red by a refused write left unreported (the get then stands until its deadline, past the wait)
 /// or by a leg counted issued that its link refused.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 #[test]
 fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kept() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
@@ -1531,12 +1602,16 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: crate::tests::answering(&peer.0, move |query, out| {
                     asked.fetch_add(1, Ordering::SeqCst);
-                    out.reply_keyed(query.keyexpr(), b"k")
-                        .expect("a reply on the query's key");
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"k",
+                    ))
+                    .expect("a reply on the query's key");
                 }),
             },
         )
@@ -1573,7 +1648,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
 }
 
 /// A peer's write filter on `key` ([`told_of`]), by its id.
-#[cfg(all(wz_plans, debug_assertions, not(feature = "host-sys")))]
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
 fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
     peer.declare_write_filter(
         FilterPlane::Subscribers,

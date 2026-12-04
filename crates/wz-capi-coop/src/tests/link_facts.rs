@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a session says of each of its links beside its row (`SessionEngine::face_link_facts_at`):
+//! the end that opened it, as its establishment said, and whether both ends told each other their
+//! declarations. The two ends are the engine itself over a stream of the simulated world
+//! (`tests::sim`), a listener and a session that dials it, each handed to the world, under each
+//! seed of its list. The frames a link did not write, read while a read task steps the link on a
+//! thread of its own, are `tests::link_facts_host`'s.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+use wz_capi_port::{LinkFacts, LinkRole, SessionEngine};
+use wz_session_core::WhatAmI;
+
+use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};
+use super::{client_config, config_zid};
+use crate::CoopConfig;
+
+/// Where the listener takes its peers.
+const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
+
+/// The host the dialling session opens its link from.
+const DIALLER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// A peer of the world that listens at [`LISTENER_AT`] and dials nothing. `tune` states what a
+/// test changes.
+fn listening(sim: &Sim, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+    let mut config = CoopConfig {
+        whatami: WhatAmI::Peer,
+        zid: config_zid(0xa1),
+        listen: vec![format!("tcp/{LISTENER_AT}")],
+        ..client_config()
+    };
+    tune(&mut config);
+    sim.open_handed(SESSION_HOST, config)
+}
+
+/// A session of the world that dials the listener as zid `id`, a client unless `tune` says
+/// otherwise.
+fn dialling(sim: &Sim, id: u8, tune: impl FnOnce(&mut CoopConfig)) -> HandedSession {
+    let mut config = CoopConfig {
+        endpoints: vec![format!("tcp/{LISTENER_AT}")],
+        zid: config_zid(id),
+        ..client_config()
+    };
+    tune(&mut config);
+    sim.open_handed(DIALLER_HOST, config)
+}
+
+/// What `side` says of its one link.
+fn facts(side: &IpEngine) -> Option<LinkFacts> {
+    side.face_link_facts_at(0).map(|(_, _, facts)| facts)
+}
+
+fn synced(side: &IpEngine) -> bool {
+    facts(side).is_some_and(|facts| facts.declarations_synced)
+}
+
+/// The listener reads the link it took as accepted and the client its own as dialled, each beside
+/// the row the connectivity walk reads at the same cursor, and both read synced once each told the
+/// other what it held: a peer and a client end their declarations with no Final. Turned red by a
+/// role read from the face's place rather than the establishment, or by a sync that waits for a
+/// Final the client is never sent.
+#[test]
+fn each_end_of_a_link_says_which_side_opened_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |_| {});
+        let client = dialling(&sim, 0xc1, |_| {});
+        sim.turns_until("both ends to read their link synced", || {
+            synced(&listener) && synced(&client)
+        });
+        assert_eq!(
+            facts(&listener).map(|facts| facts.role),
+            Some(LinkRole::Accepted),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            facts(&client).map(|facts| facts.role),
+            Some(LinkRole::Dialled),
+            "seed {seed:#x}"
+        );
+        assert_eq!(
+            listener.face_link_facts_at(0).map(|(row, _, _)| row),
+            listener.face_link_at(0).map(|(row, _)| row),
+            "seed {seed:#x}: the facts ride beside the row the walk reads"
+        );
+        assert!(
+            listener.face_link_facts_at(1).is_none(),
+            "seed {seed:#x}: one link"
+        );
+    });
+}
+
+/// Two peers end their declarations with the `DeclareFinal` of the initial interest, so each reads
+/// its link synced only once the other's arrived: a listener whose config sends none leaves the
+/// dialling peer unsynced once the world rests, while the listener, which the dialler sent its
+/// Final, reads synced. The CONTROL is the dialler's link standing, dialled, its own replay told.
+/// Turned red by a sync that reads the session's side alone between two peers.
+#[test]
+fn two_peers_read_their_link_synced_only_once_the_remotes_final_arrived() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let listener = listening(&sim, |config| config.initial_interest = false);
+        let peer = dialling(&sim, 0xc2, |config| {
+            config.whatami = WhatAmI::Peer;
+            config.initial_interest = true;
+        });
+        sim.turns_until("the listener to read the dialler's Final", || {
+            synced(&listener)
+        });
+        sim.turns_to_rest();
+        let facts = facts(&peer).expect("CONTROL: the dialler's link stands");
+        assert_eq!(facts.role, LinkRole::Dialled, "CONTROL, seed {seed:#x}");
+        assert!(
+            !facts.declarations_synced,
+            "seed {seed:#x}: the listener sent no Final, so the dialler's link is not synced"
+        );
+    });
+}

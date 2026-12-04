@@ -268,11 +268,15 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: crate::tests::answering(&engine, move |query, out| {
-                    out.reply_keyed(query.keyexpr(), b"mine")
-                        .expect("a reply on the query's own key");
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"mine",
+                    ))
+                    .expect("a reply on the query's own key");
                 }),
             },
         )

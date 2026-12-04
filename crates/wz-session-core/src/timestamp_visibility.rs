@@ -156,6 +156,10 @@ impl SampleView for HiddenTimestamp<'_> {
     fn routed(&self) -> bool {
         self.0.routed()
     }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.0.link_peer()
+    }
     #[cfg(feature = "storage-profile")]
     fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
         self.0.source_info()
@@ -251,6 +255,10 @@ impl crate::reply_sink::ReplyView for HiddenReplyTimestamp<'_> {
     #[cfg(feature = "pubsub-ts-stack")]
     fn routed(&self) -> bool {
         self.0.routed()
+    }
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.0.link_peer()
     }
 }
 

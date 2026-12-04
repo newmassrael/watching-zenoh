@@ -7,7 +7,7 @@
 //! [`ZephyrTcpSocket`] is the socket `wz_runtime_coop::stream_link` is written against
 //! ([`StreamSocket`]), and [`ZephyrTcpDial`] the dial a stack opens it with ([`StreamDial`]);
 //! [`ZephyrTcpListener`] is the port a node accepts them on ([`StreamListen`]). The
-//! session's link over it is that module's `StreamDriver`, and a secure channel over it is a
+//! session's link over it is that module's `StreamFlow`, and a secure channel over it is a
 //! stream over this one (`wz-tls-mbedtls`'s `TlsDial<ZephyrTcpDial>`, and
 //! `TlsListener<ZephyrTcpListener>` for the accepting end). Nothing here allocates:
 //! the socket is a descriptor and its two ends. The image needs `CONFIG_NET_TCP`; without it a
@@ -169,24 +169,6 @@ fn poll_in(fd: c_int, timeout_ms: c_int) -> Result<bool, ZephyrNetError> {
 impl StreamSocket for ZephyrTcpSocket {
     type Error = ZephyrNetError;
 
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
-    // Every stream of this type is a descriptor it opened, which `input_wait` names.
-    const NAMES_INPUT_WAIT: bool = true;
-
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
             proto: LinkProto::Tcp,
@@ -280,7 +262,7 @@ pub struct ZephyrTcpListener {
     fd: c_int,
     local: SocketAddr,
     /// The last `accept` that failed although `poll` reported a connection waiting, for the deploy
-    /// to report (the way `StreamDriver::error` keeps a link's last failure). Only the one thread
+    /// to report (the way `StreamFlow::error` keeps a link's last failure). Only the one thread
     /// that drives the node touches the listener.
     failed: Cell<Option<ZephyrNetError>>,
     /// The descriptor's close, shared with every wait made on it from another thread

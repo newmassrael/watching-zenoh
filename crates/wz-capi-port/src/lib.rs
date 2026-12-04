@@ -109,6 +109,9 @@ pub mod answering;
 mod held_slab;
 mod held_tick;
 pub mod listeners;
+// What an engine says of each link beside its row: which end opened it, whether the two ends
+// have told each other their declarations.
+mod link_facts;
 pub mod lodge;
 // The instruments of the observation plane keep process-wide state under the host's lock and read
 // its clocks (`wz-host-sync`): a host's, with `std` or its own calls (`os-sys`). An image's kernel
@@ -140,29 +143,33 @@ mod peers;
 mod query;
 mod refusal;
 pub mod scout_ask;
-pub use decl_watch::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+pub use decl_watch::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
     FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
 };
 pub use deliveries::{DeferredLetGo, EngineDeliveries};
 pub use drive::{
     CalledFromReadTask, ReadTaskStartRefused, SessionClosed, SessionDrive, StepRefused,
+    TransmitHoldRefused,
 };
 pub use engine::{
-    EngineHolder, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
-    RedeclareRefusal, SessionEngine, Tickers,
+    EngineHolder, FilterLinks, FilterWords, GetAsk, GetOf, IdentifiedLoan, KeyHolds, LoanOwner,
+    RedeclareRefusal, SessionEngine, Tickers, TokenState,
 };
 pub use entity_place::{CacheBytes, EntityKind, EntityPlace, PlaceLender, ENTITY_KINDS};
 pub use held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 pub use held_slab::{HeldSlab, CALL_ROWS};
 pub use held_tick::HeldTick;
+pub use link_facts::{LinkFacts, LinkRole};
 pub use peers::{
     each_group_member, each_known_node, each_peer, KnownNode, PeerIdentity, PeerLists,
 };
 pub use query::{
-    CQueryCallback, CQueryMarshal, QblId, QueryRow, QueryableSink, RawQueryCallback, RawQueryFn,
-    ReplyCallback, SessionWord, SharedQueryFn,
+    CQueryCallback, CQueryMarshal, GetOutcome, QblId, QueryRow, QueryableSink, RawQueryCallback,
+    RawQueryFn, ReplyCallback, SessionWord, SharedQueryFn,
 };
 pub use refusal::Refusal;
 pub use scout_ask::ScoutAsk;
@@ -517,6 +524,9 @@ pub type TickerId = u64;
 pub enum Tick {
     /// A job given as a plain function over one context, with no heap ([`Self::raw`]).
     Raw(RawTick),
+    /// A job of an owner's about one of its parts, named by a word, with no heap
+    /// ([`Self::of_owner_word`]).
+    Owned(OwnedTick),
     /// A Rust program's closure, shared ([`Self::shared`]), only with `shared-sinks`, as a
     /// subscriber's: a C library over the cooperative engine hands its jobs as plain functions
     /// alone, so its table's run and drop of a job carry no shared arm.
@@ -527,6 +537,14 @@ pub enum Tick {
 /// A Rust program's periodic job, as an engine that runs it in a task of its own shares it
 /// ([`Tick::into_shared`]).
 pub type SharedTickFn = dyn Fn() -> bool + Send + Sync;
+
+/// The parts of a job of an owner's about one of its parts ([`Tick::Owned`]).
+#[derive(Clone, Copy)]
+pub struct OwnedTick {
+    call: unsafe fn(owner: *mut core::ffi::c_void, word: u64) -> bool,
+    owner: *mut core::ffi::c_void,
+    word: u64,
+}
 
 /// The parts of a job given as a plain function ([`Tick::Raw`]).
 #[derive(Clone, Copy)]
@@ -585,10 +603,26 @@ impl Tick {
         })
     }
 
-    /// The owner a job was made for ([`Self::of_owner`]); none for any other job.
+    /// A job of `owner`'s about the part of it `word` names: `call` with `owner` and `word` each
+    /// time it is due, and nothing as it is let go of. An engine that holds a column at `owner`
+    /// holds the column's place for the job until it lets the job go, as for [`Self::of_owner`].
+    ///
+    /// # Safety
+    /// As [`Self::of_owner`]'s.
+    pub unsafe fn of_owner_word(
+        call: unsafe fn(owner: *mut core::ffi::c_void, word: u64) -> bool,
+        owner: *mut core::ffi::c_void,
+        word: u64,
+    ) -> Self {
+        Self::Owned(OwnedTick { call, owner, word })
+    }
+
+    /// The owner a job was made for ([`Self::of_owner`], [`Self::of_owner_word`]); none for any
+    /// other job.
     pub fn owner(&self) -> Option<*const core::ffi::c_void> {
         match self {
             Self::Raw(raw) if raw.owned => Some(raw.context.cast_const()),
+            Self::Owned(owned) => Some(owned.owner.cast_const()),
             _ => None,
         }
     }
@@ -605,6 +639,8 @@ impl Tick {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now, and the engine
             // makes one at a time.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context) },
+            // SAFETY: `Self::of_owner_word`'s contract, as the raw form's.
+            Self::Owned(owned) => unsafe { (owned.call)(owned.owner, owned.word) },
             #[cfg(feature = "shared-sinks")]
             Self::Shared(call) => call(),
         }
@@ -696,7 +732,7 @@ pub enum LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
     /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
-    /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
+    /// through the column of the row as a token (`column::Entry::Token`), by the route its
     /// engine's form has, and no callback is called.
     #[cfg(feature = "column-sides")]
     Column(EntityRow),
@@ -1086,6 +1122,20 @@ pub enum FanoutError {
     /// zenoh-pico's put fails. Nothing was sent on that face. Under zenoh's profile a congestion
     /// drop is the publish's success, and this is never answered.
     HeldConduit,
+    /// The publish may not be dropped, a face's link took nothing of it within its deadline
+    /// (`wait_before_close`, or the `tx-no-progress-deadline` window), and the session's
+    /// `tx-expiry-keeps-session` policy kept the session: the publish was dropped on that face
+    /// and its caller is told, as the policy states. The face is up, so this is not the skip of
+    /// a face that is down: a publish answered as sent there would never reach its peer. Under
+    /// upstream's behaviour the expiry closes the session and this is never answered.
+    Expired,
+    /// The publish stated an admission retry, and on a link it is a chain of fragments longer
+    /// than that link's queue holds. A send that may not wait never begins such a chain, so the
+    /// retry could only reach that link by waiting for room, which is the wait the retry was
+    /// stated to replace: the link is refused the publish by this name. Nothing was sent on that
+    /// face, and the retry ends with the pass; a face offered the publish earlier in the pass may
+    /// have taken it.
+    RetriedChain,
 }
 
 impl From<StatementNotHonoured> for FanoutError {
@@ -1115,7 +1165,8 @@ pub enum StatementNotHonoured {
     AdmissionRetry,
     /// The all-or-none form of a publish (policy `multi-route-atomic-tx`).
     AtomicTx,
-    /// The one node a query is addressed to (policy `targeted-query`).
+    /// The one node a query (policy `targeted-query`), a publish or a publisher (policy
+    /// `targeted-publication`) is addressed to.
     TargetPeer,
 }
 
@@ -1131,6 +1182,7 @@ impl StatementNotHonoured {
             Some(PublishStatement::Links) => Err(Self::Links),
             Some(PublishStatement::AdmissionRetry) => Err(Self::AdmissionRetry),
             Some(PublishStatement::AtomicTx) => Err(Self::AtomicTx),
+            Some(PublishStatement::TargetPeer) => Err(Self::TargetPeer),
         }
     }
 
@@ -1169,7 +1221,8 @@ impl core::fmt::Display for StatementNotHonoured {
                  (policy multi-route-atomic-tx)"
             }
             Self::TargetPeer => {
-                "this engine does not address a query to one node (policy targeted-query)"
+                "this engine does not address a query, a publish or a publisher to one node \
+                 (policy targeted-query or targeted-publication)"
             }
         })
     }
@@ -1220,6 +1273,46 @@ pub enum BatchStep {
     Flush,
     /// Close the windows, writing what they hold (zenoh-pico `zp_batch_stop`).
     Stop,
+}
+
+/// What a write of a declared entity brings of its own ([`SessionEngine::publish_filtered`]).
+#[derive(Clone, Copy)]
+pub enum FilteredWrite<'a> {
+    /// Options of its own: the write goes the general way, sent and judged by them.
+    Options(&'a wz_session_core::publish_options::PublishOptions<'a>),
+    /// Nothing of its own: the write goes the plain way its filter's row keeps
+    /// ([`SessionEngine::keep_write_filter_plain`]), and rides as [`BareWrite`] says.
+    Bare(BareWrite),
+}
+
+/// How a declared entity's write that brings nothing of its own rides on a full link: the
+/// reliability and the congestion control the entity was declared with, which its caller keeps
+/// with the entity and reads with no lock. They are what an engine judges, before it takes
+/// anything, whether the write may be dropped, so a write that may be dropped is never held behind
+/// a send that waits for room, as zenoh-pico's write is handed its publisher's congestion control
+/// and tries its transmit lock by it (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). The way
+/// the filter's row keeps is the one these were stated from, at the entity's declare.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BareWrite {
+    /// Whether the write rides the reliable channel.
+    pub reliable: bool,
+    /// What the write does on a link with no room.
+    pub congestion: wz_session_core::qos::CongestionControl,
+}
+
+impl BareWrite {
+    /// How a write sent from `params` rides: a way with no QoS of its own rides with the default
+    /// QoS, as its send reads it.
+    pub fn of_plain(params: &wz_session_core::publish_options::PlainPutParams) -> Self {
+        Self {
+            reliable: params.reliable,
+            congestion: params
+                .qos
+                .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT)
+                .congestion(),
+        }
+    }
 }
 
 /// What a put through a write filter did.
@@ -2853,6 +2946,11 @@ mod tests {
             StatementNotHonoured::of_publish(&PublishOptions::put().with_atomic_tx()),
             Err(StatementNotHonoured::AtomicTx)
         );
+        let node = wz_session_core::session_zid::SessionZid::new(&[0xc7]).expect("a zid");
+        assert_eq!(
+            StatementNotHonoured::of_publish(&PublishOptions::put().with_target_peer(node)),
+            Err(StatementNotHonoured::TargetPeer)
+        );
         assert_eq!(
             StatementNotHonoured::of_query(&QueryOptions::default()),
             Ok(())
@@ -3040,7 +3138,7 @@ mod tests {
     /// go twice, or a taken anchor go again, reds the counts after it.
     #[cfg(feature = "key-anchors")]
     #[test]
-    fn a_key_lets_what_it_keeps_go_once_with_it() {
+    fn a_kept_object_goes_once_with_its_key() {
         let anchor: Arc<dyn Send + Sync> = Arc::new(());
         let key = WireKey::aliased(7, Some(String::from("/rest")))
             .keeping(crate::lodge::Kept::shared(anchor.clone()));
@@ -3074,7 +3172,7 @@ mod tests {
     /// Taking the `Drop` of `WireKey` off a build with `owned-key-rests` reds the assertion.
     #[cfg(feature = "owned-key-rests")]
     #[test]
-    fn a_key_with_a_rest_of_its_own_lets_it_go() {
+    fn an_owned_rest_goes_with_its_key() {
         assert!(core::mem::needs_drop::<WireKey>());
         let key = WireKey::aliased(7, Some(String::from("/rest")));
         assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));
@@ -3431,5 +3529,37 @@ mod tests {
         drop(second);
         assert_eq!(counted.drops.load(Ordering::SeqCst), 1);
         assert_eq!(counted.runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// A word job's run: counts its runs into the context and goes on while the word is odd.
+    unsafe fn word_run(owner: *mut core::ffi::c_void, word: u64) -> bool {
+        // SAFETY: the owner is a `RawRuns` the test keeps past the job.
+        let runs = unsafe { &*owner.cast_const().cast::<RawRuns>() };
+        runs.runs.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        word % 2 == 1
+    }
+
+    /// A job of an owner's about one of its parts names its owner as an owned job does and runs
+    /// with the word it was made with. Turned red by a word job read as no owner's (the engine
+    /// would then hold no column for it) or run with another word.
+    #[test]
+    fn a_word_job_names_its_owner_and_runs_with_its_word() {
+        use core::sync::atomic::Ordering;
+        let counted = RawRuns::default();
+        let owner = core::ptr::from_ref(&counted)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        for (word, goes_on) in [(3, true), (4, false)] {
+            // SAFETY: `counted` stands past the job, which reads it shared.
+            let tick = unsafe { Tick::of_owner_word(word_run, owner, word) };
+            assert_eq!(tick.owner(), Some(owner.cast_const()));
+            assert_eq!(tick.call(), goes_on, "word {word}");
+        }
+        assert_eq!(counted.runs.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            counted.drops.load(Ordering::SeqCst),
+            0,
+            "nothing to let go of"
+        );
     }
 }

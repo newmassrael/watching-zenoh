@@ -1308,7 +1308,9 @@ mod tests {
                     wz_session_core::locality::Locality::Any,
                     false,
                     wz_session_core::query_sink::BoxedQuerySink::new(|_query, responder| {
-                        responder.reply(b"reply-over-multicast");
+                        let _ = responder.send(wz_session_core::query_sink::AnswerParts::put(
+                            b"reply-over-multicast",
+                        ));
                     }),
                 )
                 .expect("a fresh observer takes the queryable")

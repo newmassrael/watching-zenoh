@@ -73,7 +73,8 @@ use wz_runtime_tokio::advanced_publisher::{
     AdvancedPublisherOptions, MissDetectionConfig, Sequencing,
 };
 use wz_runtime_tokio::advanced_subscriber::{
-    AdvancedSubscriberOptions, HistoryConfig, Miss, RecoveryConfig, SubscriberDetection,
+    AdvancedSubscriberOptions, HistoryConfig, Miss, PeriodicJobs, RecoveryConfig,
+    SubscriberDetection,
 };
 
 use crate::abi::{
@@ -907,11 +908,15 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// Best-effort, as the ordinary publish is: a put no face took is not an error to a C caller,
 /// which has no per-face handle to retry with. A sample the publisher refused for want of a time
 /// (the `trusted-only` policy withholding an untrusted clock's stamp, or a session with no time
-/// left) was never made, which the caller is told.
+/// left) was never made, which the caller is told. A blocking sample whose link took nothing within
+/// its deadline on a session that was kept was dropped, and is answered as the ordinary publish
+/// answers it.
 fn advanced_put_code(sent: Result<usize, wz_runtime_tokio::session::PublishError>) -> ZResult {
     use wz_runtime_tokio::session::PublishError;
     match sent {
-        Err(PublishError::ClockUntrusted | PublishError::TimestampExhausted) => Z_EGENERIC,
+        Err(
+            PublishError::ClockUntrusted | PublishError::TimestampExhausted | PublishError::Expired,
+        ) => Z_EGENERIC,
         _ => Z_OK,
     }
 }
@@ -1332,7 +1337,15 @@ unsafe fn adv_sub_state<'a>(
 unsafe fn advanced_subscriber_options(
     options: *const ze_advanced_subscriber_options_t,
 ) -> AdvancedSubscriberOptions {
-    let mut out = AdvancedSubscriberOptions::default();
+    // One periodic job from the declaration is wz's (`advanced-periodic-at-declare`); without it,
+    // zenoh's one job for each source, under zenoh's contract the default options carry.
+    let mut out = AdvancedSubscriberOptions::default().with_periodic_jobs(
+        if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        },
+    );
     if options.is_null() {
         return out;
     }
@@ -2067,10 +2080,11 @@ mod tests {
         );
     }
 
-    /// A sample refused for want of a time is an error to the C caller; every other outcome of an
-    /// advanced put stays best-effort, as it was.
+    /// A sample refused for want of a time, or dropped past its deadline on a kept session, is an
+    /// error to the C caller; every other outcome of an advanced put stays best-effort, as it was.
+    /// Turned red by an expiry answered `Z_OK` with the best-effort refusals.
     #[test]
-    fn only_a_sample_refused_for_want_of_a_time_is_an_error_of_the_put() {
+    fn a_sample_refused_for_want_of_a_time_or_expired_is_an_error_of_the_put() {
         use wz_runtime_tokio::session::PublishError;
         assert_eq!(advanced_put_code(Ok(3)), Z_OK);
         assert_eq!(advanced_put_code(Ok(0)), Z_OK);
@@ -2086,6 +2100,11 @@ mod tests {
         assert_eq!(
             advanced_put_code(Err(PublishError::TimestampExhausted)),
             Z_EGENERIC
+        );
+        assert_eq!(
+            advanced_put_code(Err(PublishError::Expired)),
+            Z_EGENERIC,
+            "a blocking sample dropped past its deadline is told, as the ordinary publish tells it"
         );
     }
 
@@ -2316,6 +2335,35 @@ mod tests {
             let mut moved = ze_moved_advanced_subscriber_t { _this: owned };
             ze_undeclare_advanced_subscriber(&mut moved);
         }
+    }
+
+    /// The door's subscriber runs its periodic gets as its build says: one job for each source,
+    /// under zenoh's contract, in a build without `advanced-periodic-at-declare` (the zenoh-c
+    /// preset), and one from the declaration with it, whether the options are given or not.
+    /// Turned red by the door handing one way whatever its build names, or by another contract.
+    #[test]
+    fn the_c_doors_periodic_jobs_follow_its_build() {
+        use wz_ext_pubsub::advanced_contract::AdvancedContract;
+        let jobs = if cfg!(feature = "advanced-periodic-at-declare") {
+            PeriodicJobs::AtDeclare
+        } else {
+            PeriodicJobs::PerSource
+        };
+        // SAFETY: a zeroed struct is a valid writable target for the default fill.
+        let mut options: ze_advanced_subscriber_options_t = unsafe { std::mem::zeroed() };
+        // SAFETY: a live, writable struct on this frame.
+        unsafe { ze_advanced_subscriber_options_default(&mut options) };
+        // SAFETY: `options` is live and fully initialised on this frame; null is no options.
+        let (given, none) = unsafe {
+            (
+                advanced_subscriber_options(&options),
+                advanced_subscriber_options(core::ptr::null()),
+            )
+        };
+        assert_eq!(given.periodic_jobs, jobs);
+        assert_eq!(none.periodic_jobs, jobs);
+        assert_eq!(given.contract, AdvancedContract::Zenoh);
+        assert_eq!(none.contract, AdvancedContract::Zenoh);
     }
 
     /// R2815 — `subscriber_detection` REACHES the wz options; the zenoh-pico

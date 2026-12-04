@@ -60,9 +60,11 @@
 //! business; whether they happened is this crate's.
 //!
 //! The verdicts are a behaviour zenoh-pico's scout does not have, and are
-//! compiled with `scout-rx-verdicts`; without it a window counts what it did
-//! not take in one count, as zenoh-pico names one error, and this module holds
-//! the window's rule alone (`hello_advances_window`).
+//! compiled with `scout-rx-verdicts` and read where the window's host asks (the
+//! pico ABI's under its session's `scout-rx-verdicts` policy); otherwise a
+//! window counts what it did not take in one count, as zenoh-pico names one
+//! error. Without the switch this module holds the window's rule alone
+//! (`hello_advances_window`).
 
 #[cfg(feature = "scout-rx-verdicts")]
 use crate::scouting_message::{parse_scouting, ScoutingFrame};

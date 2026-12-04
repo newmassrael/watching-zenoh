@@ -68,7 +68,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceSnapshot;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
 use wz_session_core::WhatAmI;
 
@@ -102,7 +102,7 @@ pub(crate) struct AdminSpaceSlot {
 struct Running {
     /// pico's own documents, at `@/<zid>/pico/**`.
     pico: PlainQueryable,
-    /// wz's resource snapshot, at `wz/@/<zid>/snapshot`: under the wz-owned root and not inside
+    /// wz's resource snapshot, at `zext/@/<zid>/snapshot`: under the extension root and not inside
     /// pico's tree, as the hosted admin space serves its own, so a query for pico's documents
     /// meets exactly the documents pico has.
     #[cfg(feature = "resource-snapshot")]
@@ -177,10 +177,17 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             session: crate::session::EngineHold::downgrade(engine_held(handle)),
             identity,
         });
-        let sink = QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
             answerer.answer(query, row)
         });
-        let pico = match PlainQueryable::declare(PicoSession::of(handle), &key, None, false, sink) {
+        let pico = match PlainQueryable::declare(
+            PicoSession::of(handle),
+            &key,
+            None,
+            false,
+            sink,
+            wz_session_core::link_restriction::LinkRestriction::Any,
+        ) {
             Ok(queryable) => queryable,
             Err(code) => return code,
         };
@@ -203,7 +210,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
     })
 }
 
-/// Declare the queryable that serves the resource snapshot at `wz/@/<zid>/snapshot`
+/// Declare the queryable that serves the resource snapshot at `zext/@/<zid>/snapshot`
 /// (`wz_session_core::wz_root::snapshot_key`), answering the latest snapshot the program has
 /// taken (`zext_snapshot_poll`) and nothing before the first. There is no read permission in a
 /// pico node's admin space, so every query that reaches the key is allowed to read it.
@@ -213,21 +220,28 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let declared = key.clone();
     // Weak, as the admin space's own queryable holds its session.
     let session = crate::session::EngineHold::downgrade(engine_held(handle));
-    let sink = QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
         // A session that is gone answers nothing, and nothing before the first snapshot.
         let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json()) else {
             return;
         };
         // The queryable is declared on this one key, so every query it is handed reaches it.
-        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr(), &mut |out| {
-            let _ = out.reply_keyed_encoded(
+        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
                 &key,
                 body.as_bytes(),
-                Some(&EncodingHint::APPLICATION_JSON),
-            );
+                Some((&EncodingHint::APPLICATION_JSON).into()),
+            ));
         });
     });
-    PlainQueryable::declare(PicoSession::of(handle), &declared, None, false, sink)
+    PlainQueryable::declare(
+        PicoSession::of(handle),
+        &declared,
+        None,
+        false,
+        sink,
+        wz_session_core::link_restriction::LinkRestriction::Any,
+    )
 }
 
 /// Stop the session's admin space (pico `zp_stop_admin_space`): its queryable
@@ -293,7 +307,7 @@ struct Answerer {
 
 impl Answerer {
     /// Answer `query`, whose call's row is `row`, with every document it asks for.
-    fn answer(&self, query: &dyn QueryView, row: QueryRow) {
+    fn answer(&self, query: &QueryRef<'_>, row: QueryRow) {
         // A session that is gone answers nothing, as pico drops the query of a
         // closed session.
         let Some(engine) = self.session.upgrade() else {
@@ -305,8 +319,8 @@ impl Answerer {
             .into_iter()
             .filter(|face| !face.is_multicast)
             .collect();
-        let replies = replies(&self.identity, &faces, query.keyexpr());
-        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr(), &mut |out| {
+        let replies = replies(&self.identity, &faces, query.keyexpr);
+        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
             write_replies(out, &replies);
         });
     }
@@ -317,8 +331,11 @@ fn write_replies(out: &mut dyn ReplyOut, replies: &[(String, String)]) {
     for (key, body) in replies {
         // Every key intersects the query, so a refusal is a full reply
         // stage, which pico logs and moves past to the next reply.
-        let _ =
-            out.reply_keyed_encoded(key, body.as_bytes(), Some(&EncodingHint::APPLICATION_JSON));
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+            key,
+            body.as_bytes(),
+            Some((&EncodingHint::APPLICATION_JSON).into()),
+        ));
     }
 }
 

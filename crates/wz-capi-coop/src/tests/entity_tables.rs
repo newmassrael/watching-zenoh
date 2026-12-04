@@ -21,6 +21,7 @@ use wz_session_core::limit_binding::{OutsideLimitDomain, Quota};
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleView;
+use wz_session_core::WhatAmI;
 
 use super::client_config;
 use super::sim::{each_seed, Sim, SimEngine};
@@ -95,21 +96,31 @@ fn declare_queryable(
     key: &str,
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
+    declare_queryable_as(engine, key, false, dropped)
+}
+
+/// [`declare_queryable`] of a history cache's queryable with `cache`.
+#[cfg(feature = "queryable")]
+fn declare_queryable_as(
+    engine: &SimEngine,
+    key: &str,
+    cache: bool,
+    dropped: &Arc<AtomicUsize>,
+) -> Result<EntityRow, Refusal> {
     use wz_capi_port::QueryableSink;
-    use wz_session_core::query_sink::QueryView;
+    use wz_session_core::query_sink::QueryRef;
 
     let guard = Dropped(dropped.clone());
-    let sink = QueryableSink::shared(
-        move |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {
-            let _held = &guard;
-        },
-    );
+    let sink = QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
+        let _held = &guard;
+    });
     engine
         .declare_entity_on_wire(
             key,
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: cache,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink,
@@ -841,6 +852,64 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
     });
 }
 
+/// A history cache's queryable takes a row the open kept for caches while the session's share has
+/// one, and past them a row of `MAX_QUERYABLES`, as an application's does; the share is stated
+/// within the kept rows and refused past them. Read against the build's `MAX_HISTORY_QUERYABLES`,
+/// which keeps none unless the image states some, so a build that keeps none checks that a cache
+/// takes the common row as before. Turned red by the arena lending no kept row
+/// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
+/// declaring a cache's queryable as an application's (`RowOrder::Queryable` dropping
+/// `history`), or by a share taken past the kept rows.
+#[cfg(feature = "queryable")]
+#[test]
+fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let kept = wz_session_core::caps::MAX_HISTORY_QUERYABLES;
+        let let_go = Arc::new(AtomicUsize::new(0));
+        let state = engine.history_queryables().expect("the session is open");
+        assert_eq!(
+            (state.reserved, state.share, state.declared),
+            (kept, kept, 0),
+            "the caches take every row the open kept for them"
+        );
+        assert_eq!(
+            engine.share_history_queryables(kept.saturating_add(1)),
+            Err(crate::HistoryShareRefused::PastKept { reserved: kept })
+        );
+        assert_eq!(
+            engine.history_queryables().map(|state| state.share),
+            Some(kept),
+            "a refused share changes nothing"
+        );
+        for n in 0..kept {
+            declare_queryable_as(&engine, &format!("demo/h/{n}"), true, &let_go)
+                .expect("a kept row");
+        }
+        let past = declare_queryable_as(&engine, "demo/h/past", true, &let_go)
+            .expect("past the kept rows, the common row");
+        assert_eq!(
+            declare_queryable(&engine, "demo/h/app", &let_go),
+            Err(Refusal::TableFull),
+            "the cache past the share holds the one common row"
+        );
+        engine.undeclare_entity(past);
+        declare_queryable(&engine, "demo/h/app", &let_go).expect("the common row given back");
+        assert_eq!(
+            engine.history_queryables().map(|state| state.declared),
+            Some(kept)
+        );
+        assert_eq!(engine.share_history_queryables(0), Ok(()));
+        assert_eq!(
+            engine.history_queryables().map(|state| state.share),
+            Some(0)
+        );
+    });
+}
+
 /// The tokens' table at its limit refuses one more, sending nothing.
 #[cfg(feature = "liveliness")]
 #[test]
@@ -1023,7 +1092,7 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
 #[test]
 fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
     use wz_capi_port::QueryableSink;
-    use wz_session_core::query_sink::QueryView;
+    use wz_session_core::query_sink::QueryRef;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1031,17 +1100,17 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
         let engine = open_under(&sim, SessionLimits::defaults());
         let dropped = Arc::new(AtomicUsize::new(0));
         let guard = Dropped(dropped.clone());
-        let sink = QueryableSink::shared(
-            move |_query: &dyn QueryView, _row: wz_capi_port::QueryRow| {
+        let sink =
+            QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
                 let _held = &guard;
-            },
-        );
+            });
         let refused = engine
             .declare_entity_on_wire(
                 "demo/nq",
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink,
@@ -1261,44 +1330,251 @@ fn a_wild_key_is_declared_and_reaches_the_router() {
     });
 }
 
-/// A key expression declaration the wire's key gate refuses is not made: the session judges it
-/// before any face is told, so nothing is sent for it, the session keeps no row or block of it,
-/// and the replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a key the link takes, declared after. A build without the
-/// outbound key gate refuses nothing for the key: it is declared and told as it is held, as
-/// zenoh-pico sends it. Turned red by the gate's switch and the session's refusal disagreeing.
+/// A key expression declaration no link could carry is not made, in a client's session and in a
+/// peer's alike: the outbound key gate judges the key alone, so the declaration is refused before
+/// any link is told, nothing is sent for it, the session keeps no row or block of it, and the
+/// replay is left as it was, so the next declaration is the one the link is told. The CONTROL is a
+/// key the link takes, declared after, and the client's session, which a refusal of its one link
+/// would fail as well. That is a session whose `outbound-key-canon` policy is on; one whose policy
+/// is off, and every session of a build without the gate, refuses nothing for the key: it is
+/// declared and told as it is held, as zenoh-pico sends it. Turned red by a gate read from the
+/// build and not from the session's policy, or by a peer's session that stores the key and tells
+/// no link (the judgement left to each link's send).
 #[test]
-fn a_key_expression_the_link_refuses_is_not_declared() {
+fn a_key_expression_no_link_could_carry_is_not_declared() {
+    use wz_session_core::policy::OutboundKeyCanon;
     each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = open_under(&sim, SessionLimits::defaults());
-        let used = engine.key_counts().used;
-        let seen = router.seen(|s| s.declares);
-        // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): the link
-        // refuses to send its declaration where the build has the gate.
-        let aborting = engine.acquire_keyexpr("**/a/*");
-        if !wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-            let _held = aborting.expect("a build without the gate declares the key as it is held");
-            sim.reads_until(&engine, "the router to see the declaration", || {
-                router.seen(|s| s.declares) > seen
-            });
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            let mut opened = 0;
+            for value in [OutboundKeyCanon::Off, OutboundKeyCanon::On] {
+                opened += usize::from(refuses_a_key_no_link_could_carry(seed, whatami, value));
+            }
+            assert_eq!(
+                opened,
+                1 + usize::from(cfg!(feature = "outbound-key-canon")),
+                "off opens in every build, on where the build has the gate"
+            );
+        }
+    });
+}
+
+/// A declaration a link refuses fails whole in a client's session, whose one link is every
+/// destination it has, and stands in a peer's, nothing taken back from a destination that took
+/// it. The link's writer is lost (`Sim::lose_writes_to`): the first declaration's write is
+/// dropped, which closes the session's gate, and the second declaration is refused at it, at the
+/// write of the plan it was decided into where the build writes plans. In the
+/// client's session the refusal is the caller's (`Refusal::ExceedsCapacity`, the failed send
+/// zenoh-pico's client answers), the callback is let go of, and the row goes back, so a third
+/// declaration is refused by the link again and not as one past a table of two. In the peer's the
+/// declaration is made and its callback held; where a refusal excludes
+/// (`declaration-refusal-excludes`) the refusing link leaves the view and is ended, while the
+/// client's, whose refused declaration went back whole, stays in it. The CONTROL is the first
+/// declaration, made in both. Turned red by a client's refused declaration kept and reported made
+/// (its take-back not reached, under the lock or after a plan's write: `CoopEngine::planned_whole`),
+/// by a row not given back (the third refused as
+/// `TableFull`), by a peer's declaration failed for one link's refusal (`fails_whole`), by an
+/// excluding build that keeps the refusing link (`exclude_refusing`), or by a client's refusal
+/// that excludes its one link, the third then made with no link told (`fan_out`'s
+/// `refusal_fails_whole`, `LegRefused::whole_refused`; the face counted as left the view
+/// where the refusal is found under the session's lock).
+#[cfg(feature = "query")]
+#[test]
+fn a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers() {
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            refused_by_the_link(seed, whatami);
+        }
+    });
+}
+
+/// [`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`] for a session
+/// that is `whatami`.
+#[cfg(feature = "query")]
+fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
+    use super::sim::STAND_IN_AT;
+    let sim = Sim::new(seed);
+    let _router = sim.stand_in(CatchAll::None);
+    let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(2)));
+    let engine = sim.open(CoopConfig {
+        whatami,
+        limits,
+        ..sim.config()
+    });
+    sim.lose_writes_to(STAND_IN_AT);
+    let dropped = Arc::new(AtomicUsize::new(0));
+    assert!(
+        declare_subscriber(&engine, "demo/r/a", &dropped).is_ok(),
+        "{whatami:?}: CONTROL: the first declaration is made"
+    );
+    let refused = declare_subscriber(&engine, "demo/r/b", &dropped);
+    if whatami == WhatAmI::Client {
+        assert_eq!(
+            refused,
+            Err(Refusal::ExceedsCapacity),
+            "the client's one link refused it"
+        );
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            1,
+            "its callback is let go of"
+        );
+        #[cfg(feature = "declaration-refusal-excludes")]
+        assert_eq!(
+            engine.excluded_faces(),
+            0,
+            "a refusal that fails the declaration whole leaves the link in the view"
+        );
+        assert_eq!(
+            declare_subscriber(&engine, "demo/r/c", &dropped),
+            Err(Refusal::ExceedsCapacity),
+            "its row went back: the third is refused by the link, not past a full table"
+        );
+        return;
+    }
+    assert!(refused.is_ok(), "{whatami:?}: the declaration stands");
+    assert_eq!(dropped.load(Ordering::SeqCst), 0, "its callback is held");
+    #[cfg(feature = "declaration-refusal-excludes")]
+    {
+        use wz_capi_port::PeerLists;
+        sim.reads_until(&engine, "the refusing link to end", || {
+            engine.peer_identities().is_empty()
+        });
+    }
+}
+
+/// A key expression declaration a link refuses fails whole in a client's session and stands in a
+/// peer's, as an entity's does
+/// ([`a_declaration_a_link_refuses_fails_a_clients_session_and_stands_in_a_peers`]). The link's
+/// writer is lost (`Sim::lose_writes_to`): the first key's write is dropped, which closes the
+/// session's gate, and the second key's declaration is refused at it: as it is sent, under the
+/// session's lock, where the build writes no plans, or at the write of the plan it was decided
+/// into, after the lock. In the client's session the hold is refused
+/// (`Refusal::ExceedsCapacity`) and the key's block goes back; in the peer's the key is held.
+/// Either way each replay counts as many declarations as the session holds, so a row taken back
+/// moved every replay it was counted in; the session is paced, so a refusal keeps its replay. The CONTROL is the first key, held in both. Turned red by
+/// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
+/// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
+/// link's refusal, or by a key taken back with its place left in a replay's count
+/// (`Core::take_back_keyexpr`).
+#[test]
+fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
+    each_seed(|seed| {
+        for whatami in [WhatAmI::Client, WhatAmI::Peer] {
+            key_refused_by_the_link(seed, whatami);
+        }
+    });
+}
+
+/// [`a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers`] for a session that is
+/// `whatami`.
+fn key_refused_by_the_link(seed: u64, whatami: WhatAmI) {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::replay_pacing::ReplayPacing;
+    let sim = Sim::new(seed);
+    let _router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(CoopConfig {
+        whatami,
+        ..sim.config()
+    });
+    // Paced, with a refused turn tried again and never given up, so a refusal keeps the replay
+    // rather than giving it up with the link, which would leave nothing counted to compare.
+    let paced = ReplayPacing::REACHABLE;
+    if paced {
+        engine
+            .set_replay_pacing(
+                ReplayPacing::new(1, 50).and_then(|pace| pace.with_refusal(10, 0).ok()),
+            )
+            .expect("CONTROL: a build that reaches a pace takes one");
+    }
+    sim.lose_writes_to(STAND_IN_AT);
+    let _first = engine
+        .acquire_keyexpr("demo/kr/a")
+        .unwrap_or_else(|why| panic!("{whatami:?}: CONTROL: the first key is held: {why:?}"));
+    let counts_held = |when: &str| {
+        if !paced {
             return;
         }
-        assert_eq!(aborting, Err(Refusal::ExceedsCapacity));
+        let (totals, held) = engine.replay_totals();
+        assert!(
+            totals.iter().all(|&total| total == held),
+            "{whatami:?}: {when}: each replay counts what the session holds ({totals:?} of {held})"
+        );
+    };
+    counts_held("CONTROL: the first key");
+    let used = engine.key_counts().used;
+    let refused = engine.acquire_keyexpr("demo/kr/b");
+    if whatami == WhatAmI::Client {
+        assert_eq!(
+            refused.err(),
+            Some(Refusal::ExceedsCapacity),
+            "the client's one link refused it"
+        );
         assert_eq!(
             engine.key_counts().used,
             used,
             "the refused key keeps no block"
         );
-        sim.rest(&engine);
-        assert_eq!(router.seen(|s| s.declares), seen, "nothing was sent");
-        let _held = engine
-            .acquire_keyexpr("demo/kx/ok")
-            .expect("CONTROL: a key the link takes");
+    } else {
+        assert!(refused.is_ok(), "{whatami:?}: the key stands");
+        assert!(
+            engine.key_counts().used > used,
+            "{whatami:?}: the key keeps its block"
+        );
+    }
+    counts_held("after the second key");
+}
+
+/// [`a_key_expression_no_link_could_carry_is_not_declared`] for a session that is `whatami`,
+/// under the `outbound-key-canon` value `canon`; `false` when the build's domain does not hold
+/// the value, and nothing was opened.
+fn refuses_a_key_no_link_could_carry(
+    seed: u64,
+    whatami: WhatAmI,
+    canon: wz_session_core::policy::OutboundKeyCanon,
+) -> bool {
+    let sim = Sim::new(seed);
+    let config = CoopConfig {
+        whatami,
+        ..sim.config()
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    if policy.select_outbound_key_canon(canon).is_err() {
+        return false;
+    }
+    let judged = wz_session_core::session_init_params::OutboundKeyGate::of_policy(&policy).judges();
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_under(config, policy);
+    let used = engine.key_counts().used;
+    let seen = router.seen(|s| s.declares);
+    // A key zenoh-pico's canonizer aborts on (a one-byte chunk between `**` and `*`): no link
+    // could send its declaration where the build has the gate.
+    let aborting = engine.acquire_keyexpr("**/a/*");
+    if !judged {
+        let _held = aborting.expect("a session without the gate declares the key as it is held");
         sim.reads_until(&engine, "the router to see the declaration", || {
             router.seen(|s| s.declares) > seen
         });
+        return true;
+    }
+    assert_eq!(aborting, Err(Refusal::ExceedsCapacity), "{whatami:?}");
+    assert_eq!(
+        engine.key_counts().used,
+        used,
+        "{whatami:?}: the refused key keeps no block"
+    );
+    sim.rest(&engine);
+    assert_eq!(
+        router.seen(|s| s.declares),
+        seen,
+        "{whatami:?}: nothing was sent"
+    );
+    let _held = engine
+        .acquire_keyexpr("demo/kx/ok")
+        .expect("CONTROL: a key the link takes");
+    sim.reads_until(&engine, "the router to see the declaration", || {
+        router.seen(|s| s.declares) > seen
     });
+    true
 }
 
 /// A write filter's id names its row and no row that takes the slot after it: once undeclared,

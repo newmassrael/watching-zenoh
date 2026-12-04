@@ -126,6 +126,15 @@ pub trait SampleView {
     fn routed(&self) -> bool {
         false
     }
+    /// The zid the handshake of the link the message came over gave for the node at the link's
+    /// far end, when the view carries it: none for a message of this session's own, one a
+    /// program made, and one whose engine states no link. Not the node a routed message names as
+    /// its source ([`Self::source_info`]): the link's peer is the node that forwarded it.
+    /// Defaults to `None`.
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        None
+    }
     /// Body-level encoding hint (Put-only on the wire), if present.
     /// Defaults to `None`.
     #[cfg(feature = "alloc")]
@@ -282,14 +291,23 @@ pub struct SampleRef<'a> {
     /// Whether the message came in over a link ([`SampleView::routed`]).
     #[cfg(feature = "pubsub-ts-stack")]
     pub routed: bool,
+    /// The node at the far end of the link the message came over ([`SampleView::link_peer`]).
+    #[cfg(feature = "link-peer")]
+    pub link_peer: Option<crate::session_zid::SessionZid>,
     /// The hints built from the parts, for a sample that answers them.
     #[cfg(feature = "alloc")]
     pub(crate) hints: Option<Hints>,
-    /// The view the sample was read off ([`Self::of`]), which answers the shared values it holds
-    /// the payload, the attachment and the timestamp stack in, so a holder that keeps the sample
-    /// takes a second reference to that storage rather than a copy; none for a sample of parts.
+    /// The storage `payload` lies in, when it lies in one a keeper may take a second reference to
+    /// rather than copy the bytes out ([`SampleView::payload_shared`]).
     #[cfg(feature = "alloc")]
-    pub(crate) source: Option<&'a dyn SampleView>,
+    pub payload_shared: Option<&'a crate::link::RxBytes>,
+    /// The storage `attachment` lies in, as `payload_shared` ([`SampleView::attachment_shared`]).
+    #[cfg(feature = "alloc")]
+    pub attachment_shared: Option<&'a crate::link::RxBytes>,
+    /// The timestamp stack the message carried, when it was instrumented
+    /// ([`SampleView::ts_stack`]).
+    #[cfg(feature = "pubsub-ts-stack")]
+    pub ts_stack: Option<&'a crate::ts_stack::TsStack>,
 }
 
 /// The owned hints a [`SampleRef`] that answers them builds from its parts, each once.
@@ -324,10 +342,16 @@ impl<'a> SampleRef<'a> {
             source_info: None,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: false,
+            #[cfg(feature = "link-peer")]
+            link_peer: None,
             #[cfg(feature = "alloc")]
             hints: None,
             #[cfg(feature = "alloc")]
-            source: None,
+            payload_shared: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: None,
         }
     }
 
@@ -355,10 +379,16 @@ impl<'a> SampleRef<'a> {
             source_info: view.source_info(),
             #[cfg(feature = "pubsub-ts-stack")]
             routed: view.routed(),
+            #[cfg(feature = "link-peer")]
+            link_peer: view.link_peer(),
             #[cfg(feature = "alloc")]
             hints: Some(Hints::default()),
             #[cfg(feature = "alloc")]
-            source: Some(view),
+            payload_shared: view.payload_shared(),
+            #[cfg(feature = "alloc")]
+            attachment_shared: view.attachment_shared(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: view.ts_stack(),
         }
     }
 
@@ -366,6 +396,14 @@ impl<'a> SampleRef<'a> {
     /// ([`Self::payload_cell`]).
     pub fn with_payload_cell(mut self, cell: Option<crate::byte_cells::PayloadCell>) -> Self {
         self.payload_cell = cell;
+        self
+    }
+
+    /// The same sample carrying `peer` as the node at the far end of the link it came over
+    /// ([`SampleView::link_peer`]): what an engine that knows the face a sample came over states.
+    #[cfg(feature = "link-peer")]
+    pub fn with_link_peer(mut self, peer: Option<crate::session_zid::SessionZid>) -> Self {
+        self.link_peer = peer;
         self
     }
 
@@ -387,12 +425,18 @@ impl<'a> SampleRef<'a> {
             source_info: self.source_info,
             #[cfg(feature = "pubsub-ts-stack")]
             routed: self.routed,
+            #[cfg(feature = "link-peer")]
+            link_peer: self.link_peer,
             #[cfg(feature = "alloc")]
             hints: self.hints.as_ref().map(|_| Hints::default()),
+            #[cfg(feature = "alloc")]
+            payload_shared: self.payload_shared,
+            #[cfg(feature = "alloc")]
+            attachment_shared: self.attachment_shared,
             // The timestamp stack is not the timestamp: an entity that does not see timestamps
             // still sees the stack, as it did through a view that hid the timestamp alone.
-            #[cfg(feature = "alloc")]
-            source: self.source,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack,
         }
     }
 }
@@ -456,21 +500,21 @@ impl SampleView for SampleRef<'_> {
     fn routed(&self) -> bool {
         self.routed
     }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.source?.payload_shared()
+    #[cfg(feature = "link-peer")]
+    fn link_peer(&self) -> Option<crate::session_zid::SessionZid> {
+        self.link_peer
     }
     #[cfg(feature = "alloc")]
-    fn payload_shared_owned(&self) -> Option<crate::link::RxBytes> {
-        self.source?.payload_shared_owned()
+    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
+        self.payload_shared
     }
     #[cfg(feature = "alloc")]
     fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.source?.attachment_shared()
+        self.attachment_shared
     }
     #[cfg(feature = "pubsub-ts-stack")]
     fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.source?.ts_stack()
+        self.ts_stack
     }
 }
 
@@ -895,10 +939,10 @@ impl SampleSink for BoxedSink {
 }
 
 /// The timestamp `view` carries, read where it lies ([`SampleView::timestamp_parts`]) or, for a
-/// view that holds it only as a hint, off the hint: the one reading of a sample's timestamp for
-/// every reader that takes either form.
+/// view that holds it only as a hint, off the hint: how [`SampleRef::of`] reads it, so a reader of
+/// the record reads either form.
 #[cfg(feature = "alloc")]
-pub fn timestamp_carried(view: &dyn SampleView) -> Option<(u64, &[u8])> {
+fn timestamp_carried(view: &dyn SampleView) -> Option<(u64, &[u8])> {
     view.timestamp_parts().or_else(|| {
         view.timestamp()
             .map(|hint| (hint.time, hint.zid.as_slice()))
@@ -908,7 +952,7 @@ pub fn timestamp_carried(view: &dyn SampleView) -> Option<(u64, &[u8])> {
 /// The encoding `view` carries, read where it lies ([`SampleView::encoding_parts`]) or, for a
 /// view that holds it only as a hint, off the hint, as [`timestamp_carried`] reads the timestamp.
 #[cfg(feature = "alloc")]
-pub fn encoding_carried(view: &dyn SampleView) -> Option<(u32, Option<&[u8]>)> {
+fn encoding_carried(view: &dyn SampleView) -> Option<(u32, Option<&[u8]>)> {
     view.encoding_parts().or_else(|| {
         view.encoding()
             .map(|hint| (hint.packed_id, hint.schema.as_deref()))
@@ -1178,6 +1222,15 @@ mod tests {
         .with_attachment_shared(crate::link::RxBytes::lend(std::vec![4u8, 5]));
         let held_attachment = owned.attachment.as_ref().expect("an attachment");
         let sample = SampleRef::of(&owned);
+        // The record names the storage as fields, read without a call through a view.
+        assert!(core::ptr::eq(
+            sample.payload_shared.expect("the payload's storage"),
+            &owned.payload
+        ));
+        assert!(core::ptr::eq(
+            sample.attachment_shared.expect("the attachment's storage"),
+            held_attachment
+        ));
         let hidden = sample.without_timestamp();
         for view in [&sample as &dyn SampleView, &hidden] {
             let payload = view.payload_shared().expect("the owned sample's payload");

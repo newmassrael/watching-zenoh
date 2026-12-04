@@ -112,6 +112,9 @@ default = [
     # The router data plane behind a session: zenoh-c opens a router as one by default, so the
     # default build does (`deploy/wz-config.toml`, `router-node`).
     "router-node",
+    # wz's periodic gets of an advanced subscriber, one job from its declaration; off in the
+    # zenoh-c preset (`deploy/wz-config.toml`, `advanced-periodic-at-declare`).
+    "advanced-periodic-at-declare",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -150,6 +153,14 @@ advanced = [
     "wz-ext-pubsub/advanced-publisher",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
 ]
+# `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
+# its declaration, which asks every source it has met each period, a get of it out or not asked
+# again until it ends. zenoh's runs one job for each sequenced source, started when a live sample
+# or its publisher's token first names it and again at the end of the history get, each period
+# asking whatever is out (`zenoh-ext/src/advanced_subscriber.rs` @
+# `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
+# hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
+advanced-periodic-at-declare = ["wz-capi-core/advanced-periodic-at-declare"]
 # The group membership of zenoh-ext.
 group = ["wz-capi-core/group"]
 # A session told of a node by one it holds a link to dials it.
@@ -389,7 +400,7 @@ wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 # `query-reply-err` is DECLARED rather than inherited from the default set, and
 # R311y568 is why: `z_query_reply_err` routes through
-# `ReplyOut::reply_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
+# `ReplyOut::send_err`, whose body is `#[cfg(feature = "query-reply-err")]` and
 # whose OFF arm discards its arguments SILENTLY. A build that turned the default
 # set off would link the symbol and answer nothing — the vacuous-proof shape this
 # tree names. Naming the gate here makes the dependency explicit at the one place

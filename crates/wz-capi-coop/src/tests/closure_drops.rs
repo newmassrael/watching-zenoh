@@ -190,6 +190,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink
@@ -345,14 +346,14 @@ fn a_liveliness_subscribers_callback_is_dropped_once_on_each_end() {
 #[test]
 fn a_queryables_callback_is_dropped_once_on_each_end() {
     use wz_capi_port::{QueryRow, QueryableSink};
-    use wz_session_core::query_sink::QueryView;
+    use wz_session_core::query_sink::QueryRef;
 
     let limits = lowered(|l| l.select_max_queryables(Quota::at_most(1)));
     let router = Router::start(CatchAll::None);
     let engine = open_under(&router, limits);
     let sink = |counts: &Counts| -> QueryableSink {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        QueryableSink::shared(move |_query: &dyn QueryView, _row: QueryRow| {
+        QueryableSink::shared(move |_query: &QueryRef<'_>, _row: QueryRow| {
             let _held = &guard;
         })
     };
@@ -363,6 +364,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: sink(counts),
@@ -405,7 +407,7 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
 fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
     use std::sync::Mutex;
     use wz_capi_port::{EntityRow, QueryRow, QueryableSink};
-    use wz_session_core::query_sink::{QueryAnswer, QueryView, ReplyMeta};
+    use wz_session_core::query_sink::{AnswerParts, QueryRef};
 
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
@@ -420,16 +422,16 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
         );
         let undeclaring = engine.clone();
         let guard = Dropped(dropped);
-        QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+        QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
             let _held = &guard;
             called.fetch_add(1, Ordering::SeqCst);
             let both = ids.lock().unwrap().take();
             if let Some(both) = both {
                 undeclaring.undeclare_entity(both[1 - me]);
             }
-            let key = query.keyexpr();
+            let key = query.keyexpr;
             undeclaring
-                .reply_query(row, key, &QueryAnswer::put(key, b"one", ReplyMeta::new()))
+                .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
                 .expect("a reply on the query's own key");
         })
     };
@@ -440,6 +442,7 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Remote,
                     sink: sink(me),

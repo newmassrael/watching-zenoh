@@ -18,7 +18,6 @@
 
 #[cfg(wz_on_use)]
 use core::alloc::Layout;
-#[cfg(not(wz_round))]
 use core::marker::PhantomData;
 #[cfg(wz_on_use)]
 use core::mem::ManuallyDrop;
@@ -36,8 +35,6 @@ use wz_session_core::caps;
 use wz_session_core::placed::Placed;
 #[cfg(wz_on_use)]
 use wz_session_core::placed::PlacedRef;
-#[cfg(all(wz_round, not(wz_on_use)))]
-use wz_session_core::round::RoundRowPlaces;
 use wz_session_core::step_lend::LendCell;
 
 #[cfg(feature = "queryable")]
@@ -48,8 +45,6 @@ use super::registry::FACE_SETS;
 use super::FacePlane;
 #[cfg(feature = "queryable")]
 use super::QueryPlane;
-#[cfg(wz_round)]
-use super::Registered;
 #[cfg(all(feature = "queryable", not(wz_on_use)))]
 use super::{FinalHold, KeptRow};
 #[cfg(not(wz_on_use))]
@@ -57,10 +52,6 @@ use super::{RoomPlace, RoomPlaces};
 use super::{SessionReassembly, StepPlaces};
 #[cfg(feature = "queryable")]
 use crate::arena::SessionRows;
-#[cfg(all(wz_round, not(wz_on_use)))]
-use crate::calls::CoopCalls;
-#[cfg(wz_round)]
-use crate::round::{Round, RoundRowCounts, RoundRows};
 #[cfg(feature = "queryable")]
 use crate::StatePolicy;
 #[cfg(wz_on_use)]
@@ -101,21 +92,10 @@ impl PlacedTables {
 /// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
 /// that runs as a task holds in its table of faces.
 pub(crate) struct StatePlaces<Rec: 'static> {
-    /// Where the registry is lent to the dispatch of a link that runs as a task.
-    #[cfg(wz_round)]
-    registry_lend: MaybeUninit<LendCell<Registered<Rec>>>,
     /// A form that lends no link the registry keeps nothing of the record.
-    #[cfg(not(wz_round))]
     record: PhantomData<fn() -> Rec>,
     /// Where the reassembly Router is lent to the links' receives.
     router_lend: MaybeUninit<LendCell<SessionReassembly>>,
-    /// The session's round of deliveries, none in a build that puts nothing in it (`wz_round`).
-    #[cfg(wz_round)]
-    round: MaybeUninit<Round>,
-    /// The rows of the round's tables, which the round reads where they lie: the build's bound of
-    /// each, as the round's form keeps them.
-    #[cfg(all(wz_round, not(wz_on_use)))]
-    round_rows: RoundRowPlaces<CoopCalls>,
     #[cfg(feature = "queryable")]
     queries: MaybeUninit<QueryPlane>,
     #[cfg(feature = "connectivity")]
@@ -157,46 +137,14 @@ impl<Rec: 'static> StatePlaces<Rec> {
     pub(super) unsafe fn steps(at: NonNull<Self>) -> StepPlaces<Rec> {
         let at = at.as_ptr();
         StepPlaces {
-            #[cfg(wz_round)]
-            // SAFETY: the caller's contract; the field is aligned for a cell and the owner's alone.
-            registry: unsafe {
-                Placed::written_at(value_at(addr_of_mut!((*at).registry_lend)), |cell| {
-                    cell.write(core::cell::Cell::new(None))
-                })
-            },
             // SAFETY: the caller's contract; the field is aligned for a cell and the owner's alone.
             router: unsafe {
                 Placed::written_at(value_at(addr_of_mut!((*at).router_lend)), |cell| {
                     cell.write(core::cell::Cell::new(None))
                 })
             },
-            #[cfg(not(wz_round))]
             record: PhantomData,
         }
-    }
-
-    /// The session's round over tables of `counts`, written in its field of the places at `at`:
-    /// its tables over the rows of the field beside it, or, where the tables take their memory on
-    /// use, counted, taking their rows at the round's first record.
-    ///
-    /// # Safety
-    /// As [`Self::steps`], for the round's field and, where the places keep them, its rows' field.
-    #[cfg(wz_round)]
-    pub(super) unsafe fn round(at: NonNull<Self>, counts: RoundRowCounts) -> Placed<Round> {
-        let at = at.as_ptr();
-        // SAFETY: the caller's contract; the rows' field holds no value and is reached by the
-        // round's tables alone, which the round's owner drops before the region goes.
-        #[cfg(not(wz_on_use))]
-        let rows = unsafe {
-            RoundRows::placed_in(
-                NonNull::new_unchecked(addr_of_mut!((*at).round_rows)),
-                counts,
-            )
-        };
-        #[cfg(wz_on_use)]
-        let rows = RoundRows::counted(counts);
-        // SAFETY: the caller's contract; the field is aligned for a round and the owner's alone.
-        unsafe { Round::placed_at(value_at(addr_of_mut!((*at).round)), rows) }
     }
 
     /// The session's plain tables over the rows of their fields of the places at `at`, each of the

@@ -356,6 +356,67 @@ fn every_form_of_the_replay_tells_the_new_peer_the_same_declarations_in_the_same
     }
 }
 
+/// The replay to a new peer tells a key expression declaration before a subscriber that names it,
+/// though the session made another subscriber before that declaration: what a kind depends on is
+/// told first (`engine/replay.rs`'s order), as zenoh-pico's push to a new peer sends its resources
+/// before its subscribers. Turned red by a replay that tells the entities before the key
+/// expressions, which names the subscriber by an id its new peer does not hold yet.
+#[test]
+fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let literal = subscribe(&engine, "k/before");
+    let hold = engine
+        .acquire_keyexpr("k/named")
+        .expect("room for a key expression declaration");
+    let id = hold.mapping_id();
+    let named = engine
+        .declare_entity_on_wire(
+            "k/named/a",
+            WireKey::aliased_tail(id, "/a".len()),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("a session with ids left declares")
+        .id;
+    until(
+        &engine,
+        "the router to be told the three declarations",
+        || told(&first) == 3,
+    );
+    assert_eq!(
+        first.seen(|seen| seen.declared_kinds.clone()),
+        ["subscriber", "keyexpr", "subscriber"],
+        "CONTROL: the live link is told each as the session makes it"
+    );
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the replay to finish", || {
+        engine.declarations_synced() && told(&second) == 3
+    });
+    assert_eq!(
+        second.seen(|seen| seen.declared_kinds.clone()),
+        ["keyexpr", "subscriber", "subscriber"],
+        "the key expression is told before every subscriber"
+    );
+    engine.undeclare_entity(named);
+    engine.undeclare_entity(literal);
+    hold.release(&*engine);
+    SessionDrive::close(&*engine);
+}
+
 /// A pace the build cannot reach is refused as a snapshot that selects the policy's `on` is
 /// refused there, and the session keeps the pace it had; a build that reaches one takes it, and
 /// no pace is taken by every build. The CONTROL is the build's own selection of the policy: the
@@ -420,7 +481,7 @@ fn peer_config(router: &Router, initial_interest: bool) -> CoopConfig {
 /// to a peer is lost and dialled again with the declarations paced as `pacing` says: the new
 /// peer and the session, as soon as the new link's first turn is sent. The CONTROL is that the
 /// first peer was told every subscriber and one Final.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, EngineHold<Engine>) {
     let first = peer_on(router_port());
     let port = first.port;
@@ -460,9 +521,9 @@ fn reconnected_peer(keys: &[&str], pacing: Option<ReplayPacing>) -> (Router, Eng
 /// A link that comes up to a peer the session meets as a peer is told the Final of the initial
 /// interest once, after every declaration the replay owed it, and a declaration the session makes
 /// later is followed by no second Final. Turned red by a Final sent before the replay
-/// (`end_initial_interest` called before the turn), not sent at all, or sent again by a later
+/// (the transfer's end told before its rows), not sent at all, or sent again by a later
 /// declaration.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
     let (router, engine) = reconnected_peer(&["g/1", "g/2"], None);
@@ -484,10 +545,67 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
     SessionDrive::close(&*engine);
 }
 
+/// A session assembled with its links held back and declared into before they open tells the
+/// peer of its first link every declaration in that link's replay, the Final of the initial
+/// interest after the last: what `CoopDrive::open_links` opens for a program that declares
+/// first. The CONTROL is that no link was up while the session was declared into. Turned red by
+/// an `open_links` that opens nothing, or a replay that does not read the declarations made
+/// before the link came up.
+#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[test]
+fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before_the_final() {
+    use crate::open_source::OpenSource;
+    use wz_runtime_posix::stream::PosixTcpDial;
+    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_session_core::policy::SessionPolicy;
+
+    let router = peer_on(router_port());
+    let config = peer_config(&router, true);
+    let engine = (|| config)
+        .open_with(|input| {
+            Engine::assemble(
+                super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
+                PosixClock,
+                PosixEntropy,
+                input,
+                SessionPolicy::defaults(),
+                crate::OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &crate::arena::AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                },
+            )
+        })
+        .expect("the session is assembled");
+    let drive = Engine::into_drive(engine.clone());
+    subscribe(&engine, "h/1");
+    subscribe(&engine, "h/2");
+    assert!(
+        engine.peer_identities().is_empty(),
+        "CONTROL: no link is up while the session is declared into"
+    );
+    drive
+        .open_links(crate::OpenUntil::LinkUp)
+        .expect("the links open");
+    until(&engine, "the replay and its Final", || told(&router) == 3);
+    step_for(&engine, Duration::from_millis(100));
+    assert_eq!(
+        initial_finals(&router),
+        vec![3],
+        "the Final follows both subscribers, once"
+    );
+    assert_eq!(
+        told_subscribers(&router).len(),
+        2,
+        "each subscriber told once"
+    );
+    SessionDrive::close(&*engine);
+}
+
 /// A paced replay sends the Final only in the turn that tells its last declaration: none while
 /// turns are owed, and one after the last. Turned red by a Final sent by the first turn of a
 /// paced replay.
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
     // A build that reaches no pace replays in one lap whatever is stated.
@@ -518,7 +636,7 @@ fn a_paced_replay_sends_the_initial_final_after_its_last_turn() {
 /// the switch on, told the Final beside it. Turned red by a Final sent without reading the switch
 /// (`config.initial_interest` in `owe_link_initial_final`) or the roles
 /// (`meets_remote_as_peer_hat`).
-#[cfg(any(wz_interest_answer, feature = "listen"))]
+#[cfg(wz_initial_final)]
 #[test]
 fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off() {
     let cases = [
@@ -576,8 +694,8 @@ fn no_initial_final_goes_to_a_face_that_is_not_a_peer_or_when_the_switch_is_off(
 /// Final of the initial interest: a peer meeting a peer with the switch on is told its subscriber
 /// and nothing after it. The CONTROL is the subscriber, which shows the replay ran over the link the
 /// Final would have ended. Turned red by a Final sent from a build without `listen` and without
-/// `interest-answer` (`owe_link_initial_final` or `end_initial_interest` compiled into it).
-#[cfg(not(any(wz_interest_answer, feature = "listen")))]
+/// `interest-answer` (`owe_link_initial_final` or the transfer's `Delta::Final` compiled into it).
+#[cfg(not(wz_initial_final))]
 #[test]
 fn a_build_that_answers_no_interest_sends_no_initial_final() {
     let router = peer_on(router_port());
@@ -665,9 +783,8 @@ fn a_face_taken_off_a_port_is_sent_the_initial_final_once_after_its_replay() {
 /// session's lock, is told to the new peer once, by the replay: the announce leaves alone a link
 /// still owed its lap, which reads the declaration off the tables. The CONTROL is that the
 /// declaration was made in that window. Turned red, in a build that reaches no pace, by an
-/// announce that tells such a link at once (`announce_on`'s `emits_now`): the peer hears it
+/// announce that tells such a link at once (`fan_out`'s `synced`): the peer hears it
 /// twice.
-#[cfg(not(wz_round))]
 #[test]
 fn a_declaration_made_before_the_first_lap_is_told_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -718,6 +835,50 @@ fn a_declaration_made_before_the_first_lap_is_told_once() {
     assert_eq!(ids.len(), 2, "two subscribers, neither told twice");
 }
 
+/// A declaration and a retraction made while the session's link is lost fail nothing, and the next
+/// link's lap tells what stands: the declaration once, and not the retraction, whose peer was never
+/// told what it retracts. The CONTROL is the first router, told the first subscriber while its link
+/// was up, through a hold that says a link is lent. Turned red by a change with nothing to send
+/// that answers a refusal (the declaration then fails whole: `fan_out`), or by a hold that says no
+/// link is lent while one is (`FaceTx::lends_no_link`).
+#[test]
+fn changes_made_while_no_link_is_lent_fail_nothing_and_the_next_lap_tells_what_stands() {
+    let first = Router::start(CatchAll::None);
+    let port = first.port;
+    let engine = open_with(CoopConfig {
+        redial_ms: Some(50),
+        open_timeout_ms: 300,
+        ..config(&first)
+    });
+    let retracted = subscribe(&engine, "g/1");
+    until(&engine, "the router to be told the subscriber", || {
+        told(&first) == 1
+    });
+    let first_told = told_subscribers(&first);
+    assert_eq!(
+        engine.hold_lends_no_link(),
+        Some(false),
+        "CONTROL: a link is lent"
+    );
+    first.send(Command::Close);
+    drop(first);
+    until(&engine, "the link to be lost", || {
+        engine.peer_identities().is_empty()
+    });
+    subscribe(&engine, "g/2");
+    engine.undeclare_entity(retracted);
+    let second = Router::start_on(port, CatchAll::None);
+    until(&engine, "the lap of the new link", || told(&second) >= 1);
+    step_for(&engine, Duration::from_millis(300));
+    assert_eq!(told(&second), 1, "g/2 alone, once");
+    let second_told = told_subscribers(&second);
+    assert_eq!(second_told.len(), 1, "one subscriber stands");
+    assert!(
+        !first_told.contains(&second_told[0]),
+        "the retracted subscriber is not told to the new peer"
+    );
+}
+
 /// A query a callback keeps on one link, whose link is lost and dialled again, is answered on no
 /// link: its request id lives in the lost link's session, so its late reply and its Final are
 /// dropped and counted, where a put follows its face onto the new link. Turned red by an answer
@@ -744,6 +905,7 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: QueryableSink::shared(move |_query, row| {
@@ -771,7 +933,10 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
     });
     let held = kept.lock().unwrap().take().expect("the kept query");
     let answered = engine.answer_query(held, "demo/stale/a", &mut |out| {
-        let _ = out.reply_keyed("demo/stale/a", b"late");
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+            "demo/stale/a",
+            b"late",
+        ));
     });
     assert_eq!(answered, Ok(()), "a kept query is answered, on no link");
     engine.release_query(held);

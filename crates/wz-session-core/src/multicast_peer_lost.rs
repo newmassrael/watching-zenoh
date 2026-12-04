@@ -109,6 +109,14 @@ pub enum MulticastPeerLostReason {
     /// (`src/transport/multicast/rx.c`). Under zenoh's rule the Join is refused
     /// and the member kept (see `GroupJoinRule`).
     CapabilitiesChanged,
+    /// The member's reliable channel jumped forward (frames it sent never
+    /// arrived) under a `reliable-gap-reconnect` that reacts to a gap. A group
+    /// has no session to close, so the member is let go and admitted again at
+    /// its next JOIN, from the sequence numbers that JOIN states: the group's
+    /// form of a unicast link ended and opened again. Kept apart from the three
+    /// above because the member neither left, went silent nor changed its
+    /// terms: this node judged what it sent incomplete.
+    ReliableGap,
 }
 
 /// R311y784 — one peer's departure from the multicast group: who left and

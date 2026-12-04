@@ -283,7 +283,7 @@ so both verify; a node that binds only the open verb verifies none.
 The sealed command travels as the **attachment** of the lifecycle query. The key keeps naming the
 node, the verb and the peer as today, so routing and the key grammar are unchanged; the
 attachment is the object itself, 233 bytes or fewer, with no framing of its own. A node reads it
-through the query view it already has (`QueryView::attachment`).
+through the query record it is handed (`QueryRef::attachment`).
 
 A router forwards it unchanged. Upstream's attachment of a query is a field of the query body
 (`commons/zenoh-protocol/src/zenoh/query.rs` @ `pub ext_attachment: Option<ext::AttachmentType>,`),

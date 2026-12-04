@@ -89,7 +89,9 @@ use crate::gossip::GossipPolicy;
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
 ))]
-use wz_capi_port::{DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchSink};
+use wz_capi_port::{
+    DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchId, DeclWatchKey, DeclWatchSink,
+};
 #[cfg(feature = "group")]
 use wz_runtime_tokio::group::Member;
 use wz_runtime_tokio::locality::Locality;
@@ -97,7 +99,7 @@ use wz_runtime_tokio::node_clock::NodeHlc;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 #[cfg(feature = "group")]
 use wz_runtime_tokio::qos::Priority;
-use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
+use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
 use wz_runtime_tokio::reply_sink::ReplyView;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
@@ -124,13 +126,13 @@ use wz_runtime_tokio::session::{QueryableAnnouncement, QueryableOptions, Queryab
 #[cfg(feature = "peer")]
 use wz_runtime_tokio::session_glue::WhatAmI;
 use wz_runtime_tokio::session_glue::{
-    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, SessionLinkActions,
-    SessionZid,
+    new_session_actions, BoxedLinkDriver, IterationEvent, LinkSendOutcome, OutboundKeyGate,
+    SessionLinkActions, SessionZid,
 };
 use wz_runtime_tokio::sink::SampleView;
 use wz_runtime_tokio::sync::PlainMutex as WzMutex;
 use wz_runtime_tokio::Reliability;
-use wz_session_core::admission_retry::AdmissionRetry;
+use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::atomic_tx::{decide, AllOrNone, LegRoom};
 use wz_session_core::bounded::Heap;
 use wz_session_core::declare_form::InterestAsk;
@@ -148,6 +150,9 @@ mod multicast;
 #[cfg(feature = "multicast-transport")]
 pub use multicast::{dispatch_mcast_event, sweep_mcast_face, McastFaceParts};
 mod send_deferral;
+// A blocking put past its deadline on a session the policy keeps: answered as expired.
+#[cfg(test)]
+mod tx_expiry_tests;
 
 // R311y498 — NO `use crate::pubsub` / `use crate::query` here, deliberately.
 //
@@ -375,7 +380,7 @@ impl SinkRelease {
 /// group face's session is a multicast one, and a query that came over the group escapes on
 /// the group (open-debt item 913).
 pub type QueryableSink = Arc<
-    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static>
+    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
         + Send
         + Sync,
 >;
@@ -748,6 +753,13 @@ enum Leg {
     /// session's own subscribers after it (pico's `_z_write` delivers locally only once the
     /// remote send succeeded).
     Dropped,
+    /// The frame may not be dropped, the face's link took nothing within its deadline, and the
+    /// `tx-expiry-keeps-session` policy kept the face's session (`PublishError::Expired`): the
+    /// frame is dropped on that face, the other faces are still sent the sample, and the publish
+    /// is answered [`FanoutError::Expired`], with nothing delivered to the session's own
+    /// subscribers after it, as for [`Self::Dropped`]. Read as a link that is down, the put would
+    /// be answered as sent and never reach that peer.
+    Expired,
 }
 
 impl Leg {
@@ -760,6 +772,7 @@ impl Leg {
             Ok(WireProbe::NoRoom) => Leg::NoRoom,
             Err(PublishError::TransportUnavailable) => Leg::Skipped,
             Err(PublishError::HeldConduit) => Leg::Dropped,
+            Err(PublishError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -774,6 +787,7 @@ impl Leg {
                 Leg::Skipped
             }
             Err(PublishAliasError::HeldConduit) => Leg::Dropped,
+            Err(PublishAliasError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -784,6 +798,7 @@ impl Leg {
             Ok(n) => Leg::Delivered(n),
             Err(PublishError::TransportUnavailable) => Leg::Skipped,
             Err(PublishError::HeldConduit) => Leg::Dropped,
+            Err(PublishError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -798,6 +813,7 @@ impl Leg {
                 Leg::Skipped
             }
             Err(PublishAliasError::HeldConduit) => Leg::Dropped,
+            Err(PublishAliasError::Expired) => Leg::Expired,
             Err(_) => Leg::Refused,
         }
     }
@@ -827,29 +843,33 @@ fn admission_passes(
 ) -> Result<usize, FanoutError> {
     let mut pending: Vec<usize> = (0..faces).collect();
     let mut delivered = 0usize;
-    let mut passes_left = retry.attempts;
+    let mut passes = RetryPasses::of(retry);
     loop {
-        let mut taken = false;
         let mut no_room = Vec::new();
         for &face in &pending {
             match offer(face) {
                 Leg::Delivered(n) => {
                     delivered += n;
-                    taken = true;
+                    passes.note(Offered::Took);
                 }
-                Leg::NoRoom => no_room.push(face),
+                Leg::NoRoom => {
+                    no_room.push(face);
+                    passes.note(Offered::NoRoom);
+                }
                 Leg::Skipped => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 // An offer does not wait for a held conduit either: it is told there is no room
                 // (`Leg::NoRoom`), so this is a drop some other leg reported.
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                // Nor for room within a deadline: an offer that expired is answered as one.
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
-        if taken || no_room.is_empty() || passes_left == 0 {
+        // The rule every engine passes by (`RetryPasses`).
+        let Some(delay_ms) = passes.after_pass() else {
             return Ok(delivered);
-        }
-        passes_left -= 1;
-        wait(retry.delay_ms);
+        };
+        wait(delay_ms);
         pending = no_room;
     }
 }
@@ -922,6 +942,8 @@ fn atomic_passes<H>(
                         // A send under a reservation holds its room and waits for its conduit,
                         // so no profile drops it at a held one; answered as any such drop is.
                         Leg::Dropped => return Err(FanoutError::HeldConduit),
+                        // Nor does it wait for room past a deadline; answered as any expiry is.
+                        Leg::Expired => return Err(FanoutError::Expired),
                     }
                 }
                 return Ok(Some(delivered));
@@ -1034,6 +1056,10 @@ struct FanTargets {
     faces: Arc<Vec<TokioSession>>,
     /// The link slot of each of `faces`, in the same order ([`link_slot_of_face`]).
     slots: Arc<Vec<Option<LinkSlot>>>,
+    /// The identity of the node each of `faces` reaches, in the same order, as its handshake gave
+    /// it: what a publish addressed to one node is judged by. `None` for a face whose handshake
+    /// named none yet.
+    peers: Arc<Vec<Option<Vec<u8>>>>,
     #[cfg(feature = "multicast-transport")]
     groups: Arc<Vec<multicast::McastLeg>>,
 }
@@ -1164,16 +1190,25 @@ impl<'a> FilterMatch<'a> {
     /// `targets` without the faces and the groups a write does not go to, each face kept with its
     /// slot. Read outside the registry's lock, as the filter's answer is.
     fn narrow(self, targets: &FanTargets) -> FanTargets {
-        let (faces, slots): (Vec<_>, Vec<_>) = targets
+        let mut faces = Vec::new();
+        let mut slots = Vec::new();
+        let mut peers = Vec::new();
+        for ((session, slot), peer) in targets
             .faces
             .iter()
             .zip(targets.slots.iter())
-            .filter(|(session, _)| self.face(session))
-            .map(|(session, slot)| (session.clone(), *slot))
-            .unzip();
+            .zip(targets.peers.iter())
+        {
+            if self.face(session) {
+                faces.push(session.clone());
+                slots.push(*slot);
+                peers.push(peer.clone());
+            }
+        }
         FanTargets {
             faces: Arc::new(faces),
             slots: Arc::new(slots),
+            peers: Arc::new(peers),
             #[cfg(feature = "multicast-transport")]
             groups: Arc::new(
                 targets
@@ -2186,9 +2221,12 @@ fn lent_entry_key(
     key: &str,
     held: [Option<KeyexprHandle>; 2],
 ) -> wz_capi_port::KeyView {
+    // A declaration on a set names the key only on the links of its set, so the program, which
+    // may name the key on any link, is lent the text alone.
     let lent = held[1]
         .or(held[0])
-        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)));
+        .and_then(|handle| Some((handle, tables.keyexprs().get(handle)?)))
+        .filter(|(_, row)| !row.links().restriction().is_restricted());
     match lent {
         // SAFETY: the growable table keeps its rows in chunks that are only ever added
         // (`Chunked`), so a row stays where it was put while it stands; and the entry holds the
@@ -2363,6 +2401,9 @@ struct MatchEntry {
 struct DeclWatchEntry {
     id: DeclWatchId,
     plane: DeclPlane,
+    /// The key a declaration must intersect to be told, `None` for every key; shared by the
+    /// watch's listener on each face as its sink is.
+    key: Option<Arc<str>>,
     /// Shared by the watch's listener on each face, so it is let go of with the last of them.
     sink: Arc<DeclWatchSink>,
 }
@@ -2382,8 +2423,22 @@ const fn hears_declarations_of(plane: DeclPlane) -> bool {
     }
 }
 
+/// Whether the runtime names the key of each retraction of `plane` it tells, which a keyed watch
+/// needs to be told the retraction of each declaration it was told: the peer's subscribers and
+/// queryables are kept in tables that do, and its tokens in none.
+#[cfg(any(
+    feature = "remote-declaration-watch",
+    feature = "declarations-synced-event"
+))]
+const fn keys_retractions_of(plane: DeclPlane) -> bool {
+    match plane {
+        DeclPlane::Subscribers | DeclPlane::Queryables => true,
+        DeclPlane::Tokens => false,
+    }
+}
+
 /// Install on `session` the listener that hands every declaration event of `plane` its peer sends
-/// to `sink`. The listener only registers the observers that stage an event; the event is handed
+/// to `sink`, of a declaration on a key that intersects `key` when one is given. The listener only registers the observers that stage an event; the event is handed
 /// over when the face's drive drains what it staged ([`SharedSession::dispatch`]), outside every
 /// lock of the registry and of the session, so the install may be made under the registry's lock.
 /// `None` when the runtime's registry of `plane` is not in the build, which
@@ -2395,11 +2450,22 @@ const fn hears_declarations_of(plane: DeclPlane) -> bool {
 fn install_decl_watch(
     session: &TokioSession,
     plane: DeclPlane,
+    key: Option<&Arc<str>>,
     sink: &Arc<DeclWatchSink>,
 ) -> Option<DeclListener> {
     let sink = Arc::clone(sink);
+    let key = key.map(Arc::clone);
     let callback = move |event: DeclEvent| {
-        if let Some(event) = port_decl_event(&event) {
+        let Some(event) = port_decl_event(&event) else {
+            return;
+        };
+        // A retraction is judged by the key its declaration was made on, so a keyed watch is
+        // told the retraction of each declaration it was told; a sync names no key and reaches
+        // every watch.
+        let watched = DeclWatchKey {
+            keyexpr: key.as_deref(),
+        };
+        if watched.tells(&event) {
             sink.call(event);
         }
     };
@@ -2424,14 +2490,26 @@ fn install_decl_watch(
 fn port_decl_event(event: &DeclEvent) -> Option<DeclWatchEvent<'_>> {
     match event {
         DeclEvent::Declared {
-            id, keyexpr, peer, ..
+            id,
+            keyexpr,
+            peer,
+            initial,
+            ..
         } => Some(DeclWatchEvent::Declared {
             id: *id,
             keyexpr: keyexpr.as_str(),
             peer: peer.as_deref(),
+            phase: if *initial {
+                DeclPhase::Initial
+            } else {
+                DeclPhase::Live
+            },
         }),
-        DeclEvent::Undeclared { id, peer, .. } => Some(DeclWatchEvent::Undeclared {
+        DeclEvent::Undeclared {
+            id, keyexpr, peer, ..
+        } => Some(DeclWatchEvent::Undeclared {
             id: *id,
+            keyexpr: keyexpr.as_str(),
             peer: peer.as_deref(),
         }),
         DeclEvent::Synced { peer, .. } => Some(DeclWatchEvent::Synced {
@@ -2626,6 +2704,9 @@ struct Inner {
     /// The link slot of each session of [`Self::face_set`], in the same order, rebuilt with it:
     /// what a restricted entity's fan-out checks without taking the face table apart.
     face_slots: Arc<Vec<Option<LinkSlot>>>,
+    /// The identity of the node each session of [`Self::face_set`] reaches, in the same order,
+    /// rebuilt with it: what a publish addressed to one node is judged by.
+    face_peers: Arc<Vec<Option<Vec<u8>>>>,
     /// The two counters ([`TokioSession::remote_declaration_epochs`]) of each session of
     /// [`Self::face_set`], in the same order, and the number of times that set has been
     /// rebuilt. Together they say whether anything a write filter's answer depends on has
@@ -2654,6 +2735,12 @@ struct Inner {
     /// the reason the entity ids (`tables`) have one: an id shared with another plane
     /// makes two unrelated undeclares able to collide.
     next_face_watcher_id: u64,
+    /// Whether the program's batch window is open (`zp_batch_start` until `zp_batch_stop`): a
+    /// face admitted while it is opens its own window before it carries anything, since
+    /// zenoh-pico's window is its transport's and every peer that transport takes later sends
+    /// through it (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
+    /// `uint8_t _batch_state;`).
+    batching: bool,
     /// The locators the session's listeners actually got, without the loopback ones: where a
     /// neighbour can dial this node. Set as listeners bind, whether or not the session gossips
     /// ([`SharedSession::set_listen_locators`]).
@@ -2803,6 +2890,12 @@ impl Inner {
         );
         self.transports.set_faces(self.face_set.clone());
         self.face_slots = Arc::new(self.faces.keys().map(|id| link_slot_of_face(*id)).collect());
+        self.face_peers = Arc::new(
+            self.faces
+                .values()
+                .map(|face| face.peer_zid.clone())
+                .collect(),
+        );
         #[cfg(target_has_atomic = "64")]
         {
             self.face_epochs = Arc::new(
@@ -2820,6 +2913,7 @@ impl Inner {
         FanTargets {
             faces: self.face_set.clone(),
             slots: self.face_slots.clone(),
+            peers: self.face_peers.clone(),
             #[cfg(feature = "multicast-transport")]
             groups: self.mcast_set.clone(),
         }
@@ -3192,6 +3286,9 @@ pub struct SessionResources {
     /// liveliness snapshots and its queryables' replies alike: the dialect of the API it is opened
     /// through, which the ABI states and no configuration moves.
     pub reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect,
+    /// What the node's local plane holds a key it declares to, as every face of the node does
+    /// (`OpenStance::key_gate`, which the calling ABI states).
+    pub key_gate: OutboundKeyGate,
     /// R3074 -- whether the node gossips: it tells a face it meets which nodes it knows and
     /// where they are, and dials the nodes it is told of. zenoh's peer does by default, its
     /// config's gossip switch being on, and it is what makes two peers that each reached a third
@@ -3334,8 +3431,9 @@ pub struct GossipSetup {
 
 impl SessionResources {
     /// No clock, the default reader and the executor's thread for a local delivery, no
-    /// initial interest and no gossip: what a node was before it could be given any of them,
-    /// under the policies `session_policy` and the build's session limits.
+    /// initial interest and no gossip, and zenoh's dialect of reply keys and of the outbound key
+    /// gate: what a node was before it could be given any of them, under the policies
+    /// `session_policy` and the build's session limits.
     pub fn under(session_policy: SessionPolicy) -> Self {
         Self {
             node_hlc: NodeHlc::disabled(),
@@ -3344,6 +3442,7 @@ impl SessionResources {
             liveliness_to_self: false,
             initial_interest: false,
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Zenoh,
+            key_gate: OutboundKeyGate::Canon,
             #[cfg(feature = "peer")]
             gossip: None,
             auth: None,
@@ -3489,6 +3588,7 @@ impl SharedSession {
                 liveliness_to_self: _,
             initial_interest,
             reply_keys,
+            key_gate,
             #[cfg(feature = "peer")]
             gossip,
             auth,
@@ -3541,6 +3641,7 @@ impl SharedSession {
                 accept: wz_runtime_tokio::accept_bounds::AcceptBounds::default(),
                 policy: session_policy,
                 limits: session_limits,
+                key_gate,
             },
         )?;
         let actions = new_session_actions(driver, params, clock)?;
@@ -3660,7 +3761,10 @@ impl SharedSession {
             #[cfg(feature = "advanced")]
             next_ticker_id: std::sync::atomic::AtomicU64::new(1),
             #[cfg(feature = "advanced")]
-            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(true),
+            ext_listeners: wz_capi_port::ext_listeners::ExtListenerRows::boxed(
+                true,
+                session_policy.advanced_miss_self_retract(),
+            ),
             abi_value: crate::engine_port::AbiValue::new(),
         })
     }
@@ -4286,6 +4390,10 @@ impl SharedSession {
         // say of it, from now until the replay, must find it (a gossip message for a face the
         // registry does not hold is dropped), and it is the lock that decided its admission
         // that inserts it. What it is owed is replayed by [`Self::face_up_replayed`].
+        // A window the program holds open is the face's too, before its replay is sent.
+        if guard.batching {
+            let _ = actions.batch_start();
+        }
         let replaced = guard.faces.insert(
             id,
             FaceEntry {
@@ -4350,7 +4458,12 @@ impl SharedSession {
         // our DeclareKeyExpr, so any declaration or Push that could reference
         // the alias must not reach it earlier. Cheap to guarantee here, and
         // impossible to notice if it were wrong until a race showed up.
+        let slot = link_slot_of_face(id);
         for (_, entry) in guard.tables.keyexprs().iter() {
+            // A declaration on a set is not replayed onto a link it does not name.
+            if !entry.links().restriction().allows(slot) {
+                continue;
+            }
             // Best-effort per face, exactly as the sub/qbl replays below: a
             // face mid-teardown drops its declare and the SSOT entry survives
             // for the next face.
@@ -4445,7 +4558,9 @@ impl SharedSession {
             if held.decl_watches.contains_key(&entry.id) {
                 continue;
             }
-            if let Some(listener) = install_decl_watch(&session, entry.plane, &entry.sink) {
+            if let Some(listener) =
+                install_decl_watch(&session, entry.plane, entry.key.as_ref(), &entry.sink)
+            {
                 decl_watches.insert(entry.id, listener);
             }
         }
@@ -5216,24 +5331,35 @@ impl SharedSession {
             None => self.fan_targets(),
         };
         let mut delivered = 0usize;
+        // A publish addressed to one node goes to that node's face alone: to no group and to no
+        // subscriber of this session, neither being that node's link.
+        let node = opts.target_peer();
         if opts.allowed_destination.allows_remote() {
             let remote = opts.clone().with_locality(Locality::Remote);
             let literal = key.literal();
             // The faces the publish is written to: a publisher limited to some links is not
-            // written to the others, and a peer that has said it wants nothing this key reaches
-            // is not written to either (see `Session::peer_wants_no_put_on`); a put with no
-            // literal key in hand, an alias alone, is written to every face as before.
-            let wanted = |session: &TokioSession, slot: &Option<LinkSlot>| {
-                opts.links.allows(*slot)
-                    && !literal.is_some_and(|key| session.peer_wants_no_put_on(key))
-            };
+            // written to the others, a publish addressed to one node is written to that node's
+            // face alone, and a peer that has said it wants nothing this key reaches is not
+            // written to either (see `Session::peer_wants_no_put_on`); a put with no literal key
+            // in hand, an alias alone, is written to every face as before.
+            let wanted =
+                |session: &TokioSession, slot: &Option<LinkSlot>, peer: &Option<Vec<u8>>| {
+                    opts.links.allows(*slot)
+                        && node.is_none_or(|target| {
+                            peer.as_deref().is_some_and(|zid| {
+                                wz_session_core::peer_target::names_node(target, zid)
+                            })
+                        })
+                        && !literal.is_some_and(|key| session.peer_wants_no_put_on(key))
+                };
             let selected = || {
                 targets
                     .faces
                     .iter()
                     .zip(targets.slots.iter())
-                    .filter(|&(session, slot)| wanted(session, slot))
-                    .map(|(session, _)| session)
+                    .zip(targets.peers.iter())
+                    .filter(|&((session, slot), peer)| wanted(session, slot, peer))
+                    .map(|((session, _), _)| session)
                     .collect::<Vec<_>>()
             };
             match (opts.atomic_tx, opts.admission_retry, wire) {
@@ -5244,11 +5370,12 @@ impl SharedSession {
                     // multicast group is a link no slot names, so a publish limited to some links
                     // reaches no group.
                     #[cfg(feature = "multicast-transport")]
-                    let groups = if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() {
-                        self.atomic_groups(&targets, key, payload.leg_bytes())
-                    } else {
-                        None
-                    };
+                    let groups =
+                        if WIRE_LEGS_IN_BUILD && !opts.links.is_restricted() && node.is_none() {
+                            self.atomic_groups(&targets, key, payload.leg_bytes())
+                        } else {
+                            None
+                        };
                     #[cfg(feature = "multicast-transport")]
                     let group_legs = groups.as_ref().map_or(0, AtomicGroups::legs);
                     #[cfg(not(feature = "multicast-transport"))]
@@ -5307,34 +5434,44 @@ impl SharedSession {
                     ));
                 }
                 _ => {
-                    let mut dropped = false;
-                    for (session, slot) in targets.faces.iter().zip(targets.slots.iter()) {
-                        if !wanted(session, slot) {
+                    let mut failed = None;
+                    for ((session, slot), peer) in targets
+                        .faces
+                        .iter()
+                        .zip(targets.slots.iter())
+                        .zip(targets.peers.iter())
+                    {
+                        if !wanted(session, slot, peer) {
                             continue;
                         }
                         match remote_leg(session, remote.clone(), &payload) {
                             Leg::Delivered(n) => delivered += n,
                             Leg::Skipped | Leg::NoRoom => {}
                             Leg::Refused => return Err(FanoutError::ExceedsCapacity),
-                            Leg::Dropped => dropped = true,
+                            Leg::Dropped => {
+                                failed.get_or_insert(FanoutError::HeldConduit);
+                            }
+                            Leg::Expired => {
+                                failed.get_or_insert(FanoutError::Expired);
+                            }
                         }
                     }
-                    // The faces whose conduits were free have the sample; the put is answered
-                    // as dropped, and nothing goes to a group or to this session's subscribers
-                    // after it (see `Leg::Dropped`).
-                    if dropped {
-                        return Err(FanoutError::HeldConduit);
+                    // The faces that took the frame have the sample; the put is answered as the
+                    // first face that did not take it was, and nothing goes to a group or to this
+                    // session's subscribers after it (see `Leg::Dropped`, `Leg::Expired`).
+                    if let Some(failed) = failed {
+                        return Err(failed);
                     }
                 }
             }
-            // A multicast group is a link no slot names, so a limited publisher skips it. A
-            // publish that reaches all of its links or none was sent to its groups in its own
-            // second phase.
-            if !opts.links.is_restricted() && !opts.atomic_tx {
+            // A multicast group is a link no slot names, so a limited publisher skips it, and no
+            // node's own link, so a publish addressed to one skips it too. A publish that reaches
+            // all of its links or none was sent to its groups in its own second phase.
+            if !opts.links.is_restricted() && !opts.atomic_tx && node.is_none() {
                 delivered += self.group_fan(&targets, &remote, key, &payload)?;
             }
         }
-        if opts.allowed_destination.allows_local() {
+        if opts.allowed_destination.allows_local() && node.is_none() {
             let local = opts.clone().with_locality(Locality::SessionLocal);
             match local_leg(&self.local, local, payload) {
                 Leg::Delivered(n) => {
@@ -5353,6 +5490,7 @@ impl SharedSession {
                 Leg::Skipped | Leg::NoRoom => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
         Ok(delivered)
@@ -5464,6 +5602,7 @@ impl SharedSession {
                     Leg::Skipped | Leg::NoRoom => {}
                     Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                     Leg::Dropped => return Err(FanoutError::HeldConduit),
+                    Leg::Expired => return Err(FanoutError::Expired),
                 }
                 continue;
             }
@@ -5483,6 +5622,7 @@ impl SharedSession {
                 Leg::Skipped | Leg::NoRoom => {}
                 Leg::Refused => return Err(FanoutError::ExceedsCapacity),
                 Leg::Dropped => return Err(FanoutError::HeldConduit),
+                Leg::Expired => return Err(FanoutError::Expired),
             }
         }
         Ok(delivered)
@@ -5890,7 +6030,7 @@ impl SharedSession {
             .tables
             .declare_keyexpr_where(&keyexpr, true, |id| self.mapping_id_free(id))
             .ok()?;
-        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true);
+        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, true, LinkRestriction::Any);
         Some(declared.id)
     }
 
@@ -5907,10 +6047,23 @@ impl SharedSession {
         true
     }
 
-    /// Tell every live face, the local plane and every group the declaration of `keyexpr` under
-    /// `id`: a declaration when it is `new`, the same one again when it is held once more.
-    fn announce_keyexpr_locked(&self, guard: &Inner, id: ExprId, keyexpr: &str, new: bool) {
-        for face in guard.faces.values() {
+    /// Tell every live face `links` admits, the local plane and, for a declaration on no set, every
+    /// group the declaration of `keyexpr` under `id`: a declaration when it is `new`, the same one
+    /// again when it is held once more. A group is named by no slot, so it is told no declaration
+    /// on a set, as it is told no entity on one.
+    fn announce_keyexpr_locked(
+        &self,
+        guard: &Inner,
+        id: ExprId,
+        keyexpr: &str,
+        new: bool,
+        links: LinkRestriction,
+    ) {
+        for (_, face) in guard
+            .faces
+            .iter()
+            .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
+        {
             let actions = face.session.actions();
             let _ = if new {
                 actions.send_declare_keyexpr(id, keyexpr)
@@ -5931,7 +6084,9 @@ impl SharedSession {
         };
         // Open-debt item 913 — and every group told the session's keyexprs.
         #[cfg(feature = "multicast-transport")]
-        Self::announce_keyexpr_on_groups(guard, id, keyexpr);
+        if !links.is_restricted() {
+            Self::announce_keyexpr_on_groups(guard, id, keyexpr);
+        }
     }
 
     /// Declare a keyexpr the way zenoh-pico's resource table does: a key the
@@ -5954,12 +6109,32 @@ impl SharedSession {
     /// The hold, which names the declaration's id and the row it was taken in; `None` when the id
     /// space is exhausted, as for [`Self::declare_keyexpr`].
     pub fn acquire_keyexpr(&self, keyexpr: String) -> Option<KeyHold> {
+        self.acquire_keyexpr_on(keyexpr, LinkRestriction::Any)
+    }
+
+    /// [`Self::acquire_keyexpr`] told to the faces `links` admits alone: a declaration of its own,
+    /// apart from one of the same key on other links or on none
+    /// ([`SessionTables::declare_keyexpr_on`]), so its id reaches no peer outside the set, and a
+    /// face that comes up later is told it only if its slot is named ([`Self::face_up`]).
+    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
+    /// (`SessionTables::admit_declared`), before anything of it is declared or told.
+    pub fn admit_declared(
+        &self,
+        keyexpr: &str,
+        kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), wz_session_core::key_gate::Refusal> {
+        self.lock().tables.admit_declared(keyexpr, kind)
+    }
+
+    pub fn acquire_keyexpr_on(&self, keyexpr: String, links: LinkRestriction) -> Option<KeyHold> {
         let mut guard = self.lock();
         let declared = guard
             .tables
-            .declare_keyexpr_where(&keyexpr, false, |id| self.mapping_id_free(id))
+            .declare_keyexpr_on(&keyexpr, RowLinks::of(links), false, |id| {
+                self.mapping_id_free(id)
+            })
             .ok()?;
-        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new);
+        self.announce_keyexpr_locked(&guard, declared.id, &keyexpr, declared.new, links);
         // SAFETY: the hold just taken keeps the row standing, and the growable table keeps its rows
         // in chunks that are only ever added (`Chunked`), so a row stays where it was put.
         Some(unsafe { KeyHold::taken(declared.id, declared.handle).placed_at(declared.count()) })
@@ -5978,8 +6153,10 @@ impl SharedSession {
     /// zero, take a holder, and then have its key retracted from under it.
     pub fn release_keyexpr(&self, row: KeyexprHandle) {
         let mut guard = self.lock();
+        // The links it was told to are read while the row stands: the last hold removes it.
+        let links = keyexpr_links(&guard.tables, row);
         if let Some(mapping_id) = guard.tables.undeclare_keyexpr(row) {
-            self.retract_keyexpr_locked(&mut guard, mapping_id);
+            self.retract_keyexpr_locked(&mut guard, mapping_id, links);
         }
     }
 
@@ -6028,7 +6205,13 @@ impl SharedSession {
     /// so releasing it cannot run C code.
     pub fn undeclare_keyexpr(&self, mapping_id: ExprId) {
         let mut guard = self.lock();
-        self.retract_keyexpr_locked(&mut guard, mapping_id);
+        let links = guard
+            .tables
+            .keyexpr_by_id(mapping_id)
+            .map_or(LinkRestriction::Any, |row| {
+                keyexpr_links(&guard.tables, row)
+            });
+        self.retract_keyexpr_locked(&mut guard, mapping_id, links);
     }
 
     /// Mint key expression ids from `next` on, past the last to 1 as every mint goes on: for a
@@ -6039,12 +6222,22 @@ impl SharedSession {
 
     /// The retraction itself, for a caller that already holds the registry lock
     /// — [`Self::undeclare_keyexpr`] and [`Self::release_keyexpr`], which must
-    /// not let it go between deciding and doing.
-    fn retract_keyexpr_locked(&self, guard: &mut Inner, mapping_id: ExprId) {
+    /// not let it go between deciding and doing. Told to the faces of `links`, the set the
+    /// declaration was told to, alone, and to the groups only for one on no set.
+    fn retract_keyexpr_locked(
+        &self,
+        guard: &mut Inner,
+        mapping_id: ExprId,
+        links: LinkRestriction,
+    ) {
         if let Some(handle) = guard.tables.keyexpr_by_id(mapping_id) {
             let _ = guard.tables.retract_keyexpr(handle);
         }
-        for face in guard.faces.values() {
+        for (_, face) in guard
+            .faces
+            .iter()
+            .filter(|(face, _)| links.allows(link_slot_of_face(**face)))
+        {
             face.session.actions().send_undeclare_kexpr(mapping_id);
         }
         // R311y557 — retract from the local plane too, so a subsequent aliased
@@ -6052,7 +6245,9 @@ impl SharedSession {
         // than continuing to deliver in-process.
         self.local.actions().send_undeclare_kexpr(mapping_id);
         #[cfg(feature = "multicast-transport")]
-        Self::retract_keyexpr_on_groups(guard, mapping_id);
+        if !links.is_restricted() {
+            Self::retract_keyexpr_on_groups(guard, mapping_id);
+        }
     }
 
     /// Record a C liveliness TOKEN in the SSOT and declare it on every live face, announced as
@@ -6466,6 +6661,21 @@ impl SharedSession {
             .collect()
     }
 
+    /// [`Self::face_sessions`], with the batch window's state set to `open` first under the
+    /// same lock: a face is then either in the list or admitted after the window's state
+    /// changed, and so takes it (`face_up_announced`).
+    fn face_sessions_batching(&self, open: Option<bool>) -> Vec<TokioSession> {
+        let mut guard = self.lock();
+        if let Some(open) = open {
+            guard.batching = open;
+        }
+        guard
+            .faces
+            .values()
+            .map(|face| face.session.clone())
+            .collect()
+    }
+
     /// The cell this session publishes its faces and groups into ([`TransportsCell`]), for a
     /// reader that must not take the registry lock: one taken once, outside any dispatch, and
     /// read when it is asked.
@@ -6651,7 +6861,8 @@ impl SharedSession {
     /// Open a TX batching window on every face (pico `zp_batch_start`).
     ///
     /// pico has ONE transport, so its batch control is a single call; wz holds N
-    /// faces, so the window is opened on each. Returns the number of faces that
+    /// faces, so the window is opened on each, and on each face admitted until the window
+    /// stops (`Inner::batching`). Returns the number of faces that
     /// accepted it — a session with no peer batches nothing and reports 0. Whether
     /// that is an error is the C ABI's to say, from `has_transport`: a listening
     /// peer with no peer yet has a transport and answers `Z_OK`, a client whose
@@ -6662,7 +6873,7 @@ impl SharedSession {
     /// group that opened one is counted as a face is.
     pub fn batch_start_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(Some(true))
             .into_iter()
             .filter(|session| session.batch_start().is_ok())
             .count();
@@ -6676,7 +6887,7 @@ impl SharedSession {
     /// Flush every face's and every group's open batch window (pico `zp_batch_flush`).
     pub fn batch_flush_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(None)
             .into_iter()
             .filter(|session| session.batch_flush().is_ok())
             .count();
@@ -6688,10 +6899,10 @@ impl SharedSession {
     }
 
     /// Close every face's and every group's batch window, draining what it holds (pico
-    /// `zp_batch_stop`).
+    /// `zp_batch_stop`); a face admitted after it opens none.
     pub fn batch_stop_all(&self) -> usize {
         let faces = self
-            .face_sessions()
+            .face_sessions_batching(Some(false))
             .into_iter()
             .filter(|session| session.batch_stop().is_ok())
             .count();
@@ -7017,7 +7228,7 @@ impl SharedSession {
             {
                 return None;
             }
-            let mut dropped = false;
+            let mut failed = None;
             for session in sessions.iter() {
                 if session.peer_wants_no_put_on(keyexpr) {
                     continue;
@@ -7027,15 +7238,20 @@ impl SharedSession {
                     // Per-face and transient, as in the general fan-out: the surviving faces
                     // still receive the sample.
                     Err(PublishError::TransportUnavailable) => {}
-                    // Dropped behind another sender of that face, as the general fan-out's
-                    // `Leg::Dropped`: the other faces are sent it, and the put is answered as
-                    // dropped.
-                    Err(PublishError::HeldConduit) => dropped = true,
+                    // Dropped behind another sender of that face, or past its deadline on a kept
+                    // session, as the general fan-out's `Leg::Dropped` and `Leg::Expired`: the
+                    // other faces are sent it, and the put is answered as the first such face was.
+                    Err(PublishError::HeldConduit) => {
+                        failed.get_or_insert(FanoutError::HeldConduit);
+                    }
+                    Err(PublishError::Expired) => {
+                        failed.get_or_insert(FanoutError::Expired);
+                    }
                     Err(_) => return Some(Err(FanoutError::ExceedsCapacity)),
                 }
             }
-            if dropped {
-                return Some(Err(FanoutError::HeldConduit));
+            if let Some(failed) = failed {
+                return Some(Err(failed));
             }
         }
         // The loopback leg ran for nobody (nothing here wants the put), as the general
@@ -7908,6 +8124,44 @@ impl SharedSession {
             && self.write_filter_active(id)
     }
 
+    /// What write filter `id` answers link by link (`SessionEngine::write_filter_links`): each
+    /// face, by its slot, whose peer declared what the filter counts, and to which a write of its
+    /// entity goes now, as `fan_out_with` sends it: to none while the filter holds the write back
+    /// ([`Self::write_filter_holds_back`]), else to the faces its set names, under
+    /// `write-filter-scope = link` those whose peer declared a match, and never to a peer that
+    /// said it wants nothing on the key. A group is a link no slot names here: it is reached by a
+    /// write that states no set alone, and a group the filters do not ask, whose members declare
+    /// nothing, has no member that declared a match. `None` for a filter the session does not
+    /// hold.
+    pub fn write_filter_links(&self, id: FilterId) -> Option<wz_capi_port::FilterLinks> {
+        let (plane, keyexpr, links) = {
+            let guard = self.lock();
+            let entry = guard.filters.iter().find(|e| e.id == id)?;
+            (entry.plane, Arc::clone(&entry.keyexpr), entry.links)
+        };
+        let goes = !self.write_filter_holds_back(id);
+        let by_link = self.session_policy.write_filter_scope() == WriteFilterScope::Link;
+        let asked = FilterMatch::of(plane, &keyexpr);
+        let targets = self.fan_targets();
+        let mut answer = wz_capi_port::FilterLinks::default();
+        for (session, slot) in targets.faces.iter().zip(targets.slots.iter()) {
+            let declared = asked.face(session);
+            let routed = goes
+                && links.allows(*slot)
+                && (declared || !by_link)
+                && !session.peer_wants_no_put_on(&keyexpr);
+            answer.note(*slot, declared, routed);
+        }
+        #[cfg(feature = "multicast-transport")]
+        for group in targets.groups.iter() {
+            let declared =
+                group.declarations.asks_for_filters() && asked.group_declared(&group.session);
+            let routed = goes && !links.is_restricted() && (!by_link || asked.group(group));
+            answer.note(None, declared, routed);
+        }
+        Some(answer)
+    }
+
     /// Whether the filter says NOTHING matches — zenoh-pico's
     /// `_z_write_filter_active`, and the reason a put, delete or get is not
     /// sent, unless the session holds a group ([`Self::write_filter_holds_back`]).
@@ -8043,11 +8297,13 @@ impl SharedSession {
         }
     }
 
-    /// Start a C declaration watch of `plane`: a listener on every face the registry holds now,
-    /// and on every face that comes up later ([`Self::face_up`]), each handing what its peer
-    /// declares to `sink`. Refused when this build hears no declaration of `plane`
-    /// ([`wz_capi_port::Refusal::NotBuilt`]) or the session is closed ([`wz_capi_port::Refusal::Closed`]); nothing is kept
-    /// then, and `sink` is dropped outside the lock.
+    /// Start a C declaration watch of `plane`, narrowed to `key`: a listener on every face the
+    /// registry holds now, and on every face that comes up later ([`Self::face_up`]), each handing
+    /// what its peer declares to `sink`. Refused when this build hears no declaration of `plane`
+    /// ([`wz_capi_port::Refusal::NotBuilt`]), for a keyed watch of tokens, whose retractions the
+    /// runtime cannot key (`NotBuilt`), or when the session is closed
+    /// ([`wz_capi_port::Refusal::Closed`]); nothing is kept then, and `sink` is dropped outside
+    /// the lock.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -8055,11 +8311,13 @@ impl SharedSession {
     pub(crate) fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, wz_capi_port::Refusal> {
-        if !hears_declarations_of(plane) {
+        if !hears_declarations_of(plane) || (key.keyexpr.is_some() && !keys_retractions_of(plane)) {
             return Err(wz_capi_port::Refusal::NotBuilt);
         }
+        let key: Option<Arc<str>> = key.keyexpr.map(Arc::from);
         let mut guard = self.lock();
         // Read under the lock, so a close that has already let go of every declaration
         // (`clear_declarations`) is not given one to hold.
@@ -8071,7 +8329,7 @@ impl SharedSession {
         let id = guard.last_decl_watch_id;
         let sink = Arc::new(sink);
         for face in guard.faces.values_mut() {
-            if let Some(listener) = install_decl_watch(&face.session, plane, &sink) {
+            if let Some(listener) = install_decl_watch(&face.session, plane, key.as_ref(), &sink) {
                 face.decl_watches.insert(id, listener);
                 // What the face's peer holds is staged, not told: the drive loop is woken to tell
                 // it now (the face reports itself due while fires wait), rather than at the next
@@ -8079,7 +8337,12 @@ impl SharedSession {
                 face.revised.notify_one();
             }
         }
-        guard.decl_watches.push(DeclWatchEntry { id, plane, sink });
+        guard.decl_watches.push(DeclWatchEntry {
+            id,
+            plane,
+            key,
+            sink,
+        });
         Ok(id)
     }
 
@@ -8210,6 +8473,66 @@ impl SharedSession {
         // The row's going re-judged the half's matching watches; the listeners hear it here.
         self.local.drain_registration_fires(staging);
         released
+    }
+
+    /// The set of links the entity `id` names was declared on, as its entry keeps it:
+    /// [`LinkRestriction::Any`] for one declared on none; `None` for an id no list holds.
+    pub(crate) fn entity_link_set(&self, id: EntityId) -> Option<LinkRestriction> {
+        let guard = self.lock();
+        if let Some(entry) = guard.subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.live_subs.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "liveliness")]
+        if let Some(entry) = guard.tokens.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        #[cfg(feature = "queryable")]
+        if let Some(entry) = guard.qbls.iter().find(|entry| entry.id == id) {
+            return Some(entry.links);
+        }
+        None
+    }
+
+    /// Where liveliness token `id` stands with the peers of the links it may use: a face that is up
+    /// and that its set admits told its peer of it when it holds the token's announcement (the
+    /// token's declaration, or the face's replay as it came up), and owes it otherwise, which this
+    /// registry does not send again; a group, which no slot names, was told it when its
+    /// declarations announce a token and the token states no set. `None` for an id no list holds.
+    #[cfg(feature = "liveliness")]
+    pub(crate) fn token_state(&self, id: TokenId) -> Option<wz_capi_port::TokenState> {
+        let guard = self.lock();
+        let entry = guard.tokens.iter().find(|entry| entry.id == id)?;
+        let mut state = wz_capi_port::TokenState::default();
+        for (face, held) in &guard.faces {
+            let slot = link_slot_of_face(*face);
+            if !entry.links.allows(slot) {
+                continue;
+            }
+            if held.tokens.contains_key(&id) {
+                state.note_told(slot);
+            } else {
+                state.owed = true;
+            }
+        }
+        #[cfg(feature = "multicast-transport")]
+        if !entry.links.is_restricted() && Self::token_told_to_a_group(&guard, id) {
+            state.note_told(None);
+        }
+        Some(state)
+    }
+
+    /// The set of links every write of the entity holding write filter `id` is limited to
+    /// ([`Self::limit_write_filter_links`]); `None` for a filter the registry does not hold.
+    pub fn write_filter_link_set(&self, id: FilterId) -> Option<LinkRestriction> {
+        self.lock()
+            .filters
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.links)
     }
 
     /// The key of the entity `id` names as its declaration lent it: the entry's text, which stays
@@ -8730,6 +9053,15 @@ fn link_slot_of_face(id: u64) -> Option<LinkSlot> {
     }
     let listener = id / LISTENER_FACE_STRIDE;
     u8::try_from(listener + 1).ok().and_then(LinkSlot::new)
+}
+
+/// The set of links the key expression declaration in row `row` was told to
+/// ([`SharedSession::acquire_keyexpr_on`]): every link for one that stands no more.
+fn keyexpr_links(tables: &SessionTables<CoreRows, Heap>, row: KeyexprHandle) -> LinkRestriction {
+    tables
+        .keyexprs()
+        .get(row)
+        .map_or(LinkRestriction::Any, |found| found.links().restriction())
 }
 
 #[cfg(feature = "peer")]
@@ -9323,6 +9655,7 @@ mod matching_aggregate_tests {
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
@@ -9514,6 +9847,7 @@ mod matching_aggregate_tests {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
@@ -10004,7 +10338,7 @@ mod matching_aggregate_tests {
     }
 
     /// Through the engine port a write filter's entry keeps the set its entity is limited to (a
-    /// publisher's, `zext_declare_publisher_on_links` of the pico ABI), and a bare write of that
+    /// publisher's, `zext_declare_publisher`'s links in the pico ABI), and a bare write of that
     /// entity is not plain, as the plain lane writes every face: the general publish that follows
     /// sends it on the set (`publish_through_filter`). No set is never refused and limits nothing;
     /// a filter gone keeps nothing and is refused. The CONTROL is the filter limited to no set,
@@ -11194,6 +11528,91 @@ mod face_up_order_tests {
         (declares, pushes)
     }
 
+    /// The ids of the key expressions a link was declared, and of those it was told went, after
+    /// its `before`-th send, each in the order sent.
+    fn keyexprs_since(
+        pair: &wz_runtime_tokio_test_support::EstablishedPair,
+        before: usize,
+    ) -> (Vec<u64>, Vec<u64>) {
+        use wz_codecs::declare::DeclareOwnedVariant;
+        let (mut declared, mut retracted) = (Vec::new(), Vec::new());
+        for (bytes, _) in pair.resp_driver.snapshot().sends.iter().skip(before) {
+            let Ok(InboundFrame::Frame { payload, .. }) = pair.init_actions.handle_inbound(bytes)
+            else {
+                continue;
+            };
+            for message in parse_frame_payload(&payload).expect("the frame decodes") {
+                if let NetworkMessage::Declare(declare) = message {
+                    match &declare.body {
+                        DeclareOwnedVariant::CodecZenohDeclKexpr(key) => declared.push(key.id),
+                        DeclareOwnedVariant::CodecZenohUndeclKexpr(key) => retracted.push(key.id),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        (declared, retracted)
+    }
+
+    /// A key declared on a set is written to the links of its set alone: as it is declared, in
+    /// the replay to a link that comes up later, and in its retraction; the same key on every
+    /// link is a declaration apart, under its own id, written to both. The CONTROL is the key on
+    /// every link. Turned red by an announcement, a replay or a retraction that reads no set
+    /// (`announce_keyexpr_locked`, `face_up_replayed`, `retract_keyexpr_locked`), or a set taken
+    /// for every link by the key alone (`declare_keyexpr_on`).
+    #[tokio::test]
+    async fn a_key_on_a_set_is_written_to_the_links_of_its_set_alone() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        let near_before = near.resp_driver.snapshot().sends.len();
+        let only_far = LinkRestriction::only([2]).expect("one slot");
+        let on_set = shared
+            .acquire_keyexpr_on("wz/link/key".to_owned(), only_far)
+            .expect("the id space has room");
+        let every = shared
+            .acquire_keyexpr("wz/link/key".to_owned())
+            .expect("the id space has room");
+        let (set_id, every_id) = (
+            u64::from(on_set.mapping_id()),
+            u64::from(every.mapping_id()),
+        );
+        assert_ne!(set_id, every_id, "the key on a set is a declaration apart");
+        assert_eq!(
+            keyexprs_since(&near, near_before).0,
+            vec![every_id],
+            "the link of slot 1 is told the key on every link alone"
+        );
+        let far_before = far.resp_driver.snapshot().sends.len();
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let mut replayed = keyexprs_since(&far, far_before).0;
+        replayed.sort_unstable();
+        let mut both = vec![set_id, every_id];
+        both.sort_unstable();
+        assert_eq!(replayed, both, "the link of slot 2 is replayed both");
+
+        let (near_before, far_before) = (
+            near.resp_driver.snapshot().sends.len(),
+            far.resp_driver.snapshot().sends.len(),
+        );
+        on_set.release(&shared);
+        every.release(&shared);
+        assert_eq!(keyexprs_since(&near, near_before).1, vec![every_id]);
+        let mut retracted = keyexprs_since(&far, far_before).1;
+        retracted.sort_unstable();
+        assert_eq!(retracted, both, "the link of slot 2 is told both went");
+    }
+
     /// Two links of one session, each from a listener of its own (slots 1 and 2), and the
     /// dialling role's slot, which the numbering puts at 0.
     #[test]
@@ -11265,6 +11684,68 @@ mod face_up_order_tests {
             ),
             (0, 1),
             "limited to slot 2: only the second link is written to"
+        );
+    }
+
+    /// A publish addressed to one node is written to the face whose handshake named that node and
+    /// to no other, and one addressed to a node no face reaches is written nowhere: the same two
+    /// links and the same key as an unaddressed put, only the node differs. The CONTROL is the
+    /// unaddressed put, written to both.
+    #[tokio::test]
+    async fn a_publish_addressed_to_one_node_is_written_to_its_face_only() {
+        use wz_runtime_tokio_test_support::establish_capability_pair_between;
+        use wz_session_core::session_zid::SessionZid;
+        let near = establish_capability_pair_between(0x01, 0x02, false, false, |_| {}).await;
+        let far = establish_capability_pair_between(0x03, 0x04, false, false, |_| {}).await;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
+        assert!(
+            shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false),
+            "slot 2"
+        );
+        let node_of = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
+            let zid = pair
+                .resp_actions
+                .peer_zid()
+                .expect("the handshake named its peer");
+            SessionZid::new(&zid).expect("a node's identity")
+        };
+        let pushes = |options: &PublishOptions<'_>| {
+            let near_before = near.resp_driver.snapshot().sends.len();
+            let far_before = far.resp_driver.snapshot().sends.len();
+            shared
+                .publish_all("wz/node/put", b"x", options)
+                .expect("the put is taken");
+            (
+                declares_and_pushes_since(&near, near_before).1,
+                declares_and_pushes_since(&far, far_before).1,
+            )
+        };
+        assert_eq!(
+            pushes(&PublishOptions::put()),
+            (1, 1),
+            "CONTROL: no node, both links"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&far))),
+            (0, 1),
+            "addressed to the far node"
+        );
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(node_of(&near))),
+            (1, 0),
+            "addressed to the near node"
+        );
+        let nobody = SessionZid::new(&[0xee; 16]).expect("a node's identity");
+        assert_eq!(
+            pushes(&PublishOptions::put().with_target_peer(nobody)),
+            (0, 0),
+            "addressed to a node no face reaches"
         );
     }
 
@@ -11425,6 +11906,30 @@ mod face_up_order_tests {
         assert!(matches!(
             Leg::of_probe_alias(Err(PublishAliasError::HeldConduit)),
             Leg::Dropped
+        ));
+    }
+
+    /// A face whose link took nothing within a blocking frame's deadline, on a session the policy
+    /// kept, is an expiry on every kind of leg: neither a skip, which would answer the put as sent,
+    /// nor a refusal, which says the message could never be sent. Turned red by an expiry folded
+    /// into a link that is down.
+    #[test]
+    fn an_expiry_on_a_kept_session_is_classified_as_an_expiry() {
+        assert!(matches!(
+            Leg::of_publish(Err(PublishError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_alias(Err(PublishAliasError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_probe(Err(PublishError::Expired)),
+            Leg::Expired
+        ));
+        assert!(matches!(
+            Leg::of_probe_alias(Err(PublishAliasError::Expired)),
+            Leg::Expired
         ));
     }
 
@@ -12884,6 +13389,75 @@ mod aggregation_tests {
     }
 }
 
+/// The program's batch window is the session's: a face that comes up while it is open takes it.
+#[cfg(test)]
+mod batch_window_tests {
+    use super::*;
+    use wz_runtime_tokio_test_support::{establish_capability_pair_between, EstablishedPair};
+
+    fn session() -> SharedSession {
+        let shared = SharedSession::new_with_resources(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionResources::under(SessionPolicy::defaults()),
+        )
+        .expect("test host entropy");
+        // Declared before any face exists, so each face is owed its declaration as it comes up.
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        shared
+            .port_subscriber("wz/window/owed".to_owned(), Locality::Any, sink)
+            .expect("a session with ids left declares");
+        shared
+    }
+
+    fn sends(pair: &EstablishedPair) -> usize {
+        pair.resp_driver.snapshot().sends.len()
+    }
+
+    /// A face that comes up while the window is open holds what it is owed until the window is
+    /// flushed, as zenoh-pico's window holds what its transport sends to a peer it takes later.
+    /// CONTROL: `a_face_that_comes_up_after_the_window_stopped_sends_at_once`. Turned red by a
+    /// face admitted with no window (`face_up_announced`) or a start that records none
+    /// (`face_sessions_batching`).
+    #[tokio::test]
+    async fn a_face_that_comes_up_while_the_window_is_open_takes_it() {
+        let late = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = session();
+        assert_eq!(
+            shared.batch_start_all(),
+            0,
+            "no face is up to open a window on"
+        );
+        let before = sends(&late);
+        assert!(shared.face_up(1, &late.resp_actions, false));
+        assert_eq!(sends(&late), before, "the replay lies in the face's window");
+        assert_eq!(
+            shared.batch_flush_all(),
+            1,
+            "the late face's window is flushed"
+        );
+        assert!(sends(&late) > before, "the flush writes the replay");
+        assert_eq!(shared.batch_stop_all(), 1);
+    }
+
+    /// A window stopped before a face comes up is not the face's: what it is owed is written as
+    /// it comes up. The CONTROL of `a_face_that_comes_up_while_the_window_is_open_takes_it`;
+    /// turned red by a stop that leaves the window recorded open.
+    #[tokio::test]
+    async fn a_face_that_comes_up_after_the_window_stopped_sends_at_once() {
+        let late = establish_capability_pair_between(0x05, 0x06, false, false, |_| {}).await;
+        let shared = session();
+        assert_eq!(shared.batch_start_all(), 0);
+        assert_eq!(shared.batch_stop_all(), 0);
+        let before = sends(&late);
+        assert!(shared.face_up(1, &late.resp_actions, false));
+        assert!(
+            sends(&late) > before,
+            "the replay is written as the face comes up"
+        );
+    }
+}
+
 #[cfg(test)]
 mod sink_release_tests {
     use super::*;
@@ -13094,6 +13668,7 @@ mod sink_release_tests {
                 WireKey::literal(),
                 None,
                 EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
@@ -13227,6 +13802,7 @@ mod sink_release_tests {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(move |_, _| {
@@ -13985,6 +14561,33 @@ mod ext_listener_tests {
             "the first row of the first block"
         );
     }
+
+    /// The session's listener rows call a miss listener with their lock released only where the
+    /// session's `advanced-miss-self-retract` policy is on and the build counts calls; off, as by
+    /// default, they hold it as zenoh-pico holds its miss handlers. Turned red by rows made
+    /// reentrant by the build alone.
+    #[test]
+    fn the_sessions_listener_rows_are_reentrant_only_under_its_policy() {
+        use wz_capi_port::ext_listeners::ExtListenerRows;
+        use wz_session_core::policy::AdvancedMissSelfRetract;
+        for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
+            let mut policy = SessionPolicy::defaults();
+            if policy.select_advanced_miss_self_retract(value).is_err() {
+                assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
+                continue;
+            }
+            let shared = SharedSession::new(TokioTime::new(), [0x11; 16].into(), policy)
+                .expect("test host entropy");
+            let rows =
+                SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
+            assert_eq!(
+                rows.is_reentrant(),
+                value == AdvancedMissSelfRetract::On && ExtListenerRows::BUILT_REENTRANT,
+                "{}",
+                value.id()
+            );
+        }
+    }
 }
 
 /// The ids a face holds C liveliness entities under.
@@ -14268,6 +14871,7 @@ mod plane_half_tests {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
@@ -14545,6 +15149,40 @@ mod write_filter_scope_tests {
                 "{scope:?}: (near, far) puts"
             );
         }
+    }
+
+    /// A filter's answer link by link names the far face's slot (2) as the one whose peer
+    /// subscribed, under every scope, and as routed what a put reaches: under `link` that face
+    /// alone, under `session` both faces (slots 1 and 2), and under `session` with the
+    /// publisher's set naming slot 1 that face alone. Turned red by an answer that reads the
+    /// scope into `matching`, leaves the scope or the set out of `routed`
+    /// (`SharedSession::write_filter_links`), or numbers a face by another slot than a set names
+    /// it by (`link_slot_of_face`).
+    #[tokio::test]
+    async fn a_filters_answer_by_link_names_the_far_face_and_what_a_put_reaches() {
+        for (scope, set, routed) in [
+            (WriteFilterScope::Link, None, 1u64 << 2),
+            (WriteFilterScope::Session, None, (1 << 1) | (1 << 2)),
+            (WriteFilterScope::Session, Some(1u8), 1 << 1),
+        ] {
+            let (shared, _near, _far, filter) = far_peer_subscribes(scope).await;
+            if let Some(slot) = set {
+                let only = LinkRestriction::only([slot]).expect("one slot");
+                assert!(shared.limit_write_filter_links(filter, only));
+            }
+            let links = shared
+                .write_filter_links(filter)
+                .expect("the session holds the filter");
+            assert_eq!(links.matching, 1 << 2, "{scope:?} {set:?}: the far peer");
+            assert_eq!(links.routed, routed, "{scope:?} {set:?}: where a put goes");
+            assert!(!links.matching_unnamed && !links.routed_unnamed);
+        }
+        let shared = node_under(WriteFilterScope::Session);
+        assert_eq!(
+            shared.write_filter_links(7),
+            None,
+            "a filter it does not hold"
+        );
     }
 
     /// The plain lane of a write through the filter leaves out the same face under `link` as the
@@ -15613,5 +16251,124 @@ mod face_reception_tests {
         resources.initial_interest = true;
         let face = LISTENER_FACE_STRIDE + 1;
         assert_eq!(heard_under(resources, face, false, true, None).await, 2);
+    }
+}
+
+#[cfg(test)]
+mod link_set_read_tests {
+    use super::*;
+    use wz_capi_port::{EntityRow, SessionEngine};
+
+    /// Each entity reads back the set it was declared on and `Any` for one declared on none, each
+    /// off its own entry; a write filter reads the set its entity was limited to; an entity
+    /// retracted and a filter undeclared read none. Turned red by an answer read off another entry
+    /// than the id's (`SharedSession::entity_link_set`), or a filter's set that is not the one
+    /// `limit_write_filter_links` kept (`SharedSession::write_filter_link_set`).
+    #[tokio::test]
+    async fn each_entity_reads_back_the_set_it_was_declared_on() {
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &dyn SampleView| {}));
+        let two = LinkRestriction::only([2]).expect("one slot");
+        let subscriber = |links| {
+            shared
+                .port_subscriber_on_links(
+                    "wz/read/sub".to_owned(),
+                    WireKey::literal(),
+                    Locality::Any,
+                    links,
+                    None,
+                    Arc::clone(&sink),
+                )
+                .expect("the id space has room")
+                .id
+        };
+        let (limited, every) = (subscriber(two), subscriber(LinkRestriction::Any));
+        let read = |id| SessionEngine::entity_link_set(&shared, EntityRow::by_id(id));
+        assert_eq!(read(limited), Some(two));
+        assert_eq!(read(every), Some(LinkRestriction::Any));
+        #[cfg(feature = "liveliness")]
+        {
+            let odd = LinkRestriction::only([1, 3]).expect("two slots");
+            let token = shared
+                .port_token("wz/read/token", odd)
+                .expect("the id space has room");
+            assert_eq!(read(token), Some(odd), "a token's own set");
+            let watcher = shared
+                .port_liveliness_subscriber("wz/read/**", false, two, |_| {})
+                .expect("the id space has room");
+            assert_eq!(
+                read(watcher),
+                Some(two),
+                "a liveliness subscriber's own set"
+            );
+        }
+        shared.port_retract(limited);
+        assert_eq!(read(limited), None, "a retracted entity reads none");
+        assert_eq!(read(every), Some(LinkRestriction::Any), "the other stands");
+
+        let filter = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/read/pub".to_owned(),
+                &WireKey::literal(),
+                None,
+                false,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let filtered = || SessionEngine::write_filter_link_set(&shared, filter);
+        assert_eq!(filtered(), Some(LinkRestriction::Any));
+        assert!(shared.limit_write_filter_links(filter, two));
+        assert_eq!(filtered(), Some(two));
+        SessionEngine::undeclare_write_filter(&shared, filter);
+        assert_eq!(filtered(), None, "an undeclared filter reads none");
+    }
+
+    /// A token is told on each face its set admits as the face comes up, and a token with no set
+    /// on every face; before any face is up it is told nowhere and owed nowhere, and a retracted
+    /// token reads none. Turned red by a face counted that the token's set does not admit, or one
+    /// counted told that holds no announcement of it (`SharedSession::token_state`).
+    #[cfg(feature = "liveliness")]
+    #[tokio::test]
+    async fn a_token_is_told_on_each_face_its_set_admits() {
+        use wz_runtime_tokio_test_support::establish_pair_with_responder_engine;
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            [0x11; 16].into(),
+            SessionPolicy::defaults(),
+        )
+        .expect("test host entropy");
+        let limited = shared
+            .port_token(
+                "wz/state/limited",
+                LinkRestriction::only([2]).expect("one slot"),
+            )
+            .expect("the id space has room");
+        let every = shared
+            .port_token("wz/state/every", LinkRestriction::Any)
+            .expect("the id space has room");
+        let read = |id| SessionEngine::token_state(&shared, EntityRow::by_id(id));
+        assert_eq!(
+            read(limited),
+            Some(wz_capi_port::TokenState::default()),
+            "no face is up"
+        );
+        let (near, _near_engine) = establish_pair_with_responder_engine(0x31, 0x32).await;
+        let (far, _far_engine) = establish_pair_with_responder_engine(0x33, 0x34).await;
+        assert!(shared.face_up(1, &near.resp_actions, false));
+        assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &far.resp_actions, false));
+        let limited_state = read(limited).expect("the token stands");
+        assert_eq!(limited_state.told, 1 << 2, "the far face's slot alone");
+        assert!(!limited_state.owed && !limited_state.told_unnamed);
+        let every_state = read(every).expect("the token stands");
+        assert_eq!(every_state.told, (1 << 1) | (1 << 2), "both faces");
+        assert!(!every_state.owed);
+        shared.port_retract(limited);
+        assert_eq!(read(limited), None, "a retracted token reads none");
     }
 }

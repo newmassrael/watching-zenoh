@@ -16,7 +16,7 @@
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
-use wz_session_core::query_sink::QueryView;
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::wire_id::RequestId;
 
@@ -55,11 +55,11 @@ pub enum QueryableSink {
 }
 
 /// A Rust program's queryable callback, as [`QueryableSink::Shared`] shares it.
-pub type SharedQueryFn = dyn Fn(&dyn QueryView, QueryRow) + Send + Sync;
+pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, QueryRow) + Send + Sync;
 
 /// The function a C program's queryable closure is called through ([`QueryableSink::Raw`]).
 pub type RawQueryFn =
-    unsafe fn(context: *mut core::ffi::c_void, query: &dyn QueryView, row: QueryRow);
+    unsafe fn(context: *mut core::ffi::c_void, query: &QueryRef<'_>, row: QueryRow);
 
 /// The parts of a C program's closure an engine calls ([`QueryableSink::Raw`]): plain values; the
 /// drop runs once, when the [`QueryableSink`] holding them is dropped.
@@ -108,7 +108,7 @@ pub type CQueryMarshal = unsafe fn(
     call: crate::CCall,
     context: *mut core::ffi::c_void,
     session: &SessionWord,
-    query: &dyn QueryView,
+    query: &QueryRef<'_>,
     row: QueryRow,
 );
 
@@ -117,7 +117,7 @@ fn no_query_call(
     _call: crate::CCall,
     _context: *mut core::ffi::c_void,
     _session: &SessionWord,
-    _query: &dyn QueryView,
+    _query: &QueryRef<'_>,
     _row: QueryRow,
 ) {
 }
@@ -175,12 +175,12 @@ impl QueryableSink {
     }
 
     /// A Rust program's closure, shared.
-    pub fn shared(call: impl Fn(&dyn QueryView, QueryRow) + Send + Sync + 'static) -> Self {
+    pub fn shared(call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
     /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by.
-    pub fn call(&self, query: &dyn QueryView, row: QueryRow) {
+    pub fn call(&self, query: &QueryRef<'_>, row: QueryRow) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },
@@ -243,6 +243,23 @@ pub struct RawReplyCallback {
     call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+    told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
+}
+
+/// How a get ended, as an engine that keeps it tells the get's callback
+/// ([`ReplyCallback::note_end`]) as it retires the get, before it lets the callback go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum GetOutcome {
+    /// Every leg of it is over, its Final come or the link it was asked on gone, or it reached
+    /// nobody.
+    Answered = 0,
+    /// Its deadline passed before its legs were over.
+    TimedOut = 1,
+    /// Its fan's token, or its owner ([`crate::SessionEngine::cancel_gets_of`]), cancelled it.
+    Cancelled = 2,
+    /// Its session closed under it.
+    Closed = 3,
 }
 
 /// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the owner, which a
@@ -278,6 +295,27 @@ impl ReplyCallback {
             call,
             context,
             drop,
+            told: None,
+        })
+    }
+
+    /// [`Self::raw`], told how its get ended: `told` with `context` and the end, by an engine
+    /// that keeps how each get ended ([`crate::SessionEngine::tells_get_ends`]), before `drop`.
+    ///
+    /// # Safety
+    /// As [`Self::raw`]'s; `told` may be called from any thread with the engine's locks held, so
+    /// it reaches nothing of the session.
+    pub unsafe fn raw_told(
+        call: unsafe fn(context: *mut core::ffi::c_void, reply: &dyn ReplyView),
+        context: *mut core::ffi::c_void,
+        drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
+        told: unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome),
+    ) -> Self {
+        Self::Raw(RawReplyCallback {
+            call,
+            context,
+            drop,
+            told: Some(told),
         })
     }
 
@@ -312,6 +350,20 @@ impl ReplyCallback {
         match self {
             Self::Owned(owned) => Some(owned.owner.cast_const()),
             _ => None,
+        }
+    }
+
+    /// Tell the callback how its get ended ([`Self::raw_told`]); nothing for one told no end.
+    /// The engine calls it as it retires the get, once, before the callback is let go of.
+    pub fn note_end(&self, end: GetOutcome) {
+        if let Self::Raw(RawReplyCallback {
+            context,
+            told: Some(told),
+            ..
+        }) = *self
+        {
+            // SAFETY: `Self::raw_told`'s contract: `told` may be called from here, now.
+            unsafe { told(context, end) };
         }
     }
 
@@ -362,27 +414,9 @@ mod tests {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use wz_session_core::sample::QosLevel;
 
-    struct Query;
+    const QUERY: QueryRef<'static> = QueryRef::new(7, "demo/q", QosLevel::DEFAULT);
 
-    impl QueryView for Query {
-        fn keyexpr(&self) -> &str {
-            "demo/q"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            7
-        }
-        fn qos(&self) -> QosLevel {
-            QosLevel::DEFAULT
-        }
-    }
-
-    /// The row a test hands a callback: generation `generation` of the query `Query` answers.
+    /// The row a test hands a callback: generation `generation` of the query `QUERY` names.
     fn row(generation: u64) -> QueryRow {
         QueryRow { generation, rid: 7 }
     }
@@ -396,10 +430,10 @@ mod tests {
         released: AtomicUsize,
     }
 
-    unsafe fn count_call(context: *mut c_void, query: &dyn QueryView, row: QueryRow) {
+    unsafe fn count_call(context: *mut c_void, query: &QueryRef<'_>, row: QueryRow) {
         let counts = &*(context as *const Counts);
-        assert_eq!(query.keyexpr(), "demo/q");
-        assert_eq!(row.rid, query.rid(), "the row of the query handed");
+        assert_eq!(query.keyexpr, "demo/q");
+        assert_eq!(row.rid, query.rid, "the row of the query handed");
         counts.calls.fetch_add(1, Ordering::SeqCst);
         counts.generations.fetch_add(
             usize::try_from(row.generation).unwrap_or(usize::MAX),
@@ -422,9 +456,9 @@ mod tests {
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the sink, and its counters may be touched from anywhere.
         let sink = unsafe { QueryableSink::raw(count_call, context, Some(count_drop)) };
-        sink.call(&Query, row(1));
-        sink.call(&Query, row(2));
-        sink.call(&Query, row(4));
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
+        sink.call(&QUERY, row(4));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 3);
         assert_eq!(counts.generations.load(Ordering::SeqCst), 7);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "held, not dropped");
@@ -442,7 +476,7 @@ mod tests {
         _call: crate::CCall,
         context: *mut c_void,
         session: &SessionWord,
-        query: &dyn QueryView,
+        query: &QueryRef<'_>,
         row: QueryRow,
     ) {
         assert_eq!(session.words()[1], 42, "the word the closure was held with");
@@ -480,8 +514,8 @@ mod tests {
                 None,
             )
         };
-        sink.call(&Query, row(1));
-        sink.call(&Query, row(2));
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 2);
         assert_eq!(counts.generations.load(Ordering::SeqCst), 3);
         assert_eq!(
@@ -502,20 +536,65 @@ mod tests {
         );
     }
 
+    unsafe fn ignore_reply(_context: *mut c_void, _reply: &dyn ReplyView) {}
+
+    unsafe fn note_told(context: *mut c_void, end: GetOutcome) {
+        let counts = &*(context as *const Counts);
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "an end is told before the drop"
+        );
+        counts.calls.store(end as usize + 1, Ordering::SeqCst);
+    }
+
+    /// A callback made told is handed the end its engine notes, before its drop; one made plain,
+    /// and a Rust program's, are told nothing. Turned red by `note_end` not calling `told`, or by
+    /// `raw` making a callback that is told.
+    #[test]
+    fn a_reply_callback_made_told_is_handed_the_end_its_engine_notes() {
+        let told = Counts::default();
+        let context = &told as *const Counts as *mut c_void;
+        // SAFETY: `told` outlives the callback, and its counters may be touched from anywhere.
+        let callback =
+            unsafe { ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told) };
+        callback.note_end(GetOutcome::TimedOut);
+        assert_eq!(
+            told.calls.load(Ordering::SeqCst),
+            GetOutcome::TimedOut as usize + 1
+        );
+        drop(callback);
+        assert_eq!(told.drops.load(Ordering::SeqCst), 1);
+
+        let plain = Counts::default();
+        let context = &plain as *const Counts as *mut c_void;
+        // SAFETY: as above.
+        let callback = unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_drop)) };
+        callback.note_end(GetOutcome::Cancelled);
+        drop(callback);
+        assert_eq!(
+            plain.calls.load(Ordering::SeqCst),
+            0,
+            "a plain callback is told nothing"
+        );
+        assert_eq!(plain.drops.load(Ordering::SeqCst), 1);
+        ReplyCallback::shared(|_| {}).note_end(GetOutcome::Closed);
+    }
+
     /// A Rust program's closure is called with the query and the row it is handed.
     #[test]
     fn a_shared_row_sink_reads_the_row_it_is_handed() {
         let generations = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&generations);
         let sink = QueryableSink::shared(move |query, row| {
-            assert_eq!(query.rid(), row.rid);
+            assert_eq!(query.rid, row.rid);
             seen.fetch_add(
                 usize::try_from(row.generation).unwrap_or(usize::MAX),
                 Ordering::SeqCst,
             );
         });
-        sink.call(&Query, row(1));
-        sink.call(&Query, row(2));
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
         assert_eq!(generations.load(Ordering::SeqCst), 3);
     }
 

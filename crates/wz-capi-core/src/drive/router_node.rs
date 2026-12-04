@@ -437,7 +437,7 @@ impl RouterQueryHolder {
     /// or gone.
     pub fn keep_query(
         &self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
     ) -> Result<Option<wz_capi_port::QueryRow>, wz_capi_port::Refusal> {
         if self.is_closed() {
             return Err(wz_capi_port::Refusal::Closed);
@@ -449,7 +449,7 @@ impl RouterQueryHolder {
         let Some(held) = forwarder.hold_current_query() else {
             return Ok(None);
         };
-        kept.keep(view.rid(), RouterKept { held }).map(Some)
+        kept.keep(view.rid, RouterKept { held }).map(Some)
     }
 }
 
@@ -646,6 +646,7 @@ pub(crate) fn open_router_blocking(
         session_policy,
         session_limits,
         runtime_limits,
+        key_gate,
         ..
     } = stance;
     // The prefix as the forwarder takes it. The plan validated the text, so one that does not
@@ -674,6 +675,7 @@ pub(crate) fn open_router_blocking(
         accept,
         policy: session_policy,
         limits: session_limits,
+        key_gate,
     };
     // The node's id is chosen as a session's is: stated, drawn, or derived under
     // `zid-derivation = address-ports` from its stated address and its listeners.
@@ -828,7 +830,7 @@ pub(crate) fn open_router_blocking(
                 dial,
                 listen,
                 listen_phase,
-                tls,
+                SessionTls::from(tls),
                 link_conf,
                 offer,
                 node_forwarder,
@@ -934,7 +936,7 @@ async fn run_router(
     dial: DialPhase,
     listen: Vec<String>,
     listen_phase: ListenPhase,
-    tls: CapiTlsConfig,
+    tls: SessionTls,
     link_conf: LinkConf,
     offer: SessionOffer,
     forwarder: Arc<RouterForwarder>,
@@ -1061,7 +1063,10 @@ async fn run_router(
             }
         }
     }
-    let dial_config = match connect.first().map(|endpoint| dial_config(&tls, endpoint)) {
+    let dial_config = match connect
+        .first()
+        .map(|endpoint| dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint))
+    {
         None => DialConfig::default(),
         Some(Ok(config)) => config,
         Some(Err(error)) => {

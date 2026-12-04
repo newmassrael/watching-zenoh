@@ -28,6 +28,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::{TxQueueConf, WhatAmI};
@@ -35,7 +36,7 @@ use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSa
 use wz_session_core::face::FaceEventKind;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 
 use super::*;
@@ -51,10 +52,10 @@ const WAIT: Duration = Duration::from_secs(15);
 /// answered, so a refusal of it reds the test that declared the queryable.
 fn answering(
     engine: &Arc<dyn SessionEngine>,
-    answer: impl Fn(&dyn QueryView, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
 ) -> QueryableSink {
     let engine = Arc::downgrade(engine);
-    QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+    QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
         let engine = engine
             .upgrade()
             .expect("the engine outlives the calls of its queryables");
@@ -252,13 +253,14 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: answering(
                     &engine,
-                    move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                    move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                         counted.fetch_add(1, Ordering::SeqCst);
-                        out.reply_keyed(query.keyexpr(), b"from the router")
+                        out.send(AnswerParts::keyed(query.keyexpr, b"from the router"))
                             .expect("a reply on the query's own key");
                     },
                 ),
@@ -336,7 +338,7 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         .engine
         .next_entity_id
         .store(u64::from(u32::MAX), Ordering::Relaxed);
-    let answer = || -> QueryableSink { QueryableSink::shared(|_: &dyn QueryView, _: QueryRow| {}) };
+    let answer = || -> QueryableSink { QueryableSink::shared(|_: &QueryRef<'_>, _: QueryRow| {}) };
     let queryables = |key: &str| {
         engine.matching_status(
             FilterPlane::Queryables {
@@ -365,6 +367,7 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         WireKey::literal(),
         None,
         wz_capi_port::EntityOrder::Queryable {
+            history: false,
             complete: false,
             allowed_origin: Locality::Any,
             sink: answer(),
@@ -441,9 +444,10 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_: &dyn QueryView, _: QueryRow| {}),
+                sink: QueryableSink::shared(|_: &QueryRef<'_>, _: QueryRow| {}),
             },
         )
         .expect("a node has queryables")
@@ -1393,18 +1397,17 @@ fn a_kept_query_answers_and_ends_through_the_port(
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(move |query: &dyn QueryView, row: QueryRow| {
+                sink: QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
                     let held = engine
                         .upgrade()
                         .expect("the keeper outlives the calls of its queryable")
                         .keep_query(row)
                         .expect("room to keep the query")
                         .expect("the query this handler answers");
-                    into.lock()
-                        .unwrap()
-                        .push((query.keyexpr().to_owned(), held));
+                    into.lock().unwrap().push((query.keyexpr.to_owned(), held));
                 }),
             },
         )
@@ -1448,7 +1451,7 @@ fn a_kept_query_answers_and_ends_through_the_port(
 
     keeper
         .answer_query(held, &asked, &mut |out| {
-            out.reply_keyed(&asked, b"kept")
+            out.send(AnswerParts::keyed(&asked, b"kept"))
                 .expect("a reply on the query's own key");
         })
         .expect("a kept query is answered by the row its keep returned");
@@ -1607,6 +1610,7 @@ fn a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed() {
 #[cfg(feature = "session-extshm")]
 mod shared_memory {
     use wz_runtime_tokio::shm_buffer::IssuedBuffer;
+    use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::sink::SampleView;
 
     use super::*;
@@ -1757,9 +1761,9 @@ mod shared_memory {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable { complete: // Not complete, so that a query of best matching is routed to every one.
+                wz_capi_port::EntityOrder::Queryable { history: false, complete: // Not complete, so that a query of best matching is routed to every one.
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
-                    move |query: &dyn QueryView, _row: QueryRow| {
+                    move |query: &QueryRef<'_>, _row: QueryRow| {
                         let shared = query
                             .payload_shared()
                             .and_then(|bytes| bytes.shm_chunk())
@@ -1927,18 +1931,19 @@ mod shared_memory {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: answering(
                         &answerer,
-                        move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                             let handle = replied.send_handle();
-                            let _ = out.reply_keyed_meta(
+                            let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
                                 BODY,
                                 wz_session_core::query_sink::ReplyMeta::new()
                                     .with_shared(Some(&handle)),
-                            );
+                            ));
                         },
                     ),
                 },
@@ -2029,18 +2034,19 @@ mod shared_memory {
                 WireKey::literal(),
                 None,
                 wz_capi_port::EntityOrder::Queryable {
+                    history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: answering(
                         &engine,
-                        move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                             let handle = replied.send_handle();
-                            let _ = out.reply_keyed_meta(
+                            let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
                                 BODY,
                                 wz_session_core::query_sink::ReplyMeta::new()
                                     .with_shared(Some(&handle)),
-                            );
+                            ));
                         },
                     ),
                 },
@@ -2310,6 +2316,7 @@ fn the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted() {
             WireKey::literal(),
             None,
             wz_capi_port::EntityOrder::Queryable {
+                history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(|_, _| {}),

@@ -358,8 +358,8 @@ bound (the existing `max_sessions` refusal, now fed the smaller number) and the 
 Also built: the keepalive timer lateness meter and its assertion, the router's own measurement of what a
 keepalive costs on its host and the bound calibrated with it, the separate refusal counter, and two tests that
 re-derive this section's numbers from the model. The drop policy is upstream's and was already built (read
-below). The lateness, the measured cost and the refusals are served as the capacity report under a wz-owned root
-(`wz/@/<zid>/capacity`, below), approved by the owner on 2026-10-24 as an extension kept apart from upstream's
+below). The lateness, the measured cost and the refusals are served as the capacity report under wz's extension
+root (`zext/@/<zid>/capacity`, below), approved by the owner on 2026-10-24 as an extension kept apart from upstream's
 admin space.
 
 **The promise.** While the process receives at least the CPU share `s` that its operator declared, each
@@ -537,17 +537,18 @@ that follows the lateness, so that the quantity is defined once. Four unit tests
 the window it replaced, and a read earlier than a record); the second was run against a slot that keeps the old
 maximum and went red.
 
-**The capacity report (schema version 1; served by the router-hat at `wz/@/<zid>/capacity`).** One plain value,
+**The capacity report (schema version 1; served by the router-hat at `zext/@/<zid>/capacity`).** One plain value,
 `wz_session_core::capacity::CapacityReport`, written as one JSON object by `write_json` (integers, strings and
 `null`; fields in this order; the same state is the same bytes). A figure the node cannot reach is `null` and
 not zero. Counters only rise; everything else is a gauge. A test fails when this table and the fields the
 report writes differ in either direction.
 
-The router serves it per GET (`adminspace::answer_capacity_query`), as `application/json`, under the root `wz`,
-which is outside upstream's admin space: a query for `@/**` or for the router's admin root cannot meet the key,
+The router serves it per GET (`adminspace::answer_capacity_query`), as `application/json`, under the root `zext`
+(`wz_session_core::wz_root`, the one place it is spelled), which is outside upstream's admin space: a query for `@/**` or for the router's admin root cannot meet the key,
 so upstream's answers are the bytes they were. The `@` chunk is verbatim, as upstream's admin root is, so a
-wildcard such as `wz/**` does not reach it and a client has to ask for the `@` space on purpose (`wz/@/<zid>/capacity`,
-`wz/@/*/capacity`, `wz/@/**`). It is gated by the same admin read permit as every admin leg and answers nothing,
+wildcard such as `zext/**` does not reach it and a client has to ask for the `@` space on purpose
+(`zext/@/<zid>/capacity`, `zext/@/*/capacity`, `zext/@/**`). The root is in `zext`, the public namespace of wz's
+interfaces, because every peer on the network reads it. It is gated by the same admin read permit as every admin leg and answers nothing,
 only the terminating Final, when the permit is denied. The sessions held are read from the face table and the two
 refusal counters from the accept loop while it runs (`SessionCeiling` carries them, because the loop's summary
 exists only when the loop ends). Held by unit tests of the answerer (the bytes, the encoding, the keys a query for

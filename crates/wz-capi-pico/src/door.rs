@@ -18,7 +18,7 @@
 use core::ffi::c_void;
 
 use wz_capi_port::{Declared, EntityOrder, EntityRow, LetGo, OwnPrefix, WireKey};
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::WhatAmI;
 
 use crate::abi::z_loaned_keyexpr_t;
@@ -230,7 +230,7 @@ pub(crate) unsafe fn declare(
 }
 
 /// [`declare`] of a door of a kind whose handle is its row (`row`'s [`Declare::Entity`]), the
-/// entity limited to the set of links a `*_on_links` door admitted (`links`), or refused with the
+/// entity limited to the set of links a zext door's `links` admitted (`links`), or refused with the
 /// code that door's admission answered: the moved closure consumed and the owned block left null,
 /// as on every refusal. A row of another kind declares nothing on a set.
 ///
@@ -310,14 +310,25 @@ unsafe fn declare_entity(
             return Err(code);
         }
     };
+    // A door that stated no set takes the one its session's config gives the key, if any.
+    #[cfg(feature = "entity-link-table")]
+    let links = handle.ext.entity_links.entity_set(ke, links);
     let engine = crate::session::engine_held(handle);
     // SAFETY: the caller's: the session was found open above, and its handle outlives the hold.
     let then = background.then(|| unsafe { crate::session::session_let_go(zs) });
     // SAFETY: the caller's, for the facts' kind: the closure is adopted here, once.
     let order = unsafe { (facts.order)(callback, options, engine, then) };
+    // The caller's key names the entity by its declaration only where that was told every link
+    // the entity is told to.
     let announced_on = facts.on_callers_key.then(|| {
         // SAFETY: the caller's: `keyexpr` is a live loan, which the prologue read.
-        unsafe { crate::keyexpr::wire_key_of(keyexpr, EngineHold::as_ref(engine)) }
+        unsafe {
+            crate::keyexpr::wire_key_on(
+                keyexpr,
+                EngineHold::as_ref(engine),
+                RowLinks::keeping(links),
+            )
+        }
     });
     let declared = declare_by(
         facts,
@@ -366,7 +377,7 @@ pub(crate) fn declare_by(
     let request = wz_capi_port::DeclareRequest {
         keyexpr,
         own: facts.own,
-        held: existing.and_then(|existing| existing.held_on(engine)),
+        held: existing.and_then(|existing| existing.held_on(engine, RowLinks::keeping(links))),
         announced_on,
         retracts_naming_key,
         links,

@@ -182,7 +182,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn answer<'a, S, M, L>(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         node: AdminNodeFacts<'a, S, M, L>,
         declarations: &[AdminDeclaration],
@@ -224,7 +224,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn serve_leg(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -256,7 +256,7 @@ impl<const BODY: usize> AdminReplyArena<BODY> {
     #[allow(clippy::too_many_arguments)]
     pub fn serve_leg_sent(
         &mut self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
         out: &mut dyn wz_session_core::query_sink::ReplyOut,
         zid_hex: &str,
         whatami: &str,
@@ -301,8 +301,8 @@ mod tests {
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
-    use wz_session_core::query_sink::{BorrowedQuery, QueryView, ReplyOut};
-    use wz_session_core::sample::{EncodingHint, QosLevel};
+    use wz_session_core::query_sink::{AnswerParts, ErrParts, QueryRef, ReplyOut};
+    use wz_session_core::sample::QosLevel;
 
     /// A reply sink that keeps what it was given, for a test to read.
     #[derive(Default)]
@@ -314,15 +314,12 @@ mod tests {
     }
 
     impl ReplyOut for Recorder {
-        fn reply(&mut self, _payload: &[u8]) {}
-        fn reply_del(&mut self) {}
-        fn reply_keyed_encoded(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-        ) -> Result<(), ReplyError> {
-            let encoding = encoding.expect("an admin reply is typed");
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            // An admin answer is a Put under the key it is about.
+            let (Some(keyexpr), Some(payload)) = (parts.key, parts.body.bytes()) else {
+                return Ok(());
+            };
+            let encoding = parts.encoding.expect("an admin reply is typed").to_hint();
             self.replies.push((
                 String::from(keyexpr),
                 String::from_utf8(payload.to_vec()).expect("an admin reply is text"),
@@ -331,11 +328,12 @@ mod tests {
             ));
             Ok(())
         }
-        fn reply_err(&mut self, encoding_id: Option<u32>, _schema: Option<&[u8]>, payload: &[u8]) {
+        fn send_err(&mut self, parts: ErrParts<'_>) -> Result<(), ReplyError> {
             self.errors.push((
-                encoding_id,
-                String::from_utf8(payload.to_vec()).expect("an error body is text"),
+                parts.encoding.map(|(id, _)| id),
+                String::from_utf8(parts.payload.to_vec()).expect("an error body is text"),
             ));
+            Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
         fn clear_responder(&mut self) {}
@@ -344,18 +342,8 @@ mod tests {
         }
     }
 
-    fn query(keyexpr: &str) -> impl QueryView + '_ {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
-            attachment: None,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
-        }
+    fn query(keyexpr: &str) -> QueryRef<'_> {
+        QueryRef::new(1, keyexpr, QosLevel::DEFAULT)
     }
 
     /// The node every test here asks about: zid `a1b2`, a peer, one locator.
@@ -405,7 +393,7 @@ mod tests {
             |body| body.push_str("{\"v\":1}"),
             |out, key, body| {
                 seen.push((String::from(key), String::from(body)));
-                out.reply_keyed_encoded_parts(key, b"sealed", 16, None)
+                out.send(AnswerParts::keyed_encoded_parts(key, b"sealed", 16, None))
             },
         );
         assert_eq!(sent, Ok(()));
@@ -716,17 +704,12 @@ mod tests {
     fn a_reply_the_stage_refuses_is_counted_as_the_stages() {
         struct Refusing;
         impl ReplyOut for Refusing {
-            fn reply(&mut self, _payload: &[u8]) {}
-            fn reply_del(&mut self) {}
-            fn reply_keyed_encoded(
-                &mut self,
-                _keyexpr: &str,
-                _payload: &[u8],
-                _encoding: Option<&EncodingHint>,
-            ) -> Result<(), ReplyError> {
+            fn send(&mut self, _parts: AnswerParts<'_>) -> Result<(), ReplyError> {
                 Err(ReplyError::StagingFull)
             }
-            fn reply_err(&mut self, _id: Option<u32>, _schema: Option<&[u8]>, _payload: &[u8]) {}
+            fn send_err(&mut self, _parts: ErrParts<'_>) -> Result<(), ReplyError> {
+                Ok(())
+            }
             fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
             fn clear_responder(&mut self) {}
             fn responder(&self) -> Option<(&[u8], u32)> {

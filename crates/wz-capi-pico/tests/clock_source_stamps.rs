@@ -14,6 +14,8 @@
 //!   system clock is not the fallback of a clock the program chose.
 //! * ARM 4, the clock removed: the system clock is read again, and as it is behind the last stamp
 //!   the session gave, the stamp goes on from that one rather than back to the system clock.
+//! * ARM 5, the registry full: it holds the build's `CLOCK_SOURCES` clocks and refuses one more,
+//!   writing no handle; an unregister frees a place, and a register need not ask for a handle.
 
 #![cfg(feature = "clock-source")]
 
@@ -25,20 +27,21 @@ use wz_capi_pico::clock_source::{
     zext_clock_source_unregister, ZEXT_CLOCK_SYNC_ACQUIRED,
 };
 use wz_capi_pico::pubsub::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
-use wz_capi_pico::result::{Z_ERR_GENERIC, Z_ERR_INVALID, Z_OK};
+use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_move, zp_config_insert,
     Z_CONFIG_LISTEN_KEY,
 };
 use wz_runtime_tokio_test_support::free_port;
+use wz_session_core::caps::CLOCK_SOURCES;
 
 /// The seconds the registered clock reads, or 0 for a clock that is not set. Set ahead of the
 /// system clock because a session's stamps never go back: a clock behind the last stamp is
 /// stamped over, not followed.
 static CLOCK_SECS: AtomicU64 = AtomicU64::new(0);
 
-unsafe extern "C" fn read_clock(_context: *mut c_void, secs: *mut u64, nanos: *mut u32) -> i8 {
+unsafe extern "C" fn read_clock(secs: *mut u64, nanos: *mut u32, _context: *mut c_void) -> i8 {
     let at = CLOCK_SECS.load(Ordering::SeqCst);
     if at == 0 {
         return -1;
@@ -98,7 +101,7 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
         let read: zext_clock_read_fn = read_clock;
         let mut handle = 0u32;
         assert_eq!(
-            zext_clock_source_register(Some(read), std::ptr::null_mut(), &mut handle),
+            zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
             Z_OK
         );
         let first = stamp(&session).expect("the registered clock stamps");
@@ -117,12 +120,39 @@ fn a_registered_clock_is_the_clock_z_timestamp_new_stamps_with() {
 
         // ARM 4
         assert_eq!(zext_clock_source_unregister(handle), Z_OK);
-        assert_eq!(zext_clock_source_unregister(handle), Z_ERR_INVALID);
+        assert_eq!(zext_clock_source_unregister(handle), Z_EINVAL);
         let back = stamp(&session).expect("the system clock again");
         assert_eq!(
             back,
             second + 1,
             "the system clock is behind the last stamp, so the stamp goes on from it"
+        );
+
+        // ARM 5
+        let mut handles = Vec::with_capacity(CLOCK_SOURCES);
+        for _ in 0..CLOCK_SOURCES {
+            let mut handle = u32::MAX;
+            assert_eq!(
+                zext_clock_source_register(&mut handle, Some(read), std::ptr::null_mut()),
+                Z_OK
+            );
+            handles.push(handle);
+        }
+        let mut refused = u32::MAX;
+        assert_eq!(
+            zext_clock_source_register(&mut refused, Some(read), std::ptr::null_mut()),
+            Z_ERR_OVERFLOW,
+            "every place is taken"
+        );
+        assert_eq!(refused, u32::MAX, "a refused register writes no handle");
+        let freed = handles
+            .pop()
+            .expect("CONTROL: the build keeps a clock place");
+        assert_eq!(zext_clock_source_unregister(freed), Z_OK);
+        assert_eq!(
+            zext_clock_source_register(std::ptr::null_mut(), Some(read), std::ptr::null_mut()),
+            Z_OK,
+            "the place freed, taken with no handle asked for"
         );
 
         z_session_drop(z_session_move(&mut session));

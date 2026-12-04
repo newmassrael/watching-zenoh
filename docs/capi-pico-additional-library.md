@@ -76,7 +76,7 @@ state, allocator and runtime.
    pointer to it would point into the door's own memory, which the core reads as its value
    (`layer_direction_gate.py` rule 8). Fields are declared only where the C header declares them
    for a program to set (`z_get_options_t`) or read (`zext_session_facts_t`,
-   `zext_decl_event_t`, `z_id_t`). A door's own handles (`zext_owned_e2e_sender_t`, ...) are a
+   `zext_declaration_event_t`, `z_id_t`). A door's own handles (`zext_owned_e2e_sender_t`, ...) are a
    word the core never reads.
 2. **What a library allocates, that library frees.** A door boxes its own state and frees it in its
    own `*_drop`. A refusal string a door writes is made by the core's `z_string_copy_from_substr`

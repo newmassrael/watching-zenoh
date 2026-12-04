@@ -17,11 +17,13 @@
 
 use std::sync::Arc;
 
-use wz_runtime_tokio::policy::HandshakeCookie;
+use wz_codecs::wire_const::T_MID_CLOSE;
+use wz_runtime_tokio::policy::{HandshakeCookie, HandshakeStrayMessage};
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session_fsm_unicast::{
     SessionFsmUnicastEvent as E, SessionFsmUnicastMachine, SessionFsmUnicastState as S,
 };
+use wz_runtime_tokio::session_glue::CloseReason;
 use wz_runtime_tokio::session_glue::{
     new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
     SessionActionsBinding, SessionLinkActions,
@@ -41,8 +43,27 @@ async fn accepting_under(
     value: HandshakeCookie,
     cookie: &[u8],
 ) -> Option<(Arc<SessionLinkActions>, TestEngine, Vec<u8>)> {
+    let (_, actions, engine, carried) = accepting(value, cookie, None).await?;
+    Some((actions, engine, carried))
+}
+
+/// [`accepting_under`], with `handshake-stray-message` at `stray` when one is named, and the
+/// driver that recorded what the acceptor sent; `None` when the build leaves a value out.
+async fn accepting(
+    value: HandshakeCookie,
+    cookie: &[u8],
+    stray: Option<HandshakeStrayMessage>,
+) -> Option<(
+    Arc<LifecycleRecordingDriver>,
+    Arc<SessionLinkActions>,
+    TestEngine,
+    Vec<u8>,
+)> {
     let mut params = fixture_session_init_params();
     params.policy.select_handshake_cookie(value).ok()?;
+    if let Some(stray) = stray {
+        params.policy.select_handshake_stray_message(stray).ok()?;
+    }
     params.cookie = cookie.to_vec();
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
@@ -61,7 +82,16 @@ async fn accepting_under(
         } => body.cookie.map(|c| c.to_vec()).unwrap_or_default(),
         other => panic!("not an InitAck: {other:?}"),
     };
-    Some((actions, engine, carried))
+    Some((driver, actions, engine, carried))
+}
+
+/// The Close frames among what `driver` sent after its first `from` frames.
+fn closes_after(driver: &LifecycleRecordingDriver, from: usize) -> Vec<Vec<u8>> {
+    driver.snapshot().sends[from..]
+        .iter()
+        .filter(|(bytes, _)| bytes.first().map(|header| header & 0x1f) == Some(T_MID_CLOSE))
+        .map(|(bytes, _)| bytes.clone())
+        .collect()
 }
 
 async fn deliver(actions: &Arc<SessionLinkActions>, engine: &mut TestEngine, wire: Vec<u8>) {
@@ -91,14 +121,64 @@ async fn under_fixed_an_open_syn_with_an_empty_cookie_opens() {
     );
 }
 
-/// `fixed` with a configured cookie: the InitAck carries that value, an OpenSyn with another
-/// cookie or none is refused and the accept stays pending with what it negotiated, and the
-/// exact value then opens it.
+/// CONTROL for the refused-cookie answer: under `fixed` with no configured cookie, the cookie a
+/// zenoh-pico acceptor sends, a peer that echoes the empty cookie it was given is admitted under
+/// `handshake-stray-message = fail`, so the Close a refused cookie draws never goes out and the
+/// session opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_fixed_an_echoed_empty_cookie_draws_no_close_under_fail() {
+    let Some((driver, actions, mut engine, carried)) = accepting(
+        HandshakeCookie::Fixed,
+        &[],
+        Some(HandshakeStrayMessage::Fail),
+    )
+    .await
+    else {
+        return;
+    };
+    assert!(carried.is_empty(), "the configured cookie, empty");
+    let before = driver.snapshot().sends.len();
+    deliver(&actions, &mut engine, craft_opensyn_wire(&carried)).await;
+    assert_eq!(engine.get_current_state(), S::Established);
+    assert_eq!(actions.trace_snapshot().send_open_ack, 1);
+    assert_eq!(closes_after(&driver, before), Vec::<Vec<u8>>::new());
+}
+
+/// `fixed` with a configured cookie, under `handshake-stray-message = fail`: an OpenSyn with
+/// another cookie ends the accept with a Close(INVALID), as upstream's acceptor answers a cookie
+/// it did not issue, and no OpenAck goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_fixed_another_cookie_ends_the_accept_invalid_under_fail() {
+    let Some((driver, actions, mut engine, _)) = accepting(
+        HandshakeCookie::Fixed,
+        &[0x5A, 0x5B, 0x5C],
+        Some(HandshakeStrayMessage::Fail),
+    )
+    .await
+    else {
+        return;
+    };
+    let before = driver.snapshot().sends.len();
+    deliver(&actions, &mut engine, craft_opensyn_wire(&[0x5A, 0x5B])).await;
+    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_eq!(actions.trace_snapshot().send_open_ack, 0);
+    let closes = closes_after(&driver, before);
+    assert_eq!(closes.len(), 1, "one Close: {closes:?}");
+    assert_eq!(closes[0].get(1).copied(), Some(CloseReason::Invalid as u8));
+}
+
+/// `fixed` with a configured cookie, under `handshake-stray-message = ignore`: the InitAck
+/// carries that value, an OpenSyn with another cookie or none is dropped and the accept stays
+/// pending with what it negotiated, and the exact value then opens it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn under_fixed_only_the_configured_cookie_is_admitted() {
     const CONFIGURED: [u8; 3] = [0x5A, 0x5B, 0x5C];
-    let Some((actions, mut engine, carried)) =
-        accepting_under(HandshakeCookie::Fixed, &CONFIGURED).await
+    let Some((_, actions, mut engine, carried)) = accepting(
+        HandshakeCookie::Fixed,
+        &CONFIGURED,
+        Some(HandshakeStrayMessage::Ignore),
+    )
+    .await
     else {
         return;
     };
@@ -133,7 +213,8 @@ async fn under_fixed_a_held_accept_is_let_go_when_it_times_out() {
 }
 
 /// `stateless`, upstream's: the InitAck carries no configured value but a minted cookie (or
-/// none, with no source to mint from), and an OpenSyn that echoes an empty cookie is refused.
+/// none, with no source to mint from), and an OpenSyn that echoes an empty cookie is refused:
+/// it opens nothing, whatever `handshake-stray-message` then does with the attempt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn under_stateless_an_empty_cookie_is_refused() {
     let Some((actions, mut engine, _)) = accepting_under(HandshakeCookie::Stateless, &[]).await
@@ -142,6 +223,6 @@ async fn under_stateless_an_empty_cookie_is_refused() {
     };
     assert!(!actions.fixed_cookie());
     deliver(&actions, &mut engine, craft_opensyn_wire(&[])).await;
-    assert_eq!(engine.get_current_state(), S::SentInitAck);
+    assert_ne!(engine.get_current_state(), S::Established);
     assert_eq!(actions.trace_snapshot().send_open_ack, 0);
 }

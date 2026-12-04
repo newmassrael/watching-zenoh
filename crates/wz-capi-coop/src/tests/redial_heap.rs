@@ -39,6 +39,11 @@ thread_local! {
     static COUNTING: Cell<bool> = const { Cell::new(false) };
     /// The thread's allocations counted.
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    /// The bytes the thread's allocations took while it counted, less those it gave back.
+    static HELD_BYTES: Cell<i64> = const { Cell::new(0) };
+    /// The layout of an allocation the heap refuses on the thread, once, and how many allocations
+    /// of that layout it lets through first (`refuse_after`).
+    static REFUSED: Cell<Option<(Layout, usize)>> = const { Cell::new(None) };
 }
 
 /// The system's allocator, which counts the allocations of a thread that asks it to
@@ -54,30 +59,82 @@ impl Counting {
             }
         });
     }
+
+    /// Count `bytes` taken (given back, when negative) by a call that answered, on a thread that
+    /// counts.
+    fn hold(bytes: i64) {
+        let _ = COUNTING.try_with(|on| {
+            if on.get() {
+                let _ = HELD_BYTES.try_with(|held| held.set(held.get().saturating_add(bytes)));
+            }
+        });
+    }
+
+    /// The bytes of a layout, as a count of the bytes held.
+    fn bytes(size: usize) -> i64 {
+        i64::try_from(size).unwrap_or(i64::MAX)
+    }
+
+    /// Whether the heap refuses an allocation of `layout` on this thread now: the one
+    /// `refuse_after` named, refused once.
+    fn refuses(layout: Layout) -> bool {
+        REFUSED
+            .try_with(|refused| match refused.get() {
+                Some((named, 0)) if named == layout => {
+                    refused.set(None);
+                    true
+                }
+                Some((named, first)) if named == layout => {
+                    refused.set(Some((named, first.saturating_sub(1))));
+                    false
+                }
+                _ => false,
+            })
+            .unwrap_or(false)
+    }
 }
 
 // SAFETY: every call is the system allocator's, with the caller's arguments; counting touches a
 // thread's own cells and allocates nothing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc`, handed on.
-        unsafe { System.alloc(layout) }
+        let place = unsafe { System.alloc(layout) };
+        if !place.is_null() {
+            Self::hold(Self::bytes(layout.size()));
+        }
+        place
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if Self::refuses(layout) {
+            return core::ptr::null_mut();
+        }
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::alloc_zeroed`, handed on.
-        unsafe { System.alloc_zeroed(layout) }
+        let place = unsafe { System.alloc_zeroed(layout) };
+        if !place.is_null() {
+            Self::hold(Self::bytes(layout.size()));
+        }
+        place
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         Self::note();
         // SAFETY: the caller's contract of `GlobalAlloc::realloc`, handed on.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        let place = unsafe { System.realloc(ptr, layout, new_size) };
+        if !place.is_null() {
+            Self::hold(Self::bytes(new_size).saturating_sub(Self::bytes(layout.size())));
+        }
+        place
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        Self::hold(Self::bytes(layout.size()).saturating_neg());
         // SAFETY: the caller's contract of `GlobalAlloc::dealloc`, handed on.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -94,6 +151,33 @@ pub(crate) fn counted(f: impl FnOnce()) -> u64 {
     f();
     COUNTING.with(|on| on.set(false));
     ALLOCATIONS.with(Cell::get)
+}
+
+/// The bytes of the heap this thread holds once `f` has run that it did not hold before: what the
+/// allocations `f` made on it and did not give back take, less what `f` gave back of blocks taken
+/// before it.
+#[cfg(feature = "host-pages")]
+pub(crate) fn held_after(f: impl FnOnce()) -> i64 {
+    HELD_BYTES.with(|held| held.set(0));
+    COUNTING.with(|on| on.set(true));
+    f();
+    COUNTING.with(|on| on.set(false));
+    HELD_BYTES.with(Cell::get)
+}
+
+/// Have the heap refuse an allocation of `layout` this thread makes, once, as a heap with no room
+/// for it would, the `first` of that layout let through before it: how a test reaches a refusal
+/// the session answers by name. An infallible allocation refused so aborts the test, so `first`
+/// counts what the test's subject allocates of the layout before the fallible one it means.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refuse_after(layout: Layout, first: usize) {
+    REFUSED.with(|refused| refused.set(Some((layout, first))));
+}
+
+/// Whether a refusal [`refuse_after`] named is still owed on this thread, none owed from now.
+#[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
+pub(crate) fn refusal_owed() -> bool {
+    REFUSED.with(|refused| refused.take().is_some())
 }
 
 /// What `f` returns, with what it allocates on this thread left out of the count of a
@@ -453,6 +537,8 @@ impl OpenSource for Written {
                 },
                 ..OpenEndpoints::NONE
             },
+            #[cfg(feature = "link-settings")]
+            link_settings: wz_session_core::link_settings::LinkStatements::new(),
         })
     }
 }
@@ -544,6 +630,51 @@ fn an_open_whose_source_writes_the_texts_allocates_nothing_for_each_endpoint() {
     );
 }
 
+/// On a host whose table's rows come from its pages, an open refused at its dials gives back every
+/// byte of the heap it took, the config it is made from made and dropped under the count: the row
+/// its claim took, which the process's table keeps for the next open, is no block of the heap,
+/// whether the claim found one vacant or grew the table. The CONTROL is a boxed value kept past
+/// the count, whose bytes the count sees. Turned red by an open that leaves a block of the heap
+/// held past its end: a row of the table taken of the allocator (`RowPlaces` of the heap built
+/// beside `host-pages`), a value the open makes once for the process and keeps in a static, or a
+/// block its refusal never gives back.
+#[cfg(feature = "host-pages")]
+#[test]
+fn an_open_refused_at_its_dials_leaves_nothing_of_the_heap_held() {
+    let mut unreachable = false;
+    let held = held_after(|| {
+        let config = || CoopConfig {
+            endpoints: ONE.iter().map(|text| (*text).to_owned()).collect(),
+            ..client_config()
+        };
+        unreachable = matches!(
+            CoopEngine::open_made_in(
+                refusing(),
+                PosixClock,
+                PosixEntropy,
+                config,
+                SessionPolicy::defaults(),
+                OpenKeyIds::none(),
+                crate::arena::OpenStorage {
+                    memory: &AllocatorMemory,
+                    plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+                },
+            ),
+            Err(OpenError::Unreachable(_))
+        );
+    });
+    assert!(unreachable, "every dial is refused");
+    assert_eq!(held, 0, "the open left bytes of the heap held");
+    let mut kept = None;
+    let control = held_after(|| kept = Some(Box::new(0_u64)));
+    assert_eq!(
+        control,
+        Counting::bytes(core::mem::size_of::<u64>()),
+        "CONTROL: the count sees a block kept"
+    );
+    drop(kept);
+}
+
 /// An open asks its links for their waits once, and its wake and its rooms share that one value:
 /// a stack whose waits are made anew at each ask (a completion port of the session's own) would
 /// otherwise wake a value the reader never waits on. The open's dial is refused, after the session
@@ -617,4 +748,105 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
         )))
     );
     assert_eq!(dials.load(Ordering::SeqCst), 0, "no dial was asked");
+}
+
+/// A source as [`Written`] whose links are stated apart from the session's.
+#[cfg(feature = "link-settings")]
+struct Stated {
+    config: CoopConfig<Counted>,
+    dial: &'static [&'static str],
+    link_settings: wz_session_core::link_settings::LinkStatements,
+}
+
+#[cfg(feature = "link-settings")]
+impl OpenSource for Stated {
+    fn open_with<R>(self, open: impl FnOnce(OpenInput<'_>) -> R) -> R {
+        open(OpenInput {
+            config: self.config,
+            endpoints: OpenEndpoints {
+                dial: EndpointTextList {
+                    views: self.dial,
+                    strings: &[],
+                },
+                ..OpenEndpoints::NONE
+            },
+            link_settings: self.link_settings,
+        })
+    }
+}
+
+/// An origin whose statement leaves the width to the session is judged against the session's
+/// ring at the open: one past it is refused by the session core's reason before anything is
+/// dialled, and the ring's last number goes on to the dial. Turned red by an open that drops a
+/// statement it cannot honour, or judges it only once a link is dialled.
+#[cfg(feature = "link-settings")]
+#[test]
+fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
+    use wz_session_core::link_settings::{
+        ring_of, LinkSettings, LinkSettingsRefused, LinkStatements,
+    };
+
+    let config = || {
+        CoopConfig {
+            endpoints: ONE.iter().map(|text| (*text).to_owned()).collect(),
+            ..client_config()
+        }
+        .counted()
+        .0
+    };
+    let ring = ring_of(config().sn_resolution);
+    let open = |origin: u64| {
+        let mut link_settings = LinkStatements::new();
+        link_settings
+            .state(
+                ONE[0],
+                LinkSettings {
+                    initial_sn: Some(origin),
+                    ..LinkSettings::default()
+                },
+            )
+            .expect("an origin of no width of its own is judged at the open");
+        let dials = Arc::new(AtomicUsize::new(0));
+        let refused = CoopEngine::open_made_in(
+            Refusals {
+                inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+                dials: dials.clone(),
+                waits_taken: Arc::new(AtomicUsize::new(0)),
+            },
+            PosixClock,
+            PosixEntropy,
+            Stated {
+                config: config(),
+                dial: ONE,
+                link_settings,
+            },
+            SessionPolicy::defaults(),
+            OpenKeyIds::none(),
+            crate::arena::OpenStorage {
+                memory: &AllocatorMemory,
+                plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+            },
+        )
+        .err();
+        (refused, dials.load(Ordering::SeqCst))
+    };
+    assert_eq!(
+        open(ring + 1),
+        (
+            Some(OpenError::LinkSettings(
+                LinkSettingsRefused::OriginPastRing {
+                    origin: ring + 1,
+                    ring
+                }
+            )),
+            0
+        ),
+        "refused before any dial"
+    );
+    let (refused, dials) = open(ring);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "CONTROL: the ring's last number goes on to the dial: {refused:?}"
+    );
+    assert!(dials > 0, "CONTROL: the endpoint was dialled");
 }

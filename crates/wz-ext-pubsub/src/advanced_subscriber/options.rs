@@ -20,6 +20,7 @@ pub use wz_capi_port::lodge::Kept;
 use wz_session_core::declare_form::RetractionKey;
 use wz_session_core::locality::Locality;
 
+use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 
 /// Retransmission (gap-recovery) configuration
@@ -257,6 +258,21 @@ pub struct AdvancedSubscriberOptions {
     /// `recovery_query_timeout_ms`.
     #[cfg(feature = "advanced-recovery")]
     pub query_timeout: Duration,
+    /// The period of the gets that ask each source for what followed its last sample, given apart
+    /// from the recovery, as zenoh-pico reads it whether or not the subscriber recovers
+    /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `state->_has_period = options->recovery.last_sample_miss_detection.periodic_queries_period_ms != 0;`).
+    /// `None` (default) leaves the period to the recovery's
+    /// ([`RecoveryConfig::periodic_queries`]), which is where zenoh gives it; the recovery's
+    /// wins when both are given ([`Self::periodic_queries_period`]).
+    #[cfg(feature = "advanced-recovery")]
+    pub periodic_queries: Option<Duration>,
+    /// How a host on an engine's port runs the periodic gets: one job over every source from the
+    /// declaration (default, wz's), or one job for each sequenced source from when it is first
+    /// met, both upstreams', under [`Self::contract`]'s rules. The tokio runtime's subscriber runs
+    /// one task from the declaration whatever this says.
+    #[cfg(feature = "advanced-recovery")]
+    pub periodic_jobs: PeriodicJobs,
     /// Make this subscriber DETECTABLE: declare a liveliness token on
     /// `<key_expr>/@adv/sub/<zid>/<eid>/[meta|_]` so a third party can see the
     /// subscriber exists (zenoh `.subscriber_detection()`,
@@ -276,6 +292,20 @@ pub struct AdvancedSubscriberOptions {
     /// (default) declares every entity on its literal key, which is what a
     /// runtime session does; see [`DeclarationForms`].
     pub forms: Option<FormsHandle>,
+    /// Whether a recovering subscriber lets go, every retention period
+    /// ([`RecoveryConfig::with_retention_period`]), of the sources nobody heard
+    /// from whose liveliness token is gone, as upstream zenoh's does: `true`
+    /// (default). `false` keeps each source until the subscriber goes or a new
+    /// source takes the row met longest ago, as zenoh-pico's subscriber does, and
+    /// starts no retention job. A build without the sweep (`advanced-retention`)
+    /// keeps its sources whatever this says.
+    #[cfg(feature = "advanced-recovery")]
+    pub sweeps_sources: bool,
+    /// Which upstream's rules the subscriber follows where zenoh and zenoh-pico differ: the text
+    /// of a zid in the `@adv` keys it writes, how it reads a publisher's, what a beacon asks and
+    /// when a source's periodic job starts and asks. zenoh's by default; the zenoh-pico ABI hands
+    /// zenoh-pico's.
+    pub contract: AdvancedContract,
 }
 
 /// Detection configuration ([`AdvancedSubscriberOptions::with_subscriber_detection`]).
@@ -614,8 +644,15 @@ impl Default for AdvancedSubscriberOptions {
             get_locality: Locality::Any,
             #[cfg(feature = "advanced-recovery")]
             query_timeout: Duration::from_secs(10),
+            #[cfg(feature = "advanced-recovery")]
+            periodic_queries: None,
+            #[cfg(feature = "advanced-recovery")]
+            periodic_jobs: PeriodicJobs::AtDeclare,
             subscriber_detection: None,
             forms: None,
+            #[cfg(feature = "advanced-recovery")]
+            sweeps_sources: true,
+            contract: AdvancedContract::Zenoh,
         }
     }
 }
@@ -639,6 +676,12 @@ impl AdvancedSubscriberOptions {
     /// Name each entity the way `forms` says — see [`DeclarationForms`].
     pub fn with_declaration_forms(mut self, forms: FormsHandle) -> Self {
         self.forms = Some(forms);
+        self
+    }
+
+    /// Follow `contract`'s rules where zenoh and zenoh-pico differ.
+    pub fn with_contract(mut self, contract: AdvancedContract) -> Self {
+        self.contract = contract;
         self
     }
 
@@ -684,6 +727,59 @@ impl AdvancedSubscriberOptions {
         self.query_timeout = query_timeout;
         self
     }
+
+    /// Sweep the sources that went away (`true`, upstream zenoh's) or keep each
+    /// one (`false`, zenoh-pico's); see [`Self::sweeps_sources`].
+    #[cfg(feature = "advanced-recovery")]
+    pub fn with_source_sweep(mut self, sweeps: bool) -> Self {
+        self.sweeps_sources = sweeps;
+        self
+    }
+
+    /// Ask each source every `period` for what followed its last sample, whether or not the
+    /// subscriber recovers ([`Self::periodic_queries`]).
+    #[cfg(feature = "advanced-recovery")]
+    pub fn with_periodic_queries(mut self, period: Duration) -> Self {
+        self.periodic_queries = Some(period);
+        self
+    }
+
+    /// Run the periodic gets as `jobs` says ([`Self::periodic_jobs`]).
+    #[cfg(feature = "advanced-recovery")]
+    pub fn with_periodic_jobs(mut self, jobs: PeriodicJobs) -> Self {
+        self.periodic_jobs = jobs;
+        self
+    }
+
+    /// The period of the periodic gets, if any: the recovery's, else the one given apart from it.
+    #[cfg(feature = "advanced-recovery")]
+    pub fn periodic_queries_period(&self) -> Option<Duration> {
+        self.recovery
+            .and_then(|recovery| recovery.periodic_queries())
+            .or(self.periodic_queries)
+    }
+}
+
+/// How a host on an engine's port runs an advanced subscriber's periodic gets
+/// ([`AdvancedSubscriberOptions::periodic_jobs`]).
+#[cfg(feature = "advanced-recovery")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PeriodicJobs {
+    /// One job, started with the declaration, that asks every source each period; a declaration
+    /// the engine starts no job for is refused.
+    #[default]
+    AtDeclare,
+    /// One job for each sequenced source, started when the source is first met by a live sample
+    /// or its publisher's token. Under zenoh-pico's contract a source met while the history get
+    /// is out has its job at the history get's end, and a period asks nothing while that get or
+    /// the source's own is out
+    /// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+    /// `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`); under zenoh's
+    /// the job starts the history get out or not, starts again at the history get's end, and
+    /// every period asks (`zenoh-ext/src/advanced_subscriber.rs` @ `fn spawn_periodic_queries(`).
+    /// A job the engine refuses leaves its source with no periodic gets and the declaration
+    /// standing, as zenoh-pico ignores a refused spawn.
+    PerSource,
 }
 
 /// Startup-history configuration ([`AdvancedSubscriberOptions::with_history`]).

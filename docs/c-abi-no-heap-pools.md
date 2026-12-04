@@ -134,8 +134,10 @@ what a program makes before any session: its configs and the hellos it keeps.
   pools, a buddy allocator of power-of-two blocks from 32 bytes, a payload taking the smallest
   that holds its bytes and a 16-byte head. A payload is shared by the count in its block's head,
   not by `Arc`; a hello the program keeps holds its locators' text inline in its slot.
-- Lifetime: process pools reserved at the library's first call (decision Q1 of the record);
-  a slot is returned by the drop of the owned object, from any thread.
+- Lifetime: process pools reserved at the library's first call (decision Q1 of the record),
+  in one block of the memory a session's arena is reserved from (section 5): a host's fresh
+  pages, never the program's `malloc`, and an image's heap; a slot is returned by the drop of
+  the owned object, from any thread.
 - Exhausted: the call that would make or copy the object answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and
   leaves the source untouched. A sample delivered to a callback is a loan of the delivery lane
   (4.10) and takes no slot unless the program clones it.
@@ -373,7 +375,7 @@ device-requirements door's facilities, TLS material.
   old place when it fits there (zenoh-pico frees the value it replaces), the last place grows into
   the free text, and otherwise the value goes after the last place; a value's place never moves, so
   the pointer `zp_config_get` lends stays valid while the config lives and the key is not inserted
-  again. The policy statements of `zext_config_policy` and `zext_config_profile` are the
+  again. The policy statements of `zext_config_set_policy` and `zext_config_set_profile` are the
   build's own ids (`PolicyStatements`, a row per policy), found by the door, so they hold no text
   of their own. The document is walked once by the no-heap lexer (`json5_lex::Lexer`), at most
   `CONFIG_DOCUMENT_DEPTH` deep (default 16; zenoh's reference document nests 7), and its `wz`
@@ -418,7 +420,7 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   ring is full, as a cache of that depth does.
 - **End-to-end protection**: `E2E_SENDER_SLOTS`, `E2E_SUPERVISED_STREAMS`,
   `SUPERVISION_CHECKPOINTS`; fixed tables. The last two are limits of the process's runtime
-  (`zext_runtime_limits_document`, stated before the first such machine is made), lent under the
+  (`zext_runtime_limits_apply_document`, stated before the first such machine is made), lent under the
   build's values (`ProcessRows`, `wz-session-core` `process_limits.rs`); a stream past them is
   refused at its door with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
 - **Catalogs**: `MESSAGE_CATALOG_ENTRIES` (the process's runtime, as above), `INSTANCE_KEY_FIELDS`,
@@ -506,9 +508,9 @@ reserved once, at the library's first call (decision Q1; a reservation door is a
 never required).
 
 **The report is the reservation.** The branch `poc-q4-worst-memory` computes the same rows to
-report them (`zext_session_memory`, `MemoryBasis`, `session_tables`), with a flag
+report them (`zext_session_get_memory`, `MemoryBasis`, `session_tables`), with a flag
 `enforced` that is 0 on a growable build. One function serves both: `z_open` reserves its
-total, and `zext_session_memory` reports the rows it reserved, `enforced` 1 by construction. A
+total, and `zext_session_get_memory` reports the rows it reserved, `enforced` 1 by construction. A
 test opens a session, fills every table to its limit and holds the arena's high-water mark to the
 reservation, and another holds the report's total to the reserved bytes. The branch is not merged
 by this note; unit U1 takes its rows.
