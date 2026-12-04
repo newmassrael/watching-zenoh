@@ -484,17 +484,17 @@ class Stage:
 
     def capture_start(self) -> None:
         log = self.out / "tcpdump.log"
-        with open(log, "wb") as sink:
-            # Ubuntu's tcpdump profile lets it write only names ending in .pcap.
-            # -Z: tcpdump otherwise drops to its own `tcpdump` account, which
-            # the sandbox's user namespace does not map, so the open of the
-            # capture file is refused; it stays the account that runs the lane
-            # (as scripts/kit-lane.sh does).
+        # The lane opens the capture file and tcpdump writes the pcap to its
+        # stdout (-w -). Opened by tcpdump inside the sandbox, the file was
+        # refused (Permission denied on every scenario, with and without -Z):
+        # the host's confinement of tcpdump judges the path it opens, and a
+        # descriptor it inherits is not a path it opens. -U flushes each packet.
+        with open(log, "wb") as sink, open(self.out / "capture.pcap", "wb") as pcap:
             self.capture = subprocess.Popen(
                 ["tcpdump", "-i", "lo", "-n", "-U", "-s", "0",
                  "-Z", pwd.getpwuid(os.getuid()).pw_name,
-                 "-w", str(self.out / "capture.pcap"), "tcp or udp"],
-                stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
+                 "-w", "-", "tcp or udp"],
+                stdout=pcap, stderr=sink, start_new_session=True)
         deadline = time.monotonic() + READY_BOUND_S
         while "listening on" not in log.read_text(encoding="utf-8", errors="replace"):
             if self.capture.poll() is not None:
