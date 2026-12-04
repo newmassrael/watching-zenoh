@@ -386,7 +386,7 @@ mod tests {
         assert!(pump.step(&mut link, &|| 0, None, &mut events).is_none());
         assert_eq!(driver.frame_count(), 1, "the session answered the InitSyn");
         assert_eq!(
-            pump.transport.rx().path_counts().not_a_frame,
+            pump.transport.rx().path_counts().control,
             1,
             "the handshake unit was read by the receive in place"
         );

@@ -107,6 +107,13 @@ has no frame in this image; nothing here steps it.
 
 ### 2.3 Target
 
+**Amended by D1** (`docs/design/receive-one-reader.md`, sections 4.3, 6 and 8.6). The table of
+function pointers by kind (`KINDS`) below is replaced by one `match` on the record's kind, each arm
+the plane that reads it, and the owed list by the two phases of the producer: the rows pinned under
+the lock, their calls made by the thread that pinned them after it lets the lock go. No record
+returns owing (`Walked::Owed` is gone), and `RecordHand` is the receive's sink (`EventSink`) with
+`reads_on`.
+
 The hand is the one way the read half of a face row reaches the session half (U1 3.3, `RecordHand`).
 One body, the kind as data:
 
@@ -191,6 +198,12 @@ its calls, the face changes kept apart per group member, and the event row copie
 through every pass.
 
 ### 3.3 Target
+
+**Amended by D1** (`docs/design/receive-one-reader.md`, sections 4.3, 4.4 and 6). There is no owed
+list and no hand-out pass: every producer (a record's dispatch, the look, a timer) pins under the
+session's lock and calls after it lets the lock go, on its own thread. A sample and a token are
+handed out by one body for every source (`engine/pinned.rs` @ `fn call_pinned`, D1.11), and an
+undeclared row is let go of on its own count of calls in flight (D1.6).
 
 One owed list per session, written under the session's lock by whoever made a call owed, read by one
 hand-out:

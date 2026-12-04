@@ -11,23 +11,24 @@
 use std::sync::{Arc, Mutex};
 use wz_session_core::query_sink::AnswerParts;
 
-use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, SessionDrive, SessionEngine, WireKey};
+use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyError};
 
 use super::entity_tables::open_under;
 use super::sim::{each_seed, Sim, SimEngine};
 use super::{CatchAll, Command};
 use crate::EngineHold;
 
-/// Declare a queryable on `keyexpr` whose callback is `answer`, given what the session holds
-/// queries through.
+/// Declare a queryable on `keyexpr` whose callback is `answer`, handed the session, which the
+/// queryable reaches without holding it, the query and its row.
 fn declare(
-    engine: &SimEngine,
+    engine: &EngineHold<SimEngine>,
     keyexpr: &str,
-    answer: impl Fn(&dyn QueryHolder, &QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
+    answer: impl Fn(&EngineHold<SimEngine>, &QueryRef<'_>, QueryRow) + Send + Sync + 'static,
 ) {
+    let session = EngineHold::downgrade(engine);
     engine
         .declare_entity_on_wire(
             keyexpr,
@@ -37,10 +38,34 @@ fn declare(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |query, out, holder| answer(holder, query, out)),
+                sink: QueryableSink::shared(move |query, row| {
+                    let engine = session.upgrade().expect("the session answering its query");
+                    answer(&engine, query, row);
+                }),
             },
         )
         .expect("the engine has queryables in this build");
+}
+
+/// Answer the query `row` names, `query`, with `payload` under its own key.
+fn reply_own(
+    engine: &SimEngine,
+    query: &QueryRef<'_>,
+    row: QueryRow,
+    payload: &[u8],
+) -> Result<(), ReplyError> {
+    let key = query.keyexpr;
+    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
+}
+
+/// Answer the kept query `row` names, whose key is `key`, with `payload` under it.
+fn reply_kept(
+    engine: &SimEngine,
+    row: QueryRow,
+    key: &str,
+    payload: &[u8],
+) -> Result<(), ReplyError> {
+    engine.reply_query(row, key, &AnswerParts::keyed(key, payload).into())
 }
 
 /// The router's query is answered by the session's queryable, and the Final follows the reply.
@@ -53,12 +78,10 @@ fn a_query_is_answered_and_its_final_follows_the_reply() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let reentered = engine.clone();
-        declare(&engine, "demo/q/**", move |_, query, out| {
+        declare(&engine, "demo/q/**", move |engine, query, row| {
             // A step from inside the callback: the session's lock is free.
-            let _ = SessionDrive::read(&*reentered, false);
-            out.send(AnswerParts::keyed(query.keyexpr, b"one"))
-                .expect("a reply on the query's own key");
+            let _ = SessionDrive::read(&**engine, false);
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
@@ -100,11 +123,9 @@ fn under(sim: &Sim, policy: &wz_session_core::policy::SessionPolicy) -> crate::C
 fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'static str>, usize) {
     let router = sim.stand_in(CatchAll::None);
     let engine = sim.open(config);
-    declare(&engine, "demo/h/**", move |_, query, out| {
-        out.send(AnswerParts::keyed(query.keyexpr, b"one"))
-            .expect("a reply on the query's own key");
-        out.send(AnswerParts::keyed(query.keyexpr, b"two"))
-            .expect("a reply on the query's own key");
+    declare(&engine, "demo/h/**", move |engine, query, row| {
+        reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
+        reply_own(engine, query, row, b"two").expect("a reply on the query's own key");
     });
     sim.steps_until(&engine, 0, "the router to see the queryable", || {
         router.seen(|s| s.declares) >= 1
@@ -193,15 +214,14 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        declare(&engine, "demo/between/**", move |_, query, out| {
-            out.send(AnswerParts::keyed(query.keyexpr, b"one"))
-                .expect("a reply on the query's own key");
+        declare(&engine, "demo/between/**", move |engine, query, row| {
+            reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
         });
         let (alone, ..) = engine.push_dispatches();
-        let within = engine.drains_within_frames();
+        let within = engine.runs_ended_within_frames();
         router.send(Command::QueryBetweenPushes(
             "demo/pushed",
             11,
@@ -213,7 +233,7 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
         sim.rest(&engine);
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
         assert!(
-            engine.drains_within_frames() > within,
+            engine.runs_ended_within_frames() > within,
             "the Request came in the frame of the Push before it"
         );
     });
@@ -228,10 +248,10 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/k/**", move |holder, query, _out| {
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        declare(&engine, "demo/k/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
@@ -247,14 +267,11 @@ fn a_kept_query_holds_its_final_until_it_is_dropped() {
         );
 
         let held = kept.lock().unwrap().take().expect("the kept query");
-        engine.reply_held(held, "demo/k/a", &mut |out| {
-            out.send(AnswerParts::keyed("demo/k/a", b"later"))
-                .expect("a reply on the query's own key");
-        });
+        reply_kept(&engine, held, "demo/k/a", b"later").expect("a reply on the query's own key");
         sim.steps_until(&engine, 0, "the late reply", || {
             router.seen(|s| s.answers.len()) >= 1
         });
-        engine.release_held(held);
+        engine.release_query(held);
         sim.steps_until(&engine, 0, "the final", || {
             router.seen(|s| s.answers.len()) >= 2
         });
@@ -273,10 +290,10 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/t/**", move |holder, query, _out| {
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        declare(&engine, "demo/t/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
@@ -287,10 +304,7 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
         });
         let held = kept.lock().unwrap().take().expect("the kept query");
         for payload in [&b"one"[..], &b"two"[..]] {
-            engine.reply_held(held, "demo/t/a", &mut |out| {
-                out.send(AnswerParts::keyed("demo/t/a", payload))
-                    .expect("a reply on the query's own key");
-            });
+            reply_kept(&engine, held, "demo/t/a", payload).expect("a reply on the query's own key");
         }
         sim.steps_until(&engine, 0, "both replies", || {
             router.seen(|s| s.answers.len()) >= 2
@@ -301,7 +315,7 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
             vec!["reply", "reply"],
             "CONTROL: both replies left, and no Final while the keep is held"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         sim.steps_until(&engine, 0, "the final", || {
             router.seen(|s| s.answers.len()) >= 3
         });
@@ -326,9 +340,8 @@ fn a_query_two_queryables_answer_hears_both_replies_before_its_one_final() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
         for keyexpr in ["demo/two/**", "demo/two/*"] {
-            declare(&engine, keyexpr, move |_, query, out| {
-                out.send(AnswerParts::keyed(query.keyexpr, b"one"))
-                    .expect("a reply on the query's own key");
+            declare(&engine, keyexpr, move |engine, query, row| {
+                reply_own(engine, query, row, b"one").expect("a reply on the query's own key");
             });
         }
         sim.steps_until(&engine, 0, "the router to see the queryables", || {
@@ -356,14 +369,13 @@ fn a_query_one_of_two_queryables_keeps_sends_its_final_after_the_keep() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/keep2/**", move |holder, query, _out| {
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        declare(&engine, "demo/keep2/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
-        declare(&engine, "demo/keep2/*", move |_, query, out| {
-            out.send(AnswerParts::keyed(query.keyexpr, b"now"))
-                .expect("a reply on the query's own key");
+        declare(&engine, "demo/keep2/*", move |engine, query, row| {
+            reply_own(engine, query, row, b"now").expect("a reply on the query's own key");
         });
         sim.steps_until(&engine, 0, "the router to see the queryables", || {
             router.seen(|s| s.declares) >= 2
@@ -379,7 +391,7 @@ fn a_query_one_of_two_queryables_keeps_sends_its_final_after_the_keep() {
             "CONTROL: the kept query's Final waits for it"
         );
         let held = kept.lock().unwrap().take().expect("the kept query");
-        engine.release_held(held);
+        engine.release_query(held);
         sim.steps_until(&engine, 0, "the final", || {
             router.seen(|s| s.answers.len()) >= 2
         });
@@ -401,10 +413,10 @@ fn a_query_past_the_finals_held_is_refused_without_a_final() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = open_under(&sim, limits);
-        let kept: Arc<Mutex<Vec<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/f/**", move |holder, query, _out| {
-            let held = holder.keep_query(query).expect("room to keep the query");
+        declare(&engine, "demo/f/**", move |engine, _query, row| {
+            let held = engine.keep_query(row).expect("room to keep the query");
             slot.lock()
                 .unwrap()
                 .push(held.expect("the query this callback answers"));
@@ -435,7 +447,7 @@ fn a_query_past_the_finals_held_is_refused_without_a_final() {
         );
 
         let first = kept.lock().unwrap().remove(0);
-        engine.release_held(first);
+        engine.release_query(first);
         sim.steps_until(&engine, 0, "the first kept query's final", || {
             router.seen(|s| s.answers.len()) >= 1
         });
@@ -444,9 +456,9 @@ fn a_query_past_the_finals_held_is_refused_without_a_final() {
             held() == 2
         });
 
-        let rest: Vec<HeldQueryId> = kept.lock().unwrap().drain(..).collect();
+        let rest: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
         for held in rest {
-            engine.release_held(held);
+            engine.release_query(held);
         }
         sim.steps_until(&engine, 0, "the kept queries' finals", || {
             router.seen(|s| s.answers.len()) >= 3
@@ -468,8 +480,6 @@ fn a_query_past_the_finals_held_is_refused_without_a_final() {
 #[test]
 fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
     each_seed(|seed| {
-        use wz_session_core::query_sink::ReplyError;
-
         let limits =
             super::entity_tables::lowered(|l| l.select_max_reply_payload_bytes(Quota::at_most(16)));
         let sim = Sim::new(seed);
@@ -477,16 +487,14 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
         let engine = open_under(&sim, limits);
         let many = wz_session_core::caps::MAX_PENDING_REPLIES + 2;
         let refused: Arc<Mutex<Option<Result<(), ReplyError>>>> = Arc::default();
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let (refusal, slot) = (refused.clone(), kept.clone());
-        declare(&engine, "demo/r/**", move |holder, query, out| {
+        declare(&engine, "demo/r/**", move |engine, query, row| {
             for _ in 0..many {
-                out.send(AnswerParts::keyed(query.keyexpr, b"small"))
-                    .expect("a reply under the bound");
+                reply_own(engine, query, row, b"small").expect("a reply under the bound");
             }
-            *refusal.lock().unwrap() =
-                Some(out.send(AnswerParts::keyed(query.keyexpr, &[0u8; 17])));
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+            *refusal.lock().unwrap() = Some(reply_own(engine, query, row, &[0u8; 17]));
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
@@ -501,11 +509,8 @@ fn replies_go_out_as_they_are_made_with_no_count_and_the_payload_bound() {
             "a payload past the bound is refused to the callback"
         );
         let held = kept.lock().unwrap().take().expect("the kept query");
-        engine.reply_held(held, "demo/r/a", &mut |out| {
-            out.send(AnswerParts::keyed("demo/r/a", b"later"))
-                .expect("a reply on the query's own key");
-        });
-        engine.release_held(held);
+        reply_kept(&engine, held, "demo/r/a", b"later").expect("a reply on the query's own key");
+        engine.release_query(held);
         sim.steps_until(&engine, 0, "the late reply and the final", || {
             router.seen(|s| s.answers.len()) >= many + 2
         });
@@ -531,10 +536,10 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let kept: Arc<Mutex<Option<HeldQueryId>>> = Arc::default();
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/p/**", move |holder, query, _out| {
-            *slot.lock().unwrap() = holder.keep_query(query).expect("room to keep the query");
+        declare(&engine, "demo/p/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {
             router.seen(|s| s.declares) >= 1
@@ -556,14 +561,15 @@ fn a_query_kept_past_its_session_holds_none_of_it() {
             "closed, the session is reached by nothing"
         );
         let mut answered = false;
-        engine.reply_held(held, "demo/p/a", &mut |_out| answered = true);
+        let refused = engine.answer_query(held, "demo/p/a", &mut |_out| answered = true);
+        assert_eq!(refused, Ok(()), "a closed session refuses nothing");
         assert!(!answered, "a query of a closed session answers nothing");
         assert_eq!(
             EngineHold::holders(&engine),
             1,
             "the kept query keeps nothing of the engine alive"
         );
-        engine.release_held(held);
+        engine.release_query(held);
         drop(engine);
     });
 }
@@ -585,12 +591,12 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open(sim.config());
-        let kept: Arc<Mutex<Option<(HeldQueryId, u64)>>> = Arc::default();
+        let kept: Arc<Mutex<Option<(QueryRow, u64)>>> = Arc::default();
         let slot = kept.clone();
-        declare(&engine, "demo/z/**", move |holder, query, _out| {
+        declare(&engine, "demo/z/**", move |engine, _query, row| {
             let mut held = None;
             let allocations = counted(|| {
-                held = holder.keep_query(query).expect("room to keep the query");
+                held = engine.keep_query(row).expect("room to keep the query");
             });
             *slot.lock().unwrap() = held.map(|held| (held, allocations));
         });
@@ -606,12 +612,10 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
             });
             let (held, keeping) = kept.lock().unwrap().take().expect("the kept query");
             let answering = counted(|| {
-                engine.reply_held(held, "demo/z/a", &mut |out| {
-                    out.send(AnswerParts::keyed("demo/z/a", b"late"))
-                        .expect("a reply on the query's own key");
-                });
+                reply_kept(&engine, held, "demo/z/a", b"late")
+                    .expect("a reply on the query's own key");
             });
-            let letting_go = counted(|| engine.release_held(held));
+            let letting_go = counted(|| engine.release_query(held));
             let answers = 2 * (n + 1);
             sim.steps_until(&engine, 0, "the reply and the final", || {
                 router.seen(|s| s.answers.len()) >= answers
@@ -628,5 +632,174 @@ fn keeping_answering_and_letting_go_of_a_query_allocate_nothing() {
             (0, 0, 0),
             "a kept query takes no memory of the heap"
         );
+    });
+}
+
+/// A reply by the query's row made inside its callback and one made after the callback returned,
+/// the query kept, are the one call `reply_query`: both leave, and the release of the keep sends
+/// the Final after them. The CONTROL is the wait: with the query kept, no Final follows the two
+/// replies however long the session is stepped. Turned red by a `reply_row` that reads only the
+/// kept row (the reply inside the callback, before the keep is read, is then answered from the
+/// record or lost) or only the thread's record (the later reply is refused).
+#[test]
+fn a_reply_in_the_callback_and_one_after_a_keep_are_one_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/one/**", move |engine, query, row| {
+            let held = engine
+                .keep_query(row)
+                .expect("room to keep the query")
+                .expect("the query this callback answers");
+            reply_own(engine, query, row, b"now").expect("a reply inside the callback, by its row");
+            *slot.lock().unwrap() = Some(held);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(31, "demo/one/a"));
+        sim.steps_until(&engine, 0, "the callback's reply", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        let held = kept.lock().unwrap().take().expect("the kept query");
+        reply_kept(&engine, held, "demo/one/a", b"later")
+            .expect("a reply after the callback, by the kept row");
+        sim.steps_until(&engine, 0, "the later reply", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply"],
+            "CONTROL: both replies left, and no Final while the keep is held"
+        );
+        engine.release_query(held);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "reply", "final"]
+        );
+    });
+}
+
+/// A reply by a row whose callback returned and whose keep was released has no route: it is
+/// refused with `ReplyError::NoQuery` and nothing reaches the router after the Final, and so is a
+/// reply by the row a callback was handed, once it returned, of a query nobody kept. The CONTROL
+/// is the same reply made while the keep is held, which leaves. Turned red by a `reply_row` that
+/// answers a row it finds neither in the thread's record nor among the kept ones.
+#[test]
+fn a_reply_on_a_row_no_callback_answers_and_none_keeps_is_refused() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let kept: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/gone/**", move |engine, _query, row| {
+            *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
+        });
+        let handed: Arc<Mutex<Option<QueryRow>>> = Arc::default();
+        let other = handed.clone();
+        declare(&engine, "demo/left/**", move |_engine, _query, row| {
+            *other.lock().unwrap() = Some(row);
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryables", || {
+            router.seen(|s| s.declares) >= 2
+        });
+        router.send(Command::Query(32, "demo/gone/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query", || {
+            kept.lock().unwrap().is_some()
+        });
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        reply_kept(&engine, row, "demo/gone/a", b"v")
+            .expect("CONTROL: a reply while the keep is held");
+        engine.release_query(row);
+        sim.steps_until(&engine, 0, "the reply and the final", || {
+            router.seen(|s| s.answers.len()) >= 2
+        });
+        assert_eq!(
+            reply_kept(&engine, row, "demo/gone/a", b"v"),
+            Err(ReplyError::NoQuery),
+            "a released row is answered by nothing"
+        );
+        router.send(Command::Query(33, "demo/left/a"));
+        sim.steps_until(&engine, 0, "the unkept query's final", || {
+            router.seen(|s| s.answers.len()) >= 3
+        });
+        let row = handed
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the row the callback was handed");
+        assert_eq!(
+            reply_kept(&engine, row, "demo/left/a", b"v"),
+            Err(ReplyError::NoQuery),
+            "a callback's row, once it returned, is answered by nothing"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final", "final"]
+        );
+    });
+}
+
+/// A keep by the query's row is taken inside its callback alone: the same row kept again from
+/// inside the callback is one keep more, whose Final waits for both releases, and kept from
+/// outside, after the callback returned, keeps nothing. The CONTROL is the first release, after
+/// which the Final still waits. Turned red by a `keep_row` that takes a hold for a row that is
+/// not the thread's innermost answer (the outside keep then holds the Final past both releases).
+#[test]
+fn a_keep_outside_its_callback_is_refused() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        /// The row the callback kept, and what keeping it again from inside the callback gave.
+        struct KeptTwice {
+            row: QueryRow,
+            again: Option<QueryRow>,
+        }
+        let kept: Arc<Mutex<Option<KeptTwice>>> = Arc::default();
+        let slot = kept.clone();
+        declare(&engine, "demo/twice/**", move |engine, _query, row| {
+            let held = engine
+                .keep_query(row)
+                .expect("room to keep the query")
+                .expect("the query this callback answers");
+            let again = engine.keep_query(held).expect("room to keep it again");
+            *slot.lock().unwrap() = Some(KeptTwice { row: held, again });
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        router.send(Command::Query(34, "demo/twice/a"));
+        sim.steps_until(&engine, 0, "the callback to keep the query twice", || {
+            kept.lock().unwrap().is_some()
+        });
+        let KeptTwice { row, again } = kept.lock().unwrap().take().expect("the kept query");
+        assert_eq!(again, Some(row), "kept again from inside its callback");
+        assert_eq!(
+            engine.keep_query(row),
+            Ok(None),
+            "kept from outside its callback: nothing"
+        );
+        engine.release_query(row);
+        sim.rest(&engine);
+        assert!(
+            router.seen(|s| s.answers.is_empty()),
+            "CONTROL: one keep is still held"
+        );
+        engine.release_query(row);
+        sim.steps_until(&engine, 0, "the final", || {
+            router.seen(|s| s.answers.len()) >= 1
+        });
+        sim.rest(&engine);
+        assert_eq!(router.seen(|s| s.answers.clone()), vec!["final"]);
     });
 }

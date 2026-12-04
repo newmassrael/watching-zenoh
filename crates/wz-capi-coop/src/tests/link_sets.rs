@@ -700,13 +700,10 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
 mod world {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{
-        QueryHolder, QueryableSink, ReplyCallback, SessionEngine, SubscriberSink, WireKey,
-    };
+    use wz_capi_port::{ReplyCallback, SessionEngine, SubscriberSink, WireKey};
     use wz_session_core::link_restriction::LinkRestriction;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
-    use wz_session_core::query_sink::{QueryRef, ReplyOut};
     use wz_session_core::reply_sink::ReplyView;
     use wz_session_core::sink::SampleView;
     use wz_session_core::WhatAmI;
@@ -867,16 +864,10 @@ mod world {
                         history: false,
                         complete: false,
                         allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(
-                            move |_query: &QueryRef<'_>,
-                                  out: &mut dyn ReplyOut,
-                                  _holder: &dyn QueryHolder| {
-                                out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                                    key, text,
-                                ))
+                        sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                            out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
                                 .expect("a reply on a key under the query's");
-                            },
-                        ),
+                        }),
                     },
                 )
                 .expect("the engine has queryables in this build");

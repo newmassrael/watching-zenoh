@@ -444,7 +444,8 @@ impl SessionEngine for Script {
             _ => Err(Refusal::NotBuilt),
         }
     }
-    fn undeclare_entity(&self, row: EntityRow) {
+    // The script ends every row it is asked to: none of its sessions closes.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // The row goes first: no sample reaches a subscription's sink from here on, as an engine
         // finds no row for it, so nothing reads the part its column lets go of below.
         if let Some(record) = self
@@ -470,7 +471,7 @@ impl SessionEngine for Script {
         let token = self.tokens.lock().unwrap().iter().any(|t| Some(*t) == id);
         if token {
             self.event("retract token");
-            return;
+            return wz_capi_port::Retraction::Retracted;
         }
         let known = self
             .subscriptions
@@ -488,6 +489,7 @@ impl SessionEngine for Script {
                     .map(|s| s.1.clone())
             });
         self.event(format!("retract {}", known.unwrap_or_default()));
+        wz_capi_port::Retraction::Retracted
     }
     fn entity_key(&self, row: EntityRow) -> wz_capi_port::KeyView {
         let Some(id) = row.as_id() else {
@@ -4294,4 +4296,17 @@ fn a_background_subscriber_is_freed_once_with_its_engine() {
         1,
         "the engine's let-go of its column freed the part, once"
     );
+}
+
+/// An advanced subscriber's undeclaration answers the first of its subscriptions' undeclarations
+/// that did not end its entity, and `Retracted` where each did, as zenoh-pico's sets its answer
+/// only while it is still `Z_OK`. Turned red by an answer the last undeclaration decides
+/// (`Retraction::Retracted => next` in `first_not_ended` taken for every answer).
+#[test]
+fn an_undeclaration_answers_the_first_subscription_not_ended() {
+    use wz_capi_port::Retraction::{Closed, Retracted, Unknown};
+    assert_eq!(super::first_not_ended(Retracted, Retracted), Retracted);
+    assert_eq!(super::first_not_ended(Retracted, Closed), Closed);
+    assert_eq!(super::first_not_ended(Closed, Unknown), Closed);
+    assert_eq!(super::first_not_ended(Unknown, Retracted), Unknown);
 }

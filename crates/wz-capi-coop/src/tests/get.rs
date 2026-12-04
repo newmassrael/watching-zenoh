@@ -474,6 +474,50 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
     });
 }
 
+/// A get's end at its deadline is called by the read whose look swept the deadline, once that look
+/// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
+/// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
+/// lock, or leaves it to a hand-out after the read, which no form without the round has: the get
+/// never ends.
+#[test]
+fn a_get_end_is_called_by_its_timer_with_no_lock() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let mut opts = remote_get();
+        opts.timeout_ms = 300;
+        let asked = sim.clock().now_us();
+        // What each call of the get saw from inside it: whether the session was free.
+        let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let inside: Inside = {
+            let seen = seen.clone();
+            let session = EngineHold::downgrade(&engine);
+            Arc::new(move || {
+                if let Some(engine) = session.upgrade() {
+                    seen.lock().unwrap().push(engine.session_is_free());
+                }
+            })
+        };
+        let (issued, leg) = ask_running(&engine, "demo/g/timer", &opts, None, None, Some(inside));
+        assert_eq!(issued, Ok(1));
+        sim.steps_with_time(&engine, 10, "half the deadline", || {
+            since(&sim, asked) >= 150_000
+        });
+        assert!(
+            !ended(&leg) && seen.lock().unwrap().is_empty(),
+            "CONTROL: open and handed nothing before its deadline"
+        );
+        sim.steps_with_time(&engine, 10, "the deadline", || ended(&leg));
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            [true],
+            "one call, the timeout, with the session's lock let go of"
+        );
+        assert_eq!(leg.lock().unwrap().replies[0].0, ReplyKind::Err);
+    });
+}
+
 /// A get told of its deadline silently, as zenoh-pico's get is, ends at its deadline with the drop
 /// of its callback alone: no reply, the timeout's included. The CONTROL is the leg halfway, still
 /// open, and the query, which went out; the get told by reply is
@@ -600,38 +644,6 @@ fn a_run_of_answered_gets_runs_no_bookkeeping() {
             engine.services() - before,
             0,
             "the bookkeeping ran for a get"
-        );
-    });
-}
-
-/// The answers of a run of gets owe no drain of what the face's peer is owed: a Response is the
-/// get's and a ResponseFinal ends the leg it answers, the session's own ask, so neither stages
-/// anything for that peer and no read settles the face for them (`Dispatch::settle`). CONTROL:
-/// each get is answered and ended by its Final. Turned red by a reply that puts off a drain to the
-/// end of its frame (`after_pushes`, of `DirectSink`'s Final), which settles
-/// the face once a get.
-#[test]
-fn a_run_of_answered_gets_settles_no_face() {
-    const GETS: usize = 8;
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
-        let before = engine.settles();
-        for n in 0..GETS {
-            let (issued, leg) = ask(&engine, "demo/g/a", &remote_get(), None, None);
-            assert_eq!(issued, Ok(1), "get {n}: one leg");
-            sim.reads_until(&engine, "the get to end", || ended(&leg));
-            let replies = leg.lock().unwrap().replies.clone();
-            assert_eq!(replies.len(), 1, "CONTROL: get {n} answered: {replies:?}");
-            assert_eq!(
-                replies[0].2, b"r",
-                "CONTROL: get {n} answered by the stand-in"
-            );
-        }
-        assert_eq!(
-            engine.settles() - before,
-            0,
-            "a get's answer settled the face"
         );
     });
 }

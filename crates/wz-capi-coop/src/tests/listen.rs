@@ -15,15 +15,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    BatchStep, QueryHolder, QueryableSink, ReplyCallback, SessionDrive, SessionEngine,
-    SubscriberSink, WireKey,
+    BatchStep, QueryRow, QueryableSink, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink,
+    WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
@@ -71,7 +71,8 @@ pub(super) fn world_listener_under(
 }
 
 /// [`world_listening`] under the policies that deliver the session's own get to its own
-/// queryables (`super::delivering_locally`).
+/// queryables (`super::delivering_locally`), for the tests of a get to one node and of a
+/// query's link peer.
 #[cfg(all(
     feature = "local-queryable",
     any(feature = "get-to-peer", feature = "link-peer")
@@ -315,14 +316,10 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
-                                .expect("a reply on a key under the query's");
-                        },
-                    ),
+                    sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
+                            .expect("a reply on a key under the query's");
+                    }),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -763,14 +760,14 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
     });
 }
 
-/// A listener's read reads the face that holds its client's link, turned whole or, found quiet by
-/// its last look, stepped with no look, and passes over the dial role's face, which dials nothing
-/// and holds no link: a look at it would move nothing, and the client's face's look serves the
-/// session's own bookkeeping. With no client, the dial role's face is the one a read turns all the
-/// same. The listener is read on the test's thread, the client handed to
-/// the world. Turned red by a read that turns a face at rest beside another (`FaceMarks::rests`
-/// in `CoopEngine::pump`, or a dial role that dials nothing not noted at rest by the open),
-/// or one that turns no face when every face rests. Run under each seed of `SEEDS`.
+/// A listener's read reads the face that holds its client's link, turned whole or stepped with no
+/// look, and passes over the dial role's face, which dials nothing and holds no link: a look at it
+/// would move nothing, and the session's own bookkeeping is its own entry's (`CoopEngine::end_pass`),
+/// not a face's look. With no client, the read turns no face at all. The listener is read on the
+/// test's thread, the client handed to the world. CONTROL: the read's walk reached the dial role's
+/// row. Turned red by a read that turns a face at rest (`FaceMarks::rests` in
+/// `CoopEngine::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
+/// under each seed of `SEEDS`.
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {
     each_seed(|seed| {
@@ -778,11 +775,16 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
         let (listener, endpoint) = world_reader(&sim, |config| config.zid = config_zid(0xa2));
         let turns = |engine: &IpEngine| engine.takes.face_turns.load(Ordering::SeqCst);
         let before = turns(&listener);
+        let passes = listener.takes.face_passes.load(Ordering::SeqCst);
         let _ = SessionDrive::read(&*listener, false);
+        assert!(
+            listener.takes.face_passes.load(Ordering::SeqCst) > passes,
+            "CONTROL: the read's walk reached the dial role's row"
+        );
         assert_eq!(
             turns(&listener) - before,
-            1,
-            "with no client the dial role's face is turned all the same"
+            0,
+            "with no client the dial role's face at rest is passed over"
         );
         let _peer = arrived(&sim, &listener, 1, || {
             world_client(&sim, &endpoint, 3, 0xc2)
@@ -1454,7 +1456,7 @@ fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
 /// by its own look, and so is each of two beside each other: what one face is decides nothing of
 /// another's mark, a read stepping with no look every face found quiet. Once one client has gone
 /// the other is quiet still. CONTROL: a listener with no client has no quiet face. Turned red by a
-/// look that never marks its face quiet (`CoopEngine::quiet_until`), or one that holds a face
+/// look that leaves its face's life armed (`CoopEngine::arm_life`), or one that holds a face
 /// unquiet for another that does not rest. Run under each seed of `SEEDS`, every session handed
 /// to the world, the clock moved 10 ms a turn while a face is waited to be found quiet, so what
 /// the bookkeeping owes after a face comes up falls due and is served.
@@ -1651,6 +1653,7 @@ fn beside_a_keeping_client(
             },
         )
     });
+    let session = EngineHold::downgrade(&client);
     client
         .declare_entity_on_wire(
             "demo/held/**",
@@ -1660,11 +1663,10 @@ fn beside_a_keeping_client(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                        let _kept = holder.keep_query(query).expect("room to keep the query");
-                    },
-                ),
+                sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
+                    let engine = session.upgrade().expect("the session answering its query");
+                    let _kept = engine.keep_query(row).expect("room to keep the query");
+                }),
             },
         )
         .expect("the engine has queryables in this build");
@@ -1694,21 +1696,57 @@ fn quiet_beside_a_keeping_client(
     (listener, client, handed, heard)
 }
 
+/// When, on the world's clock, a get was answered and when its callback was let go of, each read
+/// at the first wait at rest after it (`watch_the_get`).
+#[derive(Clone, Default)]
+struct GetSeen {
+    answered: Arc<Mutex<Option<u64>>>,
+    ended: Arc<Mutex<Option<u64>>>,
+}
+
+/// Have the first wait at rest after `leg`'s get was answered note when on `clock` in `seen`, and
+/// the first after its callback was let go of note that too, the same wait when it was let go of
+/// by then. Set from inside the wait the get is
+/// asked in, so the read it was asked in, which runs on to the session's bound, is watched too.
+fn watch_the_get(clock: super::sim::SetClock, leg: Arc<Mutex<Leg>>, seen: GetSeen) {
+    let answered = leg.clone();
+    super::sim::beside_a_later_idle_wait(
+        move || !answered.lock().unwrap().replies.is_empty(),
+        move || {
+            let now_us = clock.now_us();
+            *seen.answered.lock().unwrap() = Some(now_us);
+            // The delivery that hands the timeout ends the call that held the retired row, and
+            // lets its callback go there: this wait is already after it.
+            if leg.lock().unwrap().ended {
+                *seen.ended.lock().unwrap() = Some(now_us);
+                return;
+            }
+            super::sim::beside_a_later_idle_wait(
+                move || leg.lock().unwrap().ended,
+                move || *seen.ended.lock().unwrap() = Some(clock.now_us()),
+            );
+        },
+    );
+}
+
 /// Ask `listener` a get of 300 ms on `demo/held/x` inside the first wait of its quiet pass that
 /// finds the world at rest, `also` run after it there, reading the listener as its read task
-/// reads it until the get was asked: the world's clock when it was asked, and its leg.
+/// reads it until the get was asked: the world's clock when it was asked, its leg, and when it was
+/// answered and ended (`watch_the_get`).
 fn ask_in_a_quiet_wait(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
     also: impl FnOnce() + 'static,
-) -> (u64, Arc<Mutex<Leg>>) {
+) -> (u64, Arc<Mutex<Leg>>, GetSeen) {
     const READS: usize = 64;
     let asked = AskedGet::default();
-    let (waiting, asking, clock, out) = (
+    let seen = GetSeen::default();
+    let (waiting, asking, clock, out, watched) = (
         listener.clone(),
         listener.clone(),
         sim.clock(),
         asked.clone(),
+        seen.clone(),
     );
     sim.beside_idle_wait(
         move || {
@@ -1721,8 +1759,9 @@ fn ask_in_a_quiet_wait(
             opts.timeout_ms = 300;
             let (issued, leg) = ask(&*asking, "demo/held/x", &opts, None, None);
             assert_eq!(issued, Ok(1), "one leg, the client's");
-            *out.lock().unwrap() = Some((clock.now_us(), leg));
+            *out.lock().unwrap() = Some((clock.now_us(), leg.clone()));
             also();
+            watch_the_get(clock, leg, watched);
         },
     );
     let mut reads = 0;
@@ -1732,34 +1771,42 @@ fn ask_in_a_quiet_wait(
         reads += 1;
     }
     let taken = asked.lock().unwrap().take();
-    taken.expect("the get asked")
+    let (asked_us, leg) = taken.expect("the get asked");
+    (asked_us, leg, seen)
 }
 
-/// The reads the read task makes after the wait a get was asked in, `asked_us` being when on the
-/// world's clock, end the get within its 300 ms and 1 ms of the world's clock: each read's wait
-/// ends by the deadline the leg lowered the bookkeeping's due to, though the session's wait bound
-/// is 10 s. CONTROL: the get still open as the wait it was asked in came back.
+/// The reads the read task makes from the wait a get was asked in, `asked_us` being when on the
+/// world's clock, answer the get with its timeout within its 300 ms and 1 ms of the world's clock,
+/// and let its callback go by then: each wait ends by the deadline the leg lowered the
+/// bookkeeping's due to, though the session's wait bound is 10 s. `seen` says when each came
+/// (`watch_the_get`). CONTROL: the get answered no earlier than its deadline.
 fn the_reads_end_the_get_by_its_deadline(
-    sim: &Sim,
     listener: &EngineHold<IpEngine>,
     asked_us: u64,
-    leg: &Arc<Mutex<Leg>>,
+    seen: &GetSeen,
 ) {
     const READS: usize = 64;
-    assert!(
-        !leg.lock().unwrap().ended,
-        "CONTROL: the get open as the wait it was asked in came back"
-    );
     let mut reads = 0;
-    while !leg.lock().unwrap().ended {
+    while seen.ended.lock().unwrap().is_none() {
         assert!(reads < READS, "the get ended by the read task's reads");
         listener.read_as_task().expect("the session is open");
         reads += 1;
     }
-    let ran_us = sim.clock().now_us() - asked_us;
+    let answered = *seen.answered.lock().unwrap();
+    let answered_us = answered.expect("answered before it ended") - asked_us;
     assert!(
-        ran_us <= 301_000,
-        "the get ended {ran_us} us after it was asked with 300 ms"
+        answered_us >= 300_000,
+        "CONTROL: the get answered {answered_us} us after it was asked, before its deadline"
+    );
+    assert!(
+        answered_us <= 301_000,
+        "the get answered {answered_us} us after it was asked with 300 ms"
+    );
+    let ended = *seen.ended.lock().unwrap();
+    let ended_us = ended.expect("ended") - asked_us;
+    assert!(
+        ended_us <= 301_000,
+        "the get's callback let go of {ended_us} us after it was asked with 300 ms"
     );
 }
 
@@ -1778,7 +1825,7 @@ fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg:
 /// client is handed to the world, and the world spends each wait that finds it at rest; inside the
 /// first wait of a quiet pass the get is asked and the client puts, whose batch ends that wait as
 /// it would on a host. The client keeps the query and never answers. CONTROL: the face is found
-/// quiet, the get open as that wait came back, the put heard. Turned red by a read whose wait
+/// quiet, the get not ended before its deadline, the put heard. Turned red by a read whose wait
 /// keeps the bound it was gathered at, which waits the session's bound of 10 s past the get's
 /// 300 ms. Run under each seed of `SEEDS`.
 #[test]
@@ -1787,10 +1834,10 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
         let sim = Sim::new(seed);
         let (listener, client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
         let putting = client.clone();
-        let (asked_us, leg) = ask_in_a_quiet_wait(&sim, &listener, move || {
+        let (asked_us, leg, seen) = ask_in_a_quiet_wait(&sim, &listener, move || {
             put(&putting, "demo/quiet/x", b"q");
         });
-        the_reads_end_the_get_by_its_deadline(&sim, &listener, asked_us, &leg);
+        the_reads_end_the_get_by_its_deadline(&listener, asked_us, &seen);
         assert!(heard.load(Ordering::SeqCst) > 0, "CONTROL: the put heard");
         the_get_ends_by_its_deadline(&sim, &listener, &leg);
     });
@@ -1800,8 +1847,8 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
 /// nothing else arriving, ends that wait through the session's wake, and the reads after it end
 /// the get at its deadline: the leg lowered the bookkeeping's due and the ledger woke the read for
 /// it (`Ledger::owe_leg_due`). The listener is read as its read task reads it, its wake the one
-/// its open made, and the world spends each wait at rest. CONTROL: the get open as the wait it was
-/// asked in came back, and the get then ends by its deadline. Turned red by a get that wakes no
+/// its open made, and the world spends each wait at rest. CONTROL: the get not ended before its
+/// deadline, and then ended by it. Turned red by a get that wakes no
 /// read, whose wait then spends the session's bound of 10 s past the get's 300 ms. Run under each
 /// seed of `SEEDS`.
 #[test]
@@ -1809,9 +1856,9 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, _client, _handed, heard) = quiet_beside_a_keeping_client(&sim);
-        let (asked_us, leg) = ask_in_a_quiet_wait(&sim, &listener, || {});
+        let (asked_us, leg, seen) = ask_in_a_quiet_wait(&sim, &listener, || {});
         assert_eq!(heard.load(Ordering::SeqCst), 0, "CONTROL: nothing put");
-        the_reads_end_the_get_by_its_deadline(&sim, &listener, asked_us, &leg);
+        the_reads_end_the_get_by_its_deadline(&listener, asked_us, &seen);
         the_get_ends_by_its_deadline(&sim, &listener, &leg);
     });
 }
@@ -1938,20 +1985,23 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     });
 }
 
-/// A peer's declaration a step with no look reads is looked at by the read task's next read with
-/// no wait: the declaration moves a count the bookkeeping follows, which only a look settles, so
-/// that read makes a wait of no time and turns the face whole. The client declares a subscriber
-/// while the listener is quiet, which lands in the listener's link at once. CONTROL: the first
-/// read's quiet pass waited and its wait came back at the declaration, with no time spent. Turned
-/// red by a wait that keeps the bound with a count moved (`Core::idle_wait`), which spends the
-/// session's bound of 10 s before the look, or by a pass that steps the face with no look while
-/// the count is owed (`CoopEngine::quiet_reading`). Run under each seed of `SEEDS`.
+/// A peer's declaration a step with no look reads is served by the session's own entry at the end
+/// of that step's pass, at the clock the declaration came at, with no look at the face: the
+/// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
+/// now (`Core::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
+/// client declares a subscriber while the listener is quiet, which lands in the listener's link at
+/// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
+/// red by an end of the pass that serves the session only where it hands the buffer back
+/// (`CoopEngine::end_pass`'s `came`), which leaves the count to a whole pass at the session's
+/// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
 #[test]
-fn a_declaration_a_step_with_no_look_reads_is_looked_at_by_the_next_read_with_no_wait() {
+fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (listener, client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
         let ready = listener.takes.quiet_ends_ready.load(Ordering::Acquire);
+        let services = listener.services();
+        let looks = looks_of(&listener);
         let before = sim.clock().now_us();
         let _late = counting(&client, "demo/late/**");
         listener.read_as_task().expect("the session is open");
@@ -1959,12 +2009,50 @@ fn a_declaration_a_step_with_no_look_reads_is_looked_at_by_the_next_read_with_no
             listener.takes.quiet_ends_ready.load(Ordering::Acquire) > ready,
             "CONTROL: the quiet pass's wait came back at the declaration"
         );
-        let turns = listener.takes.face_turns.load(Ordering::Relaxed);
-        listener.read_as_task().expect("the session is open");
         assert!(
-            listener.takes.face_turns.load(Ordering::Relaxed) > turns,
-            "the read after the step looked at the face"
+            listener.services() > services,
+            "the session's entry served the declaration"
         );
-        assert_eq!(sim.clock().now_us(), before, "a wait spent its bound");
+        assert_eq!(
+            listener.takes.served_at_us.load(Ordering::Relaxed),
+            before,
+            "the entry served it with no wait"
+        );
+        assert_eq!(looks_of(&listener), looks, "no look at the face served it");
+    });
+}
+
+/// The looks a read made at its faces' lives, at the walk's turn or after the step.
+fn looks_of(session: &IpEngine) -> usize {
+    session.takes.face_turns.load(Ordering::Relaxed)
+        + session.takes.walk_looks.load(Ordering::Relaxed)
+}
+
+/// A read of the read task on a quiet world ends where its wait on the kept set spent the
+/// session's bound of 10 s with nothing found and nothing due by then, as zenoh-pico's read returns
+/// at its socket's timeout, with no look at the face: the read task's body reads again. CONTROL:
+/// the face found quiet, its life's entry at no time. Turned red by a pass that goes on past the
+/// bound (`CoopEngine::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
+/// world. Run under each seed of `SEEDS`.
+#[test]
+fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, _client, _handed, _heard) = quiet_beside_a_keeping_client(&sim);
+        assert_eq!(listener.quiet_faces(), 1, "CONTROL: the face found quiet");
+        let ends = listener.takes.bound_ends.load(Ordering::Relaxed);
+        let looks = looks_of(&listener);
+        let before = sim.clock().now_us();
+        listener.read_as_task().expect("the session is open");
+        assert_eq!(
+            listener.takes.bound_ends.load(Ordering::Relaxed),
+            ends + 1,
+            "the read ended at the session's bound"
+        );
+        assert!(
+            sim.clock().now_us() > before,
+            "the read's wait spent its bound"
+        );
+        assert_eq!(looks_of(&listener), looks, "no look at the face");
     });
 }

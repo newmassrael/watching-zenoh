@@ -377,6 +377,10 @@ In the release build (a) holds now, (b) is the gain (section 4), and (c) moves n
 trait is a set of statically resolved methods there; what (c) removes is the rule that every change
 of the door path compiles against two engines.
 
+(b) and (c) are carried by `docs/design/d3-one-call-path.md`, which gives each step of this note
+one owner: F7 is its D3-3, F8 its D3-4 and D3-5, F10 its D3-2 and D3-8, F11 its D3-9. Until P5 the
+trait stays as that note's compile-time contract (`SessionApi`, section 4.2), over L3's types.
+
 In the test builds, until phase P5, each change of the vocabulary (F4, F5, F7 to F10) is made in
 the same commit on the port's every implementor: `CoopEngine` (`crates/wz-capi-coop/src/engine.rs` @
 `impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for CoopEngine<L, C> {`),
@@ -635,6 +639,10 @@ Expected, unmeasured: F7a client and peer 0 to -300 (the marshal's out-of-line b
 pointer's store, one pointer less in each subscriber row of the region); receive Ir -2 to -8 a
 message for each subscriber (a load and an indirect call; `docs/win-budget/ir-receive.md` stage 7
 budgets two indirect calls, so this is under its target). F7b the api case -300 to -800.
+
+F7 is built as D3-3 of `docs/design/d3-one-call-path.md`: the set `AbiCallbacks` is L3's
+(`Session<A>`'s callback column), not the cooperative engine's third parameter, since D3 moves the rows
+into L3; the steps F7a and F7b and what holds them are unchanged.
 
 ## 5. A feature's cost after steps 4 and 5
 

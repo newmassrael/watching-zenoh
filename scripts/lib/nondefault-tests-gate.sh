@@ -1119,6 +1119,19 @@ tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transpor
 tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
 handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
 engine-rows,app-transport,group,transport-stats|tests::group_congested::"
+    # The session's one reader (`concurrent-reads` off, a default of the crate), as the zenoh-pico
+    # preset builds the engine: a read beside the reader reads nothing and no read leads another. The
+    # reader's seat itself (`engine::seat::tests::`), and the read task's tests on a host's links,
+    # the program's read beside the task among them (`tests::listen_host::`). The crate's other
+    # defaults are named, so the switch is the one the rows leave out. A build of one thread marks
+    # the seat with a flag, which the first row reads without `threads`.
+    "wz-capi-coop|hook|-default,std|engine::seat::tests::"
+    "wz-capi-coop|hook|-default,std,threads|engine::seat::tests::"
+    "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
+tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+handshake-regions,ext-body-rules,scouting-ext-read-past,outbound-key-canon,multicast-locator-keys,\
+query-replies-with-final,multicast-send-hold,accept-cookie,face-send-places,engine-rows,listen,query,\
+queryable|tests::listen_host::"
     # And with the lent-only receive the C library's final build selects (the session core's
     # `rx-lent-only`): a member's datagram is read where it lies and its records lent, its
     # declarations scoped by the member and its departure's retractions lent, and no table is handed
@@ -2137,6 +2150,21 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         tx-held-wait,\
         link-wire-reports\
         |group_locator::"
+    # The session core with no allocator (`-default`, without `alloc`), on the slot profile: the
+    # reader of a unit that is not a `Frame` reads a refused JOIN to its own end, so the message
+    # behind it in the unit is read next (`inbound::join_unit_tests`). The heap build reads it by
+    # the same reader; this is the build in which no other leg runs it. NOT YET MEASURED.
+    "wz-session-core|hook|\
+        -default,\
+        session-slot,\
+        session-unicast,\
+        codec-frame,\
+        codec-join,\
+        codec-keep-alive,\
+        codec-close,\
+        session-multicast,\
+        no_std\
+        |inbound::join_unit_tests::"
     # The send's behaviours beyond zenoh-pico's transport left out (`tx-probe`, `tx-expiry-run`,
     # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
     # builds the session core: the crate's defaults without the four, spelled out, over the first
