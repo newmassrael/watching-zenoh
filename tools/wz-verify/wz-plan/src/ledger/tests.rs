@@ -881,6 +881,7 @@ fn ledger_a_receipt_names_the_log_the_run_kept() {
         reads: vec![],
         tiers: vec![],
         opaque: vec![],
+        compared: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     repo.put("a.txt", "0\n");
