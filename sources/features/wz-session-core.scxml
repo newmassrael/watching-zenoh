@@ -39,6 +39,7 @@
   <sce:feature name="carries-query-replies-with-final"/>
   <sce:feature name="carries-scout-group-socket"/>
   <sce:feature name="carries-scout-rx-verdicts"/>
+  <sce:feature name="carries-scout-wildcard-ask"/>
   <sce:feature name="carries-scouting-ext-read-past"/>
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
@@ -79,6 +80,7 @@
   <sce:feature name="ext-pubsub-group-membership" requires="alloc wire-bincode"/>
   <sce:feature name="ext-pubsub-serde-codec" requires="alloc"/>
   <sce:feature name="face-departures"/>
+  <sce:feature name="fixed-by-engine-tokio"/>
   <sce:feature name="handshake-regions"/>
   <sce:feature name="host-address-text"/>
   <sce:feature name="initial-sn-compact"/>

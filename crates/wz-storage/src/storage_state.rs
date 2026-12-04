@@ -168,7 +168,7 @@ use crate::storage_replication::{
     build_digest, Digest, IntervalIdx, ReplicationConfig, ReplicationLog,
 };
 use wz_session_core::keyexpr_match::keyexpr_intersects;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::{EncodingHint, TimestampHint};
 use wz_session_core::sample_kind::SampleKind;
 use wz_session_core::sink::{SampleRef, SampleView};
@@ -1259,10 +1259,10 @@ impl<B: StorageBackend> StorageState<B> {
     /// querier gets the value back exactly as stored and can order the
     /// versions. The terminating `ResponseFinal` is the queryable dispatch
     /// path's job, not this. Runtime-agnostic (reads the query through
-    /// [`QueryView`], emits through the [`ReplyOut`] seam). zenoh
+    /// its [`QueryRef`], emits through the [`ReplyOut`] seam). zenoh
     /// `reply_query` (`storages_mgt/service.rs:546-622`).
-    pub fn answer_into(&self, view: &dyn QueryView, out: &mut dyn ReplyOut) {
-        for (key, versions) in self.reply_set(view.keyexpr()) {
+    pub fn answer_into(&self, view: &QueryRef<'_>, out: &mut dyn ReplyOut) {
+        for (key, versions) in self.reply_set(view.keyexpr) {
             for data in &versions {
                 // Upstream warns and carries on with the next key
                 // (`plugins/zenoh-plugin-storage-manager/src/storages_mgt/service.rs`

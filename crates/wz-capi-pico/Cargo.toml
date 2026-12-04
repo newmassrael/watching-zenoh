@@ -76,6 +76,8 @@ feature-sets = [
         "segment-sender",
         "supervision",
         "time-base",
+        "transfer-receiver",
+        "transfer-sender",
         "transport-link-serial",
         "transport-link-unixpipe",
         "transport-link-ws",
@@ -618,6 +620,28 @@ e2e-receiver = [
     "unstable-api",
     "dep:wz-app-frame",
     "wz-capi-core?/e2e-receiver",
+]
+# `transfer-receiver`: the joining of a message larger than one frame (`zext_transfer_receiver_*`):
+# each frame judged by an end-to-end receiver the program hands over, its payload read as a segment
+# of a segment profile, and the segments of each stream joined in storage the program lends, with
+# no allocation per frame. wz's own, off as the reference build is, part of the unstable surface,
+# and made over the receiving judge, so it implies `e2e-receiver`. The joining is
+# `wz-app-frame`'s; like the judge it selects no `std` and neither engine.
+transfer-receiver = [
+    "unstable-api",
+    "e2e-receiver",
+    "wz-capi-core?/transfer-receiver",
+]
+# `transfer-sender`: the sending side of a message larger than one frame (`zext_transfer_sender_*`):
+# the message cut into the segments a segment profile describes, each protected on one stream of an
+# end-to-end sender the program hands over and put on a publisher or handed to a visitor, written
+# into an area the sender allocates once. wz's own, off as the reference build is, part of the
+# unstable surface, and made over the protecting sender, so it implies `e2e-sender`. The cutting
+# and the protection are `wz-app-frame`'s; like the sender it selects no `std` and neither engine.
+transfer-sender = [
+    "unstable-api",
+    "e2e-sender",
+    "wz-capi-core?/transfer-sender",
 ]
 # `replay-cache`: the replay cache of a message (`zext_replay_publisher_*`,
 # `zext_replay_subscriber_*`): a publisher's ring of the frames it sent, answered on the message's
@@ -1402,6 +1426,8 @@ pinning-lock = [
     "e2e-sender",
     "e2e-receiver",
     "replay-cache",
+    "transfer-receiver",
+    "transfer-sender",
     "e2e-sender-demux",
     "message-catalog",
     "message-payload",

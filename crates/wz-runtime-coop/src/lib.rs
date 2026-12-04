@@ -134,7 +134,7 @@ pub use runtime_impl::CoopRuntime;
 #[cfg(feature = "session-slot")]
 pub use runtime_impl::RuntimeCell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use runtime_impl::{RuntimeForm, RuntimePlace, RuntimeRows};
+pub use runtime_impl::{RuntimePlace, RuntimeRows};
 #[cfg(feature = "runtime")]
 pub use time::{ClockSource, CoopTime};
 #[cfg(feature = "runtime")]
@@ -241,6 +241,11 @@ pub mod link_cells;
 // (`stream_link::StreamSocket`), and the batch framing and the driver are here.
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
+
+// The session's link over one platform socket, whatever its protocol: a datagram socket's flow or
+// a stream's, the one type a session names for a unicast link.
+#[cfg(feature = "session-unicast")]
+pub mod link_body;
 
 // The two links above as one network stack: a dial names its protocol, and the stack opens that
 // link, into the session slots on the slot profile (`IpStack`) and as the session shell's links on

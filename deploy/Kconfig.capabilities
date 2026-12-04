@@ -573,6 +573,24 @@ config WZ_CAP_SEGMENT_SENDER
 	  The sending side of a declared segment profile: one message cut into the pieces the profile's header describes, put on a publisher or handed to a callback (wz_capi_c_segment_sender_*, zext_segment_sender_*, wz-own doors).
 	  Exported by: pico, c.
 
+config WZ_CAP_TRANSFER_RECEIVER
+	bool "transfer-receiver"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_E2E_RECEIVER
+	help
+	  The receiving side of a transfer: protected segments judged, joined per stream into lent storage and handed back whole, a transfer let go told (zext_transfer_receiver_*, wz-own doors).
+	  Exported by: pico.
+
+config WZ_CAP_TRANSFER_SENDER
+	bool "transfer-sender"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_E2E_SENDER
+	help
+	  The sending side of a transfer: one message cut into protected segments, put on a publisher or handed to a visitor (zext_transfer_sender_*, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_E2E_SUPERVISION
 	bool "e2e-supervision"
 	default n

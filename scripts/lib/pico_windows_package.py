@@ -91,8 +91,9 @@ names, both when it names none, and prints each DLL's sizes, read from its own s
 `size` reads a library on Linux. That gate reads ELF libraries on Linux; a Windows DLL is measured only on Windows, so these
 cases are printed here and gate nothing.
 
-`--size-plan` and `--size-judge` hold the DLL a release ships, of each width, against zenoh-pico built
-as the same build on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
+`--size-plan` and `--size-judge` hold the DLL a release ships, of each of zenoh-pico's threading arms
+(the one its package's build statement states) and each width, against zenoh-pico built as the same
+build in that arm on Windows, by its row of `deploy/pico_host_ceiling.json` (`CEILING_CASES`,
 docs/upstream-parity.md D9), the table and the rule of a row the Linux size gate holds its pico cases
 by (`pico_host_ceiling.py`). The release DLL carries wz's own doors, which zenoh-pico has no switch
 of, so it has no win target: its row is a ratchet that only refuses growth (`CASE_TARGETS`, D9 rule
@@ -129,14 +130,15 @@ adds over a base, so a row counts its own door's bytes and none of a door it bri
 at its reading until it is within the budget and then by a lock at it, and each behaviour to a
 ratchet that only refuses growth (`CASE_TARGETS`). It refuses
 a reading whose zenoh-pico is not the same build of a library it builds (a feature that turns a
-switch of zenoh-pico's on), and the release's features that are not `LIKE_PROFILE`'s and exactly
+switch of zenoh-pico's on), a reading of the single-threaded library, whose twin is not built here
+(`features_arm_refusal`), and the release's features that are not `LIKE_PROFILE`'s and exactly
 `HELD_APART` are a finding.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
 finding, and so is a package whose manifest's name, directory or zip is not the name the manifest
 makes it (`name_findings`), and one whose files do not say one threading arm of zenoh-pico's: its
-build statement's `multi-thread` switch, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
+build statement's `multi-thread` capability, its config.h's `Z_FEATURE_MULTI_THREAD` and the door of
 that arm each build's library exports (`package_findings`), since the libraries of the two arms have
 one file name and a DLL carries no ABI stamp. `--test` is the regression test of a zip on a Windows host: it
 extracts and verifies it (both checks), then compiles `crates/wz-capi-pico/csrc/pico_layout_pins.c` (whose static assertions hold the words
@@ -193,9 +195,14 @@ on a finding.
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
   maps to one neutral name, so no path of the build host, no crate and no file name is in a
-  shipped file. Each shipped file (every DLL and import library, and the headers) is held to
-  `shipped_names.py`, and one that holds a path of the build or an internal name refuses the
-  package. Whether two builds give the same bytes is not measured here.
+  shipped file. Each shipped file (every DLL and import library, the headers and the
+  configuration documents) is held to `shipped_names.py`, and one that holds a path of the build
+  or an internal name refuses the package. The headers and the configuration documents are read as
+  text too (`shipped_text_findings`): a name of the core in their prose, a directory of the source
+  tree, and wz's header by its default name in a package that ships it under another, refuse it.
+  wz's headers are written in wz's default names and shipped in the package's (`copy_text_named`),
+  so a header names wz's header by the name the package gives it. Whether two builds give the same
+  bytes is not measured here.
 * The notices are derived, never listed: the packages are the normal-dependency graph of the build
   (`cargo tree` with the profile's features for the target, procedural macros apart), each joined
   with its manifest (`cargo metadata`) for its licence expression, source, and the licence, copyright
@@ -293,9 +300,13 @@ SIZE_CASES = (
     ("pico-client-coop-nostd-windows", f"{ENGINE_FEATURE},link-udp",
      ["--profile", NOSTD_PROFILE, "--config", NOSTD_CONFIG]),
 )
-# The DLL a release ships, of each width, held against zenoh-pico by its row of
-# `deploy/pico_host_ceiling.json`: the case -> its width.
-CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
+# The DLL a release ships, of each of zenoh-pico's threading arms and each width, held against
+# zenoh-pico built as the same build, in the same arm, by its row of `deploy/pico_host_ceiling.json`:
+# the case -> its width. The stem names the arm (true for the multi-threaded one), which a package's
+# build statement states (`statement_multi_threaded`), so the case is read from the package and not
+# from its name (`ceiling_case`).
+CEILING_STEMS = {True: "pico-release-windows", False: "pico-release-st-windows"}
+CEILING_CASES = {f"{CEILING_STEMS[multi]}-{arch}": arch for multi in (True, False) for arch in ARCHES}
 # The release DLL's like-for-like twin: zenoh-pico's preset with every switch of zenoh-pico's the
 # release turns on (the peer role, the advanced plane, the unstable API, connectivity and the admin
 # space), and nothing zenoh-pico has no switch of, so the reference derived from its features is the
@@ -309,16 +320,18 @@ CEILING_CASES = {f"pico-release-windows-{arch}": arch for arch in ARCHES}
 # asks nothing of zenoh-pico there and is held apart as a plane of wz's own, its row the bytes it
 # and what it links statically add over the twin, against zenoh-pico's DLL without it.
 LIKE_PROFILE = "host-peer-admin"
-# The profiles that are another arm of the header than a frozen profile: each is the frozen profile
-# it names with one layout switch more (a capability that changes the size of a struct a program
+# The profiles that are another arm of the header than a base profile: each is the base profile it
+# names with one layout switch more (a capability that changes the size of a struct a program
 # allocates, `crates/wz-capi-pico/src/revision.rs`) and, at most, other numbers of zenoh-pico's
 # value switches (the limits `wz_config.limit_rows` anchors them to). A combination of layout
-# switches a frozen arm has not is another arm, never a change of the frozen one (owner's delegated
-# ruling, 2026-12-03): the C ABI froze `host-peer` and `host-peer-ext` on 2026-12-02 without the
-# admin space, whose `auto_start_admin_space` grows the open options, so the release and its twin
-# are those two and the admin space, at the numbers zenoh-pico's build for a host states (owner's
-# delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf), where the frozen two
-# keep zenoh-pico's CMake defaults. The selftest holds each pair to those differences.
+# switches an arm has not is another arm, never a change of that one (owner's delegated ruling,
+# 2026-12-03), since within one ABI major an arm's layout only grows (rule R0 of
+# docs/design/zext-conventions.md): the baselines have held `host-peer` and `host-peer-ext` since
+# 2026-12-02 without the admin space, whose `auto_start_admin_space` grows the open options, so
+# the release and its twin are those two and the admin space, at the numbers zenoh-pico's build for
+# a host states (owner's delegated ruling, 2026-12-03; configs/profiles/host-peer-ext-admin.conf),
+# where the base two keep zenoh-pico's CMake defaults. The selftest holds each pair to those
+# differences.
 LAYOUT_ARMS = {
     "host-peer-admin": ("host-peer", "admin-space"),
     "host-peer-ext-admin": ("host-peer-ext", "admin-space"),
@@ -375,7 +388,8 @@ RELEASE_DOORS = (
     "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
     "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
-    "tls-mbedtls", "token-state", "tx-expiry-run", "udp-listen",
+    "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender", "tx-expiry-run",
+    "udp-listen",
 )
 RELEASE_BEHAVIOURS: tuple[str, ...] = ()
 # Every feature held apart over the twin, the doors first.
@@ -531,6 +545,9 @@ FIXED_FILES = (
     ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
     ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
 )
+# The directories of the files a program or a tool reads besides the binaries: the headers and the
+# configuration documents, read as text by `shipped_text_findings`.
+SHIPPED_TEXT_DIRS = ("include", "config")
 # The usage notes, rendered with the package's names (`named_text`), and wz's own header, copied
 # under the name the package gives it.
 README = PACKAGE_DOCS / "README.md"
@@ -980,10 +997,12 @@ def notice_table(rows: list[dict]) -> list[str]:
 
 def render_notices(built_as: str, target: str, linked: list[dict], compile_time: list[dict], rust: dict,
                    pico: dict, libraries: tuple[str, ...] = (LIBRARY,),
-                   crates: tuple[str, ...] = (CRATE,), major: int | None = None) -> str:
+                   crates: tuple[str, ...] = (CRATE,), major: int | None = None,
+                   ext_header: str = DEFAULT_EXT_HEADER) -> str:
     """THIRD-PARTY-NOTICES.md: what the libraries link and the texts that cover it, `built_as` the
     build whose features the graph is read with, in words (`resolve_build`'s `said`), each DLL
-    named as it ships (`dll_file` of `major`)."""
+    named as it ships (`dll_file` of `major`) and wz's header by the name `ext_header` it ships
+    under."""
     textless = [row for row in linked if not row["texts"]]
     one = len(libraries) == 1
     named = " and ".join(f"`release/bin/{dll_file(lib, major)}` and `debug/bin/{dll_file(lib, major)}`"
@@ -1030,7 +1049,8 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "",
         "## The zenoh-pico headers",
         "",
-        "The headers under `include/`, except `include/zext.h`, `include/zext_spi.h` and `include/zext/`, are",
+        f"The headers under `include/`, except `include/{ext_header}`, `include/{SPI_HEADER.name}` and "
+        f"`include/{EXT_DIR.name}/`, are",
         "zenoh-pico's",
         f"(version {pico['version']}, commit {pico['commit']}), under Apache-2.0 OR EPL-2.0:",
         f"`{pico['dir']}/LICENSE` and `{pico['dir']}/NOTICE.md`. `include/zenoh-pico/config.h` is",
@@ -1089,16 +1109,26 @@ def verify_findings(directory: pathlib.Path) -> list[str]:
     return out
 
 
-def statement_multi_threaded(statement: object) -> bool:
-    """Whether a build statement (`wz_config.conformance_statement`) states zenoh-pico's
-    multi-threaded arm: its `arm` row of `THREAD_SWITCH`. A statement with no such row, or with
-    it twice, is refused: a statement of the pico ABI states every layout switch of it."""
-    rows = statement.get("arm") if isinstance(statement, dict) else None
-    found = ([row.get("on") for row in rows if isinstance(row, dict) and row.get("id") == THREAD_SWITCH]
+def statement_capability(statement: object, cid: str) -> bool:
+    """Whether a build statement (`wz_config.conformance_statement`) states the capability `cid`
+    supported: its one `capabilities` row of that id. A statement lists every capability of its
+    ABI, the off ones too, so one with no such row, with it twice, or with a support that is not
+    true or false is refused rather than read as off."""
+    rows = statement.get("capabilities") if isinstance(statement, dict) else None
+    found = ([row.get("supported") for row in rows if isinstance(row, dict) and row.get("id") == cid]
              if isinstance(rows, list) else [])
-    if len(found) != 1 or not isinstance(found[0], bool):
-        raise Refusal(f"the build statement states the {THREAD_SWITCH} arm switch {len(found)} times, not once")
+    if len(found) != 1:
+        raise Refusal(f"the build statement states the {cid} capability {len(found)} times, not once")
+    if not isinstance(found[0], bool):
+        raise Refusal(f"the build statement states the {cid} capability as {found[0]!r}, not true or false")
     return found[0]
+
+
+def statement_multi_threaded(statement: object) -> bool:
+    """Whether a build statement states zenoh-pico's multi-threaded arm. Every layout switch of
+    the pico ABI is a capability (`wz_config.arm_switches`), so the arm is the statement's
+    `THREAD_SWITCH` capability row (`statement_capability`) and its `arm` list is empty."""
+    return statement_capability(statement, THREAD_SWITCH)
 
 
 def thread_arm_findings(statement: object, header: str, exports: dict[str, list[str]]) -> list[str]:
@@ -1279,7 +1309,7 @@ def release_notes(template: str, facts: dict) -> str:
     built = (f"- Preset: `{preset}`, the library's default build for the preset, which the "
              "performance matrix measures and no release carries" if preset is not None else
              f"- Profile: `{facts['profile']}`")
-    answers = any(c["id"] == DIGEST_DOOR and c["supported"] for c in statement["capabilities"])
+    answers = statement_capability(statement, DIGEST_DOOR)
     form = ("one library, `" + files[0] + "`" if len(libraries) == 1 else
             "the core and the additional library built apart from one feature list, "
             + ", ".join(f"`{dll}`" for dll in files) + " (a program links both)")
@@ -1478,8 +1508,10 @@ def pe_export_table(image: bytes) -> tuple[str, list[tuple[str, bool]]]:
 
 def module_definition(dll: str, exports: list[tuple[str, bool]]) -> str:
     """A module-definition file that names the DLL `dll` and exports `exports`, a data export
-    marked `DATA`: what the linker reads by `/DEF`, and writes into the DLL's export directory and
-    its import library."""
+    marked `DATA`, which the linker reads by `/DEF`: the exports go into the DLL's export
+    directory and its import library, a data export with no call thunk in the import library. Its
+    `LIBRARY` name does not name the DLL a link writes; the output file does (`named_link`), and
+    the name is given equal to it."""
     lines = [f'LIBRARY "{dll}"', "EXPORTS"] + [f"    {name}{' DATA' if data else ''}" for name, data in exports]
     return "\n".join(lines) + "\n"
 
@@ -1547,9 +1579,13 @@ def unwind_bytes(image: bytes) -> int:
     return sum(size for name, size, _ in pe_sections(image) if name == ".pdata")
 
 
-def ceiling_case(arch: str) -> str:
-    """The ceiling case of the release DLL of the width `arch`."""
-    return next(case for case, width in CEILING_CASES.items() if width == arch)
+def ceiling_case(arch: str, multi: bool) -> str:
+    """The ceiling case of the release DLL of the width `arch` in zenoh-pico's multi-threaded arm
+    (`multi`) or its single-threaded one."""
+    case = f"{CEILING_STEMS[multi]}-{arch}"
+    if CEILING_CASES.get(case) != arch:
+        raise Refusal(f"no release DLL is of the width {arch}")
+    return case
 
 
 def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
@@ -1559,9 +1595,13 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     performance matrix's derivation) and every value switch its build statement's limits state
     otherwise than zenoh-pico's default (`reference_facts`), with the CMake platform of the width
     and `REFERENCE_CMAKE`.
+    The case is the one of the threading arm the package's build statement states
+    (`statement_multi_threaded`), each arm's library a release ships read alike, and zenoh-pico is
+    built in that arm: the switch of the arm (`THREAD_MACRO`) derived from the package's features
+    must say the statement's arm.
     `table` is the feature table of wz-capi-pico, `decl` the declaration. A package of another form
-    than the one a release ships, a preset's package, a package of the single-threaded library, whose
-    rows are not declared, and one naming a feature the crate does not have, are refused."""
+    than the one a release ships, a preset's package, one whose statement states no arm or one its
+    features do not build, and one naming a feature the crate does not have, are refused."""
     arch = arch_of_target(manifest.get("target", ""))
     stdlib, form = stdlib_of(manifest), form_of(manifest)
     if form not in RELEASE_FORMS:
@@ -1570,15 +1610,19 @@ def size_facts(manifest: dict, table: dict, decl: dict) -> dict:
     if manifest.get("preset") is not None:
         raise Refusal(f"the ceiling holds the DLL a release ships, and this package is "
                       f"{manifest['preset']}'s preset")
-    if manifest.get("profile") in THREAD_ARMS:
-        raise Refusal(f"the ceiling's rows hold the multi-threaded release DLL, and this package is "
-                      f"{manifest['profile']}, the single-threaded library, whose rows are not declared "
-                      "(docs/release-proof-pico-windows.md W04)")
     features = manifest.get("features")
     if not isinstance(features, list) or not features or not all(isinstance(f, str) for f in features):
         raise Refusal("the package's manifest lists no features of its build")
-    limits = statement_limits(manifest.get("statement"), "the package's build statement")
-    return {"case": ceiling_case(arch), **reference_facts(arch, features, table, decl, limits)}
+    statement = manifest.get("statement")
+    limits = statement_limits(statement, "the package's build statement")
+    multi = statement_multi_threaded(statement)
+    facts = reference_facts(arch, features, table, decl, limits)
+    derived = facts["reference_switches"].get(THREAD_MACRO)
+    if derived != int(multi):
+        raise Refusal(f"the package's build statement states the {THREAD_WORDS[multi]} arm, and its features "
+                      f"ask zenoh-pico for {THREAD_MACRO} {derived}: its reference would not be built in "
+                      f"the package's arm")
+    return {"case": ceiling_case(arch, multi), **facts}
 
 
 def statement_limits(statement: object, said: str) -> dict[str, int]:
@@ -1610,6 +1654,19 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG}
+
+
+def features_arm_refusal(plan: dict) -> str | None:
+    """Why `--size-features` cannot grade the reading of `plan`, or None: the like-for-like library
+    and every feature held apart over it are built from `LIKE_PROFILE`, of zenoh-pico's multi-threaded
+    arm, so only a reading of the release DLL of that arm is a same build of them. A reading of the
+    single-threaded library is graded by `--size-judge` alone."""
+    arch = plan.get("arch")
+    if arch in ARCHES and plan.get("case") == ceiling_case(arch, True):
+        return None
+    return (f"the reading is of {plan.get('case')}, and the like-for-like library and the features over it "
+            f"are read beside the release DLL of the multi-threaded arm ({LIKE_PROFILE}): grade this "
+            f"reading with --size-judge alone")
 
 
 def plan_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -1989,6 +2046,36 @@ def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str) -> None:
     dst.write_text(with_ext_header(src.read_text(encoding="utf-8"), header), encoding="utf-8", newline="")
 
 
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming) -> None:
+    """Copy a text of wz's own the package ships as a program reads it (a header), written in wz's
+    default names, with the package's names in it (`named_text`), so it names no file the package
+    does not carry; byte for byte under the default names."""
+    if (naming.library, naming.ext_header) == (LIBRARY, DEFAULT_EXT_HEADER):
+        copy(src, dst)
+        return
+    if not src.is_file():
+        raise Refusal(f"{src.name} is missing")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(named_text(src.read_text(encoding="utf-8"), naming), encoding="utf-8", newline="")
+
+
+def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
+    """What the headers and the configuration documents of the package staged in `stage`
+    (`SHIPPED_TEXT_DIRS`) hold that a shipped file must not: `rule`'s findings, which every
+    shipped file is held to, and, read as text (`shipped_names.text_findings`), a name of the core
+    in prose, a directory of the source tree, and wz's header by its default name when the package
+    ships it under another. The library's names and the header's name the package gives are its
+    own."""
+    absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
+    own = tuple(rule.own) + (naming.library, naming.ext_header)
+    out: list[str] = []
+    for directory in SHIPPED_TEXT_DIRS:
+        if (stage / directory).is_dir():
+            out += shipped_names.path_findings(stage / directory, rule, stage)
+            out += shipped_names.text_path_findings(stage / directory, stage, own, absent)
+    return out
+
+
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
     sysroot = pathlib.Path(run(["rustc", "--print", "sysroot"], CRATES).strip())
     docs = sysroot / "share" / "doc" / "rust"
@@ -2022,57 +2109,76 @@ def copy_texts(stage: pathlib.Path, rows: list[dict]) -> None:
             copy(row["dir"] / text, stage / text_dir(row) / text)
 
 
-def copy_library(report: str, library: str, where: str, stage: pathlib.Path,
-                 symbols: pathlib.Path, major: int | None = None) -> pathlib.Path:
-    """Copy the DLL of `library` cargo's `report` names, under its file name in the package
-    (`dll_file` of `major`), and its import library into the `where` build of the package
-    `stage`, and its symbols into the same build of the kept symbols `symbols`, and say where the
-    DLL was."""
+@dataclass(frozen=True)
+class LinkedLibrary:
+    """The files one link of a library wrote: its DLL, its import library and its symbols."""
+    dll: pathlib.Path
+    implib: pathlib.Path
+    pdb: pathlib.Path
+
+
+def reported_link(report: str, library: str, which: str) -> LinkedLibrary:
+    """The files of the link of `library` cargo's `report` names, `which` saying which link. The
+    linker writes the import library and the symbols beside the DLL, by its name, whether or not
+    cargo lists them; `copy_library` refuses one that is not there."""
     files = artifact_files(report, library)
     dll = pick(files, ".dll")
     if dll is None:
-        raise Refusal(f"cargo reported no single DLL of {library} for the {where} build: {files}")
-    # The linker writes the import library and the symbols beside the DLL, by its name, whether
-    # or not cargo lists them; `copy` refuses one that is not there.
-    implib = pick(files, ".dll.lib") or dll.parent / f"{dll.name}.lib"
-    pdb = pick(files, ".pdb") or dll.with_suffix(".pdb")
-    copy(dll, stage / shipped_dll(where, library, major))
-    copy(pdb, symbols / where / "bin" / f"{library}.pdb")
-    copy(implib, stage / where / "lib" / f"{library}.lib")
-    return dll
+        raise Refusal(f"cargo reported no single DLL of {library} for the {which}: {files}")
+    return LinkedLibrary(dll, pick(files, ".dll.lib") or dll.parent / f"{dll.name}.lib",
+                         pick(files, ".pdb") or dll.with_suffix(".pdb"))
 
 
-def named_link(first: str, link_again, library: str, major: int, scratch: pathlib.Path) -> str:
-    """The one library linked under the file name it ships as (`dll_file`), and cargo's report of
-    that link. Cargo names a cdylib by its target, which holds no `-`, so the first link (`first`,
-    cargo's report) writes `<library>.dll`. Its export table, each data export marked, is written
-    as a module-definition file whose `LIBRARY` is `<library>-<major>.dll` into `scratch`, and
-    the same build is linked again with it (`link_again`, called with the compiler's arguments that
-    hand the file to the linker): the linker reads the last `/DEF` it is given and records that name
-    in the DLL's export directory and in its import library, as it records the name of a DLL it
-    writes under it. A second link that exports otherwise than the first, or that records another
-    name, is refused."""
-    dll = pick(artifact_files(first, library), ".dll")
-    if dll is None:
-        raise Refusal(f"cargo reported no single DLL of {library}")
-    _, exports = pe_export_table(dll.read_bytes())
+def copy_library(linked: LinkedLibrary, library: str, where: str, stage: pathlib.Path,
+                 symbols: pathlib.Path, major: int | None = None) -> None:
+    """Copy the DLL of `library`'s link `linked`, under its file name in the package (`dll_file`
+    of `major`), and its import library into the `where` build of the package `stage`, and its
+    symbols into the same build of the kept symbols `symbols`."""
+    copy(linked.dll, stage / shipped_dll(where, library, major))
+    copy(linked.pdb, symbols / where / "bin" / f"{library}.pdb")
+    copy(linked.implib, stage / where / "lib" / f"{library}.lib")
+
+
+def named_link(first: str, link_again, library: str, major: int, scratch: pathlib.Path) -> LinkedLibrary:
+    """The one library linked under the file name it ships as (`dll_file`), and the files that
+    link wrote. Cargo names a cdylib by its target, which holds no `-`, so the first link
+    (`first`, cargo's report) writes `<library>.dll`. The same build is linked again
+    (`link_again`, called with the compiler's arguments that reach the linker after rustc's own)
+    with `/OUT:<scratch>/<library>-<major>.dll`. Both linkers take the last `/OUT` given and record
+    the output file's name in the export directory: lld-link takes it from `/OUT` alone, and
+    MSVC's link.exe ignores a `LIBRARY` name that differs from it (warning LNK4070). A `LIBRARY`
+    name names only the import library's entries, under lld-link, so it is given equal to the
+    output file's. `/IMPLIB:<scratch>/<library>.lib` and `/PDB:<scratch>/<library>.pdb` keep the
+    import library and the symbols under the library's name, the symbols' name being the one the
+    DLL records (`/PDBALTPATH:%_PDB%`). The first link's export table, each data export marked, is
+    handed over as the module-definition file `<scratch>/<library>.def` (the last `/DEF` given is
+    the one read). The files are read from `scratch`, never from cargo's report, which names the
+    first link's; those a previous link left there are removed first, so a link that writes
+    nothing is refused. A second link that exports otherwise than the first, or whose export
+    directory records another name, is refused."""
+    first_dll = reported_link(first, library, "first link").dll
+    _, exports = pe_export_table(first_dll.read_bytes())
     if not exports:
-        raise Refusal(f"{dll.name} exports nothing")
+        raise Refusal(f"{first_dll.name} exports nothing")
     name = dll_file(library, major)
     scratch.mkdir(parents=True, exist_ok=True)
+    linked = LinkedLibrary(scratch / name, scratch / f"{library}.lib", scratch / f"{library}.pdb")
+    for path in (linked.dll, linked.implib, linked.pdb):
+        path.unlink(missing_ok=True)
     definition = scratch / f"{library}.def"
     definition.write_text(module_definition(name, exports), encoding="utf-8", newline="\n")
-    report = link_again(("-C", f"link-arg=/DEF:{definition}"))
-    again = pick(artifact_files(report, library), ".dll")
-    if again is None:
-        raise Refusal(f"cargo reported no single DLL of {library} for its link as {name}")
-    recorded, exported = pe_export_table(again.read_bytes())
+    link_again(("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{linked.dll}",
+                "-C", f"link-arg=/IMPLIB:{linked.implib}", "-C", f"link-arg=/PDB:{linked.pdb}"))
+    missing = [path.name for path in (linked.dll, linked.implib, linked.pdb) if not path.is_file()]
+    if missing:
+        raise Refusal(f"the link of {name} wrote no {', '.join(missing)} into {scratch}")
+    recorded, exported = pe_export_table(linked.dll.read_bytes())
     if exported != exports:
         raise Refusal(f"the link of {name} exports otherwise than the link it was made from: "
                       f"{sorted(set(exported) ^ set(exports))[:8]}")
     if recorded != name:
         raise Refusal(f"the link of {name} records the DLL as {recorded or 'nothing'}")
-    return report
+    return linked
 
 
 def ship_rule(metadata: dict, target: str, crates: tuple[str, ...], directory: pathlib.Path,
@@ -2181,13 +2287,16 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     for src in sorted(p for p in include.rglob("*") if p.is_file()):
         copy(src, stage / "include" / src.relative_to(include))
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    copy(EXT_HEADER, stage / "include" / naming.ext_header)
-    copy(SPI_HEADER, stage / "include" / SPI_HEADER.name)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy(src, stage / "include" / EXT_DIR.name / src.name)
-    found = shipped_names.path_findings(stage / "include", ship_check, stage)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming)
+    for rel, src in FIXED_FILES:
+        copy(src, stage / rel)
+    found = shipped_text_findings(stage, ship_check, naming)
     if found:
-        raise Refusal("the headers hold what a shipped file must not: " + "; ".join(found))
+        raise Refusal("the headers and the configuration documents hold what a shipped file must not: "
+                      + "; ".join(found))
 
     lib_args = library_args(features, dependency)
     try:
@@ -2206,11 +2315,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # own builds keep theirs.
     nostd_dir = pathlib.Path(metadata["target_directory"]) / "pico-nostd"
 
-    def packaged(report: str, library: str, where: str) -> None:
-        """The library into the package, and the sizes of the release build's DLL printed. The C
-        library's DLL that would not load without Visual Studio's C runtime is refused, and so is
-        one whose export directory or import library names another file than the one it ships as."""
-        dll = copy_library(report, library, where, stage, symbols, major)
+    def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
+        """The library of the link `linked` into the package, and the sizes of the release build's
+        DLL printed. The C library's DLL that would not load without Visual Studio's C runtime is
+        refused, and so is one whose export directory or import library names another file than
+        the one it ships as."""
+        copy_library(linked, library, where, stage, symbols, major)
+        dll = linked.dll
         file = dll_file(library, major)
         if library != EXT_LIBRARY:
             findings = library_findings(dll.read_bytes())
@@ -2242,15 +2353,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                     tool="rustc", target_dir=nostd_dir, message_format="json-render-diagnostics",
                     rustc_args=tuple(LINK_ARGS) + extra), workspace, build_env)
             # Linked once as cargo names it, and again under the name it ships as (`named_link`).
-            report = named_link(single(()), single, naming.library, abi, nostd_dir / "named-link" / where)
-            packaged(report, naming.library, where)
+            linked = named_link(single(()), single, naming.library, abi, nostd_dir / "named-link" / where)
+            packaged(linked, naming.library, where)
             continue
         configs.append(APART_CONFIG)
         report = run(capi_library_build.cargo_command(
             CRATES / "Cargo.toml", LIB_CRATE, target, configs, lib_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
             CRATES, build_env)
-        packaged(report, LIBRARY, where)
+        packaged(reported_link(report, LIBRARY, f"{where} build"), LIBRARY, where)
         # The additional library's imports name the core's DLL themselves (`raw-dylib`), so its link
         # needs no import library of the core. It takes the core's flags, so the crates both link are
         # compiled once.
@@ -2258,10 +2369,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
             CRATES / "Cargo.toml", EXT_CRATE, target, configs, ext_args, profile=profile, tool="rustc",
             target_dir=split_dir, message_format="json-render-diagnostics", rustc_args=tuple(LINK_ARGS)),
             CRATES, build_env)
-        packaged(report, EXT_LIBRARY, where)
+        packaged(reported_link(report, EXT_LIBRARY, f"{where} build"), EXT_LIBRARY, where)
 
-    for rel, src in FIXED_FILES:
-        copy(src, stage / rel)
     (stage / "README.md").write_text(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
                                      encoding="utf-8", newline="\n")
     for src in package_examples(multi):
@@ -2292,7 +2401,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     pico = pico_notice(stage)
     (stage / "THIRD-PARTY-NOTICES.md").write_text(
         render_notices(plan["said"], target, linked, compile_time, rust, pico, libraries,
-                       tuple(crate_name for crate_name, _ in graphs), major),
+                       tuple(crate_name for crate_name, _ in graphs), major, naming.ext_header),
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
@@ -2540,6 +2649,9 @@ def size_features(reading_dir: pathlib.Path) -> int:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} names no width a package is made for")
     if not isinstance(release, list) or not release or not all(isinstance(f, str) for f in release):
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN} lists no features of the release DLL")
+    unread = features_arm_refusal(plan)
+    if unread:
+        raise Refusal(f"{reading_dir.name}/{SIZE_PLAN}: {unread}")
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     like_plan = resolve_profile(decl, LIKE_PROFILE)
@@ -3026,6 +3138,42 @@ def selftest() -> int:
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
     expect("an empty environment states nothing", stated_in_environment({}) == [])
+
+    # Every build statement a check below reads is one `wz_config.conformance_statement` writes from
+    # the declaration this tree carries, so no fixture states a shape a package's statement has not.
+    statement_decl = wz_config.load_decl()
+
+    def built_statement(features: list[str], limits: dict[str, int] | None = None,
+                        policies: dict[str, str] | None = None) -> dict:
+        unknown = sorted(set(limits or {}) - {lim["id"] for lim in statement_decl["limits"]}
+                         | set(policies or {}) - {pol["id"] for pol in statement_decl["policies"]})
+        if unknown:
+            raise ValueError(f"no limit or policy of the declaration is named {', '.join(unknown)}")
+        return wz_config.conformance_statement(
+            statement_decl, "pico", features,
+            {**{lim["id"]: lim["default"] for lim in statement_decl["limits"]}, **(limits or {})},
+            {**{pol["id"]: pol["default"] for pol in statement_decl["policies"]}, **(policies or {})},
+            {"kind": "test"})
+
+    def thread_rows(supported: list[object]) -> dict:
+        """A statement of this tree's shape whose multi-thread row is stated once per item."""
+        base = built_statement([])
+        return {**base, "capabilities": [c for c in base["capabilities"] if c["id"] != THREAD_SWITCH]
+                + [{"id": THREAD_SWITCH, "supported": s} for s in supported]}
+
+    expect("a pico statement states the threading arm as its multi-thread capability and no layout "
+           "switch, and the arm is read from that row",
+           built_statement([THREAD_SWITCH])["arm"] == [] and built_statement([])["arm"] == []
+           and statement_multi_threaded(built_statement(["query", THREAD_SWITCH])) is True
+           and statement_multi_threaded(built_statement(["query"])) is False)
+    for statement, word in ((thread_rows([]), "0 times, not once"), (thread_rows([True, True]), "2 times, not once"),
+                            (thread_rows(["yes"]), "not true or false"), ({}, "0 times, not once"),
+                            ({**thread_rows([]), "arm": [{"id": THREAD_SWITCH, "on": True}]}, "0 times, not once")):
+        try:
+            statement_multi_threaded(statement)
+            expect(f"a statement whose multi-thread row is not one true or false is refused ({word})", False)
+        except Refusal as err:
+            expect(f"the refusal of a statement's multi-thread row says so ({word}: {err})", word in str(err))
     expect("env lines read as a mapping", parse_env_lines(["WZ_LIMIT_A=3", "WZ_POLICY_B=x=y"])
            == {"WZ_LIMIT_A": "3", "WZ_POLICY_B": "x=y"})
     expect("a git reading turns long paths on, before the repository it reads",
@@ -3182,6 +3330,12 @@ def selftest() -> int:
                "`licenses/dual-1.2.3/LICENSE-MIT` |" in notices)
         expect("the notices name the target the graph was read for",
                "for `i686-pc-windows-msvc` (`cargo tree`)" in notices)
+        expect("the notices name wz's header by the name the package ships it under",
+               "except `include/zext.h`, `include/zext_spi.h` and `include/zext/`, are" in notices
+               and "except `include/pinned_ext.h`, `include/zext_spi.h`" in render_notices(
+                   "p", "i686-pc-windows-msvc", rows, [],
+                   {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0", "notice": "COPYRIGHT-library.html"},
+                   {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, ext_header="pinned_ext.h"))
         expect("a package with no text is listed under its own heading",
                "## Linked packages that ship no licence text (1)" in notices and "- bare 3.0.0: MIT" in notices)
         expect("the same rows give the same notices",
@@ -3280,13 +3434,13 @@ def selftest() -> int:
             (built / f"{LIBRARY}{suffix}").write_bytes(suffix.encode("ascii"))
         local = report.replace("/t/", built.as_posix() + "/")
         staged, kept = pathlib.Path(tmp) / "stage", pathlib.Path(tmp) / "kept"
-        copy_library(local, LIBRARY, "release", staged, kept)
+        copy_library(reported_link(local, LIBRARY, "release build"), LIBRARY, "release", staged, kept)
         expect("a package's build carries its DLL and its import library, and its symbols are kept apart",
                (staged / "release" / "bin" / f"{LIBRARY}.dll").read_bytes() == b".dll"
                and (staged / "release" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and not any(staged.rglob("*.pdb"))
                and (kept / "release" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
-        copy_library(local, LIBRARY, "debug", staged, kept, 1)
+        copy_library(reported_link(local, LIBRARY, "debug build"), LIBRARY, "debug", staged, kept, 1)
         expect("the one library's DLL ships under its ABI major, its import library and its symbols "
                "under the library's name",
                (staged / "debug" / "bin" / f"{LIBRARY}-1.dll").read_bytes() == b".dll"
@@ -3304,19 +3458,17 @@ def selftest() -> int:
     except Refusal:
         pass
 
-    statement = {"digest": "sha256:" + "0" * 64, "engine": "tokio",
-                 "capabilities": [{"id": "a", "supported": True}, {"id": "b", "supported": False}],
-                 "limits": [{"id": "L", "value": 4, "default": 2}, {"id": "M", "value": 1, "default": 1}],
-                 "policies": [{"id": "p", "value": "on", "upstream": "off"}]}
+    statement = built_statement(["query"], {"PICO_UNICAST_BATCH_BYTES": 4096}, {"tx-no-progress-deadline": "on"})
     notes = release_notes("# Notes\n\nwritten\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": False, "rustc": "rustc 1.0.0",
         "target": "i686-pc-windows-msvc", "profile": "host-peer-ext-admin", "features": ["std", "a"],
         "statement": statement, "abi_major": 1})
     expect("the release notes keep the written part first", notes.startswith("# Notes\n\nwritten\n\n## This build"))
     expect("the release notes name the build's target", "target `i686-pc-windows-msvc`" in notes)
-    expect("the release notes name the capabilities the build has and no other", "Capabilities (1): `a`" in notes)
+    expect("the release notes name the capabilities the build has and no other", "Capabilities (1): `query`" in notes)
     expect("the release notes name what is off its default, and only that",
-           "L = 4 (default 2)" in notes and "M = 1" not in notes and "p = on (upstream off)" in notes)
+           "PICO_UNICAST_BATCH_BYTES = 4096 (default 2048)" in notes and "MAX_KEYEXPR_BYTES" not in notes
+           and "tx-no-progress-deadline = on (upstream off)" in notes)
     expect("a tree with changes says so", "with changes not committed" in notes)
     expect("a build that states no form is the one library, its DLL named with the ABI major",
            "- Form: one library, `wz_capi_pico-1.dll`" in notes)
@@ -3357,6 +3509,44 @@ def selftest() -> int:
            named_text('`wz_capi_pico.dll` and `wz_capi_pico_ext.dll`, include/zext.h, #include "zext.h"', renamed)
            == '`pinned_pico.dll` and `wz_capi_pico_ext.dll`, include/pinned_ext.h, #include "pinned_ext.h"'
            and named_text("`wz_capi_pico.dll`, zext.h", Naming()) == "`wz_capi_pico.dll`, zext.h")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = pathlib.Path(tmp) / "src" / "h.h"
+        src.parent.mkdir()
+        src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
+        kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
+        copy_text_named(src, kept, Naming())
+        copy_text_named(src, named, renamed)
+        expect("wz's headers ship byte for byte under the default names, and in the package's names under "
+               "its own, their includes of the zext/ headers kept",
+               kept.read_bytes() == src.read_bytes()
+               and named.read_text(encoding="utf-8")
+               == '/* Part of pinned_ext.h; pinned_pico.dll */\n#include "zext/api.h"\n')
+        stage = pathlib.Path(tmp) / "stage"
+        (stage / "include" / "zext").mkdir(parents=True)
+        (stage / "config").mkdir()
+        (stage / "include" / "pinned_ext.h").write_text("/* under WZ_FEATURE_* */\n", encoding="utf-8")
+        (stage / "include" / "zext" / "a.h").write_text("/* Part of pinned_ext.h. */\n", encoding="utf-8")
+        (stage / "config" / "s.json").write_text(
+            '{"$comment": "The keywords prefixed `x-zext-` are rules.", "x-zext-range": [0, 1]}\n', encoding="utf-8")
+        own_rule = shipped_names.Rule(own=("pinned_pico",))
+        expect("a package's headers and configuration documents in its own names hold nothing a shipped "
+               "file must not", shipped_text_findings(stage, own_rule, renamed) == [])
+        (stage / "include" / "zext" / "b.h").write_text(
+            " * Part of zext.h, with what wz adds\n * (`vendor/zenoh-pico/CMakeLists.txt` @\n", encoding="utf-8")
+        (stage / "config" / "t.json").write_text('{"x-wz-range": [0, 1]}\n', encoding="utf-8")
+        found = [finding.split(": ")[:2] for finding in shipped_text_findings(stage, own_rule, renamed)]
+        expect(f"wz's header by its default name in a renamed package, the core's name in prose and a source "
+               f"directory in a header, and a schema keyword in the core's name, are findings ({found})",
+               found == [["include/zext/b.h", shipped_names.CORE_NAME_KIND],
+                         ["include/zext/b.h", shipped_names.ABSENT_KIND],
+                         ["include/zext/b.h", shipped_names.SOURCE_DIRECTORY_KIND],
+                         ["config/t.json", "an internal name"],
+                         ["config/t.json", shipped_names.CORE_NAME_KIND]])
+        default = pathlib.Path(tmp) / "default"
+        (default / "include").mkdir(parents=True)
+        (default / "include" / "zext.h").write_text("/* zext.h, the library wz_capi_pico */\n", encoding="utf-8")
+        expect("a package of the default names ships wz's header and library by those names",
+               shipped_text_findings(default, shipped_names.Rule(own=(LIBRARY,)), Naming()) == [])
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
@@ -3410,7 +3600,7 @@ def selftest() -> int:
     preset_notes = release_notes("# Notes\n", {
         "name": "n", "version": "0.1.0", "commit": "c" * 40, "tree_clean": True, "rustc": "rustc 1.0.0",
         "target": "x86_64-pc-windows-msvc", "profile": None, "preset": "zenoh-pico", "features": ["os-host"],
-        "statement": {**statement, "capabilities": [{"id": DIGEST_DOOR, "supported": True}]}, "abi_major": 1})
+        "statement": built_statement(["os-host", DIGEST_DOOR]), "abi_major": 1})
     expect("a preset's notes name the preset and no profile, and a build with the "
            "digest's door says it answers it",
            "- Preset: `zenoh-pico`, the library's default build for the preset," in preset_notes
@@ -3751,8 +3941,8 @@ def selftest() -> int:
 
     # The threading arm of a package: its build statement, its config.h and each DLL's exports say
     # one arm, since a DLL of either has one file name.
-    def arm_statement(on: object) -> dict:
-        return {"arm": [{"id": "unstable-api", "on": True}, {"id": THREAD_SWITCH, "on": on}]}
+    def arm_statement(on: bool) -> dict:
+        return built_statement(["unstable-api", *([THREAD_SWITCH] if on else [])])
 
     multi_dlls = {"release/bin/l.dll": pe_exported("zp_start_read_task"), "debug/bin/l.dll": pe_exported("zp_start_read_task")}
     single_dlls = {"release/bin/l.dll": pe_exported("zp_spin_once"), "debug/bin/l.dll": pe_exported("zp_spin_once")}
@@ -3765,8 +3955,8 @@ def selftest() -> int:
             (arm_statement(False), "#define Z_FEATURE_MULTI_THREAD 0\n", multi_dlls, "exports zp_start_read_task"),
             (arm_statement(True), "#define X 1\n", multi_dlls, "0 times, not once"),
             (arm_statement(True), "#define Z_FEATURE_MULTI_THREAD 1\n", {}, "no DLL"),
-            (arm_statement("yes"), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
-            ({"arm": []}, "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
+            (thread_rows(["yes"]), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not true or false"),
+            (thread_rows([]), "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once"),
             ({}, "#define Z_FEATURE_MULTI_THREAD 1\n", multi_dlls, "not once")):
         found = thread_arm_findings(statement, header, dlls)
         expect(f"a package whose arm is not one in every file is a finding that says so ({word}: {found})",
@@ -3875,35 +4065,57 @@ def selftest() -> int:
                                     "filenames": [dll_path.as_posix()]})
         given: list[tuple[str, ...]] = []
 
-        def relinked(recorded: str, exports: list[tuple[str, bool]]):
+        def lld_link(exports: list[tuple[str, bool]], recorded: str | None = None, writes: bool = True):
+            """A second link as lld-link makes it: the DLL written to the last `/OUT` given, its
+            export directory recording that file's name (or `recorded`), the import library and
+            the symbols to theirs; cargo's report still names the first link's DLL."""
             def link_again(extra: tuple[str, ...]) -> str:
                 given.append(extra)
-                dll_path.write_bytes(pe_with_export(recorded, exports))
+                paths = {arg.split(":", 1)[0]: pathlib.Path(arg.split(":", 1)[1])
+                         for arg in (a.removeprefix("link-arg=") for a in extra if a != "-C")}
+                if writes:
+                    out = paths["/OUT"]
+                    out.write_bytes(pe_with_export(recorded or out.name, exports))
+                    paths["/IMPLIB"].write_bytes(b"!<arch>\n")
+                    paths["/PDB"].write_bytes(b"pdb")
                 return linked_report
             return link_again
 
         dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
-        scratch = pathlib.Path(tmp) / "def"
-        named_report = named_link(linked_report, relinked(shipped_as, export_rows), LIBRARY, 1, scratch)
+        scratch = pathlib.Path(tmp) / "named"
+        linked = named_link(linked_report, lld_link(export_rows), LIBRARY, 1, scratch)
         definition = scratch / f"{LIBRARY}.def"
-        expect("the one library is linked again with a module definition of the first link's exports "
-               "under the name it ships as",
-               named_report == linked_report and given == [("-C", f"link-arg=/DEF:{definition}")]
+        expect("the one library is linked again under the file it ships as, its import library and "
+               "its symbols under the library's name, with a module definition of the first link's "
+               "exports naming that file",
+               given == [("-C", f"link-arg=/DEF:{definition}", "-C", f"link-arg=/OUT:{scratch / shipped_as}",
+                          "-C", f"link-arg=/IMPLIB:{scratch / LIBRARY}.lib",
+                          "-C", f"link-arg=/PDB:{scratch / LIBRARY}.pdb")]
                and definition.read_text(encoding="utf-8") == module_definition(shipped_as, export_rows))
-        for second_name, second_exports, why in ((shipped_as, export_rows[:2], "exports otherwise"),
-                                                 (f"{LIBRARY}.dll", export_rows, "records the DLL as")):
-            dll_path.write_bytes(pe_with_export(f"{LIBRARY}.dll", export_rows))
+        expect("the files of the link as it ships are read from where it wrote them, not from cargo's "
+               "report of the first link",
+               linked == LinkedLibrary(scratch / shipped_as, scratch / f"{LIBRARY}.lib", scratch / f"{LIBRARY}.pdb")
+               and pe_export_table(linked.dll.read_bytes()) == (shipped_as, export_rows)
+               and pe_export_table(dll_path.read_bytes())[0] == f"{LIBRARY}.dll")
+        for second, why in ((lld_link(export_rows[:2]), "exports otherwise"),
+                            (lld_link(export_rows, f"{LIBRARY}.dll"), "records the DLL as"),
+                            (lld_link(export_rows, writes=False), f"wrote no {shipped_as}, {LIBRARY}.lib")):
             try:
-                named_link(linked_report, relinked(second_name, second_exports), LIBRARY, 1, scratch)
+                named_link(linked_report, second, LIBRARY, 1, scratch)
                 expect(f"a second link that {why} is refused", False)
             except Refusal as err:
                 expect(f"a second link that {why} is refused, saying so ({err})", why in str(err))
+        expect("a link that writes nothing leaves none of a previous link's files to be read as its own",
+               not any(path.exists() for path in (scratch / shipped_as, scratch / f"{LIBRARY}.lib",
+                                                  scratch / f"{LIBRARY}.pdb")))
 
     # The size ceiling of the release DLL: its cases, the headers it reads, the derivation of the
     # reference, and what keeps a reading from being a figure.
-    expect("one ceiling case per width, named by it, with its machine and CMake platform",
-           CEILING_CASES == {"pico-release-windows-x64": "x64", "pico-release-windows-x86": "x86"}
-           and ceiling_case("x86") == "pico-release-windows-x86"
+    expect("one ceiling case per threading arm and width, named by both, with its machine and CMake platform",
+           CEILING_CASES == {"pico-release-windows-x64": "x64", "pico-release-windows-x86": "x86",
+                             "pico-release-st-windows-x64": "x64", "pico-release-st-windows-x86": "x86"}
+           and ceiling_case("x86", True) == "pico-release-windows-x86"
+           and ceiling_case("x86", False) == "pico-release-st-windows-x86"
            and set(MACHINES) == set(ARCHES) == set(CMAKE_PLATFORMS)
            and CMAKE_PLATFORMS["x86"] == "Win32" and MACHINES["x86"] == 0x014C)
     expect("a PE image's machine and linker are read from its own headers",
@@ -3923,35 +4135,56 @@ def selftest() -> int:
     expect("the text of a DLL counts its unwind data and not its relocations",
            pe_sizes(wz_dll)["text"] == 6120 and pe_sizes(pico_dll)["text"] == 4100)
 
-    feature_table = {"os-host": [], "query": [], "link-udp": [], "std": []}
+    feature_table = {"os-host": [], "query": [], "link-udp": [], "std": [], THREAD_SWITCH: []}
     drop_in = wz_config.PICO_DROP_IN
     switch_rows = {"switches": [
         {"original": "zenoh-pico", "switch": "Z_FEATURE_QUERY", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_UDP_UNICAST", "class": "maps",
          "anchor": drop_in + "link-udp"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LIVELINESS", "class": "always"},
+        {"original": "zenoh-pico", "switch": THREAD_MACRO, "class": "maps", "anchor": drop_in + THREAD_SWITCH},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_RAWETH_TRANSPORT", "class": "never"},
         {"original": "zenoh-pico", "switch": "FRAG_MAX_SIZE", "class": "maps", "anchor": drop_in + "query"},
         {"original": "zenoh-pico", "switch": "Z_FEATURE_LINK_TLS", "class": "maps", "anchor": drop_in + "query",
          "upstream_absent_on": ["windows-x86_64-msvc", "windows-x86-msvc"]},
-        {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps", "anchor": "limit:UNICAST"},
+        {"original": "zenoh-pico", "switch": "BATCH_UNICAST_SIZE", "class": "maps",
+         "anchor": "limit:PICO_UNICAST_BATCH_BYTES"},
         {"original": "zenoh-c", "switch": "Z_FEATURE_SHARED_MEMORY", "class": "always"}],
-        "limits": [{"id": "UNICAST", "default": 2048}],
+        "limits": [lim for lim in statement_decl["limits"] if lim["id"] == "PICO_UNICAST_BATCH_BYTES"],
         "platforms": [{"id": "windows-x86_64-msvc", "triple": "x86_64-pc-windows-msvc"},
                       {"id": "windows-x86-msvc", "triple": "i686-pc-windows-msvc"}]}
-    at_defaults = {"limits": [{"id": "UNICAST", "value": 2048, "default": 2048}]}
+    at_defaults = built_statement(["query", "os-host", THREAD_SWITCH])
     shipped = {"target": "x86_64-pc-windows-msvc", "stdlib": "nostd", "form": "single",
-               "features": ["query", "os-host"], "statement": at_defaults}
+               "features": ["query", "os-host", THREAD_SWITCH], "statement": at_defaults}
     asked = {"Z_FEATURE_QUERY": 1, "Z_FEATURE_LINK_UDP_UNICAST": 0, "Z_FEATURE_LIVELINESS": 1,
-             "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
+             THREAD_MACRO: 1, "Z_FEATURE_RAWETH_TRANSPORT": 0, "Z_FEATURE_LINK_TLS": 0}
     facts = size_facts(shipped, feature_table, switch_rows)
     expect("the reference of a release package is its width's, its switches derived from its features, "
            "and a switch zenoh-pico's Windows port has not off though the feature it maps is on",
            facts == {"case": "pico-release-windows-x64", "arch": "x64", "vcvars": "x64",
-                     "cmake_platform": "x64", "features": ["os-host", "query"],
+                     "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release"})
-    raised = {**shipped, "statement": {"limits": [{"id": "UNICAST", "value": 65535, "default": 2048}]}}
+    # The single-threaded library is read as the multi-threaded one is, by the arm its statement
+    # states and not by its profile's name, beside zenoh-pico built in that arm.
+    single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"],
+              "statement": built_statement(["query", "os-host"])}
+    single_facts = size_facts(single, feature_table, switch_rows)
+    expect("a package of the single-threaded library is read by its own case, its zenoh-pico built in "
+           "that arm and otherwise as the multi-threaded package's",
+           single_facts == {**facts, "case": "pico-release-st-windows-x64", "features": ["os-host", "query"],
+                            "reference_switches": {**asked, THREAD_MACRO: 0}})
+    expect("the single-threaded x86 package is read by the single-threaded x86 case",
+           size_facts({**single, "target": "i686-pc-windows-msvc"}, feature_table, switch_rows)["case"]
+           == "pico-release-st-windows-x86")
+    expect("a package's case is the arm its statement states, whatever its profile is named",
+           size_facts({**shipped, "profile": RELEASE_PROFILES[1]}, feature_table, switch_rows)["case"]
+           == "pico-release-windows-x64")
+    expect("only a reading of the multi-threaded release DLL is graded by the like-for-like rows",
+           features_arm_refusal({"arch": "x64", "case": "pico-release-windows-x64"}) is None
+           and "--size-judge alone" in (features_arm_refusal({"arch": "x64", "case": single_facts["case"]}) or "")
+           and features_arm_refusal({"arch": "arm", "case": "pico-release-windows-arm"}) is not None)
+    raised = {**shipped, "statement": built_statement(shipped["features"], {"PICO_UNICAST_BATCH_BYTES": 65535})}
     expect("a package whose statement states a value switch's limit otherwise than its default asks "
            "zenoh-pico for that number beside its on/off switches",
            size_facts(raised, feature_table, switch_rows)["reference_switches"]
@@ -3965,7 +4198,10 @@ def selftest() -> int:
     for manifest, word in (({**shipped, "stdlib": "std"}, "std"),
                            ({**shipped, "form": "split"}, "split"),
                            ({**shipped, "preset": "zenoh-pico"}, "preset"),
-                           ({**shipped, "profile": RELEASE_PROFILES[1]}, "single-threaded"),
+                           ({**single, "features": ["query", "os-host", THREAD_SWITCH]}, "single-threaded"),
+                           ({**shipped, "features": ["query", "os-host"]}, "multi-threaded"),
+                           ({**shipped, "statement": {**at_defaults, "capabilities": thread_rows([])["capabilities"]}},
+                            "multi-thread capability 0 times"),
                            ({**shipped, "features": ["query", "absent"]}, "absent"),
                            ({**shipped, "features": []}, "features"),
                            ({**shipped, "statement": {}}, "limits"),
@@ -3988,7 +4224,7 @@ def selftest() -> int:
            reference_mismatch(plan, {**facts, "reference_switches": {**asked, "Z_FEATURE_QUERY": 0},
                                      "cmake_platform": "Win32"}) == ["cmake_platform", "reference_switches"])
     expect("the reference of a DLL is derived from its features as the release package's is",
-           reference_facts("x64", ["query", "os-host"], feature_table, switch_rows, {"UNICAST": 2048})
+           reference_facts("x64", ["query", "os-host", THREAD_SWITCH], feature_table, switch_rows, {"UNICAST": 2048})
            == {key: value for key, value in facts.items() if key != "case"})
     built = "\n".join(f"#define {s} {v}" for s, v in asked.items()) + "\n"
     asked_cache = dict(a.removeprefix("-D").split("=", 1) for a in REFERENCE_CMAKE)
@@ -4052,7 +4288,7 @@ def selftest() -> int:
            size_findings(valued, wz_dll, pico_dll, built + "#define Z_BATCH_UNICAST_SIZE 65535\n", asked_cache)
            == ([], []))
     committed_rows = ceiling.ceiling_rows(ceiling.load_ceiling())
-    expect("the committed ceiling table has a well-formed row for the release DLL of each width",
+    expect("the committed ceiling table has a well-formed row for the release DLL of each arm and width",
            all(case in committed_rows
                and ceiling.row_findings(case, committed_rows[case], CASE_TARGETS[case]) == []
                for case in CEILING_CASES))
@@ -4158,7 +4394,7 @@ def selftest() -> int:
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.
-    release_case = ceiling_case("x64")
+    release_case = ceiling_case("x64", True)
     release_row = committed_rows[release_case]
     then = release_row["reading"]
 
@@ -4254,28 +4490,28 @@ def selftest() -> int:
         twin_decl = wz_config.load_decl()
         twin_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
         twin = library_features(resolve_profile(twin_decl, LIKE_PROFILE)["features"], twin_table)
-        # Each layout arm is its frozen profile and its one layout switch: the features differ by
+        # Each layout arm is its base profile and its one layout switch: the features differ by
         # that switch and what it implies alone, the policies not at all, and the limits only where
         # a value switch of zenoh-pico's is anchored, whose numbers its reference is built at.
         symbols = {lim["id"]: lim["kconfig"] for lim in twin_decl["limits"]}
         value_symbols = {symbols[lid] for _, lid in wz_config.limit_rows(twin_decl)}
         arm_values = {}
-        for arm, (frozen, switch) in LAYOUT_ARMS.items():
-            arm_plan, frozen_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, frozen)
-            added = set(arm_plan["features"]) - set(frozen_plan["features"])
-            differ = {key for key in set(arm_plan["env"]) | set(frozen_plan["env"])
-                      if arm_plan["env"].get(key) != frozen_plan["env"].get(key)}
+        for arm, (base_profile, switch) in LAYOUT_ARMS.items():
+            arm_plan, base_plan = resolve_profile(twin_decl, arm), resolve_profile(twin_decl, base_profile)
+            added = set(arm_plan["features"]) - set(base_plan["features"])
+            differ = {key for key in set(arm_plan["env"]) | set(base_plan["env"])
+                      if arm_plan["env"].get(key) != base_plan["env"].get(key)}
             arm_values[arm] = {key: arm_plan["env"].get(key) for key in value_symbols}
-            expect(f"{arm} is {frozen} and {switch}, and nothing else but the numbers of zenoh-pico's "
+            expect(f"{arm} is {base_profile} and {switch}, and nothing else but the numbers of zenoh-pico's "
                    f"value switches ({sorted(differ - value_symbols)} differ otherwise)",
                    switch in added
                    and added <= wz_config.closure(twin_decl["caps"], {switch})
-                   and set(frozen_plan["features"]) <= set(arm_plan["features"])
+                   and set(base_plan["features"]) <= set(arm_plan["features"])
                    and differ <= value_symbols)
         expect("the release and its twin state zenoh-pico's value switches at the same numbers, so the "
                "zenoh-pico each is compared with is one build",
                arm_values[LIKE_PROFILE] == arm_values[wz_config.PACKAGE_PICO_PROFILE.stem])
-        expect("the release and its twin are layout arms of the frozen pair",
+        expect("the release and its twin are layout arms of the base pair",
                {LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem} <= set(LAYOUT_ARMS))
         # Each single-threaded arm is its multi-threaded profile with the threading switch off and
         # what implies it left out: its features that profile's without them, its limits and policies
@@ -4363,7 +4599,7 @@ def selftest() -> int:
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
-                (stage / STATEMENT).write_text(render_json({"arm": [{"id": THREAD_SWITCH, "on": multi}]}),
+                (stage / STATEMENT).write_text(render_json(built_statement([THREAD_SWITCH] if multi else [])),
                                                encoding="utf-8")
                 major = differs.get("major", 1) if form == "single" else None
                 for where, _ in NOSTD_BUILDS:

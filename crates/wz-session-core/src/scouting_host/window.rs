@@ -5,7 +5,7 @@
 //! sockets.
 //!
 //! The machine is the SCE document's (`sources/session/scouting.scxml`); its actions write plain
-//! values the window holds ([`WindowActions`]): the Scout `scout_emit` stages, and the counts
+//! values the window holds (`WindowActions`): the Scout `scout_emit` stages, and the counts
 //! of what each action did. Where the window keeps the Hellos it takes is not the window's: a host
 //! hands its record ([`HelloRecord`]) to each call that records, so the window holds no borrow of
 //! it, and its actions reach nothing. `record_hello_and_emit` marks the staged Hello taken (its

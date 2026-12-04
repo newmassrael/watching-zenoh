@@ -1153,7 +1153,7 @@ impl RouterState {
             complete,
             allowed_origin,
             Box::new(
-                move |query: &dyn wz_session_core::query_sink::QueryView,
+                move |query: &wz_session_core::query_sink::QueryRef<'_>,
                       out: &mut dyn wz_session_core::query_sink::ReplyOut| {
                     deliveries.within(|| sink.call(query, out, &*holder));
                 },

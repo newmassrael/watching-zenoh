@@ -1832,14 +1832,18 @@ jobs:
   # nine). The census is a matrix, and every crate is examined by exactly one
   # shard; the builds are the `nondefault-builds` job's.
   #
-  # THREE SHARDS, DEALT BY COST (run 44790303307: shard 1 read 97 percent, shard 0
-  # was cancelled at 100). Shards took members by position, and five members are
-  # 1,483 s of the census's 2,389 s (run 44778189472), so two shards read 1,047 s
-  # and 1,342 s; a slower runner multiplies both. `census_shard_plan.py` deals the
-  # members by measured cost (`c1cn_census_weights.tsv`), which puts about 797 s
-  # in each of three shards on that run's figures. Two balanced shards would hold
-  # about 1,195 s each, which a runner a third slower than that run's takes past
-  # the budget once the job's own setup (about 220 s) is added.
+  # SIX SHARDS, DEALT BY COST. `census_shard_plan.py` deals the members by
+  # measured cost (`c1cn_census_weights.tsv`). The count is the least that keeps
+  # the heaviest shard inside the budget on a runner a third slower than the one
+  # measured, once the job's own setup is added (about 270 s, run 47129797247:
+  # 1,659 s elapsed for 1,387 s of census in shard 0). Run 47129797247 and the
+  # runs before it read the census at about 5,770 s, three members alone at
+  # 1,098 s (wz-capi-coop), 1,045 s or more (wz-session-core) and 963 s
+  # (wz-capi-pico); three shards of it were cancelled at 100 percent. Five
+  # balanced shards hold about 1,159 s each, 1,815 s on that slower runner; six
+  # hold at most 1,098 s, wz-capi-coop alone, 1,734 s. A member is never split,
+  # so once one member alone passes about 1,150 s no shard count helps: that is
+  # its legs' cost to cut, not a budget to raise.
   #
   # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
   # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
@@ -1847,7 +1851,7 @@ jobs:
   # crates no longer examined while everything stays green. Change the list and
   # the count together.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/3)
+    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1855,9 +1859,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
-      WZ_CENSUS_SHARDS: "3"
+      WZ_CENSUS_SHARDS: "6"
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # The census slice only: the builds of this layer are the next job's
       # (`nondefault-builds`), and `scripts/lib/c1cn_part_binding.py` holds the
@@ -3723,16 +3727,12 @@ jobs:
 
       - name: Build zenohd 1.10.2 + the storage-manager plugin (cache miss only)
         if: steps.zenohd-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 makes build-zenohd.sh take the SOURCE path (a shallow
-        # clone of the pinned tag) instead of falling to crates.io. That matters:
-        # `cargo install` yields the router BINARY but not the storage-manager
-        # cdylib, and without the plugin Layer Z's storage-replication leg SKIPs —
-        # green, and never executed. The lane would "run in CI" while one of its
-        # proofs quietly did not, which is the exact false-authority this whole axis
-        # exists to stop. Only a source tree produces the plugin, so CI builds from
-        # source. Cold cost is one build; the cache makes it ~zero thereafter.
-        env:
-          ZENOHD_ALLOW_CLONE: "1"
+        # build-zenohd.sh takes the SOURCE path on every machine (a shallow clone of
+        # the pinned tag when no tree it has names the pin), never crates.io unless
+        # asked. That matters: `cargo install` yields the router BINARY but not the
+        # storage-manager cdylib, and without the plugin Layer Z's storage-replication
+        # leg SKIPs — green, and never executed. Only a source tree produces the
+        # plugin. Cold cost is one build; the cache makes it ~zero thereafter.
         run: bash scripts/build-zenohd.sh
 
       - name: Assert zenohd + the storage plugin + the zenoh-ext oracles are present
@@ -4293,12 +4293,11 @@ jobs:
       - name: Build the unixpipe-enabled zenohd (cache miss only)
         if: steps.zenohd-unixpipe-cache.outputs.cache-hit != 'true'
         # ZENOHD_UNIXPIPE=1 selects the separate target + adds
-        # `--features zenoh/transport_unixpipe`; ZENOHD_ALLOW_CLONE=1 forces the
-        # source path (crates.io cannot add the feature). Cold cost is one extra
-        # zenohd build; the cache makes it ~zero thereafter.
+        # `--features zenoh/transport_unixpipe` on the source path (crates.io cannot
+        # add the feature). Cold cost is one extra zenohd build; the cache makes it
+        # ~zero thereafter.
         env:
           ZENOHD_UNIXPIPE: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the unixpipe zenohd ANSWERS at the pin (R2647)
@@ -4369,7 +4368,6 @@ jobs:
         if: steps.zenohd-vsock-cache.outputs.cache-hit != 'true'
         env:
           ZENOHD_VSOCK: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the vsock zenohd ANSWERS at the pin (R2647)
@@ -4409,11 +4407,10 @@ jobs:
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: steps.zenohd-shm-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: the examples exist only in a
+        # The SOURCE path, which every machine takes: the examples exist only in a
         # source tree, and `cargo install` yields no examples.
         env:
           ZENOHD_SHM: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the shared-memory zenohd ANSWERS at the pin and carries its examples
@@ -4456,11 +4453,10 @@ jobs:
 
       - name: Build the stats-enabled zenohd (cache miss only)
         if: steps.zenohd-stats-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: `cargo install` cannot add
+        # The SOURCE path, which every machine takes: `cargo install` cannot add
         # `zenoh/stats` to the published binary.
         env:
           ZENOHD_STATS: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the stats zenohd ANSWERS at the pin
@@ -7758,11 +7754,10 @@ jobs:
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: steps.zenohd-shm-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: the examples exist only in a
+        # The SOURCE path, which every machine takes: the examples exist only in a
         # source tree, and `cargo install` yields no examples.
         env:
           ZENOHD_SHM: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the shared-memory zenohd ANSWERS at the pin and carries its examples

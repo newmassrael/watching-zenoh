@@ -1,7 +1,7 @@
 // The corpus both judges of a message catalog run: the reader's tests
 // (crates/wz-app-frame/src/message_catalog_tests.rs) and the generator's selftest
 // (scripts/lib/message_catalog.py). Each refused case has one defect, the refusal it is named by
-// and the JSON pointer to the place; a case whose refusal the schema lists in x-wz-reader-only is
+// and the JSON pointer to the place; a case whose refusal the schema lists in x-zext-reader-only is
 // judged by the reader alone, and the generator's selftest holds that it does not refuse it.
 // Every catalog in `accepted` is accepted by both. `limits` are the bounds every case is read
 // against unless the case states its own. All values are synthetic.

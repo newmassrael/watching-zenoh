@@ -130,9 +130,9 @@ the reference's, by its row in `deploy/pico_host_ceiling.json`:
 - POPULATION. Every pico case has exactly one row and every row a pico case, so a case cannot
   join outside the ceiling. A row with `ratio_at_most` null is unfilled: it fails `--check`
   with the row this run reads, and `--measure` prints the rows of every case it builds.
-- ONE TABLE, TWO LANES. The release DLL of each width of Windows has its row in the same table
-  (`pico_windows_package.CEILING_CASES`), and so do the like-for-like library of each width and
-  each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
+- ONE TABLE, TWO LANES. The release DLL of each threading arm and width of Windows has its row in
+  the same table (`pico_windows_package.CEILING_CASES`), and so do the like-for-like library of
+  each width and each of wz's doors over it (`pico_windows_package.FEATURE_CASES`), read and graded by the
   Windows package job, since only a Windows host builds them. The rule of a row is
   `pico_host_ceiling.py`'s, which both lanes import; this gate holds the table to the population
   of both, each case with the target its lane holds it to (`ceiling_cases`), so a Windows row is
@@ -2958,7 +2958,7 @@ def report_reference(case: Case, got: Measured, ref: Reference | None) -> list[s
 def ceiling_cases() -> dict[str, str]:
     """The cases the ceiling holds, each with the target it is held to: every pico case of this
     gate, the ones `case_reference` builds a reference for, each held to WIN, and the release DLL
-    of each width of Windows with the like-for-like library and each door over it, which the
+    of each threading arm and width of Windows with the like-for-like library and each door over it, which the
     Windows package lane builds, grades and declares the target of
     (`pico_windows_package.CASE_TARGETS`). This gate holds the table to all of them, so a row of
     either lane is checked on every tree whichever host builds it."""
@@ -4430,14 +4430,15 @@ def cmd_selftest() -> int:
     expect("each malformed row is a finding",
            all(row_findings("t", r) for r in bad_rows))
     committed = load_ceiling()
-    expect("the committed table holds every pico case of CASES and the release DLL of each width "
-           "of Windows, one well-formed row each",
+    expect("the committed table holds every pico case of CASES and the release DLL of each threading "
+           "arm and width of Windows, one well-formed row each",
            table_findings(committed, ceiling_cases()) == []
            and set(ceiling_rows(committed)) == set(ceiling_cases())
            and {c.id for c in CASES if c.package == "wz-capi-pico"} <= set(ceiling_cases())
            and set(pico_windows_package.CEILING_CASES) <= set(ceiling_cases())
            and set(pico_windows_package.FEATURE_CASES) <= set(ceiling_cases())
-           and len(pico_windows_package.CEILING_CASES) == len(pico_windows_package.ARCHES))
+           and len(pico_windows_package.CEILING_CASES)
+           == len(pico_windows_package.ARCHES) * len(pico_windows_package.THREAD_WORDS))
     expect("an unfilled row names no command when its lane gives none",
            "prints the same row" not in grade_ceiling("t", unfilled, set_from)[0][0])
     every = [c.id for c in CASES] + [c.id for c in STATEMENT_CASES]

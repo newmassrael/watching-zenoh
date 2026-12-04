@@ -1659,7 +1659,11 @@ fn account_datagram<R: SessionRuntime, T: TimeSource>(
 /// `Ok(None)` for a session that does not compress, whose datagram is the batch. A batch that does
 /// not inflate, or would past the session's batch bound, is a framing error: the engine takes it,
 /// `on_event` is told, and the path is the answer.
-#[cfg(all(feature = "alloc", feature = "transport-compression"))]
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
 fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     datagram: &[u8],
     actions: &SessionLinkActions<R, T>,

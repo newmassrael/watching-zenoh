@@ -1416,8 +1416,8 @@ impl DynSink for dyn BoxedLinkDriver {
 /// A sink type that holds a link no stack opened, `X`, beside the stack's links: what a composer
 /// that makes a link of its own (a group's send socket) hands the session's actions, so they send
 /// through it as the stack's links' sessions send through theirs. A closed set holds it as the
-/// variant it adds for it (`crate::ip_link::IpLink::Added`), so the walk a session sends with is one
-/// instance for both; the driver's trait holds any driver behind its table.
+/// variant it adds for it (`crate::link_body::LinkBody::Added`), so the walk a session sends with
+/// is one instance for both; the driver's trait holds any driver behind its table.
 #[cfg(not(feature = "session-slot"))]
 pub trait HoldsLink<X, N: crate::link_cells::CountKind>: DynSink {
     /// `link` in a cell of the heap, held by its one owner, the sink the session's actions send
@@ -1609,7 +1609,7 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
     /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
     /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
-    /// (`StreamDriver::owe_stream`), told before the session dials or listens. A stack told
+    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
     /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
     /// link does.
     #[cfg(feature = "tx-stream-owed")]
@@ -4481,13 +4481,13 @@ mod wake_budget_tests {
         );
     }
 
-    /// The engine's shape of a session: a runtime reserved when the session opens and sealed, the
-    /// session's task on a local set, its pump holding a handle of the runtime. Letting go of every
+    /// A session on a runtime reserved when it opens: the session's task on a local set, its pump
+    /// holding a handle of the runtime. Letting go of every
     /// handle outside the table lets go of the runtime, and its clock with it: the table keeps no
     /// task past its set, so a task's handle does not keep the runtime that keeps the task.
     #[cfg(feature = "reassembly")]
     #[test]
-    fn a_sealed_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
+    fn a_reserved_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static RELEASED: AtomicU32 = AtomicU32::new(0);
         /// A clock that counts its drops: the runtime that holds it is gone when it is.
@@ -4514,17 +4514,15 @@ mod wake_budget_tests {
             crate::sync::Shared,
             dyn BoxedLinkDriver,
         >();
-        let runtime = CoopRuntime::try_opening(
+        let runtime = CoopRuntime::try_reserved(
             Released,
             crate::RuntimeRows {
                 tasks: 1,
                 task_bytes,
                 timers: 1,
             },
-            0,
         )
         .expect("the heap has room");
-        runtime.seal();
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());

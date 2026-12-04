@@ -370,18 +370,39 @@ pub fn craft_openack_wire_with_shm(initial_sn: u64, body: &[u8]) -> Vec<u8> {
 /// `OpenSyn` echoing `cookie` (parent flags 0x00 so the cookie carrier is
 /// present and the lease is in ms): lease VLE=0, initial_sn VLE=0,
 /// cookie_len VLE, cookie bytes.
+///
+/// A lease of 0 ms is a peer whose lease has run out by the time anything is read
+/// from it: a session that reads a clock which moves expires it at once. Callers
+/// that drive the session with a frozen clock, as these fixtures' users do, never
+/// see that; a peer that runs against a clock that moves states its lease with
+/// [`craft_opensyn_wire_with_lease`].
 #[cfg(feature = "alloc")]
 pub fn craft_opensyn_wire(cookie: &[u8]) -> Vec<u8> {
+    craft_opensyn_wire_with_lease(cookie, 0)
+}
+
+/// `OpenSyn` echoing `cookie` and stating the initiator's lease, `lease_ms`
+/// milliseconds (parent flags 0x00: the cookie carrier is present and the lease
+/// is in ms): lease VLE, initial_sn VLE=0, cookie_len VLE, cookie bytes.
+#[cfg(feature = "alloc")]
+pub fn craft_opensyn_wire_with_lease(cookie: &[u8], lease_ms: u32) -> Vec<u8> {
     assert!(
         cookie.len() < 0x80,
         "fixture: single-byte VLE cookie_len only"
     );
-    let mut wire = vec![
-        T_MID_OPEN,
-        0x00,               // lease VLE = 0
-        0x00,               // initial_sn VLE = 0
-        cookie.len() as u8, // cookie_len VLE
-    ];
+    let mut wire = vec![T_MID_OPEN];
+    let mut lease = lease_ms;
+    loop {
+        let byte = (lease & 0x7f) as u8;
+        lease >>= 7;
+        if lease == 0 {
+            wire.push(byte);
+            break;
+        }
+        wire.push(byte | 0x80);
+    }
+    wire.push(0x00); // initial_sn VLE = 0
+    wire.push(cookie.len() as u8); // cookie_len VLE
     wire.extend_from_slice(cookie);
     wire
 }
