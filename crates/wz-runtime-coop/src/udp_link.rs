@@ -1480,6 +1480,30 @@ impl<P: Storage, H> PortRows<P, H> {
         self.queued_for(port, peer).is_some_and(|queued| queued > 0)
     }
 
+    /// `held`, taken for `peer` of `port` and kept by its session, back ahead of every other
+    /// datagram waiting for that peer, so the peer's next read is lent it again. `held` handed back
+    /// when the port no longer has the peer or the queue no row for it.
+    fn put_back(&mut self, port: u32, peer: SocketAddr, held: H) -> Result<(), H> {
+        if self.row_mut(port, peer).is_none() {
+            return Err(held);
+        }
+        let at = self
+            .queue
+            .iter()
+            .position(|row| row.port == port && row.peer == peer)
+            .unwrap_or(self.queue.len());
+        self.queue
+            .push(QueuedDatagram { port, peer, held })
+            .map_err(|full| full.0.held)?;
+        if let Some(behind) = self.queue.get_mut(at..) {
+            behind.rotate_right(1);
+        }
+        if let Some(row) = self.row_mut(port, peer) {
+            row.queued = row.queued.saturating_add(1);
+        }
+        Ok(())
+    }
+
     fn forget(&mut self, port: u32, peer: SocketAddr) {
         self.peers
             .retain(|row| !(row.port == port && row.peer == peer));
@@ -1861,6 +1885,20 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// from inside another's receive, or one on another thread) leaves the socket to it.
     fn pump(&self) -> Result<(), S::Error> {
         self.try_with_reads(|reads| -> Result<(), S::Error> {
+            if S::LENT_CAPACITY.is_some() {
+                // A socket that lends each datagram where it queued it has no copying receive:
+                // the port copies what it lends into its reads, to sort it as it sorts a read.
+                while self.socket.lend_recv(&mut |datagram, from| {
+                    let room = reads.rx.read_into();
+                    let len = datagram.len().min(room.len());
+                    if let (Some(to), Some(bytes)) = (room.get_mut(..len), datagram.get(..len)) {
+                        to.copy_from_slice(bytes);
+                    }
+                    self.sort(from, datagram.len(), reads);
+                    true
+                })? {}
+                return Ok(());
+            }
             while let Some((len, from)) = self.socket.try_recv(reads.rx.read_into())? {
                 self.sort(from, len, reads);
             }
@@ -1906,6 +1944,15 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> UdpPort<S, N, P> {
     /// The next datagram taken for `peer`.
     fn take_for(&self, peer: SocketAddr) -> Option<<P::Rx as PortStore>::Held> {
         self.with_book(|book| book.rows.take_for(self.id, peer))
+    }
+
+    /// `held`, lent to `peer`'s link and kept by its session, back where that link reads first
+    /// ([`PortRows::put_back`]); back to the port's reads when the peer is gone or the queue has
+    /// no row for it.
+    fn put_back(&self, peer: SocketAddr, held: <P::Rx as PortStore>::Held) {
+        if let Err(held) = self.with_book(|book| book.rows.put_back(self.id, peer, held)) {
+            self.give_back(held);
+        }
     }
 
     /// Whether a datagram taken for `peer` waits to be read.
@@ -1977,6 +2024,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
 
     const IPV6: bool = S::IPV6;
 
+    // Over a socket that lends, the port reads by lending and its share lends what was sorted
+    // for it (`Self::lend_recv`), so a link over the share holds no receive buffer either.
+    const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
+
     // A failure of the port's socket is the port's: read as that socket reads it.
     fn lost_cause_of(error: &Self::Error) -> Option<LostCause> {
         match error {
@@ -2040,6 +2091,21 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         pumped.map(|()| None).map_err(PortPeerError::Socket)
     }
 
+    // The datagram is lent where the port holds it; one the session keeps goes back ahead of the
+    // peer's others, to be lent again first, as a lending socket leaves it at the queue's head.
+    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+        let pumped = self.port.pump();
+        if let Some(held) = self.port.take_for(self.peer) {
+            if f(held.as_ref(), self.peer) {
+                self.port.give_back(held);
+            } else {
+                self.port.put_back(self.peer, held);
+            }
+            return Ok(true);
+        }
+        pumped.map(|()| false).map_err(PortPeerError::Socket)
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.port.input_wait()
     }
@@ -2085,6 +2151,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
     const CAN_SET_RECEIVE_TIMEOUT: bool = S::CAN_SET_RECEIVE_TIMEOUT;
 
     const RESOLVES: bool = S::RESOLVES;
+
+    // Both kinds lend over a socket that lends: the own socket its queue, a share what its port
+    // sorted (`PortPeer`).
+    const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
 
     type Net = S::Net;
 
@@ -2159,6 +2229,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.try_recv(buf).map_err(PortPeerError::Socket),
             Self::Port(share) => share.try_recv(buf),
+        }
+    }
+
+    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+        match self {
+            Self::Own(socket) => socket.lend_recv(f).map_err(PortPeerError::Socket),
+            Self::Port(share) => share.lend_recv(f),
         }
     }
 
@@ -2709,6 +2786,87 @@ mod tests {
             !port.socket.arms.borrow().contains(&8),
             "the port's socket is not armed for one peer"
         );
+    }
+
+    /// A link over a socket that lends each datagram where it queued it is lent its datagrams
+    /// whichever kind of link socket holds it, and holds no receive buffer for either
+    /// (`LinkSocket` answers the socket's `LENT_CAPACITY`): a socket of its own lends its
+    /// queue's bytes, and a port over the socket copies what it lends into its reads to sort it,
+    /// its share lending what was sorted for its peer, a datagram the session keeps lent again
+    /// before the one behind it. The CONTROL is a link socket over a socket that copies, which
+    /// lends nothing. Turned red by a `LinkSocket` or a share that answers no `LENT_CAPACITY` or
+    /// lends nothing, by a port that reads a lending socket through its copying receive (which
+    /// fails), and by a share that takes a kept datagram off its queue.
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_socket_over_a_lending_socket_lends_whichever_its_kind() {
+        fn link(socket: LinkSocket<Lending>) -> super::DatagramFlow<LinkSocket<Lending>> {
+            super::DatagramFlow::initiator_in(
+                socket,
+                PEER,
+                RxRegion::absent(),
+                TxRegion::heap(2, 32),
+            )
+        }
+
+        assert_eq!(
+            <LinkSocket<Lending> as DatagramSocket>::LENT_CAPACITY,
+            Some(LENT)
+        );
+        assert_eq!(
+            <LinkSocket<Loop> as DatagramSocket>::LENT_CAPACITY,
+            None,
+            "CONTROL: over a socket that copies"
+        );
+
+        let socket = Lending::default();
+        socket
+            .inbound
+            .borrow_mut()
+            .push_back((b"own".to_vec(), PEER));
+        let queued_at = socket.inbound.borrow()[0].0.as_ptr();
+        let own = link(LinkSocket::Own(socket));
+        assert_eq!(own.link_rx_capacity(), LENT);
+        let mut lent = None;
+        assert!(own.recv_with(&mut |bytes| lent = Some((bytes.as_ptr(), bytes.to_vec()))));
+        assert_eq!(
+            lent,
+            Some((queued_at, b"own".to_vec())),
+            "a socket of its own lends the bytes where it queued them"
+        );
+
+        let (ports, _slots) = leaked_ports(1, 4, 64);
+        let book = shared_book::<OneTask, Option<LentPorts>>(Some(ports))
+            .expect("the heap has room")
+            .expect("a book over what was lent");
+        let port = shared(
+            UdpPort::<Lending, OneTask, Option<LentPorts>>::in_book(Lending::default(), &book)
+                .expect("a slot to read into"),
+        );
+        {
+            let mut queue = port.socket.inbound.borrow_mut();
+            queue.push_back((SYN.to_vec(), PEER));
+            queue.push_back((b"put".to_vec(), PEER));
+        }
+        let share = UdpPort::take_fresh(&port)
+            .expect("the socket lends")
+            .expect("the share of the peer whose InitSyn came");
+        assert!(
+            port.socket.inbound.borrow().is_empty(),
+            "the port took both off the socket"
+        );
+        let shared_link = link(LinkSocket::Port(share));
+        assert_eq!(shared_link.link_rx_capacity(), LENT);
+        assert!(shared_link.recv_with(&mut |_| shared_link.keep()));
+        assert_eq!(
+            received(&shared_link).as_deref(),
+            Some(SYN),
+            "a kept datagram is lent again first"
+        );
+        assert_eq!(received(&shared_link).as_deref(), Some(&b"put"[..]));
+        assert_eq!(received(&shared_link), None);
+        assert!(shared_link.rx_error().is_none());
+        assert_eq!(port.overflows(), 0);
     }
 
     /// A datagram is the bytes the socket reported, cut to the buffer it was read into.

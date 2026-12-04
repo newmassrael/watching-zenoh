@@ -149,10 +149,6 @@ pub type IpSockets<U, D, L, N> = OneOf<
 pub trait HeldDatagram<U: DatagramSocket>: CountKind {
     /// The socket the link holds.
     type Socket;
-
-    /// The longest datagram [`Self::Socket`] lends where it queued it, or `None` where it reads
-    /// each into the link's buffer (`DatagramSocket::LENT_CAPACITY`).
-    const LENT_CAPACITY: Option<usize>;
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -161,12 +157,6 @@ impl<U: DatagramSocket, N: CountKind> HeldDatagram<U> for N {
     type Socket = U;
     #[cfg(feature = "udp-listen")]
     type Socket = LinkSocket<U, N::Shared, N::Ports>;
-
-    #[cfg(not(feature = "udp-listen"))]
-    const LENT_CAPACITY: Option<usize> = U::LENT_CAPACITY;
-    #[cfg(feature = "udp-listen")]
-    const LENT_CAPACITY: Option<usize> =
-        <LinkSocket<U, N::Shared, N::Ports> as DatagramSocket>::LENT_CAPACITY;
 }
 
 /// The place a link of a stack of the slot profile holds its socket in: the longest and most
@@ -524,12 +514,13 @@ impl<N: CountKind> LinkShape<N> {
         self.lent.buffers(rx, self.tx_slots, self.tx_capacity)
     }
 
-    /// The buffers of a datagram link over the sockets `U` that opens now: [`Self::buffers`] of
-    /// the stack's datagram receive length, or, where the socket the link holds lends each
-    /// datagram where it was queued ([`HeldDatagram::LENT_CAPACITY`]), no receive buffer, which
-    /// the link would not read into, as the slot profile's stack claims none (`IpStack`).
+    /// The buffers of a datagram link over a socket of `U` that opens now: [`Self::buffers`] of
+    /// the stack's datagram receive length, or, over a socket that lends each datagram where it
+    /// queued it ([`DatagramSocket::LENT_CAPACITY`], which the link socket of a build that
+    /// listens on `udp/` answers as its socket does), no receive buffer, which the link would not
+    /// read into, as the slot profile's stack claims none (`IpStack`).
     fn datagram_buffers<U: DatagramSocket>(&self) -> Result<LinkBuffers<N>, LinkOpenError> {
-        match <N as HeldDatagram<U>>::LENT_CAPACITY {
+        match U::LENT_CAPACITY {
             Some(lent) => self
                 .lent
                 .lending_buffers(lent, self.tx_slots, self.tx_capacity),
@@ -2203,23 +2194,14 @@ mod tests {
     }
 
     /// A socket that lends each datagram where it queued it, with none queued.
-    #[cfg(any(
-        feature = "session-slot",
-        all(feature = "alloc", not(feature = "udp-listen"))
-    ))]
+    #[cfg(any(feature = "alloc", feature = "session-slot"))]
     struct Lends(SocketAddr);
 
     /// The longest datagram a [`Lends`] socket queues.
-    #[cfg(any(
-        feature = "session-slot",
-        all(feature = "alloc", not(feature = "udp-listen"))
-    ))]
+    #[cfg(any(feature = "alloc", feature = "session-slot"))]
     const LENDS_CAPACITY: usize = 40;
 
-    #[cfg(any(
-        feature = "session-slot",
-        all(feature = "alloc", not(feature = "udp-listen"))
-    ))]
+    #[cfg(any(feature = "alloc", feature = "session-slot"))]
     impl DatagramSocket for Lends {
         type Error = ();
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -3275,13 +3257,8 @@ mod tests {
     /// that sizes a datagram link's buffers by its receive length whatever its socket is
     /// (`LinkShape::datagram_buffers`); the tables' half only where a dial claims its receive
     /// buffer as it opens (a build with no `session-unicast-accept`). A build that listens on
-    /// `udp/` holds every datagram link's socket as its own or a port's share (`LinkSocket`),
-    /// which lends nothing, so its links read into a buffer of their own there.
-    #[cfg(all(
-        feature = "alloc",
-        not(feature = "session-slot"),
-        not(feature = "udp-listen")
-    ))]
+    /// `udp/` holds the socket as a link socket (`LinkSocket`), which lends as the socket does.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn heap_links_of_lending_sockets_take_no_receive_buffer_for_a_datagram_link() {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
