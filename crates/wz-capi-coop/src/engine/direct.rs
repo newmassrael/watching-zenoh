@@ -1147,6 +1147,7 @@ struct AwaitedGroup<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static
     face: &'a DirectFace<L, C>,
     pump: &'a mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
     /// The Router of the group's face, its members' chains staged there.
+    #[cfg(feature = "reassembly-router")]
     router: &'a mut SessionReassembly,
 }
 
@@ -1166,8 +1167,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> super::group::Awa
 
     #[inline]
     fn step(&mut self, most: core::num::NonZeroUsize, now_us: u64) -> bool {
-        self.engine
-            .step_group(self.face, self.pump, self.router, most, now_us)
+        self.engine.step_group(
+            self.face,
+            self.pump,
+            #[cfg(feature = "reassembly-router")]
+            self.router,
+            most,
+            now_us,
+        )
     }
 
     #[inline]
@@ -2102,7 +2109,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     #[cfg(feature = "group")]
     fn leave_group(&mut self, held: Option<GroupRowHold<'_, L, C>>) {
         if let Some(pump) = self.group.take() {
-            pump.leave(&mut self.router, held);
+            pump.leave(
+                #[cfg(feature = "reassembly-router")]
+                &mut self.router,
+                held,
+            );
         }
     }
 
@@ -6643,8 +6654,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         slot: &mut RowRead<L, C>,
         walk: &mut RowWalk<'_>,
     ) -> Option<bool> {
-        // The group's members are peers of its face: their chains lie in the face's Router.
+        // The group's members are peers of its face: their chains lie in the face's Router, where
+        // a link's fragments rejoin there (`reassembly-router`), else in the group's row.
+        #[cfg(feature = "reassembly-router")]
         let LinkRx { group, router, .. } = slot.rx_mut();
+        #[cfg(not(feature = "reassembly-router"))]
+        let LinkRx { group, .. } = slot.rx_mut();
         let pump = group.as_mut().filter(|pump| pump.holds_session())?;
         #[cfg(test)]
         if walk.read_us.is_none() {
@@ -6666,6 +6681,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         engine: self,
                         face,
                         pump: &mut *pump,
+                        #[cfg(feature = "reassembly-router")]
                         router: &mut *router,
                     },
                     walk.most,
@@ -6675,7 +6691,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             _ => {
                 let now_us = walk.read_us.unwrap_or_else(|| pump.now_us());
-                self.step_group(face, pump, router, walk.most, now_us)
+                self.step_group(
+                    face,
+                    pump,
+                    #[cfg(feature = "reassembly-router")]
+                    router,
+                    walk.most,
+                    now_us,
+                )
             }
         };
         // What the session queued after the end of the step's last frame is sent before the slot
@@ -6794,8 +6817,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
 
     /// One step of a group's session, `pump` in `face`'s row, whose slot the read holds, reading
     /// up to `most` datagrams at `now_us`, its members' chains staged in `router`, the Router of
-    /// the group's face: what it reads handed out as it is read, and the drains its Pushes put
-    /// off made after it. Whether the session ended at it.
+    /// the group's face (`reassembly-router`), or else in the members' own buffers in the group's
+    /// row: what it reads handed out as it is read, and the drains its Pushes put off made after
+    /// it. Whether the session ended at it.
     ///
     /// The step's own sends (its beacon, the group's keep-alive, what the socket refused) leave
     /// through the group's row's send place: at the session's due the place is held, waited for
@@ -6808,7 +6832,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         &self,
         face: &DirectFace<L, C>,
         pump: &mut super::group::GroupPump<SinkOf<L>, C, GroupOf<L>>,
-        router: &mut SessionReassembly,
+        #[cfg(feature = "reassembly-router")] router: &mut SessionReassembly,
         most: core::num::NonZeroUsize,
         now_us: u64,
     ) -> bool {
@@ -6834,7 +6858,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             records,
         } = pump.lend();
         let mut hand = DirectSink::group(self, records, notes);
-        let ended = step.run(&mut hand, router, most, now_us, held);
+        let ended = step.run(
+            &mut hand,
+            #[cfg(feature = "reassembly-router")]
+            router,
+            most,
+            now_us,
+            held,
+        );
         #[cfg(feature = "threads")]
         hand.let_go();
         hand.end_records();

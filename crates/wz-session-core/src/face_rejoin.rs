@@ -8,7 +8,9 @@
 //! `static z_result_t _z_unicast_handle_fragment_inner(`). What an engine stages a link's
 //! fragments in where it names no reassembly Router (`docs/design/d1-10-pico-face-reassembly.md`):
 //! no slot machine, no quota of chains, no deadline. A partial message waits for its next
-//! fragment, or for a fragment or a drop of its channel's gate that clears it.
+//! fragment, or for a fragment or a drop of its channel's gate that clears it. A group's members
+//! hold two such buffers each, in a row of their own (`MemberRejoin`), as zenoh-pico's member
+//! entries do.
 //!
 //! The checks are zenoh-pico's, in its order, on a fragment its channel's gate admitted: one that
 //! does not follow the last fragment read into a buffer holding bytes clears it; with the chain
@@ -52,9 +54,10 @@ pub enum Rejoin {
     Handed,
     /// Not read into the buffer.
     Dropped,
-    /// A first fragment that found no buffer free: the link is to end, as zenoh-pico drops the
-    /// peer whose buffer it cannot allocate (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `_Z_ERROR("Dropping peer due to processing error");`).
+    /// A first fragment that found no buffer free: a face's link is to end, as zenoh-pico drops
+    /// the peer whose buffer it cannot allocate (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `_Z_ERROR("Dropping peer due to processing error");`); a group member's fragment is dropped
+    /// ([`MemberRejoin`]).
     NoBuffer,
 }
 
@@ -113,73 +116,77 @@ impl<C> RejoinBuf<C> {
     }
 }
 
-/// The two buffers of a face's peer, one for each reliability, and the session's chain buffers
-/// they claim from (`S`, at most two chains open at once). The face's own: a column of the face's
-/// receive, so nothing is lent to the receive and nothing asks whether it is.
-pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> {
-    staging: S,
-    reliable: RejoinBuf<S::Chain>,
-    best_effort: RejoinBuf<S::Chain>,
+/// The two buffers of one peer, one for each reliability, as zenoh-pico's peer entry holds
+/// `_dbuf_reliable` and `_dbuf_best_effort`: a face's ([`FaceRejoin`]) or a group member's
+/// ([`MemberRejoin`]). The chain buffers they hold are claimed of a staging the holder keeps.
+struct RejoinPair<C> {
+    reliable: RejoinBuf<C>,
+    best_effort: RejoinBuf<C>,
 }
 
-impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejoin<SLOTS, CAP, S> {
-    /// The buffers of a face whose chains claim their buffers of `staging`, none claimed yet.
-    pub const fn new(staging: S) -> Self {
+impl<C> RejoinPair<C> {
+    const fn empty() -> Self {
         Self {
-            staging,
             reliable: RejoinBuf::empty(),
             best_effort: RejoinBuf::empty(),
         }
     }
 
-    /// The chain buffers the face claims from.
-    pub fn staging(&self) -> &S {
-        &self.staging
-    }
-
-    /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
-    pub fn holds(&self, reliable: bool) -> bool {
-        let buf = if reliable {
+    fn channel(&self, reliable: bool) -> &RejoinBuf<C> {
+        if reliable {
             &self.reliable
         } else {
             &self.best_effort
-        };
-        buf.chain.is_some()
+        }
     }
 
-    /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
-    /// one of that priority is under way, is dropped and its buffer given back, as zenoh-pico
-    /// clears its buffer on a message out of order.
-    pub fn clear_channel(&mut self, reliable: bool, priority: Priority) {
-        let Self {
-            staging,
-            reliable: on_reliable,
-            best_effort,
-        } = self;
-        let buf = if reliable { on_reliable } else { best_effort };
+    fn channel_mut(&mut self, reliable: bool) -> &mut RejoinBuf<C> {
+        if reliable {
+            &mut self.reliable
+        } else {
+            &mut self.best_effort
+        }
+    }
+
+    /// The partial message of the channel of `reliable`, where one of `priority` is under way,
+    /// dropped and its buffer given back to `staging`.
+    fn clear_channel<const SLOTS: usize, const CAP: usize, S>(
+        &mut self,
+        staging: &mut S,
+        reliable: bool,
+        priority: Priority,
+    ) where
+        S: ChainStaging<SLOTS, CAP, Chain = C>,
+    {
+        let buf = self.channel_mut(reliable);
         if buf.priority == priority {
             buf.clear(staging);
         }
     }
 
-    /// Read `frag` into its channel's buffer, its sequence numbers on the ring of `ring` (the
-    /// mask at the wire's width) and its message at most `max_bytes` long, and hand the message it
-    /// completes to `deliver`: kept, where the staging can give its buffer away
-    /// ([`ChainStaging::keep`]), so a delivery that reads its records after the call holds the
-    /// buffer with them; else borrowed for the call, and the buffer given back after.
-    pub fn fragment(
+    /// Both buffers given back to `staging`, with what they held.
+    fn clear<const SLOTS: usize, const CAP: usize, S>(&mut self, staging: &mut S)
+    where
+        S: ChainStaging<SLOTS, CAP, Chain = C>,
+    {
+        self.reliable.clear(staging);
+        self.best_effort.clear(staging);
+    }
+
+    /// Read `frag` into its channel's buffer, its chain buffer claimed of `staging` at its
+    /// message's first fragment ([`FaceRejoin::fragment`]).
+    fn fragment<const SLOTS: usize, const CAP: usize, S>(
         &mut self,
+        staging: &mut S,
         frag: FaceFragment<'_>,
         ring: u64,
         max_bytes: usize,
         deliver: impl FnOnce(ChainBytes<'_>),
-    ) -> Rejoined {
-        let Self {
-            staging,
-            reliable,
-            best_effort,
-        } = self;
-        let buf = if frag.reliable { reliable } else { best_effort };
+    ) -> Rejoined
+    where
+        S: ChainStaging<SLOTS, CAP, Chain = C>,
+    {
+        let buf = self.channel_mut(frag.reliable);
         let holds = buf
             .chain
             .as_ref()
@@ -241,6 +248,181 @@ impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejo
             }
         }
         Rejoined::of(Rejoin::Handed, superseded)
+    }
+}
+
+/// The two buffers of a face's peer, one for each reliability, and the session's chain buffers
+/// they claim from (`S`, at most two chains open at once). The face's own: a column of the face's
+/// receive, so nothing is lent to the receive and nothing asks whether it is.
+pub struct FaceRejoin<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> {
+    staging: S,
+    peer: RejoinPair<S::Chain>,
+}
+
+impl<const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>> FaceRejoin<SLOTS, CAP, S> {
+    /// The buffers of a face whose chains claim their buffers of `staging`, none claimed yet.
+    pub const fn new(staging: S) -> Self {
+        Self {
+            staging,
+            peer: RejoinPair::empty(),
+        }
+    }
+
+    /// The chain buffers the face claims from.
+    pub fn staging(&self) -> &S {
+        &self.staging
+    }
+
+    /// Whether the channel's buffer holds a chain buffer now: a message is under way on it.
+    pub fn holds(&self, reliable: bool) -> bool {
+        self.peer.channel(reliable).chain.is_some()
+    }
+
+    /// The channel's gate dropped a `Frame` or a `Fragment` of `priority`: its partial message, where
+    /// one of that priority is under way, is dropped and its buffer given back, as zenoh-pico
+    /// clears its buffer on a message out of order.
+    pub fn clear_channel(&mut self, reliable: bool, priority: Priority) {
+        self.peer
+            .clear_channel(&mut self.staging, reliable, priority);
+    }
+
+    /// Read `frag` into its channel's buffer, its sequence numbers on the ring of `ring` (the
+    /// mask at the wire's width) and its message at most `max_bytes` long, and hand the message it
+    /// completes to `deliver`: kept, where the staging can give its buffer away
+    /// ([`ChainStaging::keep`]), so a delivery that reads its records after the call holds the
+    /// buffer with them; else borrowed for the call, and the buffer given back after.
+    pub fn fragment(
+        &mut self,
+        frag: FaceFragment<'_>,
+        ring: u64,
+        max_bytes: usize,
+        deliver: impl FnOnce(ChainBytes<'_>),
+    ) -> Rejoined {
+        self.peer
+            .fragment(&mut self.staging, frag, ring, max_bytes, deliver)
+    }
+}
+
+/// The buffers of a group's members, two for each row of the group's member table, as each of
+/// zenoh-pico's member entries holds its own (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// `static z_result_t _z_multicast_handle_fragment_inner(`), each claiming its chain buffer of the
+/// session's chain buffers (`S`) at its message's first fragment. A member's row is given again
+/// to the next member once the last one left, so its buffers are given back first
+/// ([`Self::let_go`]). A first fragment that finds no buffer free is dropped, and the member and
+/// the group stay, as zenoh-pico's read of a group drops the message it could not process
+/// (`vendor/zenoh-pico/src/transport/multicast/read.c` @
+/// `_Z_ERROR("Dropping message due to processing error: %d", ret);`).
+pub struct MemberRejoin<
+    const MEMBERS: usize,
+    const SLOTS: usize,
+    const CAP: usize,
+    S: ChainStaging<SLOTS, CAP>,
+> {
+    staging: S,
+    /// The longest message a member's chain may rejoin: the group's `max_message_size`.
+    max_bytes: usize,
+    members: [RejoinPair<S::Chain>; MEMBERS],
+}
+
+impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S: ChainStaging<SLOTS, CAP>>
+    MemberRejoin<MEMBERS, SLOTS, CAP, S>
+{
+    /// The buffers of every member row, claiming their chain buffers of `staging`, none claimed
+    /// yet, a message bound at `CAP` until the group states its own.
+    pub fn new(staging: S) -> Self {
+        Self {
+            staging,
+            max_bytes: CAP,
+            members: core::array::from_fn(|_| RejoinPair::empty()),
+        }
+    }
+
+    /// [`Self::new`], made where `place` lies, so the rows of a large member table are not
+    /// made in a frame and moved.
+    pub fn init_in(place: &mut core::mem::MaybeUninit<Self>, staging: S) {
+        let at = place.as_mut_ptr();
+        // SAFETY: `at` is storage for one value, each field written once here, the rows one by one
+        // through a pointer to the first, an array's elements lying side by side.
+        unsafe {
+            core::ptr::addr_of_mut!((*at).staging).write(staging);
+            core::ptr::addr_of_mut!((*at).max_bytes).write(CAP);
+            let rows = core::ptr::addr_of_mut!((*at).members).cast::<RejoinPair<S::Chain>>();
+            for row in 0..MEMBERS {
+                rows.add(row).write(RejoinPair::empty());
+            }
+        }
+    }
+
+    /// The chain buffers the members claim from.
+    pub fn staging(&self) -> &S {
+        &self.staging
+    }
+
+    /// Whether the channel of the member at `member` holds a chain buffer now; `false` past the
+    /// rows.
+    pub fn holds(&self, member: usize, reliable: bool) -> bool {
+        self.members
+            .get(member)
+            .is_some_and(|row| row.channel(reliable).chain.is_some())
+    }
+
+    /// Bound each message a member's chain rejoins at `max_bytes`, the group's
+    /// `transport/link/rx/max_message_size`.
+    pub fn bound_messages(&mut self, max_bytes: usize) {
+        self.max_bytes = max_bytes;
+    }
+
+    /// The gate of the member at `member` dropped a `Frame` or a `Fragment` of `priority` on the
+    /// channel of `reliable`: its partial message there is dropped ([`FaceRejoin::clear_channel`]).
+    pub fn clear_channel(&mut self, member: usize, reliable: bool, priority: Priority) {
+        let Self {
+            staging, members, ..
+        } = self;
+        if let Some(row) = members.get_mut(member) {
+            row.clear_channel(staging, reliable, priority);
+        }
+    }
+
+    /// The member at `member` left: both its buffers given back, before its row is given again.
+    pub fn let_go(&mut self, member: usize) {
+        let Self {
+            staging, members, ..
+        } = self;
+        if let Some(row) = members.get_mut(member) {
+            row.clear(staging);
+        }
+    }
+
+    /// Every member's buffers given back: a session of the group ended, or one begins over rows
+    /// a session before it left.
+    pub fn let_go_every(&mut self) {
+        let Self {
+            staging, members, ..
+        } = self;
+        for row in members.iter_mut() {
+            row.clear(staging);
+        }
+    }
+
+    /// Read `frag`, sent by the member at `member`, into the member's buffer of its channel, as a
+    /// face's fragment is read ([`FaceRejoin::fragment`]), its message bounded by the group's
+    /// bound; a fragment of a row past the table is dropped.
+    pub fn fragment(
+        &mut self,
+        member: usize,
+        frag: FaceFragment<'_>,
+        ring: u64,
+        deliver: impl FnOnce(ChainBytes<'_>),
+    ) -> Rejoined {
+        let Self {
+            staging,
+            max_bytes,
+            members,
+        } = self;
+        match members.get_mut(member) {
+            Some(row) => row.fragment(staging, frag, ring, *max_bytes, deliver),
+            None => Rejoined::of(Rejoin::Dropped, None),
+        }
     }
 }
 
@@ -556,5 +738,148 @@ mod tests {
             read(&mut face, frag(false, 21, false, b"st")),
             (HANDED, Some(b"best".to_vec()))
         );
+    }
+
+    /// A group's buffers: three member rows, four chains open at most, each in a buffer of
+    /// [`CAP`] bytes.
+    type Members = MemberRejoin<3, 4, CAP, LentStaging<4, CAP>>;
+
+    /// Read `f`, sent by the member at `member`, into `members`: its answer and the message it
+    /// handed, if any.
+    fn read_member(
+        members: &mut Members,
+        member: usize,
+        f: FaceFragment<'_>,
+    ) -> (Rejoined, Option<Vec<u8>>) {
+        let mut handed = None;
+        let rejoined = members.fragment(member, f, RING, |bytes| {
+            handed = Some(bytes.as_slice().to_vec());
+        });
+        (rejoined, handed)
+    }
+
+    /// Two members' messages whose fragments interleave, on the same sequence numbers, each
+    /// rejoin in the member's own buffer and are handed whole. Turned red by a member's fragment
+    /// read into another member's row (`MemberRejoin::fragment` indexing one row for all).
+    #[test]
+    fn a_group_members_fragments_rejoin_in_the_members_own_buffers() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 4));
+        assert_eq!(
+            read_member(&mut members, 0, frag(true, 1, true, b"ab")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read_member(&mut members, 1, frag(true, 1, true, b"xy")),
+            (STAGED, None)
+        );
+        assert_eq!(cells.in_use(), 2, "a buffer for each member");
+        assert_eq!(
+            read_member(&mut members, 0, frag(true, 2, false, b"c")),
+            (HANDED, Some(b"abc".to_vec()))
+        );
+        assert_eq!(
+            read_member(&mut members, 1, frag(true, 2, false, b"z")),
+            (HANDED, Some(b"xyz".to_vec()))
+        );
+        assert_eq!(cells.in_use(), 0);
+    }
+
+    /// A member that leaves gives both its buffers back, and the next member its row is given to
+    /// starts with none: its fragment is no continuation of the last member's message. The other
+    /// rows keep theirs. Turned red by a `let_go` that leaves a channel's buffer, or one that clears
+    /// another row.
+    #[test]
+    fn a_member_that_leaves_gives_its_buffers_back() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 4));
+        let _ = read_member(&mut members, 0, frag(true, 1, true, b"ab"));
+        let _ = read_member(&mut members, 0, frag(false, 1, true, b"cd"));
+        let _ = read_member(&mut members, 1, frag(true, 1, true, b"xy"));
+        assert_eq!(cells.in_use(), 3, "CONTROL: three buffers held");
+        members.let_go(0);
+        assert_eq!(cells.in_use(), 1, "the member's two given back");
+        assert!(!members.holds(0, true) && !members.holds(0, false));
+        assert!(members.holds(1, true), "the other member keeps its own");
+        assert_eq!(
+            read_member(&mut members, 0, frag(true, 2, false, b"e")),
+            (HANDED, Some(b"e".to_vec())),
+            "the row's next message is its own"
+        );
+        members.let_go_every();
+        assert_eq!(cells.in_use(), 0, "every member's given back");
+        assert!(!members.holds(1, true));
+    }
+
+    /// A member's first fragment that finds none of the session's chain buffers free is dropped
+    /// and the other member's message goes on: the answer is `NoBuffer`, which the group's read
+    /// reports as a drop and does not end the group on. Turned red by a member's chain that takes
+    /// a buffer another member holds.
+    #[test]
+    fn a_members_first_fragment_that_finds_no_buffer_is_dropped() {
+        let mut table = Table::<1>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 1));
+        let _ = read_member(&mut members, 0, frag(true, 1, true, b"ab"));
+        assert_eq!(
+            read_member(&mut members, 1, frag(true, 1, true, b"xy")),
+            (Rejoined::of(Rejoin::NoBuffer, None), None)
+        );
+        assert!(!members.holds(1, true));
+        assert_eq!(
+            read_member(&mut members, 0, frag(true, 2, false, b"c")),
+            (HANDED, Some(b"abc".to_vec())),
+            "the member that holds the buffer completes its message"
+        );
+    }
+
+    /// A member's message is bounded by the group's bound once stated, not the buffer's length:
+    /// past it the message is dropped at its last fragment. A row past the table drops its
+    /// fragment. Turned red by a bound the rows do not read (`MemberRejoin::bound_messages`).
+    #[test]
+    fn a_members_message_is_bounded_by_the_groups_bound() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut members = Members::new(LentStaging::over(&cells, 4));
+        members.bound_messages(3);
+        let _ = read_member(&mut members, 2, frag(true, 1, true, b"ab"));
+        assert_eq!(
+            read_member(&mut members, 2, frag(true, 2, false, b"cd")),
+            (
+                Rejoined::dropped(ReassemblyDropReason::CapacityOverflow),
+                None
+            )
+        );
+        assert_eq!(
+            read_member(&mut members, 3, frag(true, 1, false, b"a")),
+            (Rejoined::of(Rejoin::Dropped, None), None),
+            "a row past the table"
+        );
+        assert_eq!(cells.in_use(), 0);
+    }
+
+    /// The rows made where they lie read as the rows made in a frame: none holds a buffer, and a
+    /// member's message rejoins in its own. Turned red by a row `init_in` leaves unwritten.
+    #[test]
+    fn member_rows_made_in_place_start_empty() {
+        let mut table = Table::<4>::new();
+        let cells = table.cells();
+        let mut place = std::boxed::Box::new(core::mem::MaybeUninit::<Members>::uninit());
+        Members::init_in(&mut place, LentStaging::over(&cells, 4));
+        // SAFETY: `init_in` wrote every field.
+        let members = unsafe { place.assume_init_mut() };
+        assert!((0..3).all(|row| !members.holds(row, true) && !members.holds(row, false)));
+        assert_eq!(
+            read_member(members, 1, frag(false, 5, true, b"ab")),
+            (STAGED, None)
+        );
+        assert_eq!(
+            read_member(members, 1, frag(false, 6, false, b"c")),
+            (HANDED, Some(b"abc".to_vec()))
+        );
+        // SAFETY: written above; dropped once.
+        unsafe { place.assume_init_drop() };
     }
 }

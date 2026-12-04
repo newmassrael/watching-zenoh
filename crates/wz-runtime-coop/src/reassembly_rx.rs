@@ -306,6 +306,19 @@ pub type SessionFaceRejoin<S = SessionChains> = wz_session_core::face_rejoin::Fa
     S,
 >;
 
+/// The buffers of a group's members of a session, two for each of `MEMBERS` rows of the group's
+/// member table, claimed of the session's chain buffers `S`: what a group's read rejoins its
+/// members' messages in where its engine names no Router, as each of zenoh-pico's member entries
+/// holds a buffer for each reliability.
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+pub type SessionMemberRejoin<const MEMBERS: usize, S = SessionChains> =
+    wz_session_core::face_rejoin::MemberRejoin<
+        MEMBERS,
+        SESSION_REASSEMBLY_SLOTS,
+        { caps::PICO_FRAG_MAX_BYTES },
+        S,
+    >;
+
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
 /// of each step (`wz_session_core::unicast_rx::RouterLend`).

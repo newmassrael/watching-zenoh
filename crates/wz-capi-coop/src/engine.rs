@@ -9874,12 +9874,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             lent.arena.arena_mut(),
             crate::arena::group_rows(config.groups.len()),
             reply_shape,
+            #[cfg(not(feature = "reassembly-router"))]
+            &lent.transport.reassembly,
         )
         .map_err(ArenaRefused::Lend)?;
         #[cfg(all(feature = "group", wz_on_use))]
         let group_rows = group::GroupTable::<SinkOf<L>, C, GroupOf<L>>::counted(
             crate::arena::group_rows(config.groups.len()),
             reply_shape,
+            #[cfg(not(feature = "reassembly-router"))]
+            &lent.transport.reassembly,
         )?;
         let wait_room = read_wait_room(&config);
         // The session's waits, taken once for its life (`SessionLinks::waits`): its wake is made of
