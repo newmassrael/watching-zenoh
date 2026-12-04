@@ -855,7 +855,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                         );
                                     let whole = rest.filter(|_| mapping == 0).map(str::to_owned);
                                     seen.subscribers_told.push((
-                                        declare.interest_id,
+                                        declare.interest_id.as_option().copied(),
                                         subscriber.id,
                                         whole,
                                     ));
