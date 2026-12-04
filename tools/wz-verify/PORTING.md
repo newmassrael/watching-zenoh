@@ -57,7 +57,10 @@ port gates side by side and merge without a conflict.
    - Rust sources: `SourceFile::stripped` (comments blanked by the language's lexer, where the
      Python used `rust_comments.strip_comments`), `syntax`, `Corpus::test_only_files`.
    - TOML: `Corpus::toml(path)` (tomllib's tables, keys in file order). JSON:
-     `Corpus::json(path)` (`json.load`, keys in file order).
+     `Corpus::json(path)` (`json.loads` of the file's bytes: keys in file order, numbers as
+     written; what it refuses that Python reads is listed at `py::json_loads`). A file's
+     SHA-256: `Corpus::sha256(path)` (`hashlib.sha256(bytes).hexdigest()`); of other bytes,
+     `py::sha256_hex`.
    - `cargo metadata`: `Corpus::cargo_metadata(dir, args)`, with the directory the script ran
      cargo in and its exact arguments; it runs once per directory and argument list per process
      and hands back the exit code, both streams and the parsed JSON.

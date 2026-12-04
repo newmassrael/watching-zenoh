@@ -517,6 +517,7 @@ dependencies = [
  "regex",
  "serde_json",
  "sha1_smol",
+ "sha2",
  "syn 2.0.119",
  "toml",
  "unicode_names2",

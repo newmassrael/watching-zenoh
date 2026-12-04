@@ -40,7 +40,10 @@ toml = "0.9.12"
 # as fancy-regex reads it, dicts in insertion order, PyYAML's safe_load and `\N{...}` names.
 fancy-regex = "0.19"
 indexmap = "2"
-serde_json = { version = "1", features = ["preserve_order"] }
+# JSON as json.loads reads it: objects keep their key order and numbers their text, so an
+# integer of any size is exact. Pinned exactly: a parser that moves is a gate whose input moved.
+serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision"] }
 unicode_names2 = "4"
 yaml-rust2 = { version = "0.11", default-features = false }
-sha2 = "0.10"
+# hashlib.sha256, for the planner's digests and a file's SHA-256 (wz-corpus). Pinned exactly.
+sha2 = "=0.10.9"

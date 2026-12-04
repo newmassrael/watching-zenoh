@@ -160,6 +160,7 @@ pub struct SourceFile {
     syntax: OnceLock<Result<Syntax>>,
     toml: OnceLock<Result<toml::Table>>,
     json: OnceLock<Result<serde_json::Value>>,
+    sha256: OnceLock<String>,
 }
 
 impl SourceFile {
@@ -175,6 +176,7 @@ impl SourceFile {
             syntax: OnceLock::new(),
             toml: OnceLock::new(),
             json: OnceLock::new(),
+            sha256: OnceLock::new(),
         }
     }
 
@@ -261,18 +263,25 @@ impl SourceFile {
             .map_err(Clone::clone)
     }
 
-    /// The file read as JSON the way `json.load` reads it: every object keeps its keys in the
-    /// order the file states them, and a key stated twice keeps its first place and its last
-    /// value.
+    /// The file read as JSON the way `json.loads` reads its bytes ([`crate::py::json_loads`]):
+    /// the codec its BOM or its zero bytes name, every object's keys in the order the file
+    /// states them, a key stated twice keeping its first place and its last value, and every
+    /// number its text.
     pub fn json(&self) -> Result<&serde_json::Value> {
         let bytes = self.bytes()?;
         self.json
             .get_or_init(|| {
-                serde_json::from_slice(bytes)
+                crate::py::json_loads(bytes)
                     .map_err(|e| Error::new(format!("{}: is not JSON: {e}", self.path)))
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// `hashlib.sha256(bytes).hexdigest()` of the file's bytes, computed once.
+    pub fn sha256(&self) -> Result<&str> {
+        let bytes = self.bytes()?;
+        Ok(self.sha256.get_or_init(|| crate::py::sha256_hex(bytes)))
     }
 }
 
@@ -732,6 +741,12 @@ impl Corpus {
     /// file of the tree.
     pub fn json(&self, path: &str) -> Result<Option<&serde_json::Value>> {
         self.file(path).map(SourceFile::json).transpose()
+    }
+
+    /// The SHA-256 of the file at `path` ([`SourceFile::sha256`]); none for a path that is no
+    /// file of the tree.
+    pub fn sha256(&self, path: &str) -> Result<Option<&str>> {
+        self.file(path).map(SourceFile::sha256).transpose()
     }
 
     /// `cargo metadata <args>` run in `dir` (relative to the root, "" for the root itself), run
@@ -1352,6 +1367,29 @@ mod tests {
         assert_eq!(inner, ["y", "b"]);
         assert!(corpus.toml("bad.toml").is_err());
         assert_eq!(corpus.toml("absent.toml").unwrap(), None);
+    }
+
+    #[test]
+    fn json_reads_the_bytes_as_json_loads_and_sha256_is_hashlibs() {
+        let corpus = Corpus::in_memory([
+            ("bom.json", "\u{feff}{\"k\": 12345678901234567890123}"),
+            ("abc.txt", "abc"),
+            ("nan.json", "[NaN]"),
+        ]);
+        let value = corpus.json("bom.json").unwrap().unwrap();
+        assert_eq!(value["k"].to_string(), "12345678901234567890123");
+        let refused = corpus.json("nan.json").unwrap_err().to_string();
+        assert!(refused.starts_with("nan.json: is not JSON: "), "{refused}");
+        let digest = corpus.sha256("abc.txt").unwrap().unwrap();
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(std::ptr::eq(
+            digest,
+            corpus.sha256("abc.txt").unwrap().unwrap()
+        ));
+        assert_eq!(corpus.sha256("absent.txt").unwrap(), None);
     }
 
     #[test]

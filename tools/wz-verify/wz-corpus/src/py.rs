@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The Python semantics the planner's outputs depend on, written once: what `str.strip`,
-//! `str.split`, `str.splitlines` and `posixpath` do, and how `json.dumps` writes a value.
+//! `str.split`, `str.splitlines` and `posixpath` do, how `json.loads` reads bytes and
+//! `json.dumps` writes a value, and `hashlib.sha256`'s hex digest.
 //! Each differs from the nearest Rust function on some input (Unicode whitespace, the line
 //! boundaries `splitlines` knows, `normpath`'s leading slashes), and a digest is a function of
 //! these bytes, so none of them is approximated by the Rust one.
 
 use std::fmt::Write as _;
+
+use sha2::{Digest as _, Sha256};
 
 /// `str.isspace` for one character.
 pub fn is_space(c: char) -> bool {
@@ -223,7 +226,8 @@ impl J {
         }
     }
 
-    /// A value read by serde_json (a receipt), as the same shape.
+    /// A value read by serde_json (a receipt), as the same shape; a number that is no `i64`
+    /// becomes the string of its text as the document writes it.
     pub fn from_serde(v: &serde_json::Value) -> J {
         match v {
             serde_json::Value::Null => J::Null,
@@ -239,6 +243,100 @@ impl J {
                     .map(|(k, v)| (k.clone(), J::from_serde(v)))
                     .collect(),
             ),
+        }
+    }
+}
+
+/// `hashlib.sha256(data).hexdigest()`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// `json.loads(data)` of bytes. The text is decoded with the codec `json.detect_encoding`
+/// names: a UTF-32, UTF-16 or UTF-8 BOM is dropped and names it, a document without one is
+/// told UTF-16 or UTF-32 by its zero bytes, and UTF-8 otherwise. In the value every object keeps
+/// its keys in the order the document states them, a key stated twice keeping its first place
+/// and its last value, and every number keeps its text as written, so an integer of any size is
+/// exact.
+///
+/// What Python reads and this refuses, each an Err and never another value:
+/// 1. `NaN`, `Infinity` and `-Infinity`, which Python reads as floats.
+/// 2. A lone surrogate, as an escape or as the bytes `surrogatepass` lets through: a Rust
+///    string cannot hold one.
+/// 3. Arrays and objects nested deeper than 128, where Python's limit is its recursion limit.
+///
+/// The error's text is serde_json's, not `JSONDecodeError`'s. Two numbers are equal as
+/// `serde_json` values only when their text is (`1.0` is not `1.00`), and serde_json writes a
+/// number back as its text, where `json.dumps` writes a float's `repr`.
+pub fn json_loads(data: &[u8]) -> Result<serde_json::Value, String> {
+    let text = json_text(data)?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+#[derive(Clone, Copy)]
+enum Codec {
+    Utf8,
+    Utf16 { big: bool },
+    Utf32 { big: bool },
+}
+
+/// The bytes decoded as `json.loads` decodes them.
+fn json_text(data: &[u8]) -> Result<String, String> {
+    use Codec::{Utf16, Utf32, Utf8};
+    let (codec, body) = match data {
+        [0, 0, 0xfe, 0xff, rest @ ..] => (Utf32 { big: true }, rest),
+        [0xff, 0xfe, 0, 0, rest @ ..] => (Utf32 { big: false }, rest),
+        [0xfe, 0xff, rest @ ..] => (Utf16 { big: true }, rest),
+        [0xff, 0xfe, rest @ ..] => (Utf16 { big: false }, rest),
+        [0xef, 0xbb, 0xbf, rest @ ..] => (Utf8, rest),
+        [0, second, _, _, ..] if *second != 0 => (Utf16 { big: true }, data),
+        [0, _, _, _, ..] => (Utf32 { big: true }, data),
+        [_, 0, 0, 0, ..] => (Utf32 { big: false }, data),
+        [_, 0, _, _, ..] => (Utf16 { big: false }, data),
+        [0, _] => (Utf16 { big: true }, data),
+        [_, 0] => (Utf16 { big: false }, data),
+        _ => (Utf8, data),
+    };
+    match codec {
+        Utf8 => std::str::from_utf8(body)
+            .map(str::to_string)
+            .map_err(|e| format!("the document is not UTF-8: {e}")),
+        Utf16 { big } => {
+            if body.len() % 2 != 0 {
+                return Err("the UTF-16 document ends inside a code unit".into());
+            }
+            let units = body.chunks_exact(2).map(|pair| {
+                let pair = [pair[0], pair[1]];
+                if big {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
+                }
+            });
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .map_err(|e| format!("the UTF-16 document holds {e}"))
+        }
+        Utf32 { big } => {
+            if body.len() % 4 != 0 {
+                return Err("the UTF-32 document ends inside a code unit".into());
+            }
+            body.chunks_exact(4)
+                .map(|quad| {
+                    let quad = [quad[0], quad[1], quad[2], quad[3]];
+                    let unit = if big {
+                        u32::from_be_bytes(quad)
+                    } else {
+                        u32::from_le_bytes(quad)
+                    };
+                    char::from_u32(unit)
+                        .ok_or_else(|| format!("the UTF-32 document holds {unit:#x}, no character"))
+                })
+                .collect()
         }
     }
 }
@@ -518,5 +616,110 @@ mod tests {
     fn py_strip_and_split_use_unicode_whitespace() {
         assert_eq!(strip("\u{a0} a b\x1c"), "a b");
         assert_eq!(split_ws(" a\u{3000}b  c "), vec!["a", "b", "c"]);
+    }
+
+    #[test]
+    fn py_sha256_hex_is_hashlibs() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    fn encoded(text: &str, width: usize, big: bool, bom: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let chars = if bom { "\u{feff}" } else { "" }
+            .chars()
+            .chain(text.chars());
+        for c in chars {
+            if width == 2 {
+                let mut units = [0u16; 2];
+                for unit in c.encode_utf16(&mut units) {
+                    out.extend(if big {
+                        unit.to_be_bytes()
+                    } else {
+                        unit.to_le_bytes()
+                    });
+                }
+            } else {
+                let unit = c as u32;
+                out.extend(if big {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn py_json_loads_decodes_as_detect_encoding_names_the_codec() {
+        let doc = r#"{"b": 1, "a": [true, null], "b": "\u00e9\u{e9}"}"#;
+        let want = J::Dict(vec![
+            ("b".into(), J::s("\u{e9}\u{e9}")),
+            ("a".into(), J::List(vec![J::Bool(true), J::Null])),
+        ]);
+        let with_bom = [&b"\xef\xbb\xbf"[..], doc.as_bytes()].concat();
+        for data in [
+            doc.as_bytes().to_vec(),
+            with_bom,
+            encoded(doc, 2, false, true),
+            encoded(doc, 2, true, true),
+            encoded(doc, 2, false, false),
+            encoded(doc, 2, true, false),
+            encoded(doc, 4, false, false),
+            encoded(doc, 4, true, false),
+            encoded(doc, 4, false, true),
+            encoded(doc, 4, true, true),
+        ] {
+            let read = json_loads(&data).unwrap_or_else(|e| panic!("{data:?}: {e}"));
+            assert_eq!(J::from_serde(&read), want, "{data:?}");
+        }
+        assert_eq!(json_loads(b"7\0").unwrap(), serde_json::json!(7));
+        assert_eq!(json_loads(b"\x007").unwrap(), serde_json::json!(7));
+    }
+
+    #[test]
+    fn py_json_loads_keeps_a_numbers_text() {
+        let read = json_loads(b"[123456789012345678901234567890, 1.50, -0, 1E5, 7]").unwrap();
+        assert_eq!(
+            J::from_serde(&read),
+            J::List(vec![
+                J::s("123456789012345678901234567890"),
+                J::s("1.50"),
+                J::Int(0),
+                J::s("1E5"),
+                J::Int(7)
+            ])
+        );
+        assert_eq!(
+            read.to_string(),
+            "[123456789012345678901234567890,1.50,-0,1E5,7]"
+        );
+    }
+
+    #[test]
+    fn py_json_loads_refuses_what_it_cannot_hold() {
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        for data in [
+            &b"NaN"[..],
+            b"[Infinity]",
+            b"-Infinity",
+            br#""\ud800""#,
+            b"\"\xed\xa0\x80\"",
+            b"\xef\xbb\xbf\xef\xbb\xbf1",
+            b"\xff\xfe1",
+            b"\xff\xfe\0\x001\0\0",
+            b"1 2",
+            b"",
+            deep.as_bytes(),
+        ] {
+            assert!(json_loads(data).is_err(), "{data:?}");
+        }
     }
 }
