@@ -856,8 +856,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             _ => {}
                         }
-                        if declare.interest_id
-                            == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
+                        if declare.interest_id.as_option()
+                            == Some(&wz_session_core::extbound::INITIAL_INTEREST_ID)
                             && matches!(
                                 &declare.body,
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)
@@ -867,7 +867,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.initial_finals.push(at);
                         }
                         #[cfg(wz_initial_final)]
-                        if let Some(interest) = declare.interest_id {
+                        if let Some(interest) = declare.interest_id.as_option().copied() {
                             match &declare.body {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) => {
                                     seen.subscriber_answers.push(interest);
@@ -885,7 +885,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 ) => {
                                     let info = wz_session_core::queryable_info::read_queryable_info_of(
                                         wz_session_core::ext_view::walked(
-                                            queryable.extensions.as_ref(),
+                                            queryable.extensions.as_option(),
                                         ),
                                     );
                                     seen.queryable_answers.push((interest, info.complete));
@@ -904,7 +904,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         if let Some(keyexpr) =
                             wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
-                                .and_then(|body| body.keyexpr.as_ref())
+                                .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
                                 wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1133,8 +1133,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
                         wz_session_core::wire::parts::WireexprNonlocalOwned {
                             id,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         },
                     );
                 let _ = self.actions.send_network_message(
