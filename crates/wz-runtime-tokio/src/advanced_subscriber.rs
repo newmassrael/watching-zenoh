@@ -2435,8 +2435,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(ke.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(ke).unwrap()),
+                suffix_len: Some(ke.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(ke).unwrap()).into(),
             }),
         };
         wz_codecs::lent::DeclareVariant::CodecZenohDeclToken(DeclToken {

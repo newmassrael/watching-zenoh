@@ -16857,7 +16857,7 @@ mod tests {
         const OPT_L: u8 = 0x04; // locators present (wz_routing_graph OPT_L)
         let mut e = entry(psid, sn, node, links);
         e.options |= OPT_L;
-        e.num_locators = Some(locators.len() as u64);
+        e.num_locators = Some(locators.len() as u64).into();
         e.locators = Some(
             wz_session_core::held_list::held(
                 locators
@@ -16869,7 +16869,8 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
             .expect("a fixture's locators are within the bound"),
-        );
+        )
+        .into();
         e
     }
 
@@ -16880,11 +16881,12 @@ mod tests {
             options: OPT_P | OPT_W,
             psid,
             sn,
-            zid_len: Some(4),
-            zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()),
-            whatami: Some(2),
-            num_locators: None,
-            locators: None,
+            zid_len: Some(4).into(),
+            zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap())
+                .into(),
+            whatami: Some(2).into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: links.len() as u64,
             options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
                 links: wz_session_core::held_list::held(
@@ -18000,7 +18002,7 @@ mod tests {
         let msgs = parse_frame_payload(&payload).expect("parse frame payload");
         match msgs.first() {
             Some(NetworkMessage::Oam(oam)) => match try_parse_linkstate_oam(oam) {
-                LinkstateOam::Decoded(list) => list.link_states.into_inner(),
+                LinkstateOam::Decoded(list) => list.link_states.into_inner().into_vec(),
                 other => panic!("OAM did not decode as a link-state list: {other:?}"),
             },
             other => panic!("expected a flooded OAM, got {other:?}"),
@@ -19875,7 +19877,11 @@ mod tests {
             done.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
         ));
-        assert_eq!(done.interest_id, Some(7), "under the client's own id");
+        assert_eq!(
+            done.interest_id,
+            Some(7).into(),
+            "under the client's own id"
+        );
     }
 
     /// A node with no gateway answers the client at once: there is nobody to ask.
@@ -19901,7 +19907,7 @@ mod tests {
         );
         assert_eq!(
             forwarded_declare(&sink_client.frame_bytes(0)).interest_id,
-            Some(5)
+            Some(5).into()
         );
     }
 
@@ -20102,7 +20108,7 @@ mod tests {
         assert_eq!(sink_client.frame_count(), 1, "the client is finalized");
         assert_eq!(
             forwarded_declare(&sink_client.frame_bytes(0)).interest_id,
-            Some(7)
+            Some(7).into()
         );
     }
 
@@ -23361,16 +23367,18 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(keyexpr.len() as u64),
+                            suffix_len: Some(keyexpr.len() as u64).into(),
                             suffix: Some(
                                 wz_session_core::codec_owned::owned_string(keyexpr)
                                     .expect("interest keyexpr fits the suffix's bound"),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })
     }
 
@@ -23511,8 +23519,8 @@ mod tests {
                     DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match d.keyexpr.body {
                         WireexprOwnedVariant::WireexprLocal(w) => w
                             .suffix
-                            .as_ref()
-                            .map(|s| s.as_text().into_inner().to_owned()),
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str().to_owned()),
                         _ => None,
                     },
                     _ => None,
@@ -23602,11 +23610,17 @@ mod tests {
         // demo/key — NOT the sub's demo/** (INVARIANT: pico matches an aggregate
         // interest's replies by keyexpr EQUALITY, so demo/** would silently fail).
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(7), "reply echoes the interest id");
+        assert_eq!(
+            reply.interest_id,
+            Some(7).into(),
+            "reply echoes the interest id"
+        );
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match &d.keyexpr.body {
                 WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/key"),
                     "aggregate reply is keyed on the interest keyexpr, not demo/**"
                 ),
@@ -23616,7 +23630,7 @@ mod tests {
         }
         // Reply 1: the terminating DeclareFinal, interest_id echoed.
         let fin = forwarded_declare(&sink_c.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(7));
+        assert_eq!(fin.interest_id, Some(7).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -23664,7 +23678,8 @@ mod tests {
         );
         let push = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
-            push.interest_id, None,
+            push.interest_id,
+            Default::default(),
             "an unsolicited FUTURE push carries no interest_id / no I flag"
         );
         match &push.body {
@@ -23675,7 +23690,9 @@ mod tests {
                 );
                 match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                        w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                        w.suffix
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str()),
                         Some("demo/key"),
                         "the aggregate push is keyed on the INTEREST ke, not demo/**"
                     ),
@@ -23741,7 +23758,8 @@ mod tests {
         );
         let push = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
-            push.interest_id, None,
+            push.interest_id,
+            Default::default(),
             "an unsolicited FUTURE push carries no interest_id / no I flag"
         );
         match &push.body {
@@ -23749,14 +23767,19 @@ mod tests {
                 assert_ne!(d.id, 0, "a future qabl push carries a non-zero decl id");
                 match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                        w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                        w.suffix
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str()),
                         Some("demo/key"),
                         "the aggregate push is keyed on the INTEREST ke, not demo/**"
                     ),
                     _ => panic!("push keyexpr must be literal"),
                 }
                 assert!(
-                    read_queryable_info(d.extensions.as_deref()).complete,
+                    read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the folded completeness (complete=true) rides the push"
                 );
             }
@@ -23789,7 +23812,10 @@ mod tests {
         let first_id = match &forwarded_declare(&sink_c.frame_bytes(0)).body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
                 assert!(
-                    !read_queryable_info(d.extensions.as_deref()).complete,
+                    !read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the first push carries complete=false"
                 );
                 d.id
@@ -23806,7 +23832,10 @@ mod tests {
                     "the re-push reuses the SAME decl id (pico updates the target in place)"
                 );
                 assert!(
-                    read_queryable_info(d.extensions.as_deref()).complete,
+                    read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the re-push carries complete=true"
                 );
             }
@@ -25097,7 +25126,7 @@ mod tests {
             "the later client-B sub is pushed to publisher A"
         );
         let push = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(push.interest_id, None);
+        assert_eq!(push.interest_id, Default::default());
         match &push.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_ne!(d.id, 0, "the push carries a non-zero decl id")
@@ -25142,7 +25171,7 @@ mod tests {
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
             reply.interest_id,
-            Some(7),
+            Some(7).into(),
             "a current reply is interest-stamped"
         );
         match &reply.body {
@@ -25210,7 +25239,7 @@ mod tests {
             "no matching sub -> only the terminating DeclareFinal"
         );
         let fin = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(fin.interest_id, Some(3));
+        assert_eq!(fin.interest_id, Some(3).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -25266,7 +25295,9 @@ mod tests {
         match &forwarded_declare(&sink_c.frame_bytes(0)).body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match &d.keyexpr.body {
                 WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/**"),
                     "non-aggregate reply is keyed on the sub's own keyexpr"
                 ),
@@ -25301,7 +25332,7 @@ mod tests {
         );
         assert_eq!(
             forwarded_declare(&sink_c.frame_bytes(0)).interest_id,
-            Some(4)
+            Some(4).into()
         );
         // Decode the QueryableInfo off the ext chain and assert complete == true,
         // NOT merely `extensions.is_some()`: a Z_QUERY_TARGET_ALL_COMPLETE querier's
@@ -25384,7 +25415,7 @@ mod tests {
                 header: 0x19, // N_MID_INTEREST, no C/F
                 interest_id: 2,
                 header_c_or_f: None,
-                extensions: None,
+                extensions: Default::default(),
             }),
         );
         assert_eq!(
@@ -26439,7 +26470,8 @@ mod tests {
         push.extensions = Some(
             wz_session_core::held_list::held(vec![z64(UNDECLARED, 1), z64(QOS, 5)])
                 .expect("two entries are within the bound"),
-        );
+        )
+        .into();
         wz_session_core::ext_nodeid::sync_header_z(&mut push.header, true);
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
         let declared = declared_identities(ExtCarrier::Network(NetworkEnvelope::Push))
@@ -26449,7 +26481,8 @@ mod tests {
             let forwarded = forwarded_push(&sink.frame_bytes(0));
             let eids: Vec<u8> = forwarded
                 .extensions
-                .as_deref()
+                .as_option()
+                .map(core::ops::Deref::deref)
                 .map(|chain| chain.iter().map(|entry| ext_eid(entry.header)).collect())
                 .unwrap_or_default();
             assert!(
@@ -27032,7 +27065,10 @@ mod tests {
         let echoed: Vec<LinkstateOwned> = received_link_states(&sink_a);
         assert!(
             echoed.iter().any(|e| {
-                e.zid.as_ref().map(|z| z.as_bytes().into_inner()) == Some(zid(0xDD).as_slice())
+                e.zid
+                    .as_option()
+                    .map(|z| z.as_bytes().into_inner().as_slice())
+                    == Some(zid(0xDD).as_slice())
             }),
             "the source face is told self's entry for the node it introduced"
         );
@@ -28761,16 +28797,18 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(keyexpr.len() as u64),
+                            suffix_len: Some(keyexpr.len() as u64).into(),
                             suffix: Some(
                                 wz_session_core::codec_owned::owned_string(keyexpr)
                                     .expect("interest keyexpr fits the suffix's bound"),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })
     }
 
@@ -28798,7 +28836,11 @@ mod tests {
             "one DeclareToken reply + one terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(7), "reply echoes the interest id");
+        assert_eq!(
+            reply.interest_id,
+            Some(7).into(),
+            "reply echoes the interest id"
+        );
         assert!(
             matches!(reply.body, DeclareOwnedVariant::CodecZenohDeclToken(_)),
             "the mesh token is replayed as a DeclareToken"
@@ -29204,8 +29246,8 @@ mod tests {
                 DeclareOwnedVariant::CodecZenohDeclToken(d) => match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => w
                         .suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned())
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned())
                         .expect("a literal reply key"),
                     _ => panic!("reply keyexpr must be literal"),
                 },
@@ -29927,9 +29969,9 @@ mod tests {
         let msgs = parse_frame_payload(&payload).expect("parse frame payload");
         match msgs.first() {
             Some(NetworkMessage::Declare(d)) => match &d.body {
-                DeclareOwnedVariant::CodecZenohDeclQueryable(q) => {
-                    read_queryable_info(q.extensions.as_deref())
-                }
+                DeclareOwnedVariant::CodecZenohDeclQueryable(q) => read_queryable_info(
+                    wz_session_core::held_list::HeldList::entries(&q.extensions),
+                ),
                 _ => panic!("forwarded Declare is not a DeclareQueryable"),
             },
             other => panic!("expected a forwarded Declare, got {other:?}"),
@@ -33648,14 +33690,14 @@ mod tests {
                 WireexprOwnedVariant::WireexprLocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
                 WireexprOwnedVariant::WireexprNonlocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
             })
             .collect()
@@ -33738,10 +33780,11 @@ mod tests {
             body.keyexpr = Some(WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: 77,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
-            });
+            })
+            .into();
         }
         sink_c.reset();
         forward_one(&fwd, FaceId(0), NetworkMessage::Interest(interest));
@@ -33751,7 +33794,7 @@ mod tests {
             replies[0].body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
         ));
-        assert_eq!(replies[0].interest_id, Some(5));
+        assert_eq!(replies[0].interest_id, Some(5).into());
     }
 
     /// Ported: a Put on a keyexpr ending in `/` is malformed and reaches no
@@ -33965,14 +34008,14 @@ mod tests {
                 WireexprOwnedVariant::WireexprLocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
                 WireexprOwnedVariant::WireexprNonlocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
             }
         };
@@ -34023,7 +34066,7 @@ mod tests {
             "one DeclareSubscriber reply and the terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(42));
+        assert_eq!(reply.interest_id, Some(42).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_eq!(d.id, 0, "a CURRENT-only dump carries id 0");
@@ -34036,7 +34079,7 @@ mod tests {
             other => panic!("expected a DeclSubscriber reply, got {other:?}"),
         }
         let fin = forwarded_declare(&sink_a.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(42));
+        assert_eq!(fin.interest_id, Some(42).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34067,7 +34110,7 @@ mod tests {
             "one DeclareSubscriber reply for the group's subscription and the DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(42));
+        assert_eq!(reply.interest_id, Some(42).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => assert_eq!(
                 wire_keyexpr!(&d.keyexpr),
@@ -34105,7 +34148,7 @@ mod tests {
             "one DeclareQueryable reply and the terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(5));
+        assert_eq!(reply.interest_id, Some(5).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => assert_eq!(
                 wire_keyexpr!(&d.keyexpr),
@@ -34119,7 +34162,7 @@ mod tests {
             "the reply carries the queryable's completeness"
         );
         let fin = forwarded_declare(&sink_a.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(5));
+        assert_eq!(fin.interest_id, Some(5).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34584,7 +34627,11 @@ mod tests {
         );
         assert_eq!(sink_r.frame_count(), 1, "the token is pushed once");
         let pushed = forwarded_declare(&sink_r.frame_bytes(0));
-        assert_eq!(pushed.interest_id, None, "an unsolicited push");
+        assert_eq!(
+            pushed.interest_id,
+            Default::default(),
+            "an unsolicited push"
+        );
         let pushed_id = match &pushed.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_eq!(
@@ -34603,8 +34650,10 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
                 assert_eq!(u.id, pushed_id, "under the id the token was pushed with");
                 assert!(
-                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(u.extensions.as_deref())
-                        .is_none(),
+                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(
+                        wz_session_core::held_list::HeldList::entries(&u.extensions)
+                    )
+                    .is_none(),
                     "an id-only retraction carries no keyexpr"
                 );
             }
@@ -34670,7 +34719,7 @@ mod tests {
         );
         assert_eq!(sink_r.frame_count(), 2, "the token, then the Final");
         let dumped = forwarded_declare(&sink_r.frame_bytes(0));
-        assert_eq!(dumped.interest_id, Some(4));
+        assert_eq!(dumped.interest_id, Some(4).into());
         match &dumped.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_ne!(d.id, 0, "a non-zero id, so the token can be retracted");
@@ -34683,7 +34732,7 @@ mod tests {
             other => panic!("expected a DeclToken, got {other:?}"),
         }
         let fin = forwarded_declare(&sink_r.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(4));
+        assert_eq!(fin.interest_id, Some(4).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34747,8 +34796,10 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
                 assert_eq!(u.id, 0, "a one-shot id");
                 assert_eq!(
-                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(u.extensions.as_deref())
-                        .map(|k| k.to_string()),
+                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(
+                        wz_session_core::held_list::HeldList::entries(&u.extensions)
+                    )
+                    .map(|k| k.to_string()),
                     Some("group/member/a".to_owned()),
                     "the keyexpr rides in the extension"
                 );
@@ -34875,7 +34926,7 @@ mod tests {
         fn stack_of_push(frame: &[u8]) -> Option<TsStack> {
             let push = forwarded_push(frame);
             push.extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -34883,7 +34934,7 @@ mod tests {
             let request = forwarded_request(frame);
             request
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -34891,7 +34942,7 @@ mod tests {
             let response = forwarded_response(frame);
             response
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -35107,7 +35158,7 @@ mod tests {
             let (received, _) = group_push(&mut rx).expect("the Put reached the group");
             let stack = received
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
                 .expect("a stack");
             assert_eq!(points(&stack), [point::SEND, point::ROUTE]);

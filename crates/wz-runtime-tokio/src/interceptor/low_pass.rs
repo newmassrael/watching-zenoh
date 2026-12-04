@@ -636,7 +636,8 @@ mod tests {
         };
         del.extensions = Some(wz_session_core::held_list::one_entry(
             encode_attachment_ext(ATTACHMENT_EXT_ID_DEL, attachment).expect("encode attachment"),
-        ));
+        ))
+        .into();
         del.header |= 0x80; // the Z chain bit
 
         let msg = NetworkMessage::Push(Box::new(push));

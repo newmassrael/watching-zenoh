@@ -982,7 +982,11 @@ async fn the_multilink_state_rides_the_cookie_between_init_ack_and_open_syn() {
     let cookie = match parse_inbound(&init_ack).expect("the InitAck parses") {
         InboundFrame::Init {
             is_ack: true, body, ..
-        } => body.cookie.expect("the InitAck carries a cookie").to_vec(),
+        } => body
+            .cookie
+            .into_option()
+            .expect("the InitAck carries a cookie")
+            .to_vec(),
         _ => panic!("the acceptor's answer is an InitAck"),
     };
     let carried = decode_accept_cookie(
