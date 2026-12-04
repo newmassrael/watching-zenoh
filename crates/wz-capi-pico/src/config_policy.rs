@@ -330,12 +330,11 @@ impl PolicyStatements {
         use wz_session_core::policy_binding::Binding;
         let refused = POLICIES.iter().find_map(|entry| {
             let value = if entry.binding() == Binding::Build {
-                entry.values().first().copied()
+                entry.values().get(0)
             } else {
                 entry
                     .values()
                     .iter()
-                    .copied()
                     .find(|value| !entry.domain().contains(value))
             }?;
             Some((entry.id(), value))
@@ -983,7 +982,6 @@ impl DocumentRows {
             let value = entry
                 .values()
                 .iter()
-                .copied()
                 .find(|known| value.is(known))
                 .ok_or(Refused)?;
             if self.statements.holds(entry.id()) {
@@ -1645,7 +1643,6 @@ mod tests {
             let left_out = entry
                 .values()
                 .iter()
-                .copied()
                 .find(|value| !entry.domain().contains(value))?;
             Some((entry, left_out))
         }) {
@@ -1660,7 +1657,10 @@ mod tests {
             .find(|entry| entry.binding() == Binding::Build)
         {
             assert_eq!(
-                config.policy(bound.id(), bound.values()[0]),
+                config.policy(
+                    bound.id(),
+                    bound.values().get(0).expect("a policy has a value")
+                ),
                 Z_ERR_CONFIG_INVALID_VALUE
             );
         }
@@ -1741,7 +1741,7 @@ mod tests {
         assert!(entry
             .values()
             .iter()
-            .any(|known| core::ptr::eq(*known, held)));
+            .any(|known| core::ptr::eq(known, held)));
         if standard_allowed().is_some() {
             assert_eq!(config.profile("standard"), Z_OK);
             let kept = config.state().policies.profile.expect("a profile kept");
@@ -2131,7 +2131,7 @@ mod tests {
         assert!(entry
             .values()
             .iter()
-            .any(|known| core::ptr::eq(*known, statement)));
+            .any(|known| core::ptr::eq(known, statement)));
         assert_eq!(
             document.limits.value_of("MAX_SUBSCRIPTIONS"),
             Some(LimitValue::Integer(1))
@@ -2168,7 +2168,7 @@ mod tests {
         ];
         let policies = POLICIES
             .iter()
-            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values().iter().copied()));
+            .flat_map(|entry| core::iter::once(entry.id()).chain(entry.values()));
         let known = members
             .into_iter()
             .chain(DocumentTransport::IDS)

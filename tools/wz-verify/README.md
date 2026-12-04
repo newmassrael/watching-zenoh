@@ -1,0 +1,143 @@
+# wz-verify
+
+The static gates of watching-zenoh that read the Rust corpus, in Rust, over one reader of that
+corpus. A standalone cargo workspace (its own `[workspace]` and `Cargo.lock`, like `xtask/`):
+the `crates/` workspace never builds it, and it builds nothing of `crates/`. It reads the tree
+as text and as syntax.
+
+## Why
+
+Measured 2026-12-04 (cProfile): 29 Python gates under `scripts/lib` each re-lex the ~2,900
+`crates/**/*.rs` files to strip comments (`rust_comments.strip_comments`). `limit_read_gate.py`
+took 270 s, 191 s of it stripping; `policy_read_gate.py` 186 s, 92 s stripping. The cost is
+the same work done once per gate, and by a scanner that decides by shape what the language's
+lexer decides by definition.
+
+## Structure
+
+```
+tools/wz-verify/
+  Cargo.toml            the workspace: wz-corpus, wz-verify
+  wz-corpus/            the one reader of the corpus (a library)
+    tree.rs             Corpus, SourceFile: enumeration through git, lazy per-file views
+    strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
+    syntax.rs           items, structs, test-only spans, module declarations, by syn
+    cfg.rs              cfg predicates, derived Default, #[path]
+    modules.rs          the files only a test build compiles (module resolution)
+    lines.rs            byte offset -> line
+  wz-verify/            the gates and their command line (a binary)
+    gate.rs             the Gate trait, Report, Context (one corpus per process), Site
+    policy_read.rs      port of scripts/lib/policy_read_gate.py
+    limit_read.rs       port of scripts/lib/limit_read_gate.py
+    decl.rs             the [[limit]] rows of deploy/wz-config.toml the gate reads
+    text.rs             lookbehind, fnmatch and repr as the Python gates use them
+```
+
+**wz-corpus.** A `Corpus` is the files git says a tree has: for a work tree, the tracked files
+and the untracked ones git does not ignore (`git ls-files --stage`, `--others
+--exclude-standard`, minus `--deleted`); for a commit, the blobs of its tree (`git ls-tree -r`,
+contents through one `git cat-file --batch`). The git blob id is each file's content digest
+(`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
+process (`OnceLock`): its text, the text stripped with literals kept or blanked, its line index,
+its syntax; `Corpus::test_only_files` once per directory. `Corpus::par_map` spreads a gate's
+per-file work over the cores.
+
+Every offset is a byte offset into the file. The stripped text keeps the file's length (a
+blanked byte becomes a space, a line break stays), so a match found in it, a span the grammar
+gives and a line number all name the same place.
+
+**wz-verify.** A gate is a module implementing `Gate` (`name`, `check`, `selftest`, and `list`
+where the Python gate has `--list`). The subcommand of a gate takes the Python gate's flags and
+prints its text on the same streams with the same exit codes (0 pass, 1 fail, 2 usage).
+`wz-verify run <gate>...` holds several gates to the tree in one process over one corpus.
+`--root DIR` names the tree; by default it is the git top level of the current directory.
+
+No verdict cache: RFC 0001 already keys a lane's verdict by the digest of what it read
+(`docs/rfc/0001-*.md` section 4), so a second cache here would be a second key for one
+question. What this tool saves comes from one process lexing and parsing each file once.
+
+## Parity with the Python gates
+
+The Python gates stay authoritative. Parity is shown by running both on the same tree and
+diffing the bytes:
+
+```
+for g in policy-read:policy_read_gate limit-read:limit_read_gate; do
+  rs=${g%%:*}; py=${g##*:}
+  python3 scripts/lib/$py.py --check  >py.out 2>py.err; echo $? >py.rc
+  tools/wz-verify/target/release/wz-verify $rs --check >rs.out 2>rs.err; echo $? >rs.rc
+  cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
+done
+python3 scripts/lib/limit_read_gate.py --list >py.list
+tools/wz-verify/target/release/wz-verify limit-read --list >rs.list; cmp py.list rs.list
+```
+
+`--selftest` prints the same line when it passes. Each selftest fixture case is also a cargo
+test (`cargo test --manifest-path tools/wz-verify/Cargo.toml -p wz-verify policy_read`,
+`limit_read`), and the corpus reader has tests of its own (`-p wz-corpus`).
+
+### Where the readers differ, on purpose
+
+Each is a case the Python reader gets wrong for Rust; a byte diff that shows one of these is
+the Python gate's defect, not a parity failure. On the tree of 2026-12-04 none is known to
+change either gate's output; the main session's diff is what establishes that.
+
+Stripping (`rust_comments.strip_comments`):
+
+1. A comment is blanked in place, not removed: lines agree, columns no longer shift, and
+   `a/**/b` stays two tokens.
+2. `cr"..."` (a raw C string) is one literal; Python reads an ordinary string after `c` and
+   honours escapes inside it.
+3. A shebang line is left unlexed; `#"`/`##` before edition 2024 is a `#` and what follows,
+   as rustc splits it.
+4. A literal body is blanked per byte, so a non-ASCII character becomes several spaces.
+
+Items (`policy_read_gate.item_spans`, `struct_fields`):
+
+5. A `fn`, `const`, `static` or `type` inside a `macro_rules!` template, or in a macro body
+   that is neither items nor statements, is no item here; Python's regex finds it. A macro body
+   that parses (`thread_local!`, a fuzz harness's closure) is read.
+6. A struct whose generics nest (`struct A<T: B<u8>>`) is read; Python's `STRUCT_RE` misses it.
+7. A field under `#[cfg(test)]` does not make a struct a read of the build; a
+   `#[cfg_attr(P, derive(Default))]` whose `P` does not require a test build does. Python counts
+   the first and misses the second.
+
+Test-only code (`subsystem_spawn_gate.cfg_test_spans`, `cfg_test_files`):
+
+8. A `#[cfg(test)]` on a field, a variant, an arm or a statement covers that node; Python
+   covers from the attribute to the next `{...}` or `;`, which for a field runs into the items
+   after the struct.
+9. `#![cfg(test)]` makes its file or inline module test-only; Python does not read inner
+   attributes.
+10. A `mod x;` inside a test-only inline module, or under `#[path]`, or in a crate root that
+    is not `lib.rs`/`main.rs` (`src/bin/*.rs`, `tests/*.rs`, fuzz targets), is resolved as
+    rustc resolves it; Python resolves it beside the declaring file's stem.
+11. A `#[cfg(test)]` or `mod x;` written inside a comment or a string declares nothing here;
+    Python reads `cfg_test_files` from the unstripped text.
+
+Population and inputs:
+
+12. The population is what git lists (tracked, plus untracked and not ignored); Python walks
+    the disk and skips only directories named `target` and `.git`. An ignored `.rs` file under
+    `crates/` is read by Python and not here.
+13. `limit-read` reads only `id`, `storage` and `read` of each `[[limit]]`, with a TOML parser;
+    validating the whole declaration is `wz_config.py`'s own gate.
+14. A file the grammar cannot read as items, statements or an expression fails the gate with
+    its line; Python reads such a file by regex.
+15. A usage error names `wz-verify <gate>` as the program, not the Python script.
+
+## Strangler order
+
+1. Now: this workspace lands beside the Python gates. Python stays authoritative and stays
+   wired in `scripts/run-ci.sh` and `.githooks/pre-push`; nothing calls `wz-verify`.
+2. The main session runs both gates on the current tree and shows byte-equal output (above),
+   or attributes each difference to one of the cases listed.
+3. A later, separate change (the main session's) switches the wiring to
+   `wz-verify run policy-read limit-read` and retires the two Python gates and the readers only
+   they use.
+4. Each further gate that strips comments moves the same way, one module and one parity diff
+   at a time, onto the same corpus.
+
+Until step 3, the `ALLOWED` and `OWN_SNAPSHOTS` lists live in both the Python gate and the
+Rust module; a change to one is a change to the other, and the parity diff is what catches a
+list that moved on one side only.

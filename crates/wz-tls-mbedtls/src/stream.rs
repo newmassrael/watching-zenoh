@@ -1224,7 +1224,7 @@ mod tests {
 mod place {
     use super::*;
     use core::net::Ipv4Addr;
-    use wz_runtime_coop::erased_socket::{ErasedSocket, SOCKET_WORDS};
+    use wz_runtime_coop::erased_socket::{ErasedSocket, OneOf};
 
     /// The widest stream socket a platform makes, by its parts: its handle, the two ends of its
     /// connection and two words of what its waits keep, as the Windows host's TCP socket is (its
@@ -1256,14 +1256,15 @@ mod place {
         fn shutdown(&self) {}
     }
 
-    /// The channel over the widest stream a platform makes fits the place a link holds its socket
-    /// in on this target's word width, and so does the channel over this host's own TCP socket:
-    /// a `tls/` link of any platform is held where every link's socket is. Turned red by a place
-    /// sized for a platform's socket alone (`SOCKET_WORDS` in `wz_runtime_coop::erased_socket`
-    /// without the stream layered over one), or by state the channel keeps beside the stream
-    /// below that the place does not count.
+    /// The place a composer states for a host's `tls/` links holds the channel over the widest
+    /// stream a platform makes, and over this host's own TCP socket, when it names the channel
+    /// beside the stream, and a place stated for the plain stream alone does not: the channel
+    /// keeps its state beside the stream below, so its links' place is the composer's to name
+    /// (`IpSockets` in `wz_runtime_coop::ip_stack`), and a place that leaves it out is refused
+    /// where the link holds it. Turned red by a channel no longer than the stream below it, or by
+    /// a place (`OneOf`) shorter than the longer of the two.
     #[test]
-    fn the_channel_over_the_widest_platform_stream_fits_a_links_socket_place() {
+    fn a_place_holds_the_channel_when_its_composer_names_it_beside_the_stream() {
         #[cfg(unix)]
         type HostStream = wz_runtime_posix::stream::PosixTcpSocket;
         #[cfg(windows)]
@@ -1274,18 +1275,27 @@ mod place {
             matches!(stand_in.ends(), StreamEnds::Ip { peer, .. } if peer == end),
             "the stand-in is a stream of two ends"
         );
-        let place = SOCKET_WORDS * core::mem::size_of::<usize>();
-        let widest = core::mem::size_of::<TlsStream<WidestPlatformStream>>();
-        assert!(
-            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<WidestPlatformStream>>(),
-            "the channel over the widest platform stream ({widest} bytes) outgrows a link's \
-             socket place ({place} bytes)"
+        type Widest = TlsStream<WidestPlatformStream>;
+        type Host = TlsStream<HostStream>;
+        std::eprintln!(
+            "socket place: host stream {} bytes, its channel {} bytes; widest stream {} bytes, \
+             its channel {} bytes",
+            core::mem::size_of::<HostStream>(),
+            core::mem::size_of::<Host>(),
+            core::mem::size_of::<WidestPlatformStream>(),
+            core::mem::size_of::<Widest>(),
         );
-        let host = core::mem::size_of::<TlsStream<HostStream>>();
+        assert!(ErasedSocket::<OneOf<WidestPlatformStream, Widest>>::fits::<
+            Widest,
+        >());
+        assert!(ErasedSocket::<OneOf<HostStream, Host>>::fits::<Host>());
         assert!(
-            ErasedSocket::<SOCKET_WORDS>::fits::<TlsStream<HostStream>>(),
-            "the channel over this host's TCP socket ({host} bytes) outgrows a link's socket \
-             place ({place} bytes)"
+            !ErasedSocket::<WidestPlatformStream>::fits::<Widest>(),
+            "the channel keeps state beside the widest stream"
+        );
+        assert!(
+            !ErasedSocket::<HostStream>::fits::<Host>(),
+            "the channel keeps state beside this host's stream"
         );
     }
 }
