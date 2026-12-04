@@ -3410,15 +3410,11 @@ const fn rows_within(
 /// The rows of each table of what one face's peer is owed, under `limits`.
 ///
 /// A face's tables keep no reply: this engine's queryable answers outside the session's lock and
-/// writes each reply onward as it is made, held to the same limits (the engine's `answer`). The
-/// reply limits are still held to the build's here, so a value over it refuses the open by its
-/// name as before.
+/// writes each reply onward as it is made, held to the session's payload bound (the engine's
+/// `answer`). That bound is still held to the build's here, so a value over it refuses the open
+/// by its name as before.
 const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
     if cfg!(feature = "queryable") {
-        tried!(lent::<{ caps::MAX_PENDING_REPLIES }>(
-            ArenaLimit::MaxPendingReplies,
-            limits.max_pending_replies(),
-        ));
         tried!(lent::<{ caps::MAX_REPLY_PAYLOAD_BYTES }>(
             ArenaLimit::MaxReplyPayloadBytes,
             limits.max_reply_payload_bytes(),

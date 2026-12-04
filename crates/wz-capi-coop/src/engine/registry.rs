@@ -1652,14 +1652,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
 
     /// Ask the session's own queryables `query`, a get of the session's own on `keyexpr`: each
     /// that matches begins a call and holds the get's Final (`QueryPlane::arrive`), so none
-    /// stages a reply into `replies`. How many matched.
+    /// writes a reply into `replies`. How many matched.
     #[cfg(feature = "local-queryable")]
-    pub(super) fn ask_own_queryables<S: wz_session_core::bounded::Storage>(
+    pub(super) fn ask_own_queryables(
         &mut self,
         envelope: wz_session_core::query::QueryEnvelope,
         keyexpr: &str,
         query: &wz_session_core::wire::parts::QueryOwned,
-        replies: &mut wz_session_core::reply_stage::ReplyStage<S>,
+        replies: &mut dyn wz_session_core::reply_stage::StagesReplies,
     ) -> usize {
         let (_, mut queryables) = self.state.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(

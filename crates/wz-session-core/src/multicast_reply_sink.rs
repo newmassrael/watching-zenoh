@@ -9,7 +9,7 @@
 //! backing `Q` — the TX-staging twin of the
 //! [`multicast_rx`](crate::multicast_rx) (RX dispatch) and
 //! [`multicast_tx`](crate::multicast_tx) (TX emit) SSOTs. Both multicast drive
-//! loops drain their observer's staged replies through the same
+//! loops write their observer's replies through the same
 //! [`MulticastReplySink<Q>`]; the only per-profile difference is `Q` — the AP
 //! loop backs it with a `tokio::sync::mpsc` sender, the MCU loop with an
 //! `Rc<RefCell<VecDeque>>` (single-task).

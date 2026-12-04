@@ -627,8 +627,8 @@ const _: LimitDomain = MaxRemoteDecls::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxRemoteDeclsHeld = Limited<MaxRemoteDecls, { MaxRemoteDecls::HELD }>;
 
-/// `MAX_PENDING_REPLIES`: The replies a dispatch that calls a session's queryables under
-/// the session's lock holds back until the lock is let go and they are sent.
+/// `MAX_PENDING_REPLIES`: The replies the session's consolidating gets hold back, the
+/// latest of each key, until their Final, counted across every get of the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxPendingReplies;
 

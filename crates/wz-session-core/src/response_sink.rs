@@ -52,14 +52,14 @@ use crate::wire::ResponseOwned;
 pub use crate::declare_reply_sink::DeclareReplySink;
 
 /// Outbound sink for the queryable reply chain. The application-layer
-/// observer drains its staged replies (and the matching terminal
-/// `ResponseFinal` rids) through this trait so it is decoupled from any
+/// observer writes each reply where its queryable makes it (and the matching
+/// terminal `ResponseFinal` rids) through this trait so it is decoupled from any
 /// concrete runtime actions type (`SessionLinkActions` in the tokio profile).
 /// Empty in a build with neither response codec.
 pub trait ResponseSink {
-    /// Encode + enqueue one staged reply, described by borrowed parts
-    /// ([`crate::reply_stage::ReplyParts`]): the form a stage hands out without
-    /// building an owned record. A sink writes the `Response` from the parts
+    /// Encode + enqueue one reply, described by borrowed parts
+    /// ([`crate::reply_stage::ReplyParts`]): the form a queryable makes it in,
+    /// with no owned record built. A sink writes the `Response` from the parts
     /// ([`crate::lent_response::ResponseWriter`]), or, where something on its way
     /// out reads the owned record, builds that record itself. A reply the wire
     /// cannot carry is skipped, as the drain skips one whose bounded field

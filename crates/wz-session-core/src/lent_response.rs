@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Fixed-memory step S9e -- a staged reply written as the codec's BORROWED
-//! `Response`, straight from the stage's own row.
+//! Fixed-memory step S9e -- a reply written as the codec's BORROWED `Response`,
+//! straight from the parts its queryable described it by.
 //!
-//! A reply the queryable staged waits in a [`ReplyStage`](crate::reply_stage::ReplyStage)
-//! as a row and a byte arena, and [`ReplyStage::parts`](crate::reply_stage::ReplyStage::parts)
-//! describes it with every field borrowed
-//! ([`ReplyParts`]). Sending it the way the heap
+//! A queryable describes a reply with every field borrowed ([`ReplyParts`]) and it is
+//! written where it is made (`crate::reply_pass::ReplyPass`). Sending it the way the heap
 //! profile does means building a `QueryReply` (a `String`,
 //! and a `Vec` per field), then the owned `ResponseOwned` out of that (a second copy of
 //! all of it), then encoding that: two heap objects whose only job is to be encoded and
@@ -25,7 +23,7 @@
 //! `ResponseReplyBuilder::build` (timestamp, encoding, then the source-info and the
 //! attachment extensions, each behind the feature that gates it there) and the Err body
 //! is `ResponseErrBuilder::build`. The module's tests hold the equality for every
-//! combination the stage can describe.
+//! combination the parts can describe.
 //!
 //! A reply the owned path panics on (an empty keyexpr, a responder identity of no
 //! bytes) is REFUSED here with a
@@ -79,7 +77,7 @@ struct KeyName<'a> {
     sender_mapping: bool,
 }
 
-/// Why a staged reply cannot be written.
+/// Why a reply cannot be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResponseRefusal {
     /// The reply names no keyexpr. A literal reply carries its key inline, and the
@@ -94,7 +92,7 @@ pub enum ResponseRefusal {
 #[cfg(feature = "query-reply-err")]
 type ErrEncoding<'a> = Option<(u32, Option<&'a [u8]>)>;
 
-/// A staged reply, ready to encode: the description it borrows and the two extension
+/// A reply, ready to encode: the description it borrows and the two extension
 /// bodies it makes. `encode` builds the codec's `Response` over both for the length of
 /// one call, so nothing the record holds outlives the slot it is written into.
 pub struct ResponseWriter<'a> {
@@ -295,7 +293,7 @@ fn link_chain(chain: &mut [ExtEntryParts<'_>]) {
     }
 }
 
-/// A staged encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
+/// A reply's encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
 /// length: `LengthOutOfRange` past it, so a reply with such a schema is refused and not sent
 /// with another encoding.
 #[cfg(any(feature = "pubsub-encoding", feature = "query-reply-err"))]
@@ -315,8 +313,8 @@ impl<'a> ResponseWriter<'a> {
     /// extension entries, a few words), which the codec's own wire writer reads
     /// (`ResponseWire::encode_source`), as the request side does (`lent_request`). The lent form
     /// of the same codecs holds their lists inline at the capacity the deployment gives them: a
-    /// `Response` built to be encoded was a frame of 1.5 KB under the drain of the reply
-    /// stage, on the worst path of a node's stack, for chains of a few entries.
+    /// `Response` built to be encoded was a frame of 1.5 KB under the writer of a reply, on
+    /// the worst path of a node's stack, for chains of a few entries.
     fn with_parts<R>(
         &self,
         write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
@@ -592,7 +590,7 @@ impl ResponseWriter<'_> {
 }
 
 /// The writer against the owned path it replaces: the same bytes for every reply the
-/// stage can describe, and the refusals. Each side is built from the same `ReplyParts`,
+/// parts can describe, and the refusals. Each side is built from the same `ReplyParts`,
 /// the owned one through `QueryReply::from_parts` and `into_response` (the route the
 /// heap profile takes), and the number of rows compared is asserted, so a writer that
 /// always wrote the same message would be caught by the first row that differs and not

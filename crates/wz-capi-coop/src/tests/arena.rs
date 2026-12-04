@@ -1193,19 +1193,20 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
 }
 
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
-/// engine's queryable's replies are written where they are made, and a reply limit over the
-/// build's still refuses the open by its name. Nor is the `Final`s' stage lent a row: a peer's
-/// queries owe theirs in the rows of the queryables' plane.
+/// engine's queryable's replies are written where they are made. Nor is the `Final`s' stage lent
+/// a row: a peer's queries owe theirs in the rows of the queryables' plane. `MAX_PENDING_REPLIES`
+/// bounds the replies the consolidating gets hold, so a value over the build's refuses the open
+/// by its name where the build makes gets, and is no bound of a face's tables.
 #[test]
 fn each_faces_peer_tables_are_lent_no_stage() {
     let built =
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     let rows = built.peers().rows;
-    let answers = cfg!(feature = "queryable");
+    let holds = cfg!(feature = "query");
     assert_eq!(rows.finals, 0);
     let mut over = SessionLimits::defaults();
-    // A build that sizes the stage by the limit has no value over it in its domain.
-    if answers
+    // A build that sizes the hold by the limit has no value over it in its domain.
+    if holds
         && over
             .select_max_pending_replies(Quota::at_most(caps::MAX_PENDING_REPLIES + 1))
             .is_ok()
@@ -1219,7 +1220,7 @@ fn each_faces_peer_tables_are_lent_no_stage() {
                     ceiling: caps::MAX_PENDING_REPLIES,
                 },
             }),
-            "a reply limit over the build's refuses the open"
+            "a limit of the held replies over the build's refuses the open"
         );
     }
     // A region of the dial role's face alone lends no peer tables from its arena: its one face's

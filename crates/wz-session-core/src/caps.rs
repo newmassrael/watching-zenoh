@@ -489,15 +489,13 @@ pub const STATS_KEY_SERIES: usize = generated::STATS_KEY_SERIES;
 /// is not announced to the application, as one whose keyexpr does not resolve never was.
 pub const MAX_REMOTE_DECLS: usize = generated::MAX_REMOTE_DECLS;
 
-/// Maximum number of data replies a dispatch that calls a session's queryables under
-/// the session's lock may have staged for ONE session between two drains (the deploy
-/// `limits` key `pending_replies`). On the fixed backing a reply past it is refused
-/// with [`crate::query_sink::ReplyError::StagingFull`] and counted; the handler that
-/// made it is told, and nothing is built on the heap in its place. A queryable whose
-/// callback runs with no lock held hands each reply on as it makes it
-/// (`crate::reply_pass::ReplyPass`), and this count bounds none of its replies. The
-/// same count sizes the rows a consolidating get holds back
-/// (`crate::reply_hold::HeldReplies`).
+/// Maximum number of replies ONE session's consolidating gets hold back, the latest
+/// of each key until the get's `Final` (the deploy `limits` key `pending_replies`):
+/// the rows of the session's one table of held replies
+/// (`crate::reply_hold::HeldReplies`). A reply of a key past them is handed to the
+/// get's callback at once, unconsolidated, and counted. A queryable writes each reply
+/// as it makes it (`crate::reply_pass::ReplyPass`), so this count bounds none of its
+/// replies.
 pub const MAX_PENDING_REPLIES: usize = generated::MAX_PENDING_REPLIES;
 
 /// Maximum number of `ResponseFinal`s ONE session may owe between two drains (the
@@ -507,39 +505,28 @@ pub const MAX_PENDING_REPLIES: usize = generated::MAX_PENDING_REPLIES;
 /// after it leaves the peer's `get` open until its own timeout.
 pub const MAX_PENDING_FINALS: usize = generated::MAX_PENDING_FINALS;
 
-/// Maximum byte length of the payload of ONE staged reply, and the bytes of an
+/// Maximum byte length of the payload of ONE reply, and the bytes of an
 /// attachment it carries beside it (the deploy `limits` key
 /// `reply_payload_bytes`). A reply that does not fit is refused with
 /// [`crate::query_sink::ReplyError::PayloadTooLarge`], never truncated.
 pub const MAX_REPLY_PAYLOAD_BYTES: usize = generated::MAX_REPLY_PAYLOAD_BYTES;
 
-/// The bytes ONE session's reply stage holds for what its queryables have staged
-/// between two drains: the room for [`MAX_PENDING_REPLIES`] replies of
-/// [`MAX_REPLY_PAYLOAD_BYTES`] of payload and a keyexpr of [`MAX_KEYEXPR_BYTES`]
-/// each, derived from those three limits and so from the deploy keys that state
-/// them (`pending_replies`, `reply_payload_bytes`, `keyexpr_bytes`). On the fixed
-/// backing a staged reply's keyexpr, payload, attachment and encoding schema are
-/// bytes of this one arena (`crate::reply_stage::ReplyStage`); a reply that does
-/// not fit what is left is refused and counted.
-pub const REPLY_STAGE_BYTES: usize =
-    MAX_PENDING_REPLIES * (MAX_REPLY_PAYLOAD_BYTES + MAX_KEYEXPR_BYTES);
-
 /// Maximum byte length of ONE admin reply body (the deploy
 /// `session_pool.process.admin_reply_bytes` key): the buffer every admin leg is
-/// written into before it is handed to the session's reply stage
+/// written into before it is handed to the session's writer of replies
 /// (the wz-admin crate's `admin_reply::AdminReplyArena`). A body that does not
 /// fit is refused, counted, and answered to the querier as a typed error; it is
 /// never cut short.
 ///
-/// An admin reply is STAGED as an ordinary reply, so it is also bound by
+/// An admin reply is WRITTEN as an ordinary reply, so it is also bound by
 /// [`MAX_REPLY_PAYLOAD_BYTES`]: a number above that one would be a buffer that
-/// builds replies the stage then refuses. The deploy validator holds the two in
+/// builds replies the writer then refuses. The deploy validator holds the two in
 /// that order, and this crate asserts it at compile time.
 pub const MAX_ADMIN_REPLY_BYTES: usize = generated::MAX_ADMIN_REPLY_BYTES;
 
 const _: () = assert!(
     MAX_ADMIN_REPLY_BYTES <= MAX_REPLY_PAYLOAD_BYTES,
-    "an admin reply is staged as a reply, so its bound cannot exceed the reply payload bound"
+    "an admin reply is written as a reply, so its bound cannot exceed the reply payload bound"
 );
 
 /// Maximum number of listening locators a node with no allocator reports in its

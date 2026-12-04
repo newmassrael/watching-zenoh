@@ -6,22 +6,22 @@
 //!
 //! The node's admin queryable is registered the way a node with no allocator does
 //! it: a process-wide [`AdminReplyArena`] sized by the deploy file's
-//! `admin_reply_bytes`, one reply stage and `Final` table per session. A GET is
-//! dispatched through the real query path (`dispatch_messages`, the registry, the
-//! session's stage), and the heap is counted over the whole dispatch:
+//! `admin_reply_bytes`, and each reply written where it is made, through a pass
+//! held to the session's payload bound. A GET is dispatched through the real query
+//! path (`dispatch_messages`, the registry, the pass), and the heap is counted over
+//! the whole dispatch:
 //!
-//! - a reply of EXACTLY the bound is built, staged and owed its `Final`, and the
+//! - a reply of EXACTLY the bound is built, written and owed its `Final`, and the
 //!   dispatch costs the heap nothing;
 //! - a reply one byte over is refused, counted in the arena, answered to the
-//!   querier as a typed error reply (staged like any other reply), and costs the
+//!   querier as a typed error reply (written like any other reply), and costs the
 //!   heap nothing either; it is never cut short;
 //! - the session that was refused, and a second session asked something that
 //!   fits, are served afterwards: a refusal is one leg's, not the node's.
 //!
-//! What the staged reply costs when it is DRAINED to the wire (the owned
-//! `QueryReply` and `Response` the codec's owned mirrors build) is not claimed
-//! here; it is the codec mirrors' step. The window ends where the reply is held by
-//! the session's stage.
+//! What a reply costs when it is encoded onto the wire is the codec mirrors' step and
+//! is not claimed here: the window ends where the pass hands the reply on, into room
+//! the test made before the GET.
 //!
 //! Compiles only on the fixed backing, where the capacities are hard, with the query path and
 //! the Err reply: the core features it needs are this target's `required-features`
@@ -35,9 +35,12 @@ use wz_admin::admin_reply::{AdminReplyArena, AdminReplyRefusals};
 use wz_admin::adminspace::{AdminNodeFacts, AdminSession};
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
-use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
+use wz_session_core::query::{QueryPeer, QueryableRegistry};
 use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
-use wz_session_core::reply_stage::{ReplyStage, ReplyStaging, RequestFinals};
+use wz_session_core::reply_pass::ReplyPass;
+use wz_session_core::reply_stage::{
+    PartsBody, PartsKind, ReplyBounds, ReplyParts, ReplyRefusals, RequestFinals,
+};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_core::text_out::TextOut;
 
@@ -186,41 +189,103 @@ fn no_aliases() -> hashbrown::HashMap<u64, String> {
     hashbrown::HashMap::new()
 }
 
-/// The payload of a staged Put reply.
-fn put_payload(reply: &QueryReply) -> Option<&[u8]> {
-    match reply {
-        QueryReply::Reply {
-            body: ReplyBody::Put(payload),
-            ..
-        } => Some(payload),
-        _ => None,
+/// One reply a session was written: a Put's payload, or an Err's payload and whether it named
+/// its encoding.
+#[derive(Debug, PartialEq)]
+enum Reply<'a> {
+    Put(&'a [u8]),
+    Err { encoded: bool, payload: &'a [u8] },
+}
+
+/// What a session was written, each reply as the admin queryable made it, kept in room made
+/// before the GET, so writing a reply allocates nothing and the heap counted over the dispatch is
+/// the dispatch's own.
+struct Written {
+    bytes: Vec<u8>,
+    /// Each reply's payload, as where it starts in `bytes` and its length, and whether it is an
+    /// Err and named its encoding.
+    replies: Vec<(usize, usize, Option<bool>)>,
+}
+
+impl Written {
+    fn with_room() -> Self {
+        Self {
+            bytes: Vec::with_capacity(16 * 1024),
+            replies: Vec::with_capacity(16),
+        }
+    }
+
+    fn keep(&mut self, parts: ReplyParts<'_>) {
+        let (payload, err) = match parts.kind {
+            PartsKind::Reply {
+                body: PartsBody::Put(payload),
+                ..
+            } => (payload, None),
+            PartsKind::Err { encoding, payload } => (payload, Some(encoding.is_some())),
+            PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
+        };
+        assert!(
+            self.bytes.len() + payload.len() <= self.bytes.capacity()
+                && self.replies.len() < self.replies.capacity(),
+            "the room made before the GET holds every reply"
+        );
+        self.replies.push((self.bytes.len(), payload.len(), err));
+        self.bytes.extend_from_slice(payload);
+    }
+
+    fn replies(&self) -> Vec<Reply<'_>> {
+        self.replies
+            .iter()
+            .map(|&(start, len, err)| {
+                let payload = &self.bytes[start..start + len];
+                match err {
+                    None => Reply::Put(payload),
+                    Some(encoded) => Reply::Err { encoded, payload },
+                }
+            })
+            .collect()
+    }
+
+    /// The payloads of the Put replies, as text.
+    fn puts(&self) -> Vec<String> {
+        self.replies()
+            .into_iter()
+            .filter_map(|reply| match reply {
+                Reply::Put(payload) => Some(String::from_utf8_lossy(payload).into_owned()),
+                Reply::Err { .. } => None,
+            })
+            .collect()
     }
 }
 
 #[test]
 fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
     let (mut registry, arena) = node::<ROOT_BYTES>();
-    let (mut replies, mut finals) = (ReplyStage::new(), OwedFinals::default());
+    let (mut written, mut finals) = (Written::with_room(), OwedFinals::default());
     let messages = [get(1, "@/a1b2/peer")];
     let aliases = no_aliases();
-    let (_, allocations) = allocations_during(|| {
+    let (refusals, allocations) = allocations_during(|| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            written.keep(parts)
+        });
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
             &aliases,
-            &mut replies,
+            &mut pass,
             &mut finals,
         );
+        pass.refusals()
     });
-    let staged = replies.nth(0).expect("the reply is staged");
+    let replies = written.puts();
     assert_eq!(
         (
             allocations,
-            replies.staged(),
-            put_payload(&staged).map(<[u8]>::len),
+            written.replies().len(),
+            replies.first().map(String::len),
             finals.owed(),
             arena.lock().unwrap().refusals(),
-            replies.refusals(),
+            refusals,
         ),
         (
             0,
@@ -228,12 +293,12 @@ fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
             Some(ROOT_BYTES),
             1,
             AdminReplyRefusals::default(),
-            Default::default()
+            ReplyRefusals::default()
         ),
-        "(heap allocations of the dispatch, replies staged, bytes of the reply, Finals owed, \
-         arena refusals, stage refusals)"
+        "(heap allocations of the dispatch, replies written, bytes of the reply, Finals owed, \
+         arena refusals, pass refusals)"
     );
-    let body = String::from_utf8(put_payload(&staged).expect("a Put").to_vec()).expect("text");
+    let body = replies[0].clone();
     assert!(
         body.starts_with("{\"locators\":[\"udp/10.0.0.1:7447\"]"),
         "{body}"
@@ -244,7 +309,7 @@ fn an_admin_reply_of_exactly_the_bound_is_delivered_with_zero_allocations() {
 #[test]
 fn one_byte_more_is_refused_counted_and_answered_with_a_typed_error_at_zero_allocations() {
     let (mut registry, arena) = node::<{ ROOT_BYTES - 1 }>();
-    let (mut replies, mut finals) = (ReplyStage::new(), OwedFinals::default());
+    let (mut written, mut finals) = (Written::with_room(), OwedFinals::default());
     let messages = [get(1, "@/a1b2/peer")];
     let aliases = no_aliases();
     let (_, allocations) = allocations_during(|| {
@@ -252,15 +317,17 @@ fn one_byte_more_is_refused_counted_and_answered_with_a_typed_error_at_zero_allo
             &mut registry,
             &messages,
             &aliases,
-            &mut replies,
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+                written.keep(parts)
+            }),
             &mut finals,
         );
     });
     let refusals = arena.lock().unwrap().refusals();
     // Nothing the querier is handed is the root document, cut or whole.
-    let staged: Vec<QueryReply> = replies.drain_staged().collect();
+    let replies = written.replies();
     assert!(
-        staged.iter().all(|reply| put_payload(reply).is_none()),
+        written.puts().is_empty(),
         "a refused document is not delivered in part"
     );
     assert_eq!(
@@ -276,13 +343,11 @@ fn one_byte_more_is_refused_counted_and_answered_with_a_typed_error_at_zero_allo
     );
     // With the Err reply feature (required by this target) the querier is TOLD, in a typed
     // reply.
-    assert_eq!(staged.len(), 1);
-    match &staged[0] {
-        QueryReply::Err {
-            encoding, payload, ..
-        } => {
-            assert!(encoding.is_some(), "the error says what it is encoded as");
-            let text = String::from_utf8(payload.clone()).expect("text");
+    assert_eq!(replies.len(), 1);
+    match &replies[0] {
+        Reply::Err { encoded, payload } => {
+            assert!(encoded, "the error says what it is encoded as");
+            let text = String::from_utf8(payload.to_vec()).expect("text");
             assert_eq!(
                 text,
                 format!(
@@ -302,14 +367,19 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
     // and not the root one: the root GET is refused and the config GET is not.
     let (mut registry, arena) = node::<{ ROOT_BYTES - 1 }>();
     let aliases = no_aliases();
-    let (mut a_replies, mut a_finals) = (ReplyStage::new(), OwedFinals::default());
-    let (mut b_replies, mut b_finals) = (ReplyStage::new(), OwedFinals::default());
+    let (mut a_written, mut a_finals) = (Written::with_room(), OwedFinals::default());
+    let (mut b_written, mut b_finals) = (Written::with_room(), OwedFinals::default());
 
+    // The root GET's refusal is answered with an Err reply, which session A is written; what
+    // the config GETs write is read apart from it.
+    let mut refused = Written::with_room();
     QueryPeer::default().dispatch_messages(
         &mut registry,
         &[get(1, "@/a1b2/peer")],
         &aliases,
-        &mut a_replies,
+        &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            refused.keep(parts)
+        }),
         &mut a_finals,
     );
     assert_eq!(arena.lock().unwrap().refusals().too_large, 1);
@@ -321,30 +391,26 @@ fn a_refusal_leaves_the_session_and_the_others_served() {
             &mut registry,
             &messages,
             &aliases,
-            &mut a_replies,
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+                a_written.keep(parts)
+            }),
             &mut a_finals,
         );
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
             &aliases,
-            &mut b_replies,
+            &mut ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+                b_written.keep(parts)
+            }),
             &mut b_finals,
         );
     });
-    let config_of = |stage: &ReplyStage| -> Vec<String> {
-        stage
-            .iter()
-            .filter_map(|reply| {
-                put_payload(&reply).map(|p| String::from_utf8_lossy(p).into_owned())
-            })
-            .collect()
-    };
     assert_eq!(
         (
             allocations,
-            config_of(&a_replies),
-            config_of(&b_replies),
+            a_written.puts(),
+            b_written.puts(),
             a_finals.owed(),
             b_finals.owed(),
             arena.lock().unwrap().refusals().too_large,

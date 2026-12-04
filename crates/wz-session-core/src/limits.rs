@@ -1048,7 +1048,10 @@ mod enforcement {
                     *answers.lock().expect("not poisoned"),
                     [Ok(()), Ok(()), Ok(())]
                 );
-                assert_eq!(observer.reply_refusals().staging_full, 0);
+                assert_eq!(
+                    observer.reply_refusals(),
+                    crate::reply_stage::ReplyRefusals::default()
+                );
             },
         );
     }
@@ -1568,7 +1571,6 @@ mod enforcement {
                     [Err(ReplyError::PayloadTooLarge), Ok(())]
                 );
                 assert_eq!(observer.reply_refusals().payload_too_large, 1);
-                assert_eq!(observer.reply_refusals().staging_full, 0);
                 assert_eq!(observer.reply_bounds(), ReplyBounds::of(limits));
 
                 // The writer a runtime answers one query with apart from the observer, held to the

@@ -1251,7 +1251,7 @@
               "x-zext-wire": "none"
             },
             "MAX_PENDING_REPLIES": {
-              "description": "The replies a dispatch that calls a session's queryables under the session's lock holds back until the lock is let go and they are sent.",
+              "description": "The replies the session's consolidating gets hold back, the latest of each key, until their Final, counted across every get of the session.",
               "oneOf": [
                 {
                   "type": "integer",

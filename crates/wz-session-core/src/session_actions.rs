@@ -3287,8 +3287,8 @@ impl<R: SessionRuntime, T: TimeSource> OwnMappingSpace for SessionLinkActions<R,
 }
 
 impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T> {
-    // A staged reply is written as the codec's borrowed `Response` from the stage's own
-    // row and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
+    // A reply is written as the codec's borrowed `Response` from the parts it was described
+    // by and encoded into the lent slot: no `QueryReply`, no `ResponseOwned`. Routed as
     // `dispatch_response` routes a response: on the band and with the express bit of the
     // reply's own `ext_qos`, reliable, and an express reply drains the open batch. This
     // surface has no error channel, so a transport-down reject drops the emit as the dead
@@ -3302,7 +3302,7 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
     // egress policy asks a verdict of it, or a routing namespace decorates its key. Those go the
     // way every owned reply goes, through [`Self::send_response`]. The transport's statistics
     // classify the reply off its parts, as they classify the owned record of the same parts.
-    // Out of line: each drain of staged replies and each answer made inside a call send through
+    // Out of line: each reply a queryable writes where it is made sends through
     // this one body rather than a copy of the writer and the dispatch apiece.
     #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
     #[inline(never)]

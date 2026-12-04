@@ -1623,12 +1623,12 @@ pub mod response_final_build;
 #[cfg(feature = "storage-profile")]
 pub mod lent_control;
 
-// Fixed-memory step S9e -- a reply a queryable staged, written as the codec's
-// BORROWED `Response` from the stage's own row ([`reply_stage::ReplyParts`]), where
-// `QueryReply::into_response` makes the owned mirror (a copy of every field, twice)
-// and encodes that. Byte-equal to it, which the module's tests hold for every
-// combination the stage can describe; the drain of a node with no allocator
-// ([`slot_observer`]) sends through it.
+// Fixed-memory step S9e -- a reply a queryable made, written as the codec's
+// BORROWED `Response` from the parts it was described by ([`reply_stage::ReplyParts`]),
+// where `QueryReply::into_response` makes the owned mirror (a copy of every field,
+// twice) and encodes that. Byte-equal to it, which the module's tests hold for every
+// combination the parts can describe; a node with no allocator ([`slot_observer`])
+// writes each reply through it where it is made.
 #[cfg(all(feature = "storage-profile", feature = "codec-response"))]
 pub mod lent_response;
 
@@ -2064,10 +2064,10 @@ pub mod request_routing_context;
 // `codec-response-final`. Runtime-agnostic (`FnMut + Send`, no async).
 pub mod query;
 
-// Fixed-memory step S9a — what a peer's queries make the session OWE it: the
-// replies a queryable has staged and the `ResponseFinal`s that follow them, as a
-// `Vec` on the growable backing and as tables of declared capacity on the fixed
-// one, where a reply or a request that does not fit is refused and counted.
+// How a queryable's reply is described and where it goes: the borrowed parts every
+// responder builds, the one seam it writes them through, the payload bound a reply
+// is held to, and the `ResponseFinal` each query owes after its replies, where a
+// reply or a request that does not fit is refused and counted.
 #[cfg(feature = "storage-profile")]
 pub mod reply_stage;
 

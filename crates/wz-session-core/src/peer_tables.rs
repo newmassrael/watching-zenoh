@@ -331,7 +331,6 @@ impl<P: Storage> PeerTables<P> {
     #[cfg(all(wz_lent_records, feature = "query-queryable"))]
     pub(crate) fn count_reply_refusals(&mut self, refused: ReplyRefusals) {
         let counted = &mut self.reply_refusals;
-        counted.staging_full = counted.staging_full.saturating_add(refused.staging_full);
         counted.payload_too_large = counted
             .payload_too_large
             .saturating_add(refused.payload_too_large);
@@ -429,7 +428,6 @@ impl PeerTables<Static> {
             queries,
             reply_bounds,
             reply_refusals: ReplyRefusals {
-                staging_full: 0,
                 payload_too_large: 0,
             },
             #[cfg(feature = "liveliness-token")]

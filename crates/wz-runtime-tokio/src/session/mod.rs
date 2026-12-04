@@ -6876,8 +6876,7 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                     wz_session_core::link::RxBytes,
                 )> = None;
                 R::with_mutex_mut(&self.observer, |observer| {
-                    let mut replies =
-                        wz_session_core::reply_stage::ReplyStage::held_to(observer.reply_bounds());
+                    let bounds = observer.reply_bounds();
                     // R311y321 residual closed: the GET's `target` is a
                     // Request-level slot the loopback body does not carry, so
                     // it rides the call. Use the GATED `effective_target()` —
@@ -6902,38 +6901,37 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                             .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
                         reply_keys: self.reply_keys,
                     };
-                    // The stack of the loopback leg is the query's own, not the wire's:
-                    // the session's own queryables are not reached through a route.
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    observer.with_app(|app| {
+                    // Each reply the session's own queryable makes is handed to the get where
+                    // it is made, as a reply to a remote query is written onto the wire there.
+                    observer.with_parts(|app, face| {
+                        let mut pass = wz_session_core::reply_pass::ReplyPass::new(
+                            bounds,
+                            |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
+                                let inbound: InboundReply =
+                                    wz_session_core::query::QueryReply::from_parts(&parts).into();
+                                face.replies.deliver_local_reply(&inbound.record());
+                            },
+                        );
+                        // The stack of the loopback leg is the query's own, not the wire's:
+                        // the session's own queryables are not reached through a route.
+                        #[cfg(feature = "pubsub-ts-stack")]
                         app.queryables.local_query_with_stack(
                             envelope,
                             selector.loopback_keyexpr,
                             &query,
                             local_value,
                             opts.ts_stack.as_ref(),
-                            &mut replies,
-                        )
-                    });
-                    #[cfg(not(feature = "pubsub-ts-stack"))]
-                    observer.with_app(|app| {
+                            &mut pass,
+                        );
+                        #[cfg(not(feature = "pubsub-ts-stack"))]
                         app.queryables.local_query_with_value(
                             envelope,
                             selector.loopback_keyexpr,
                             &query,
                             local_value,
-                            &mut replies,
-                        )
+                            &mut pass,
+                        );
                     });
-                    for reply in
-                        wz_session_core::reply_stage::ReplyStaging::drain_staged(&mut replies)
-                    {
-                        let inbound: InboundReply = reply.into();
-                        observer
-                            .face()
-                            .replies
-                            .deliver_local_reply(&inbound.record());
-                    }
                 });
             }
 

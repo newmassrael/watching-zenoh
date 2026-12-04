@@ -3610,7 +3610,6 @@ mod replying_dispatch_tests {
         assert_eq!(
             observer.reply_refusals(),
             ReplyRefusals {
-                staging_full: 0,
                 payload_too_large: 1,
             }
         );

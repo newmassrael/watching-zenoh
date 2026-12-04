@@ -243,9 +243,6 @@ use {
     wz_session_core::session_tables::QueryableHandle,
 };
 
-#[cfg(feature = "local-queryable")]
-use wz_session_core::reply_stage::ReplyStage;
-
 #[cfg(feature = "queryable")]
 mod query;
 #[cfg(feature = "queryable")]
@@ -15901,16 +15898,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // the Final is owed as one that matched none.
         let query = opts.loopback_query().ok();
         // The session's queryables only begin a call and hold the query's Final
-        // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none stages a reply here: the
-        // stage they are handed has no room.
-        #[cfg(not(wz_on_use))]
-        let mut staged = ReplyStage::<RowPolicy>::default();
-        #[cfg(wz_on_use)]
-        let mut staged = ReplyStage::<RowPolicy>::counted(0, 0);
+        // (`QueryPlane::arrive`, `QueryPlane::arrive_own`), so none writes a reply here, under
+        // the lock: one that did would be refused, its query having no route from there.
         let mut hand = core.hand();
         if let Some(query) = &query {
-            self.plane
-                .asking_locally(|| hand.ask_own_queryables(envelope, keyexpr, query, &mut staged));
+            self.plane.asking_locally(|| {
+                hand.ask_own_queryables(
+                    envelope,
+                    keyexpr,
+                    query,
+                    &mut wz_session_core::reply_pass::NoReplyUnderLock,
+                )
+            });
         }
         self.plane
             .with_holds(|holds| holds.owe(query::LOCAL_QUERY, rid, qos));
