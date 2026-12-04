@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 17,
+ "revision": 18,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2385,7 +2385,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 17",
+  "ZEXT_ABI_REVISION": "= 18",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2468,7 +2468,7 @@
   "ZEXT_CAP_QUERYABLE": "= 8",
   "ZEXT_CAP_QUERY_REPLIES_WITH_FINAL": "= 90",
   "ZEXT_CAP_RAWETH_TRANSPORT": "= 6",
-  "ZEXT_CAP_REASSEMBLY_ROUTER": "= 108",
+  "ZEXT_CAP_REASSEMBLY_ROUTER": "= 109",
   "ZEXT_CAP_REDECLARE": "= 36",
   "ZEXT_CAP_REMOTE_DECLARATION_WATCH": "= 24",
   "ZEXT_CAP_REPLAY_CACHE": "= 55",
