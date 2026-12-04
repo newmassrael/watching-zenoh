@@ -4345,7 +4345,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
             let answered = answerer.guard().answer(view, out);
             log::info!(
                 "wz-ap-demo: session lifecycle query {} -> {answered:?}",
-                view.keyexpr()
+                view.keyexpr
             );
         };
         match register(&pattern, Box::new(handler)) {
@@ -5295,7 +5295,7 @@ async fn run_peer_until(
                 // so an operator who revoked reads saw nothing in the log.
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
             // R2684 — the peer's `linkstate/<region>` leg, the region of its own
@@ -5346,7 +5346,7 @@ async fn run_peer_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };
@@ -7424,7 +7424,7 @@ async fn run_router_hat_until(
             {
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
             // The ROUTER-tier legs, rendered LIVE per GET: one `linkstate/<region>`
@@ -7442,7 +7442,7 @@ async fn run_router_hat_until(
             if answer_router_admin_query(view, out, &rctx) == AdminAnswerOutcome::DeniedRead {
                 log::error!(
                     "{}",
-                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                    wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                 );
             }
         };
@@ -7483,7 +7483,7 @@ async fn run_router_hat_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };
@@ -7521,7 +7521,7 @@ async fn run_router_hat_until(
                 {
                     log::error!(
                         "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr())
+                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
                     );
                 }
             };

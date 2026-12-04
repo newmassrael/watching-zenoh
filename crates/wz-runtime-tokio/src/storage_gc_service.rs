@@ -202,7 +202,8 @@ mod tests {
         let mut g = state.lock().unwrap();
         g.apply_sample(
             &Sample::new_del("demo/**")
-                .with_timestamp(TimestampHint::new(10u64 << 32, &[0x01]).unwrap()),
+                .with_timestamp(TimestampHint::new(10u64 << 32, &[0x01]).unwrap())
+                .record(),
             || unreachable!(),
         );
         assert_eq!(
@@ -261,7 +262,8 @@ mod tests {
             let mut g = state.lock().unwrap();
             g.apply_sample(
                 &Sample::new_del("demo/**")
-                    .with_timestamp(TimestampHint::new(wall_clock_ntp64(), &[0x01]).unwrap()),
+                    .with_timestamp(TimestampHint::new(wall_clock_ntp64(), &[0x01]).unwrap())
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(g.wildcard_registry_lens(), (0, 1));
