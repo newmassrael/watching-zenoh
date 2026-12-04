@@ -116,6 +116,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import itertools
 import json
 import os
@@ -188,6 +189,14 @@ FIRST_LINES = 16
 TAIL_LINES = 30
 #: The prefix of every line a unit prints, so a reader of bx's output finds them.
 SAY = "preflight:"
+#: bx's grammar for a unit's name and for each of its `exclusive` keys: `is_unit_name` of bx's
+#: crates/bx-fleet/src/declaration.rs (release 39e27728), which `check_unit` of its plan-line
+#: reader (crates/bx-fleet/src/checks.rs) applies to both. A line that breaks it is not a refused
+#: unit but a refused plan: bx runs none of the shapes.
+BX_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+#: The prefix of the key of a workspace's target directory, and of one keyed by its digest.
+TARGET_KEY = "cargo-target:"
+TARGET_KEY_DIGEST = "cargo-target-sha256:"
 
 
 class Tree(Protocol):
@@ -2741,12 +2750,42 @@ def workspace_of(tree: Tree, shape: Shape) -> str:
         d = posixpath.dirname(d)
 
 
+def target_key(workspace: str) -> str:
+    """The `exclusive` key of the target directory of `workspace`, one key a workspace, as a bx name
+    (`BX_NAME`). A `/` is written `:`; `_` and any character bx does not take are written `_` and
+    the two hex digits of each of their UTF-8 bytes, so no two paths share a key. A key past bx's
+    128 characters is the path's SHA-256 under a prefix of its own."""
+    out: list[str] = []
+    for ch in workspace:
+        if ch == "/":
+            out.append(":")
+        elif ch.isascii() and (ch.isalnum() or ch in ".-"):
+            out.append(ch)
+        else:
+            out.extend(f"_{b:02x}" for b in ch.encode())
+    key = TARGET_KEY + "".join(out)
+    if len(key) <= 128:
+        return key
+    return TARGET_KEY_DIGEST + hashlib.sha256(workspace.encode()).hexdigest()
+
+
+def bx_name_problems(units_: Iterable[dict]) -> list[str]:
+    """The names and `exclusive` keys of `units_` that bx's plan-line reader refuses (`BX_NAME`)."""
+    out: list[str] = []
+    for u in units_:
+        for what, value in [("name", u["name"]), *(("exclusive key", k) for k in u.get("exclusive", []))]:
+            if not BX_NAME.fullmatch(value):
+                out.append(f"the unit {u['name']!r} has the {what} {value!r}, which bx refuses as a name "
+                           f"(1 to 128 of letters, digits, _ - . and :)")
+    return out
+
+
 def unit(shape: Shape, workspace: str) -> dict:
     argv = ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", shape.cwd or "."]
     for e in shape.env:
         argv += ["--env", e]
     return {"name": shape.name(), "argv": argv + ["--", "cargo", *shape.cargo()],
-            "exclusive": [f"cargo-target:{workspace}"], "unmeasured_status": [NO_TARGET]}
+            "exclusive": [target_key(workspace)], "unmeasured_status": [NO_TARGET]}
 
 
 # -- python programs -----------------------------------------------------------------------------
@@ -3734,6 +3773,19 @@ def selftest() -> int:
     expect("a unit", u["exclusive"] == ["cargo-target:crates"] and u["unmeasured_status"] == [NO_TARGET]
            and u["argv"][:6] == ["python3", "scripts/lib/preflight_shapes.py", "run-shape", "--cwd", "crates", "--"]
            and re.fullmatch(r"clippy:x:[0-9a-f]{8}", u["name"]), u)
+    paths = ["crates", ".", "deploy/mcu-qemu-demo", "deploy/zephyr-app/rust", "a:b", "a/b", "a_b",
+             "a_2fb", "sp ace/é", "x" * 200, "y" * 200]
+    keys = [target_key(p) for p in paths]
+    expect("every workspace's key is a bx name, and no two workspaces share one",
+           all(BX_NAME.fullmatch(k) for k in keys) and len(set(keys)) == len(keys), keys)
+    expect("a workspace's key reads as its path", keys[2] == "cargo-target:deploy:mcu-qemu-demo"
+           and keys[0] == "cargo-target:crates" and keys[1] == "cargo-target:.", keys[:3])
+    emitted = [unit(clip, p) for p in paths] + [unit(t1, "crates")]
+    expect("every unit a plan emits passes bx's plan-line reader", bx_name_problems(emitted) == [],
+           bx_name_problems(emitted))
+    expect("the key bx refused is refused here too",
+           bx_name_problems([{**u, "exclusive": ["cargo-target:deploy/mcu-qemu-demo"]}]) != []
+           and bx_name_problems([{**u, "name": "z" * 129}]) != [])
     expect("a name is a function of the command", clip.name() == call(
         ["clippy", "--all-targets", "-p", "x", "--", "-D", "warnings"]).name())
 
@@ -3842,7 +3894,13 @@ def main(argv: list[str] | None = None) -> int:
     if ns.cmd == "units":
         from git_tree import GitTree
 
-        for u in units(plan, GitTree(root, "HEAD")):
+        made = units(plan, GitTree(root, "HEAD"))
+        problems = bx_name_problems(made)
+        for problem in problems:
+            print(f"{SAY} no plan: {problem}", file=sys.stderr)
+        if problems:
+            return 2
+        for u in made:
             print(json.dumps(u, separators=(",", ":")))
         return 0
     lines = plan_lines(plan)
