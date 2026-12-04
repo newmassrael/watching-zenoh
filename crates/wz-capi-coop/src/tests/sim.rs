@@ -2281,6 +2281,13 @@ impl Sim {
         self.net.state().withheld.insert(peer);
     }
 
+    /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
+    /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
+    #[cfg(feature = "listen")]
+    pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
+        self.net.state().dialled_from(host, to)
+    }
+
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
     pub(super) fn give_room(&self, peer: SocketAddr) {
         self.net.state().withheld.remove(&peer);
