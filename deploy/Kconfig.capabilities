@@ -401,7 +401,7 @@ config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
 	default y
 	help
-	  How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_get_refused, wz-own door).
+	  How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_LOCALITY_CHECK

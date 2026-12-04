@@ -312,16 +312,15 @@ fn tell(closure: &WatchClosure, entity: zext_entity_kind_t, event: &DeclWatchEve
     };
     let record = record_of(entity, event);
     let context = closure.context.0;
-    let Some(_in_callback) = InCallback::enter() else {
-        return;
-    };
-    // SAFETY: the program's call, called as its closure type says: the event the closure family
-    // names opaquely is this record, which outlives the call.
-    let _ = catch(|| unsafe {
-        call(
-            core::ptr::from_ref(&record).cast::<crate::closures::zext_declaration_event_t>(),
-            context,
-        )
+    InCallback::run(&mut || {
+        // SAFETY: the program's call, called as its closure type says: the event the closure
+        // family names opaquely is this record, which outlives the call.
+        let _ = catch(|| unsafe {
+            call(
+                core::ptr::from_ref(&record).cast::<crate::closures::zext_declaration_event_t>(),
+                context,
+            )
+        });
     });
 }
 

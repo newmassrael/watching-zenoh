@@ -2405,7 +2405,9 @@ struct DeclWatchEntry {
     /// watch's listener on each face as its sink is.
     key: Option<Arc<str>>,
     /// Shared by the watch's listener on each face, so it is let go of with the last of them.
-    sink: Arc<DeclWatchSink>,
+    sink: Arc<Released<DeclWatchSink>>,
+    /// What tells when the sink has been let go of, which the watch's undeclaration waits for.
+    release: SinkRelease,
 }
 
 /// Whether this build hears the peers' declarations of `plane`: the runtime's registry of that
@@ -2451,7 +2453,7 @@ fn install_decl_watch(
     session: &TokioSession,
     plane: DeclPlane,
     key: Option<&Arc<str>>,
-    sink: &Arc<DeclWatchSink>,
+    sink: &Arc<Released<DeclWatchSink>>,
 ) -> Option<DeclListener> {
     let sink = Arc::clone(sink);
     let key = key.map(Arc::clone);
@@ -8329,6 +8331,7 @@ impl SharedSession {
         }
         guard.last_decl_watch_id = guard.last_decl_watch_id.wrapping_add(1);
         let id = guard.last_decl_watch_id;
+        let (sink, release) = Released::new(sink, self.deliveries());
         let sink = Arc::new(sink);
         for face in guard.faces.values_mut() {
             if let Some(listener) = install_decl_watch(&face.session, plane, key.as_ref(), &sink) {
@@ -8344,13 +8347,17 @@ impl SharedSession {
             plane,
             key,
             sink,
+            release,
         });
         Ok(id)
     }
 
     /// Stop the C declaration watch `id`: no face that comes up is given it, and each face's
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
-    /// sink is let go of outside the lock. `false` when no watch was declared under `id`.
+    /// sink is let go of outside the lock, and this returns once its last call ended and its drop
+    /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
+    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -8372,7 +8379,10 @@ impl SharedSession {
             listener.undeclare();
         }
         let found = entry.is_some();
-        drop(entry);
+        if let Some(DeclWatchEntry { sink, release, .. }) = entry {
+            drop(sink);
+            release.wait();
+        }
         found
     }
 

@@ -50,14 +50,13 @@ extern "C" {
  * zenoh-pico's undeclare does.
  *
  * A library built without std has no thread-local storage to mark a thread
- * inside a callback with, so it marks each in a table of CALLBACK_THREADS
- * entries in the multi-threaded arm and of one in the single-threaded arm,
- * where the program calls from one thread at a time. A callback a thread past
- * the table would run is not run, and is counted here. */
+ * inside a callback with, so in the multi-threaded arm it marks each by a
+ * link in that thread's own frame, and in the single-threaded arm, where the
+ * program calls from one thread at a time, by one count. Neither has a room
+ * to fill, so every callback runs. */
 
-/* How many callbacks the library did not run because the threads already
- * inside callbacks filled its table; 0 in a library with std, which runs
- * every one. */
+/* How many callbacks the library did not run: 0 in every library, as none
+ * refuses a callback. */
 #if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
 ZEXT_API size_t ZEXT_CALL zext_callbacks_get_refused(void);
 #endif

@@ -48,7 +48,7 @@ unsafe fn count_let_go(at: *mut core::ffi::c_void) {
 
 /// A place's life whose let-go counts its runs, and its counter, both leaked so they stand until
 /// it runs.
-fn counted_life() -> (
+pub(super) fn counted_life() -> (
     core::ptr::NonNull<wz_capi_port::column::ColumnLife>,
     &'static AtomicUsize,
 ) {
@@ -82,7 +82,7 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
 }
 
 /// A column over a leaked machine, which no test here walks.
-fn leaked_column() -> Column {
+pub(super) fn leaked_column() -> Column {
     leaked_machine().1
 }
 
@@ -385,6 +385,129 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
         1,
         "and the place went with the job"
     );
+}
+
+/// A let-go that tells it began, waits for its release, then counts its run.
+#[cfg(all(feature = "ticker", feature = "threads"))]
+struct SlowLetGo {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    runs: AtomicUsize,
+}
+
+/// [`SlowLetGo`]'s let-go.
+#[cfg(all(feature = "ticker", feature = "threads"))]
+unsafe fn slow_let_go(at: *mut core::ffi::c_void) {
+    // SAFETY: the node names a `SlowLetGo` the test leaked.
+    let slow = unsafe { &*at.cast::<SlowLetGo>() };
+    let _ = slow.entered.lock().unwrap().send(());
+    let _ = slow
+        .release
+        .lock()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(5));
+    slow.runs.fetch_add(1, Ordering::SeqCst);
+}
+
+/// An owned job that ends itself at its first run, so its runner lets it go.
+#[cfg(all(feature = "ticker", feature = "threads"))]
+unsafe fn ends_at_its_first_run(_owner: *mut core::ffi::c_void) -> bool {
+    false
+}
+
+/// A column's place that a job it owns holds past the subscriber's row goes where the job's runner
+/// lets the job go, on the thread that steps the session; the engine's join of its let-goes, made
+/// on another thread as a teardown makes it after its retractions, returns once that let-go ran.
+/// The CONTROL is the undeclaration of the row, which returns with the place standing. Turned red
+/// by a join that waits for no let-go a runner owes (`Owing` not taken around the job's let-go,
+/// or `join_let_gos` left to the port's answer).
+#[cfg(all(feature = "ticker", feature = "threads"))]
+#[test]
+fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_thread() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let slow: &'static SlowLetGo = Box::leak(Box::new(SlowLetGo {
+        entered: Mutex::new(entered),
+        release: Mutex::new(released),
+        runs: AtomicUsize::new(0),
+    }));
+    // SAFETY: the let-go's place is leaked, and `slow_let_go` admits any thread.
+    let life = unsafe {
+        wz_capi_port::column::ColumnLife::new(
+            slow_let_go,
+            core::ptr::from_ref(slow)
+                .cast_mut()
+                .cast::<core::ffi::c_void>(),
+        )
+    };
+    let life = core::ptr::NonNull::from(Box::leak(Box::new(life)));
+    let row = engine
+        .declare_entity_on_wire(
+            "demo/joined/job/sub",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the session declares the subscriber")
+        .id;
+    let column = leaked_column();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, column, life) }
+        .expect("a subscriber of the session holds a column");
+    // SAFETY: the run reads nothing of the owner, the column's place, which the job holds.
+    let tick =
+        unsafe { wz_capi_port::Tick::of_owner(ends_at_its_first_run, column.at().cast_mut()) };
+    let id = wz_capi_port::Tickers::start_ticker(&*engine, 1, tick).expect("a job starts");
+    engine.undeclare_entity(row);
+    assert_eq!(
+        slow.runs.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the job holds the place past its row"
+    );
+    let stepping = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            while slow.runs.load(Ordering::SeqCst) == 0 {
+                let _ = wz_capi_port::SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the job's runner lets the place go");
+    let (returned, joined) = channel::<usize>();
+    let joining = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            wz_capi_port::Tickers::stop_ticker(&*engine, id);
+            engine.join_let_gos();
+            let _ = returned.send(slow.runs.load(Ordering::SeqCst));
+        })
+    };
+    assert_eq!(
+        joined.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "the join waits while the let-go runs on the runner's thread"
+    );
+    release.send(()).expect("the let-go waits for its release");
+    assert_eq!(
+        joined
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the let-go's end woke the join"),
+        1,
+        "the place went before the join returned"
+    );
+    joining.join().expect("the join returns");
+    stepping.join().expect("the step returns");
+    wz_capi_port::SessionDrive::close(&*engine);
 }
 
 /// A side subscription's sample is walked through the column of the subscriber its route names, as

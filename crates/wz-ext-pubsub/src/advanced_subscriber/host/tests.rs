@@ -148,6 +148,9 @@ struct Script {
     job_holds: Mutex<Vec<(TickerId, Arc<ScriptColumn>)>>,
     /// The listener rows of the script's subscribers ([`SessionEngine::ext_listeners`]).
     ext: ScriptRows,
+    /// How many events were recorded each time the engine's let-goes were joined
+    /// ([`SessionEngine::join_let_gos`]), in order.
+    let_gos_joined: Mutex<Vec<usize>>,
 }
 
 /// The script's listener rows, a table that grows on the heap.
@@ -772,6 +775,10 @@ impl SessionEngine for Script {
             }
         }
     }
+    fn join_let_gos(&self) {
+        let recorded = self.events.lock().unwrap().len();
+        self.let_gos_joined.lock().unwrap().push(recorded);
+    }
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
         // A cancellation made inside a hand-out of the owner's column waits for no call: a call of
         // a get waits for the column this thread holds.
@@ -1081,7 +1088,9 @@ fn a_get_with_no_leg_ends_at_once() {
 }
 
 /// Dropping the subscriber retracts the subscription, cancels the get in flight and delivers
-/// nothing more: the callback the application gave may be freed the moment the handle is.
+/// nothing more: the callback the application gave may be freed the moment the handle is. The
+/// engine's let-goes are joined once, after the last retraction, so the column's place a job or a
+/// get let go of last has gone too; a drop after an undeclare joins none again.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
@@ -1116,6 +1125,11 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
             (false, "retract demo/data"),
             (true, "stop ticker"),
         ])
+    );
+    assert_eq!(
+        *script.let_gos_joined.lock().unwrap(),
+        [script.events().len()],
+        "the engine's let-goes joined once, after the teardown's last retraction"
     );
 }
 
