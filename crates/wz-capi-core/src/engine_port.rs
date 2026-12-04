@@ -1154,6 +1154,8 @@ impl SharedSession {
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let fan = own.as_deref().or(fan);
+        // Counted until it is let go of, so the close joins a call or an end of it on any thread.
+        let callback = self.live_gets.counted(callback);
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -1224,7 +1226,8 @@ impl SharedSession {
         if self.is_closed() {
             return Err(Refusal::Closed);
         }
-        let callback = Arc::new(callback);
+        // As a query's: the close joins it.
+        let callback = Arc::new(self.live_gets.counted(callback));
         let mut leg = || self.face_leg(&callback);
         Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
     }

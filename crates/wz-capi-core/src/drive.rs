@@ -1270,6 +1270,10 @@ impl SessionState {
         // runs the `drop(context)` of every closure the session holds, the background ones
         // included, as pico's does.
         self.shared.clear_declarations();
+        // Every get it ended has let its callback go, unless a call or an end of one still runs on
+        // a thread the drive is not: the close returns after it, so a program may free what the
+        // callback reads once the close returns.
+        self.shared.join_live_gets();
     }
 }
 
@@ -7070,6 +7074,100 @@ mod tests {
             DialPhase::ONCE,
             peer_stance(),
         )
+    }
+
+    /// The close returns after a get's end that runs on a thread the drive is not: a get that
+    /// reached nobody ends inside its issue, on the program's thread, and while its drop runs
+    /// there a close made on a third thread waits for it, as zenoh-pico's close waits for the
+    /// callbacks in flight, so a program may free what the callback reads once the close returns.
+    /// The CONTROL is the close, not returned while the drop is held. Turned red by a close that
+    /// joins no get of the session (`SharedSession::join_live_gets` not called, or a get's callback
+    /// not counted in `get_reaching`).
+    #[cfg(all(feature = "peer", feature = "query"))]
+    #[test]
+    fn a_close_returns_after_a_gets_end_running_on_another_thread() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        /// The get's callback's own drop: tells it began, waits for its release, marks it over.
+        struct SlowEnd {
+            entered: Mutex<Sender<()>>,
+            release: Mutex<Receiver<()>>,
+            over: Arc<AtomicBool>,
+        }
+        impl Drop for SlowEnd {
+            fn drop(&mut self) {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5));
+                self.over.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let state = open_peer(Vec::new(), vec!["tcp/127.0.0.1:0".to_owned()])
+            .expect("a listening peer opens");
+        let (entered, inside) = channel::<()>();
+        let (release, released) = channel::<()>();
+        let over = Arc::new(AtomicBool::new(false));
+        let end = SlowEnd {
+            entered: Mutex::new(entered),
+            release: Mutex::new(released),
+            over: Arc::clone(&over),
+        };
+        let callback = wz_capi_port::ReplyCallback::shared(move |_| {
+            let _ = &end;
+        });
+        // Of the session's faces alone, of which it has none: no leg is issued, and the issue's own
+        // hold, its last, lets the callback go on the asking thread.
+        let mut opts = wz_session_core::query_options::QueryOptions::get();
+        opts.allowed_destination = wz_session_core::locality::Locality::Remote;
+        let (state, opts) = (&state, &opts);
+        std::thread::scope(|scope| {
+            let asking = scope.spawn(move || {
+                wz_capi_port::SessionEngine::get(
+                    &*state.shared,
+                    wz_capi_port::GetAsk {
+                        keyexpr: "demo/close/g",
+                        wire: &wz_capi_port::WireKey::literal(),
+                        of: wz_capi_port::GetOf::Query(opts),
+                    },
+                    None,
+                    callback,
+                )
+            });
+            inside
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the get's end runs on the asking thread");
+            let (returned, closed) = channel::<bool>();
+            let seen = Arc::clone(&over);
+            let closing = scope.spawn(move || {
+                state.close();
+                let _ = returned.send(seen.load(Ordering::SeqCst));
+            });
+            assert_eq!(
+                closed.recv_timeout(Duration::from_millis(200)),
+                Err(RecvTimeoutError::Timeout),
+                "CONTROL: the close waits while the get's end runs"
+            );
+            release.send(()).expect("the end waits for its release");
+            assert!(
+                closed
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the end's return woke the close"),
+                "the end was over before the close returned"
+            );
+            closing.join().expect("the close returns");
+            assert_eq!(
+                asking.join().expect("the get returns"),
+                Ok(0),
+                "the get reached nobody"
+            );
+        });
     }
 
     /// A caller's first call after `z_open` finds the peer the open dialled.

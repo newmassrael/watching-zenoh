@@ -3171,6 +3171,9 @@ pub struct SharedSession {
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    /// The gets the session asked for itself that still hold their callback, which its close joins
+    /// ([`SharedSession::join_live_gets`]).
+    pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
     /// The periodic jobs a C ABI started on the session ([`wz_capi_port::Tickers::start_ticker`]), each a
     /// task of the `net` runtime that ends when its entry leaves the table. Dropped with the
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
@@ -3753,6 +3756,7 @@ impl SharedSession {
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
             kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            live_gets: Arc::default(),
             #[cfg(feature = "advanced")]
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
@@ -4049,6 +4053,16 @@ impl SharedSession {
     /// The mark of this session's deliveries, which each callback it mints enters.
     pub(crate) fn deliveries(&self) -> Deliveries {
         self.deliveries
+    }
+
+    /// Return once no get the session asked for itself holds its callback, so no call or end of
+    /// one runs on another thread past the close; at once inside a callback of this session, where
+    /// the get waited for could be the caller's own. The close has ended every get it reaches, so
+    /// what this waits for is the calls and drops still running elsewhere.
+    pub(crate) fn join_live_gets(&self) {
+        if !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries) {
+            self.live_gets.join();
+        }
     }
 
     /// Wake the local plane's drain. Call after staging anything on it.
