@@ -924,8 +924,8 @@ fn others_of(_others: &dyn OtherSets) -> OtherFaces<'_> {
 
 // What builds each face's set where its record lies, in each form of the session's tables.
 mod sets;
-// The registry's and each set's descriptions, read by the forms that lay their tables out at the
-// open: the region's and the plan's.
+// What lays out a face's set at the open: its description, which a plan walks where faces come and
+// go, and the rows a region keeps for its one face's set.
 #[cfg(not(wz_on_use))]
 mod described;
 // What the arena's plan counts of the registry and of a set, by the part of its report: the lines

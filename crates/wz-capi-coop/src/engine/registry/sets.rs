@@ -6,9 +6,8 @@
 //! its face's record; a face that takes the place after it is built a set of its own there.
 //!
 //! - In the session's region (neither `wz_face_spans` nor `wz_on_use`): the region keeps each place's
-//!   row and the rows of its tables; a face's set is written over the row's zero bytes and its
-//!   tables placed over the place's rows by the region's walk of that row's description alone, so
-//!   the open places no set and a set's tables are placed as its face is made.
+//!   row and the rows of its tables; a face's set is written over the row's zero bytes, handed the
+//!   region's key arena and lent its place's rows, so the open builds no set and walks nothing.
 //! - Lent from the session's arena (`wz_face_spans`): the open reserves one span of rows for each place
 //!   a face that has a peer may take, written by nothing until a face takes the place, so on a host
 //!   the pages of the places no face took stay unresident. A face's set is lent its rows from its
@@ -28,7 +27,7 @@ use core::ptr::addr_of_mut;
 use core::ptr::NonNull;
 
 #[cfg(not(any(wz_face_spans, wz_on_use)))]
-use super::described::{FaceRowRows, ROW_LINES};
+use super::described::FaceRowRows;
 use super::{FaceRow, RowHold};
 #[cfg(any(wz_face_spans, wz_on_use))]
 use crate::arena::FacePeers;
@@ -36,7 +35,7 @@ use crate::arena::FacePeers;
 use wz_session_core::bounded::{Arena, LendRefused};
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::KeySpace;
-#[cfg(wz_face_spans)]
+#[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::LentKeys;
 use wz_session_core::limits::SessionLimits;
 #[cfg(wz_on_use)]
@@ -162,9 +161,10 @@ impl SetSource {
     /// kept in `keys`, held to `limits`. Takes nothing: the region keeps the rows.
     ///
     /// # Safety
-    /// `rows` points at the `FACE_SETS` `FaceRowRows` of the session's region, which nothing but
-    /// the sets this builds reaches and which outlive every set; `keys` is the region's key
-    /// arena's space.
+    /// `rows` points at the `FACE_SETS` `FaceRowRows` of the session's region, derived from the
+    /// region's pointer and not from a reference to it or to the registry, which nothing but the
+    /// sets this builds reaches and which outlive every set; `keys` is the region's key arena's
+    /// space.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
     pub(super) unsafe fn region(
         rows: NonNull<FaceRowRows>,
@@ -282,9 +282,9 @@ impl SetSource {
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
     /// the row of the face that takes place `at` of the region: its peer's tables written over
-    /// zero bytes and held to the session's limits, then placed over the rows the region keeps for
-    /// the place and joined to the region's key arena by the walk of the row's description alone.
-    /// The record that holds the row writes the face's number and life into it.
+    /// zero bytes, held to the session's limits and handed the region's key arena, then lent the
+    /// rows the region keeps for the place. The record that holds the row writes the face's number
+    /// and life into it.
     #[cfg(not(any(wz_face_spans, wz_on_use)))]
     #[inline(never)]
     pub(super) fn build(&mut self, at: usize, place: &mut MaybeUninit<RowHold>) {
@@ -292,21 +292,13 @@ impl SetSource {
         // nothing else. Its peer's tables are written zero and its other set columns by
         // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's
         // number and life are the record's to write, so only the peer's tables are referenced.
+        // The key arena is the region's, which outlives the row.
         let row = unsafe {
             let row = RowHold::row_at(place.as_mut_ptr());
             core::ptr::write_bytes(core::ptr::addr_of_mut!((*row).peer), 0, 1);
             FaceRow::write_set_over_zero(row, &self.limits);
+            FaceRow::peer_at(row).keep_keys_in(LentKeys::from(self.keys));
             row
-        };
-        // SAFETY: the lines are the row's description from its start, which on the region policy
-        // names its tables' handles to the key arena alone; the handles hold no key, as written
-        // above; the key arena is the region's, which outlives the row.
-        unsafe {
-            wz_session_core::key_arena::place_region(
-                NonNull::new_unchecked(row).cast::<u8>(),
-                self.keys,
-                &ROW_LINES,
-            )
         };
         // SAFETY: `at` is a place of the region, so its rows are the `at`th of the array `self.rows`
         // points at, of the region's provenance (`Self::region`), apart from the row; no set holds a

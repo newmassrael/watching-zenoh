@@ -6,8 +6,10 @@
 //! their keys lie in. Its
 //! size is its `size_of` and its layout its fields' offsets; the open takes it zeroed, the state of
 //! the session's image (`crate::image::take_with_arena`), every table of it empty
-//! (`ZeroEmpty`), and `StateRegion::place` joins each table to its rows and its keys by one walk
-//! of the description the type states, so nothing is planned or lent for the state at the open.
+//! (`ZeroEmpty`), and `StateRegion::place` opens its key arena and hands it to the application's
+//! tables; each set lends its tables their rows where the region keeps them as it is bound or
+//! built (`RegistryRegion::bind`, the face sets' build), so nothing is planned, lent or walked for
+//! the state at the open.
 //!
 //! A region is reached through a pointer to it, never by a reference to the whole: the tables'
 //! rows and the key arena lie in it beside the tables, reached through the tables, and a unique
@@ -20,13 +22,13 @@
 use core::ops::{Deref, DerefMut};
 use core::ptr::{addr_of_mut, NonNull};
 
-use wz_session_core::bounded::{RegionLines, ZeroEmpty};
+use wz_session_core::bounded::ZeroEmpty;
 use wz_session_core::caps;
-use wz_session_core::key_arena::{place_region, KeyArena, KeySpace};
+use wz_session_core::key_arena::{KeyArena, KeySpace};
 use wz_session_core::limits::SessionLimits;
 
+use crate::engine::RegistryRegion;
 use crate::engine::StatePlaces;
-use crate::engine::{RegistryRegion, REGISTRY_REGION_LINES};
 
 /// A value that lies in a field of a region and that this handle owns: reached through the
 /// pointer to the field, never through a reference to the whole region, and dropped in place by
@@ -78,9 +80,6 @@ unsafe impl<T: Send> Send for RegionField<T> {}
 // SAFETY: a shared handle hands out shared references to its value only.
 unsafe impl<T: Sync> Sync for RegionField<T> {}
 
-/// The lines of a [`StateRegion`]'s description, at most: its registry's.
-pub(crate) const STATE_REGION_LINES: usize = REGISTRY_REGION_LINES;
-
 /// The state of a session of the build's shape: see the module documentation. The engine's record
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
 /// engine's record gives it. The key arena is the last field, so a region dropped in place lets
@@ -97,16 +96,11 @@ pub struct StateRegion<Rec: 'static> {
 unsafe impl<Rec: 'static> ZeroEmpty for StateRegion<Rec> {}
 
 impl<Rec: 'static> StateRegion<Rec> {
-    /// The region's description: the lines that place each table of the registry over its rows
-    /// and hand each the key arena, read as the region is placed.
-    pub(crate) const DESCRIPTION: RegionLines<STATE_REGION_LINES> =
-        RegistryRegion::<Rec>::places(core::mem::offset_of!(Self, registry));
-
-    /// Place each table of the zeroed region at `region` over its rows and hand it the key arena,
-    /// its keys at most `limits` long and together at most the bytes `limits` state (a lowered
-    /// `KEY_ARENA_BYTES` holds the arena as an arena it lends from is held), and hand back the key arena: the parts of the registry whose
-    /// empty value is not zero bytes written first, each bound one of nothing until the registry
-    /// is bound (`RegistryRegion::bind`).
+    /// Open the key arena of the zeroed region at `region`, its keys at most `limits` long and
+    /// together at most the bytes `limits` state (a lowered `KEY_ARENA_BYTES` holds the arena as an
+    /// arena it lends from is held), hand it to the registry's application's tables and hand it
+    /// back. Every table is empty at its zero bytes, each bound one of nothing until the registry is
+    /// bound (`RegistryRegion::bind`), which lends the tables their rows.
     ///
     /// # Safety
     /// `region` points at a `StateRegion` of all zero bytes, aligned, that nothing else reaches,
@@ -119,10 +113,9 @@ impl<Rec: 'static> StateRegion<Rec> {
             (*addr_of_mut!((*at).keys))
                 .space_of(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held())
         };
-        // SAFETY: the description is this type's own: its lines name the tables' sequences and key
-        // handles in the region, each holding no value, and the rows beside them, which only those
-        // tables reach; the caller's contract keeps the region in place.
-        unsafe { place_region(region.cast::<u8>(), keys, &Self::DESCRIPTION) };
+        // SAFETY: the registry of the caller's region, zeroed, which nothing else reaches; the key
+        // arena stays in the region for as long as the tables do.
+        unsafe { RegistryRegion::keep_keys_in(Self::registry_at(region), keys) };
         keys
     }
 
@@ -144,43 +137,5 @@ impl<Rec: 'static> StateRegion<Rec> {
         // SAFETY: the caller's contract: a field of a region that lies at a pointer that is not
         // null is not null either.
         unsafe { NonNull::new_unchecked(addr_of_mut!((*region.as_ptr()).places)) }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every line of the region's description lies inside the region, no two place the same
-    /// sequence or the same rows, and no two hand the key arena to the same handle. Turned red by
-    /// an offset of a part of the registry that is not the field it names, or by a set's lines
-    /// that reuse another's rows.
-    /// A region whose engine keeps a record of some bytes beside each face's row, so each place's
-    /// row lies past the record of the place before it.
-    type Region = StateRegion<[usize; 3]>;
-
-    #[test]
-    fn a_state_regions_lines_lie_inside_it_and_name_nothing_twice() {
-        let size = core::mem::size_of::<Region>();
-        let seqs = Region::DESCRIPTION.seq_lines();
-        assert!(!seqs.is_empty());
-        for (at, line) in seqs.iter().enumerate() {
-            assert!((line.seq as usize) < size, "a sequence lies in the region");
-            assert!(
-                line.room == 0 || (line.rows as usize) < size,
-                "its rows lie in the region"
-            );
-            for other in seqs.iter().skip(at + 1) {
-                assert_ne!(line.seq, other.seq, "a sequence is placed once");
-                if line.room != 0 && other.room != 0 {
-                    assert_ne!(line.rows, other.rows, "rows are one table's");
-                }
-            }
-        }
-        let keys = Region::DESCRIPTION.key_lines();
-        for (at, key) in keys.iter().enumerate() {
-            assert!(*key < size, "a handle lies in the region");
-            assert!(!keys.iter().skip(at + 1).any(|other| other == key));
-        }
     }
 }

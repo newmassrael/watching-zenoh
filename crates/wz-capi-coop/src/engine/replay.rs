@@ -2629,23 +2629,17 @@ mod tests {
         keys: wz_session_core::key_arena::KeyArena<4096>,
     }
 
-    /// Run `test` on tables placed over a zeroed `OneTables` by their description, dropped in
-    /// place and given back after.
+    /// Run `test` on tables of a zeroed `OneTables`, lent their rows and the key arena there as a
+    /// region's set lends them, dropped in place and given back after.
     #[cfg(not(wz_on_use))]
     fn with_placed_tables(test: impl FnOnce(&mut super::super::CoopTables)) {
         use alloc::alloc::{alloc_zeroed, dealloc, Layout};
         use core::ptr::{addr_of_mut, NonNull};
-        use wz_session_core::bounded::RegionLines;
-        use wz_session_core::session_tables::SESSION_TABLE_LINES;
 
-        const LINES: RegionLines<SESSION_TABLE_LINES> = super::super::CoopTables::places(
-            core::mem::offset_of!(OneTables, tables),
-            core::mem::offset_of!(OneTables, rows),
-        );
         let layout = Layout::new::<OneTables>();
         // SAFETY: the layout is of a type of some bytes.
         let block = unsafe { alloc_zeroed(layout) };
-        let region = NonNull::new(block).expect("the test allocator answers");
+        assert!(!block.is_null(), "the test allocator answers");
         let at = block.cast::<OneTables>();
         // SAFETY: the zeroed block is a `OneTables`, each field of which is empty at zero bytes;
         // the key arena is reached by this one reference, made before any key exists and not used
@@ -2654,15 +2648,13 @@ mod tests {
             (*addr_of_mut!((*at).keys))
                 .space(wz_session_core::limits::SessionLimits::defaults().max_keyexpr_bytes_held())
         };
-        // SAFETY: the description is the block's own, its lines naming the tables' columns and
-        // handle in it and the rows beside them, which nothing else reaches.
-        unsafe { wz_session_core::key_arena::place_region(region, keys, &LINES) };
         // SAFETY: the tables field alone; the rows and the key arena are reached only through the
         // tables from here on.
         let tables = unsafe { &mut *addr_of_mut!((*at).tables) };
         // SAFETY: the rows field of the block, apart from the tables, of zero bytes; the block stays
         // until the tables are dropped below, and the pointer is the block's, made of no reference.
         unsafe { tables.lend_rows(NonNull::new_unchecked(addr_of_mut!((*at).rows))) };
+        tables.keep_keys_in(wz_session_core::key_arena::LentKeys::from(keys));
         test(tables);
         // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is
         // still in the block; then the block goes back with its layout.
