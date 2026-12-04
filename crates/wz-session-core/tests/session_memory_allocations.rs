@@ -152,6 +152,7 @@ fn tables_filled_to_their_limits_hold_at_most_the_reported_total() {
                 .liveliness_subscribers
                 .register(
                     &*face_half.tokens,
+                    face_half.keys,
                     index as u64,
                     &key,
                     false,

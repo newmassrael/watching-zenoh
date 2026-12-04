@@ -97,6 +97,11 @@ pub struct PeerTables<P: Storage = Profile> {
     /// drain under their own bound, whole chains or none, and the chains refused.
     #[cfg(feature = "liveliness-token")]
     pub token_answers: TokenAnswers<P>,
+    /// Where every table of the peer keeps its keys and the rows the peer writes by its own choice
+    /// ([`Storage::Keys`]): the session's key arena on the lent and region policies. The set's one
+    /// handle, lent to each table on every call that reaches its rows; it is changed only through
+    /// [`Self::keep_keys_in`], which gives the rows lent through it back first.
+    pub keys: P::Keys,
 }
 
 /// The stage of a peer's tables of the replies its queries are answered with: a [`ReplyStage`]
@@ -117,6 +122,14 @@ const _: () = assert!(
 /// ([`PeerTables::finals`]): the tables are one session's, whose queries each end in the dispatch
 /// that brought them, so no other link's queries share the rows.
 pub const PEER_LINK: u64 = 1;
+
+/// The rows the tables reach through the set's keys lie in the space the keys name, which no table
+/// reaches without them: they are given back here, through them.
+impl<P: Storage> Drop for PeerTables<P> {
+    fn drop(&mut self) {
+        self.release_rows();
+    }
+}
 
 impl<P: Storage> Default for PeerTables<P> {
     fn default() -> Self {
@@ -144,9 +157,9 @@ impl<P: Storage> PeerTables<P> {
     pub(crate) fn count_refused(&mut self, kind: crate::declare::remote::DeclKind) {
         use crate::declare::remote::DeclKind;
         match kind {
-            DeclKind::Subscriber => self.remote_subscribers.count_refused(),
-            DeclKind::Queryable => self.remote_queryables.count_refused(),
-            DeclKind::Token => self.tokens.count_refused(),
+            DeclKind::Subscriber => self.remote_subscribers.count_refused(&self.keys),
+            DeclKind::Queryable => self.remote_queryables.count_refused(&self.keys),
+            DeclKind::Token => self.tokens.count_refused(&self.keys),
         }
     }
 
@@ -175,6 +188,7 @@ impl<P: Storage> PeerTables<P> {
                 queries: _,
                 #[cfg(feature = "liveliness-token")]
                     token_answers: _,
+                keys: _,
             } = tables;
         };
         // Each gated statement opens with the path `ptr::write(`, not with the `addr_of_mut!`
@@ -204,6 +218,7 @@ impl<P: Storage> PeerTables<P> {
             ptr::write(addr_of_mut!((*at).queries), QueryPeer::new());
             #[cfg(feature = "liveliness-token")]
             ptr::write(addr_of_mut!((*at).token_answers), TokenAnswers::default());
+            ptr::write(addr_of_mut!((*at).keys), P::Keys::default());
             &mut *at
         }
     }
@@ -282,6 +297,7 @@ impl PeerTables<Static> {
             queries,
             #[cfg(feature = "liveliness-token")]
             token_answers: TokenAnswers::new_static(),
+            keys: crate::bounded::InlineKeys,
         }
     }
 }
@@ -311,9 +327,8 @@ pub struct PeerRows {
 unsafe impl<P: crate::bounded::ZeroTables> ZeroEmpty for PeerTables<P> {}
 
 /// The lines a description holds for one [`PeerTables`] in its own lines ([`PeerTables::places`]),
-/// at most: the side's staging and the liveliness staging; and the key arena handles of the side's
-/// aliases and interests and of the three tables of the peer's declarations.
-pub const PEER_TABLE_LINES: usize = 5;
+/// at most: the side's staging and the liveliness staging; and the tables' one key arena handle.
+pub const PEER_TABLE_LINES: usize = 3;
 
 /// The lines a plan lends one [`PeerTables`] of the lent policy, at most: its own lines and the
 /// reply and final stages' three ([`PeerTables::replies_places`], [`PeerTables::finals_place`]).
@@ -364,17 +379,7 @@ impl<P: crate::bounded::LaidOut> PeerTables<P> {
             ),
             0,
         );
-        #[cfg(feature = "storage-profile")]
-        let lines = lines
-            .keys_at(RemoteSubscriberPeer::<P>::key_line(
-                at.wrapping_add(core::mem::offset_of!(Self, remote_subscribers)),
-            ))
-            .keys_at(RemoteQueryablePeer::<P>::key_line(
-                at.wrapping_add(core::mem::offset_of!(Self, remote_queryables)),
-            ))
-            .keys_at(PeerTokens::<P>::key_line(
-                at.wrapping_add(core::mem::offset_of!(Self, tokens)),
-            ));
+        let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, keys)));
         // A staging that keeps the place of its rows (the region policy's) has no line.
         #[cfg(feature = "liveliness-token")]
         let lines = if P::ROWS_LENT_BY_SET {
@@ -925,13 +930,22 @@ impl<P: Storage> PeerTables<P> {
     }
 
     /// Keep the keys of every row the peer writes from here on in `keys` ([`Storage::Keys`]):
-    /// the session's key arena, on the lent policy. A table of no key arena keeps no key, so what
-    /// the peer declares is dropped and counted until it is handed one.
+    /// the session's key arena, on the lent policy. Rows lent through the keys held before are
+    /// given back through them first, as they lie in the space those keys name and the new keys
+    /// may name another. A table of no key arena keeps no key, so what the peer declares is
+    /// dropped and counted until it is handed one.
     pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.subscribers.keep_keys_in(keys.clone());
-        self.remote_subscribers.keep_keys_in(keys.clone());
-        self.remote_queryables.keep_keys_in(keys.clone());
-        self.tokens.keep_keys_in(keys);
+        self.release_rows();
+        self.keys = keys;
+    }
+
+    /// Give every row the tables reach through the set's keys back through them; rows a table
+    /// keeps itself are kept.
+    fn release_rows(&mut self) {
+        self.subscribers.release(&self.keys);
+        self.remote_subscribers.release(&self.keys);
+        self.remote_queryables.release(&self.keys);
+        self.tokens.release(&self.keys);
     }
 
     /// Forget everything the peer said and everything owed to it, in place: the
@@ -943,13 +957,13 @@ impl<P: Storage> PeerTables<P> {
     /// In place, because the tables are large and a fresh value built on the stack
     /// to be moved in would cost the stack its whole size.
     pub fn forget_peer(&mut self) {
-        self.subscribers.forget_peer();
+        self.subscribers.forget_peer(&self.keys);
         #[cfg(feature = "alloc")]
         self.subscribers.clear_own_mapping_space();
         self.subscribers.clear_own_zid();
-        self.remote_subscribers.forget();
-        self.remote_queryables.forget();
-        self.tokens.forget();
+        self.remote_subscribers.forget(&self.keys);
+        self.remote_queryables.forget(&self.keys);
+        self.tokens.forget(&self.keys);
         if let Some(replies) = <P::PeerStages as Presence>::get_mut(&mut self.replies) {
             replies.clear();
         }
@@ -1048,11 +1062,13 @@ mod tests {
             for id in 1..=3u64 {
                 let key = std::format!("bound/{id}");
                 tables.subscribers.absorb_declare(
+                    &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, &key)),
                     None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     &mut tables.remote_subscribers,
+                    &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                         id,
                         0,
@@ -1063,10 +1079,10 @@ mod tests {
             }
             assert_eq!(
                 (
-                    tables.subscribers.alias_count(),
-                    tables.subscribers.alias_refusals(),
-                    tables.remote_subscribers.declared_count(),
-                    tables.remote_subscribers.refusals(),
+                    tables.subscribers.alias_count(&tables.keys),
+                    tables.subscribers.alias_refusals(&tables.keys),
+                    tables.remote_subscribers.declared_count(&tables.keys),
+                    tables.remote_subscribers.refusals(&tables.keys),
                 ),
                 (2, round + 1, 2, round + 1),
                 "round {round}: two held and the third refused, the counts kept across a forget"
@@ -1114,11 +1130,13 @@ mod tests {
         for round in 0..2u32 {
             for (id, key) in [(1u64, "abc"), (2, "ab")] {
                 tables.subscribers.absorb_declare(
+                    &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
                     None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
                 );
                 subscribers.dispatch_declare(
                     &mut tables.remote_subscribers,
+                    &tables.keys,
                     &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                         id,
                         0,
@@ -1129,9 +1147,9 @@ mod tests {
             }
             assert_eq!(
                 (
-                    tables.subscribers.alias_count(),
-                    tables.remote_subscribers.declared_count(),
-                    tables.remote_subscribers.refusals(),
+                    tables.subscribers.alias_count(&tables.keys),
+                    tables.remote_subscribers.declared_count(&tables.keys),
+                    tables.remote_subscribers.refusals(&tables.keys),
                 ),
                 (1, 1, round + 1),
                 "round {round}: the key of two is held and the key of three refused"
@@ -1146,10 +1164,10 @@ mod tests {
     fn a_forgotten_peer_holds_nothing_and_keeps_its_counts() {
         let mut tables = PeerTables::new();
         tables.forget_peer();
-        assert_eq!(tables.subscribers.alias_count(), 0);
-        assert_eq!(tables.remote_subscribers.declared_count(), 0);
-        assert_eq!(tables.remote_queryables.declared_count(), 0);
-        assert_eq!(tables.tokens.count(), 0);
+        assert_eq!(tables.subscribers.alias_count(&tables.keys), 0);
+        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 0);
+        assert_eq!(tables.remote_queryables.declared_count(&tables.keys), 0);
+        assert_eq!(tables.tokens.count(&tables.keys), 0);
     }
 }
 
@@ -1508,7 +1526,7 @@ mod lent_tests {
         assert!(zeroed.replies.is_empty());
         assert_eq!(zeroed.finals.len(), 0);
         #[cfg(feature = "storage-profile")]
-        assert_eq!(zeroed.remote_subscribers.declared_count(), 0);
+        assert_eq!(zeroed.remote_subscribers.declared_count(&zeroed.keys), 0);
         zeroed
             .lend_rows(&mut memory, zero_keys, rows, &limits)
             .expect("the arena has the rows");
@@ -1537,8 +1555,10 @@ mod lent_tests {
             let mut table = RemoteSubscribers::default();
             for tables in [&mut *written, &mut *zeroed] {
                 declare_subscriber(&mut table, tables, 1, "demo/z/1");
-                assert!(tables.remote_subscribers.has_matching("demo/z/1"));
-                assert_eq!(tables.remote_subscribers.declared_count(), 1);
+                assert!(tables
+                    .remote_subscribers
+                    .has_matching(&tables.keys, "demo/z/1"));
+                assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
             }
             #[cfg(feature = "peer-row-pools")]
             for keys in [written_keys, zero_keys] {
@@ -1700,6 +1720,7 @@ mod lent_tests {
         for interest in [7u64, 8] {
             table.respond_to_subscriber_interest_borrowed(
                 &mut tables.subscribers,
+                &tables.keys,
                 interest,
                 Some("demo/**"),
                 false,
@@ -1758,6 +1779,7 @@ mod lent_tests {
         let mut table = SubscriberTable::<BoxedSink>::default();
         table.respond_to_subscriber_interest_borrowed(
             &mut tables.subscribers,
+            &tables.keys,
             7,
             Some("demo/**"),
             false,
@@ -1800,6 +1822,7 @@ mod lent_tests {
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
             &mut tables.remote_subscribers,
+            &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(id, 0, Some(key))),
             &none,
         );
@@ -1816,6 +1839,7 @@ mod lent_tests {
         use wz_session_core_test_support as fx;
 
         tables.subscribers.absorb_declare(
+            &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
@@ -1847,11 +1871,18 @@ mod lent_tests {
         declare_alias(&mut tables, 3, "demo/alias");
         declare_subscriber(&mut table, &mut tables, 1, "demo/sub/x");
         assert_eq!(
-            tables.subscribers.resolve_inbound_mapping(3).as_deref(),
+            tables
+                .subscribers
+                .resolve_inbound_mapping(&tables.keys, 3)
+                .as_deref(),
             Some("demo/alias")
         );
-        assert!(tables.remote_subscribers.has_matching("demo/sub/x"));
-        assert!(!tables.remote_subscribers.has_matching("demo/other"));
+        assert!(tables
+            .remote_subscribers
+            .has_matching(&tables.keys, "demo/sub/x"));
+        assert!(!tables
+            .remote_subscribers
+            .has_matching(&tables.keys, "demo/other"));
         let blocks = block_bytes("demo/alias".len()).expect("short")
             + block_bytes("demo/sub/x".len()).expect("short");
         assert_eq!(keys.counts().used, blocks, "a block of each key's length");
@@ -1864,7 +1895,10 @@ mod lent_tests {
         );
         declare_alias(&mut tables, 4, "demo/again");
         assert_eq!(
-            tables.subscribers.resolve_inbound_mapping(4).as_deref(),
+            tables
+                .subscribers
+                .resolve_inbound_mapping(&tables.keys, 4)
+                .as_deref(),
             Some("demo/again")
         );
         assert_eq!(
@@ -1906,19 +1940,21 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
         assert_eq!(
             (
-                tables.remote_subscribers.declared_count(),
-                tables.remote_subscribers.refusals(),
+                tables.remote_subscribers.declared_count(&tables.keys),
+                tables.remote_subscribers.refusals(&tables.keys),
                 keys.counts().refused,
             ),
             (1, 1, 1),
             "(declarations held, refused by the table, keys the arena refused)"
         );
-        assert!(!tables.remote_subscribers.has_matching("demo/k/2"));
+        assert!(!tables
+            .remote_subscribers
+            .has_matching(&tables.keys, "demo/k/2"));
         declare_alias(&mut tables, 5, "demo/k/5");
         assert_eq!(
             (
-                tables.subscribers.alias_count(),
-                tables.subscribers.alias_refusals()
+                tables.subscribers.alias_count(&tables.keys),
+                tables.subscribers.alias_refusals(&tables.keys)
             ),
             (0, 1),
             "an alias with no room for its key is dropped and counted too"
@@ -1926,13 +1962,16 @@ mod lent_tests {
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
             &mut tables.remote_subscribers,
+            &tables.keys,
             &DeclareOwnedVariant::CodecZenohUndeclSubscriber(fx::undecl_subscriber(1)),
             &none,
         );
         declare_subscriber(&mut table, &mut tables, 2, "demo/k/2");
-        assert_eq!(tables.remote_subscribers.declared_count(), 1);
+        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
         assert!(
-            tables.remote_subscribers.has_matching("demo/k/2"),
+            tables
+                .remote_subscribers
+                .has_matching(&tables.keys, "demo/k/2"),
             "the block the withdrawal gave back holds the next key"
         );
     }
@@ -1993,8 +2032,8 @@ mod lent_tests {
         );
         assert_eq!(
             (
-                faces[0].remote_subscribers.declared_count(),
-                faces[0].remote_subscribers.refusals()
+                faces[0].remote_subscribers.declared_count(&faces[0].keys),
+                faces[0].remote_subscribers.refusals(&faces[0].keys)
             ),
             (caps::MAX_REMOTE_DECLS, 1),
             "the face's own bound refuses the next"
@@ -2041,24 +2080,24 @@ mod lent_tests {
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
                 (
-                    tables.remote_subscribers.declared_count(),
-                    tables.remote_subscribers.refusals()
+                    tables.remote_subscribers.declared_count(&tables.keys),
+                    tables.remote_subscribers.refusals(&tables.keys)
                 ),
                 (2, 0),
                 "face {n} holds both of its peer's subscribers"
             );
             assert!(tables
                 .remote_subscribers
-                .has_matching(&std::format!("demo/{n}/2")));
+                .has_matching(&tables.keys, &std::format!("demo/{n}/2")));
             assert!(!tables
                 .remote_subscribers
-                .has_matching(&std::format!("demo/{}/1", n + 1)));
+                .has_matching(&tables.keys, &std::format!("demo/{}/1", n + 1)));
         }
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert_eq!(
             (
-                faces[3].remote_subscribers.declared_count(),
-                faces[3].remote_subscribers.refusals(),
+                faces[3].remote_subscribers.declared_count(&faces[3].keys),
+                faces[3].remote_subscribers.refusals(&faces[3].keys),
                 peer_pool_counts(keys)
                     .expect("shared pools")
                     .subscribers
@@ -2067,23 +2106,29 @@ mod lent_tests {
             (2, 1, 1),
             "(held, refused by the face's table, refused by the pool)"
         );
-        assert!(!faces[3].remote_subscribers.has_matching("demo/3/3"));
+        assert!(!faces[3]
+            .remote_subscribers
+            .has_matching(&faces[3].keys, "demo/3/3"));
         for (n, tables) in faces.iter().enumerate() {
             assert_eq!(
-                tables.remote_subscribers.declared_count(),
+                tables.remote_subscribers.declared_count(&tables.keys),
                 2,
                 "face {n} kept its rows"
             );
         }
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
+        let face = &mut faces[6];
         table.dispatch_declare(
-            &mut faces[6].remote_subscribers,
+            &mut face.remote_subscribers,
+            &face.keys,
             &DeclareOwnedVariant::CodecZenohUndeclSubscriber(fx::undecl_subscriber(1)),
             &none,
         );
         declare_subscriber(&mut table, &mut faces[3], 3, "demo/3/3");
         assert!(
-            faces[3].remote_subscribers.has_matching("demo/3/3"),
+            faces[3]
+                .remote_subscribers
+                .has_matching(&faces[3].keys, "demo/3/3"),
             "the row face 6's peer withdrew holds face 3's next subscriber"
         );
         assert_eq!(
@@ -2122,8 +2167,10 @@ mod lent_tests {
         declare_alias(&mut faces[0], 1, "demo/a/alias");
         declare_subscriber(&mut table, &mut faces[0], 1, "demo/a/1");
         declare_subscriber(&mut table, &mut faces[0], 2, "demo/a/2");
+        let face = &mut faces[0];
         interests.respond_to_subscriber_interest_borrowed(
-            &mut faces[0].subscribers,
+            &mut face.subscribers,
+            &face.keys,
             7,
             Some("demo/a/**"),
             false,
@@ -2153,15 +2200,23 @@ mod lent_tests {
             (1, 1, 0),
             "the forgotten peer's rows went back, and only those"
         );
-        assert!(faces[1].remote_subscribers.has_matching("demo/b/1"));
+        assert!(faces[1]
+            .remote_subscribers
+            .has_matching(&faces[1].keys, "demo/b/1"));
         assert_eq!(
-            faces[1].subscribers.resolve_inbound_mapping(1).as_deref(),
+            faces[1]
+                .subscribers
+                .resolve_inbound_mapping(&faces[1].keys, 1)
+                .as_deref(),
             Some("demo/b/alias")
         );
         for id in 1..=3u64 {
             declare_subscriber(&mut table, &mut faces[0], id, &std::format!("demo/c/{id}"));
         }
-        assert_eq!(faces[0].remote_subscribers.declared_count(), 3);
+        assert_eq!(
+            faces[0].remote_subscribers.declared_count(&faces[0].keys),
+            3
+        );
         assert_eq!(
             peer_pool_counts(keys)
                 .expect("shared pools")
@@ -2186,10 +2241,70 @@ mod lent_tests {
         declare_subscriber(&mut table, &mut tables, 1, "demo/k/1");
         assert_eq!(
             (
-                tables.remote_subscribers.declared_count(),
-                tables.remote_subscribers.refusals()
+                tables.remote_subscribers.declared_count(&tables.keys),
+                tables.remote_subscribers.refusals(&tables.keys)
             ),
             (0, 1)
+        );
+    }
+
+    /// A set's tables keep their keys through the set's one handle: the description names one
+    /// place a plan lends the key arena to, the set's own, and no table of the set another.
+    /// Turned red by a table that keeps a handle of its own (a second key line).
+    #[test]
+    fn a_set_names_one_key_handle_its_tables_share() {
+        let lines = PeerTables::<Lent>::places(0, 0);
+        assert_eq!(
+            lines.key_lines(),
+            &[core::mem::offset_of!(PeerTables<Lent>, keys)][..],
+            "one key line, at the set's own handle"
+        );
+    }
+
+    /// Tables let go of give every key they keep back through the set's one handle, and tables
+    /// handed another handle give their rows back through the one they held. Turned red by a
+    /// table that keeps a key past its set (a block stays used).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    #[test]
+    fn tables_let_go_give_their_keys_back_through_the_sets_handle() {
+        let keys = keys(256);
+        pools(4, keys);
+        let lent = || {
+            PeerTables::<Lent>::lent(
+                &mut arena(1 << 16),
+                keys,
+                rows(1),
+                &SessionLimits::defaults(),
+            )
+            .expect("the arena has the rows")
+        };
+        let mut table = RemoteSubscribers::default();
+        let mut tables = lent();
+        declare_alias(&mut tables, 3, "demo/alias");
+        declare_subscriber(&mut table, &mut tables, 1, "demo/sub/x");
+        assert!(
+            keys.counts().used > 0,
+            "CONTROL: the tables keep their keys"
+        );
+        drop(tables);
+        assert_eq!(
+            keys.counts().used,
+            0,
+            "tables dropped give every block back"
+        );
+
+        let mut tables = lent();
+        declare_alias(&mut tables, 3, "demo/alias");
+        declare_subscriber(&mut table, &mut tables, 2, "demo/sub/y");
+        tables.keep_keys_in(crate::key_arena::LentKeys::default());
+        assert_eq!(
+            keys.counts().used,
+            0,
+            "tables handed another handle give their rows back through the one they held"
         );
     }
 }
@@ -2282,6 +2397,7 @@ mod on_use_tests {
         let budget = budget(256);
         let mut tables = counted(rows(1), budget);
         tables.subscribers.absorb_declare(
+            &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(3, "demo/alias")),
             None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
         );
@@ -2292,6 +2408,7 @@ mod on_use_tests {
         let none: hashbrown::HashMap<u64, std::string::String> = hashbrown::HashMap::new();
         table.dispatch_declare(
             &mut tables.remote_subscribers,
+            &tables.keys,
             &DeclareOwnedVariant::CodecZenohDeclSubscriber(fx::decl_subscriber(
                 1,
                 0,
@@ -2300,10 +2417,15 @@ mod on_use_tests {
             &none,
         );
         assert_eq!(
-            tables.subscribers.resolve_inbound_mapping(3).as_deref(),
+            tables
+                .subscribers
+                .resolve_inbound_mapping(&tables.keys, 3)
+                .as_deref(),
             Some("demo/alias")
         );
-        assert!(tables.remote_subscribers.has_matching("demo/sub/x"));
+        assert!(tables
+            .remote_subscribers
+            .has_matching(&tables.keys, "demo/sub/x"));
         let blocks = block_bytes("demo/alias".len()).expect("short")
             + block_bytes("demo/sub/x".len()).expect("short");
         assert_eq!(
@@ -2345,25 +2467,25 @@ mod on_use_tests {
             ))
         };
         let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(&mut tables.remote_subscribers, &first, &none);
-        assert_eq!(tables.remote_subscribers.declared_count(), 1);
+        table.dispatch_declare(&mut tables.remote_subscribers, &tables.keys, &first, &none);
+        assert_eq!(tables.remote_subscribers.declared_count(&tables.keys), 1);
         crate::test_heap::refused(|| {
-            table.dispatch_declare(&mut tables.remote_subscribers, &repeat, &none);
+            table.dispatch_declare(&mut tables.remote_subscribers, &tables.keys, &repeat, &none);
         });
         assert_eq!(
-            tables.remote_subscribers.declared_count(),
+            tables.remote_subscribers.declared_count(&tables.keys),
             1,
             "the repeat is not bound"
         );
         assert_eq!(
-            tables.remote_subscribers.refusals(),
+            tables.remote_subscribers.refusals(&tables.keys),
             1,
             "it is counted as refused"
         );
         assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(&mut tables.remote_subscribers, &repeat, &none);
+        table.dispatch_declare(&mut tables.remote_subscribers, &tables.keys, &repeat, &none);
         assert_eq!(
-            tables.remote_subscribers.declared_count(),
+            tables.remote_subscribers.declared_count(&tables.keys),
             2,
             "CONTROL: with the allocator's rows the repeat is bound"
         );
@@ -2392,25 +2514,25 @@ mod on_use_tests {
             ))
         };
         let (first, repeat) = (declare(1), declare(2));
-        table.dispatch_declare(&mut tables.remote_queryables, &first, &none);
-        assert_eq!(tables.remote_queryables.declared_count(), 1);
+        table.dispatch_declare(&mut tables.remote_queryables, &tables.keys, &first, &none);
+        assert_eq!(tables.remote_queryables.declared_count(&tables.keys), 1);
         crate::test_heap::refused(|| {
-            table.dispatch_declare(&mut tables.remote_queryables, &repeat, &none);
+            table.dispatch_declare(&mut tables.remote_queryables, &tables.keys, &repeat, &none);
         });
         assert_eq!(
-            tables.remote_queryables.declared_count(),
+            tables.remote_queryables.declared_count(&tables.keys),
             1,
             "the repeat is not bound"
         );
         assert_eq!(
-            tables.remote_queryables.refusals(),
+            tables.remote_queryables.refusals(&tables.keys),
             1,
             "it is counted as refused"
         );
         assert_eq!(budget.counts().refused, 0, "its key was never made");
-        table.dispatch_declare(&mut tables.remote_queryables, &repeat, &none);
+        table.dispatch_declare(&mut tables.remote_queryables, &tables.keys, &repeat, &none);
         assert_eq!(
-            tables.remote_queryables.declared_count(),
+            tables.remote_queryables.declared_count(&tables.keys),
             2,
             "CONTROL: with the allocator's rows the repeat is bound"
         );

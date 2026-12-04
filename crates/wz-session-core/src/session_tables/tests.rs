@@ -4925,6 +4925,7 @@ fn the_tables_read_as_the_sessions_local_subscribers() {
 ))]
 #[test]
 fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::network_message::NetworkMessage;
     use crate::pubsub::SubscriberPeer;
     use crate::reliability::Reliability;
@@ -4969,10 +4970,11 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         .unwrap();
     let mut peer = SubscriberPeer::<crate::bounded::Heap>::default();
     assert!(
-        !peer.mapping_spaces().has_own(),
+        !peer.mapping_spaces(&keys,).has_own(),
         "CONTROL: the peer's side holds no own space"
     );
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
@@ -4984,6 +4986,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         "read from the set's own table"
     );
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
@@ -5010,6 +5013,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         alloc::sync::Arc::new(installed);
     peer.set_own_mapping_space(installed);
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut Handed::default(),
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
@@ -5089,6 +5093,7 @@ fn peer_declares(id: ExprId, key: &str) -> crate::network_message::NetworkMessag
 ))]
 #[test]
 fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::pubsub::SubscriberPeer;
     use crate::reliability::Reliability;
 
@@ -5113,12 +5118,14 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     let mut peer = SubscriberPeer::<crate::bounded::Heap>::default();
     let mut cx = Handed::default();
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut cx,
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
     );
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
@@ -5135,6 +5142,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         "CONTROL: the id in the peer's space is the peer's key"
     );
     peer.dispatch(
+        &keys,
         &mut tables,
         &mut cx,
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
@@ -5167,6 +5175,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
 ))]
 #[test]
 fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::pubsub::{SubscriberPeer, SubscriberTable};
     use crate::reliability::Reliability;
     use crate::sink::{BoxedSink, SampleView};
@@ -5190,12 +5199,14 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         .unwrap();
     let mut peer = SubscriberPeer::<crate::bounded::Heap>::default();
     peer.dispatch(
+        &keys,
         &mut subscribers,
         &mut (),
         &peer_declares(id, "theirs/x"),
         Reliability::Reliable,
     );
     peer.dispatch(
+        &keys,
         &mut subscribers,
         &mut (),
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
@@ -5210,6 +5221,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         "CONTROL: the peer's own id is the peer's key"
     );
     peer.dispatch(
+        &keys,
         &mut subscribers,
         &mut (),
         &crate::network_message::NetworkMessage::Push(alloc::boxed::Box::new(push_naming(
@@ -5623,6 +5635,7 @@ fn a_refused_subscriber_leaves_the_epoch_where_it_was() {
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
 fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::pubsub::{SubInterestReply, SubscriberPeer};
     let mut tables = SessionTables::<Sinks>::new();
     let sub = tables
@@ -5634,7 +5647,7 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     let mut peer: SubscriberPeer = SubscriberPeer::default();
     // A CURRENT interest on a/b: one subscription answers it, then the Final.
     assert_eq!(
-        peer.answer_subscriber_interest(&mut tables, 7, Some("a/b"), false, true, false),
+        peer.answer_subscriber_interest(&keys, &mut tables, 7, Some("a/b"), false, true, false),
         1
     );
     let staged = peer.take_staged_sub_interest_replies();
@@ -5645,7 +5658,7 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
         SubInterestReply::Concrete { interest_id: 7, .. }
     ));
     assert_eq!(
-        peer.sub_interest_reply(&tables, concrete),
+        peer.sub_interest_reply(&keys, &tables, concrete),
         Some((u64::from(sub.id), "a/b"))
     );
     assert!(matches!(
@@ -5657,21 +5670,21 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
     assert_eq!(after, Some(sub.id + 3));
     // A FUTURE interest is told of a subscription registered after it.
     assert_eq!(
-        peer.answer_subscriber_interest(&mut tables, 8, Some("d/e"), false, false, true),
+        peer.answer_subscriber_interest(&keys, &mut tables, 8, Some("d/e"), false, false, true),
         0
     );
     let _ = peer.take_staged_sub_interest_replies();
     let later = tables
         .declare_subscriber("d/e", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
-    peer.stage_registered(&tables, u64::from(later.id));
+    peer.stage_registered(&keys, &tables, u64::from(later.id));
     let pushed = peer.take_staged_sub_interest_replies();
     assert!(pushed.iter().any(|item| matches!(
         item,
         SubInterestReply::Concrete { interest_id: 8, subscription_id } if *subscription_id == u64::from(later.id)
     )));
     assert_eq!(
-        peer.sub_interest_reply(&tables, &SubInterestReply::Final { interest_id: 8 }),
+        peer.sub_interest_reply(&keys, &tables, &SubInterestReply::Final { interest_id: 8 }),
         None
     );
 }
@@ -5721,6 +5734,7 @@ fn lent_interest(
 ))]
 #[test]
 fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::interest_build::InterestKinds;
     use crate::pubsub::{LinkKey, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
@@ -5729,7 +5743,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
             let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
                 .expect("it decodes");
             let mut answered = Vec::new();
-            peer.take_link_interest(tables, &view, 0, keeps, &mut |_, interest| {
+            peer.take_link_interest(&keys, tables, &view, 0, keeps, &mut |_, interest| {
                 assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
                 answered.push((
                     interest.id,
@@ -5769,14 +5783,14 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
         );
         if !keeps {
             assert_eq!(kept, None, "CONTROL: no row is kept");
-            assert_eq!(peer.interest_count(), 0, "CONTROL: none is held");
+            assert_eq!(peer.interest_count(&keys,), 0, "CONTROL: none is held");
             continue;
         }
         assert_eq!(kept, next, "the row took the tables' next id");
-        assert_eq!(peer.interest_count(), 1, "the FUTURE half is kept");
+        assert_eq!(peer.interest_count(&keys,), 1, "the FUTURE half is kept");
         let mut told = Vec::new();
         assert!(
-            !peer.ask_declared("a/c", &mut |id, key| {
+            !peer.ask_declared(&keys, "a/c", &mut |id, key| {
                 told.push((id, std::string::String::from(key)));
                 true
             }),
@@ -5794,13 +5808,13 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
             read(&mut peer, &mut tables, &end, keeps).is_empty(),
             "its end is answered with nothing"
         );
-        assert_eq!(peer.interest_count(), 0, "its end retires the row");
+        assert_eq!(peer.interest_count(&keys,), 0, "its end retires the row");
         let future = lent_interest(8, InterestKinds::SUBSCRIBERS, (false, true, false), "a/**");
         assert!(
             read(&mut peer, &mut tables, &future, keeps).is_empty(),
             "a FUTURE Interest alone is not answered"
         );
-        assert_eq!(peer.interest_count(), 1, "and is kept");
+        assert_eq!(peer.interest_count(&keys,), 1, "and is kept");
     }
 }
 
@@ -5820,6 +5834,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
 ))]
 #[test]
 fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::interest_build::InterestKinds;
     use crate::pubsub::SubscriberPeer;
     use sce_forge_runtime::codec::SceCursor;
@@ -5832,14 +5847,14 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     ] {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        peer.take_link_interest(&mut tables, &view, 0, true, &mut |_, _| {
+        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
             unreachable!("a FUTURE Interest alone is not answered")
         });
     }
-    assert_eq!(peer.interest_count(), 2, "both are kept");
+    assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
     let mut told = Vec::new();
     let mut declare = |peer: &mut SubscriberPeer, key: &str, room: bool| {
-        let plain = peer.ask_declared(key, &mut |id, at| {
+        let plain = peer.ask_declared(&keys, key, &mut |id, at| {
             told.push((id, std::string::String::from(at)));
             room
         });
@@ -5872,7 +5887,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     let mut gone = Vec::new();
     assert!(tables.undeclare_subscriber(b.handle).is_some());
     assert!(
-        peer.ask_retracted(&tables, "a/b", &mut |id| {
+        peer.ask_retracted(&keys, &tables, "a/b", &mut |id| {
             gone.push(id);
             true
         }),
@@ -5880,7 +5895,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     );
     assert!(gone.is_empty(), "a/c still meets the aggregated one");
     assert!(tables.undeclare_subscriber(c.handle).is_some());
-    assert!(peer.ask_retracted(&tables, "a/c", &mut |id| {
+    assert!(peer.ask_retracted(&keys, &tables, "a/c", &mut |id| {
         gone.push(id);
         true
     }));
@@ -5896,6 +5911,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
 #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
 #[test]
 fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
+    let keys = crate::bounded::InlineKeys::default();
     use crate::pubsub::{SubInterestReply, SubscriberPeer};
     for keeps in [false, true] {
         let mut tables = SessionTables::<Sinks>::new();
@@ -5907,7 +5923,8 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         }
         let mut peer: SubscriberPeer = SubscriberPeer::default();
         let before = tables.next_entity_id();
-        let told = peer.answer_subscriber_interest(&mut tables, 7, Some("a/*"), true, true, true);
+        let told =
+            peer.answer_subscriber_interest(&keys, &mut tables, 7, Some("a/*"), true, true, true);
         let staged = peer.take_staged_sub_interest_replies();
         let concrete = staged
             .iter()
@@ -5927,7 +5944,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
         let later = tables
             .declare_subscriber("a/d", Locality::Any, KeyForm::default(), Counted::default())
             .unwrap();
-        peer.stage_registered(&tables, u64::from(later.id));
+        peer.stage_registered(&keys, &tables, u64::from(later.id));
         let pushed = peer.take_staged_sub_interest_replies();
         if keeps {
             assert_eq!(
@@ -5936,7 +5953,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
                 "CONTROL: one aggregate"
             );
             assert_eq!(
-                peer.interest_count(),
+                peer.interest_count(&keys,),
                 1,
                 "CONTROL: the Interest's row is kept"
             );
@@ -5955,7 +5972,11 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
                 (2, 2, 0),
                 "one by subscription"
             );
-            assert_eq!(peer.interest_count(), 0, "nothing of the Interest is kept");
+            assert_eq!(
+                peer.interest_count(&keys,),
+                0,
+                "nothing of the Interest is kept"
+            );
             assert_eq!(
                 tables.next_entity_id().map(|id| id.saturating_sub(1)),
                 Some(later.id),

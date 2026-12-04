@@ -185,7 +185,7 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
-            peers.subscribers.mapping_spaces(),
+            peers.subscribers.mapping_spaces(&peers.keys),
             &mut peers.replies,
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
@@ -257,7 +257,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &wildcard,
-            a.subscribers.mapping_spaces(),
+            a.subscribers.mapping_spaces(&a.keys),
             &mut a.replies,
             &mut a.finals.of_link(PEER_LINK, 0),
         );
@@ -265,7 +265,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &config_only,
-            b.subscribers.mapping_spaces(),
+            b.subscribers.mapping_spaces(&b.keys),
             &mut b.replies,
             &mut b.finals.of_link(PEER_LINK, 0),
         );

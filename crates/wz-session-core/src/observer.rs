@@ -457,6 +457,8 @@ pub struct ObserverFace<'a> {
     /// The session's liveliness gets pending on the peer.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: &'a mut LivelinessGetRegistry<crate::reply_sink::BoxedReplySink>,
+    /// The handle the peer's tables keep their keys through, lent to each of their operations.
+    pub keys: &'a <crate::bounded::Profile as crate::bounded::Storage>::Keys,
 }
 
 /// The face half of an [`ApplicationLayerObserver`], to read ([`ObserverFace`]).
@@ -483,6 +485,8 @@ pub struct ObserverFaceRef<'a> {
     /// The session's liveliness gets pending on the peer.
     #[cfg(feature = "liveliness-get")]
     pub liveliness_gets: &'a LivelinessGetRegistry<crate::reply_sink::BoxedReplySink>,
+    /// The handle the peer's tables keep their keys through, lent to each of their operations.
+    pub keys: &'a <crate::bounded::Profile as crate::bounded::Storage>::Keys,
 }
 
 /// The session's own gets pending on its peer, as an observer keeps them.
@@ -510,6 +514,7 @@ fn face_of<'a>(
         replies: &mut requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &mut requesters.liveliness_gets,
+        keys: &peers.keys,
     }
 }
 
@@ -532,6 +537,7 @@ fn face_ref_of<'a>(
         replies: &requesters.replies,
         #[cfg(feature = "liveliness-get")]
         liveliness_gets: &requesters.liveliness_gets,
+        keys: &peers.keys,
     }
 }
 
@@ -759,10 +765,11 @@ impl ApplicationLayerObserver {
         links: crate::link_restriction::RowLinks,
         sink: crate::sink::BoxedSink,
     ) -> Result<crate::pubsub::SubscriptionId, crate::registry_error::RegisterError> {
-        let peers = &mut self.peers.subscribers;
+        let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
         self.app.with(|app| {
             app.tables.subscribers.register_sink_for_linked(
                 peers,
+                keys,
                 keyexpr_pattern,
                 allowed_origin,
                 links,
@@ -800,9 +807,9 @@ impl ApplicationLayerObserver {
     /// [`SubscriberTable::unregister_for`](crate::pubsub::SubscriberTable::unregister_for) does.
     /// Whether it was registered.
     pub fn unregister_subscriber(&mut self, id: crate::pubsub::SubscriptionId) -> bool {
-        let peers = &mut self.peers.subscribers;
+        let (peers, keys) = (&mut self.peers.subscribers, &self.peers.keys);
         self.app
-            .with(|app| app.tables.subscribers.unregister_for(peers, id))
+            .with(|app| app.tables.subscribers.unregister_for(peers, keys, id))
     }
 
     /// New observer with empty tables, held to the build's limits. Callers register through the
@@ -903,7 +910,9 @@ impl ApplicationLayerObserver {
                 feature = "declare-subscriber"
             ))]
             if shared {
-                peers.subscribers.reconcile(&app.tables.subscribers);
+                peers
+                    .subscribers
+                    .reconcile(&peers.keys, &app.tables.subscribers);
             }
             let taken = crate::slot_observer::TakenAhead {
                 queries: finals.is_some(),
@@ -1361,6 +1370,7 @@ mod tests {
             assert!(app.admits_matching_listener(), "an empty session has room");
             app.remote_subscribers.declare_matching_listener_seeded(
                 &*face.remote_subscribers,
+                &*face.keys,
                 PublisherCriterion::any_locality("demo/held").expect("a short key"),
                 false,
                 BoxedMatchingSink::new(|_| {}),
@@ -1373,6 +1383,7 @@ mod tests {
             );
             app.remote_queryables.declare_matching_listener_seeded(
                 &*face.remote_queryables,
+                &*face.keys,
                 QuerierCriterion::new("demo/held", crate::locality::Locality::Any, false)
                     .expect("a short key"),
                 false,
@@ -1613,6 +1624,7 @@ mod tests {
             let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
             carrier.with_parts(|app, face| {
                 face.subscribers.answer_subscriber_interest(
+                    &face.keys,
                     app.subscribers,
                     7,
                     Some("home/temp"),
@@ -1714,6 +1726,7 @@ mod tests {
                 kept.with_parts(|app, face| {
                     app.remote_subscribers.declare_matching_listener(
                         &*face.remote_subscribers,
+                        &*face.keys,
                         key,
                         BoxedMatchingSink::new(move |matching| {
                             log.lock().unwrap().push((key, matching));
@@ -2288,6 +2301,7 @@ mod tests {
                 .liveliness_subscribers
                 .register(
                     &observer.peers.tokens,
+                    &observer.peers.keys,
                     SUB_INTEREST,
                     "k/**",
                     history,
@@ -2551,6 +2565,7 @@ mod sub_interest_reply_tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut observer.peers.subscribers,
+                &observer.peers.keys,
                 INTEREST,
                 Some("reenter/**"),
                 aggregate,
@@ -2722,10 +2737,11 @@ mod sub_interest_reply_tests {
                 .subscribers
                 .take_staged_sub_interest_replies();
             for item in items.iter() {
-                let resolved = observer
-                    .peers
-                    .subscribers
-                    .sub_interest_reply(&observer.app.tables.subscribers, item);
+                let resolved = observer.peers.subscribers.sub_interest_reply(
+                    &observer.peers.keys,
+                    &observer.app.tables.subscribers,
+                    item,
+                );
                 match item {
                     SubInterestReply::Aggregate { .. } => {
                         reached_aggregate += 1;
@@ -2848,6 +2864,7 @@ mod sub_interest_reply_tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut observer.peers.subscribers,
+                &observer.peers.keys,
                 INTEREST,
                 Some("reenter/**"),
                 /*aggregate=*/ true,
@@ -2909,6 +2926,7 @@ mod sub_interest_reply_tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut observer.peers.subscribers,
+                &observer.peers.keys,
                 INTEREST,
                 Some("reenter/a"),
                 /*aggregate=*/ true,
@@ -2999,6 +3017,7 @@ mod sub_interest_reply_tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut observer.peers.subscribers,
+                &observer.peers.keys,
                 INTEREST,
                 Some("reenter/a"),
                 /*aggregate=*/ true,
@@ -3167,6 +3186,7 @@ mod history_replay_is_peer_scoped {
             .liveliness_subscribers
             .register(
                 &observer.peers.tokens,
+                &observer.peers.keys,
                 9,
                 "live/**",
                 true, // history: the replay fires inside `register`
@@ -3196,6 +3216,7 @@ mod history_replay_is_peer_scoped {
         // Same shape as the local token above, but arriving over the wire.
         observer.app.tables.liveliness_subscribers.dispatch_declare(
             &mut observer.peers.tokens,
+            &observer.peers.keys,
             &crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
                 decl_token_nonlocal(41, 0, Some("live/theirs")),
             ),
@@ -3210,6 +3231,7 @@ mod history_replay_is_peer_scoped {
             .liveliness_subscribers
             .register(
                 &observer.peers.tokens,
+                &observer.peers.keys,
                 9,
                 "live/**",
                 true,
@@ -3706,6 +3728,7 @@ mod shared_half_tests {
             .with_parts(|app, face| {
                 app.liveliness_subscribers.register(
                     &*face.tokens,
+                    &*face.keys,
                     9,
                     "t/a",
                     false,
@@ -3925,6 +3948,7 @@ mod shared_half_reconcile_tests {
         let mut carrier = ApplicationLayerObserver::sharing(half, &limits);
         let current = carrier.with_parts(|app, face| {
             face.subscribers.answer_subscriber_interest(
+                &face.keys,
                 app.subscribers,
                 7,
                 Some("demo/a"),

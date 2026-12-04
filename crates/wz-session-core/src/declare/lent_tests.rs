@@ -524,6 +524,7 @@ fn a_lent_response_final_ends_the_pending_get_as_the_owned_one_does() {
 #[cfg(feature = "interest-future")]
 #[test]
 fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() {
+    let keys = <crate::bounded::Profile as crate::bounded::Storage>::Keys::default();
     use crate::declare_build::build_declare_kexpr;
     use crate::interest_build::{build_interest_final, build_interest_subscribers};
     use crate::pubsub::SubscriberRegistry;
@@ -551,7 +552,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
         |record| lent.dispatch_record(record),
     );
     assert_eq!(
-        (owned.peer().alias_count(), lent.peer().alias_count()),
+        (
+            owned.peer().alias_count(&keys,),
+            lent.peer().alias_count(&keys,)
+        ),
         (1, 1),
         "the alias is bound"
     );
@@ -586,7 +590,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     }
     lent.dispatch_record(&record);
     assert_eq!(
-        (owned.peer().interest_count(), lent.peer().interest_count()),
+        (
+            owned.peer().interest_count(&keys,),
+            lent.peer().interest_count(&keys,)
+        ),
         (1, 1),
         "the interest is kept"
     );
@@ -614,7 +621,10 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     }
     lent.dispatch_record(&record);
     assert_eq!(
-        (owned.peer().interest_count(), lent.peer().interest_count()),
+        (
+            owned.peer().interest_count(&keys,),
+            lent.peer().interest_count(&keys,)
+        ),
         (0, 0),
         "the FINAL retired it"
     );

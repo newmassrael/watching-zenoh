@@ -358,7 +358,7 @@ impl Departed {
         self.retractions_changed();
         let mut taken = false;
         faces.each_retracting(&mut |set| {
-            taken = set.peer.tokens.take_lost(&mut *news);
+            taken = set.peer.tokens.take_lost(&set.peer.keys, &mut *news);
             if !taken {
                 set.retracting = false;
             }
@@ -886,16 +886,22 @@ impl OtherPeers for Others<'_> {
         &self,
         criterion: &wz_session_core::declare::subscriber::PublisherCriterion,
     ) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_subscribers.has_matching_for(criterion))
+        self.0.any(&mut |face| {
+            face.peer
+                .remote_subscribers
+                .has_matching_for(&face.peer.keys, criterion)
+        })
     }
 
     // Without a querier or a queryable the faces hold no queryable a peer declared, and the
     // trait's own answer (none) is this engine's.
     #[cfg(any(feature = "query", feature = "queryable"))]
     fn answers(&self, criterion: &wz_session_core::declare::queryable::QuerierCriterion) -> bool {
-        self.0
-            .any(&mut |face| face.peer.remote_queryables.has_matching_for(criterion))
+        self.0.any(&mut |face| {
+            face.peer
+                .remote_queryables
+                .has_matching_for(&face.peer.keys, criterion)
+        })
     }
 }
 
@@ -1193,7 +1199,10 @@ fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
 /// as [`faces_declare`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
     match plane {
-        Plane::Subscribers => face.peer.remote_subscribers.has_matching(keyexpr),
+        Plane::Subscribers => face
+            .peer
+            .remote_subscribers
+            .has_matching(&face.peer.keys, keyexpr),
         #[cfg(any(feature = "query", feature = "queryable"))]
         Plane::Queryables { complete_required } => face
             .peer
@@ -1494,7 +1503,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         {
             let face = self.state.faces.held(id);
             if let Some(set) = self.state.faces.set_mut(face) {
-                set.peer.subscribers.forget_interests();
+                set.peer.subscribers.forget_interests(&set.peer.keys);
             }
         }
         #[cfg(feature = "query")]
@@ -1750,10 +1759,11 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         ) {
-            Some(set) => set
-                .peer
-                .subscribers
-                .lend_in_place(&self.state.app.tables, record, room),
+            Some(set) => {
+                let peer = &mut set.peer;
+                peer.subscribers
+                    .lend_in_place(&peer.keys, &self.state.app.tables, record, room)
+            }
             None => Ok(None),
         }
     }
@@ -1787,7 +1797,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return Ok(None);
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face.peer.subscribers.mapping_spaces_over(own);
+        let spaces = face
+            .peer
+            .subscribers
+            .mapping_spaces_over(&face.peer.keys, own);
         face.peer
             .queries
             .pin_request_in_place(record, spaces, room, finals)
@@ -1854,6 +1867,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             }
         }
         let told = face.peer.tokens.take_token_view(
+            &face.peer.keys,
             &declare.body,
             spaces,
             declare.interest_id.is_some(),
@@ -1882,9 +1896,9 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             face,
             false,
         )?;
-        set.peer
-            .subscribers
-            .project_in_place(&self.state.app.tables, record)
+        let peer = &mut set.peer;
+        peer.subscribers
+            .project_in_place(&peer.keys, &self.state.app.tables, record)
     }
 
     /// The reply of the Response of face `face` that `record` lends, read over the frame, the
@@ -2034,7 +2048,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set.peer.subscribers.mapping_spaces_over(own);
+        let spaces = set
+            .peer
+            .subscribers
+            .mapping_spaces_over(&set.peer.keys, own);
         set.peer.queries.pin_request(request, spaces, room, finals)
     }
 
@@ -2997,8 +3014,9 @@ mod tests {
         let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
         app.remote_subscribers.dispatch_declare(
             &mut peer.remote_subscribers,
+            &peer.keys,
             &declare.body,
-            peer.subscribers.mapping_spaces(),
+            peer.subscribers.mapping_spaces(&peer.keys),
         );
     }
 
@@ -3201,10 +3219,10 @@ mod tests {
             declare_on(&mut held.state.app, faces.of(id), 1, key);
             let peer = &faces.of(id).peer;
             assert!(
-                peer.remote_subscribers.has_matching(key),
+                peer.remote_subscribers.has_matching(&peer.keys, key),
                 "face {id}: its peer's subscriber is held"
             );
-            assert_eq!(peer.remote_subscribers.refusals(), 0, "face {id}");
+            assert_eq!(peer.remote_subscribers.refusals(&peer.keys), 0, "face {id}");
             assert_eq!(
                 held.state.keys.counts().used,
                 (held_before + 1) * block,
@@ -3289,14 +3307,19 @@ mod tests {
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
                 let (_, subscribers) = held.state.app.tables.liveliness_mut();
                 peer.tokens.dispatch_declare_historical(
+                    &peer.keys,
                     subscribers,
                     delivery,
                     &declare.body,
-                    peer.subscribers.mapping_spaces(),
+                    peer.subscribers.mapping_spaces(&peer.keys),
                     false,
                 );
             }
-            assert_eq!(peer.tokens.count(), 2, "face {id} holds its peer's tokens");
+            assert_eq!(
+                peer.tokens.count(&peer.keys),
+                2,
+                "face {id} holds its peer's tokens"
+            );
         }
         let tokens_used =
             |made: &Sets| made.source.pool_counts().expect("shared pools").tokens.used;
@@ -3376,7 +3399,10 @@ mod tests {
         let next = add_in(&mut held.state, 7).expect("the place a face left");
         assert_eq!(next.at(), 1, "the first place a face left");
         assert_eq!(
-            row_in(&mut held.state.faces, 7).peer.tokens.count(),
+            row_in(&mut held.state.faces, 7)
+                .peer
+                .tokens
+                .count(&peer.keys),
             0,
             "the face that comes holds none of the tokens retracted"
         );
@@ -3406,7 +3432,11 @@ mod tests {
             let mut hand = Dispatch::over(&mut held.state);
             hand.with_face(face, false, &mut |_, _, _, _, others| {
                 let has = |key: &str| {
-                    others.any(&mut |set| set.peer.remote_subscribers.has_matching(key))
+                    others.any(&mut |set| {
+                        set.peer
+                            .remote_subscribers
+                            .has_matching(&set.peer.keys, key)
+                    })
                 };
                 seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
             });

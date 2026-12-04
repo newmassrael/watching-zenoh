@@ -224,6 +224,9 @@ fn querier_half<'l>(
 pub struct RemoteQueryableRegistry<D: DeclSink, U: UndeclSink, P: Storage = Profile> {
     table: RemoteQueryableTable<D, U, P>,
     peer: RemoteQueryablePeer<P>,
+    /// Where the peer's rows keep their keys ([`Storage::Keys`]): the registry's one handle, lent
+    /// to the peer's table on every call.
+    keys: P::Keys,
 }
 
 /// The application's half of [`RemoteQueryableRegistry`]: the observer lists and
@@ -248,15 +251,6 @@ impl<P: Storage> Default for RemoteQueryablePeer<P> {
 // SAFETY: of a policy whose peer's tables are empty at zero bytes (`ZeroTables`), at all zero bytes:
 // the one peer side is (`RemoteDeclPeer`'s), and the kind is no byte of it.
 unsafe impl<P: crate::bounded::ZeroTables> crate::bounded::ZeroEmpty for RemoteQueryablePeer<P> {}
-
-#[cfg(feature = "storage-profile")]
-impl<P: crate::bounded::LaidOut> RemoteQueryablePeer<P> {
-    /// Where a table at `at` keeps its handle to the key arena: the key line of a description
-    /// ([`place_region`](crate::key_arena::place_region)) that hands it the arena.
-    pub const fn key_line(at: usize) -> usize {
-        RemoteDeclPeer::<P>::key_line(at.wrapping_add(core::mem::offset_of!(Self, 0)))
-    }
-}
 
 impl RemoteQueryablePeer<Static> {
     /// A peer of the static policy that has declared nothing. `const`, so a session
@@ -306,30 +300,37 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// Count of currently-declared peer queryables (those whose inbound `DeclQueryable` has
     /// been dispatched and whose `UndeclQueryable` has not).
     #[cfg(feature = "storage-profile")]
-    pub fn declared_count(&self) -> usize {
-        self.0.declared_count(KIND)
+    pub fn declared_count(&self, keys: &P::Keys) -> usize {
+        self.0.declared_count(keys, KIND)
     }
 
     /// The currently-declared peer queryables as `(id, resolved_keyexpr)` pairs, in no stated
     /// order.
     #[cfg(feature = "storage-profile")]
-    pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.0.iter_declared(KIND)
+    pub fn iter_declared<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str)> + 'a {
+        self.0.iter_declared(keys, KIND)
     }
 
     /// [`Self::iter_declared`] with the key of the session's key arena each key is the whole text
     /// of, when its row keeps it there ([`crate::bounded::KeyBacking::held`]).
     #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_held(
-        &self,
-    ) -> impl Iterator<Item = (u64, &str, Option<&crate::key_arena::KeyRef>)> + '_ {
-        self.0.iter_declared_held(KIND)
+    pub fn iter_declared_held<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str, Option<&'a crate::key_arena::KeyRef>)> + 'a {
+        self.0.iter_declared_held(keys, KIND)
     }
 
     /// [`Self::iter_declared`] carrying the peer's advertised `QueryableInfo::complete`.
     #[cfg(feature = "storage-profile")]
-    pub fn iter_declared_info(&self) -> impl Iterator<Item = (u64, &str, bool)> + '_ {
-        self.0.iter_declared_info(KIND)
+    pub fn iter_declared_info<'a>(
+        &'a self,
+        keys: &'a P::Keys,
+    ) -> impl Iterator<Item = (u64, &'a str, bool)> + 'a {
+        self.0.iter_declared_info(keys, KIND)
     }
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
@@ -355,14 +356,6 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         self.0.key_quota()
     }
 
-    /// Keep the keys of the rows the peer declares from here on in `keys`: the session's key
-    /// arena, on the lent policy. Rows lent from the space the keys before name are given back
-    /// first, through them; rows a table keeps itself are kept.
-    #[cfg(feature = "storage-profile")]
-    pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.0.keep_keys_in(KIND, keys);
-    }
-
     /// The quota the peer's table is held to (`MAX_REMOTE_DECLS`).
     #[cfg(feature = "storage-profile")]
     pub fn quota(&self) -> crate::limits::MaxRemoteDeclsHeld {
@@ -373,8 +366,8 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// ([`crate::caps::MAX_REMOTE_DECLS`]) or held the quota its creator stated
     /// ([`Self::limit_to`]), or for a keyexpr longer than a row's text.
     #[cfg(feature = "storage-profile")]
-    pub fn refusals(&self) -> u32 {
-        self.0.refusals(KIND)
+    pub fn refusals(&self, keys: &P::Keys) -> u32 {
+        self.0.refusals(keys, KIND)
     }
 
     /// Count a `DeclQueryable` refused before it reached this table (one a group member made past the
@@ -389,8 +382,8 @@ impl<P: Storage> RemoteQueryablePeer<P> {
         feature = "codec-close",
         feature = "storage-profile"
     ))]
-    pub(crate) fn count_refused(&mut self) {
-        self.0.count_refused(KIND);
+    pub(crate) fn count_refused(&mut self, keys: &P::Keys) {
+        self.0.count_refused(keys, KIND);
     }
 
     /// How many `UndeclQueryable` named an id this peer's table does not hold. Each changed
@@ -405,16 +398,22 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// [`crate::keyexpr_match::keyexpr_intersects`]. A querier whose target demands COMPLETE
     /// responders asks through `Self::has_matching_for`.
     #[cfg(feature = "storage-profile")]
-    pub fn has_matching(&self, query_keyexpr: &str) -> bool {
+    pub fn has_matching(&self, keys: &P::Keys, query_keyexpr: &str) -> bool {
         self.0
-            .reaches(KIND, query_keyexpr, Locality::Any, false, false)
+            .reaches(keys, KIND, query_keyexpr, Locality::Any, false, false)
     }
 
     /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
     /// peers, under the pico rule, asked from the borrowed key with no criterion built.
     #[cfg(feature = "storage-profile")]
-    pub fn answers_query(&self, query_keyexpr: &str, complete_required: bool) -> bool {
+    pub fn answers_query(
+        &self,
+        keys: &P::Keys,
+        query_keyexpr: &str,
+        complete_required: bool,
+    ) -> bool {
         self.0.reaches(
+            keys,
             KIND,
             query_keyexpr,
             Locality::Remote,
@@ -426,8 +425,9 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     /// The criterion-aware consult behind `Querier::get_matching_status`: does any
     /// currently-declared peer queryable ANSWER a querier described by `criterion`?
     #[cfg(feature = "alloc")]
-    pub fn has_matching_for(&self, criterion: &QuerierCriterion) -> bool {
+    pub fn has_matching_for(&self, keys: &P::Keys, criterion: &QuerierCriterion) -> bool {
         self.0.reaches(
+            keys,
             KIND,
             &criterion.keyexpr,
             criterion.locality,
@@ -441,29 +441,36 @@ impl<P: Storage> RemoteQueryablePeer<P> {
     #[cfg(feature = "storage-profile")]
     pub fn has_matching_at(
         &self,
+        keys: &P::Keys,
         keyexpr: &str,
         locality: Locality,
         complete_required: bool,
         remote_includes: bool,
     ) -> bool {
-        self.0
-            .reaches(KIND, keyexpr, locality, complete_required, remote_includes)
+        self.0.reaches(
+            keys,
+            KIND,
+            keyexpr,
+            locality,
+            complete_required,
+            remote_includes,
+        )
     }
 
     /// Drop everything the peer declared, in place; the refusal count is kept.
     /// Returns how many declarations were dropped.
     #[cfg(feature = "storage-profile")]
-    pub fn forget(&mut self) -> usize {
-        self.0.forget(KIND)
+    pub fn forget(&mut self, keys: &P::Keys) -> usize {
+        self.0.forget(keys, KIND)
     }
 }
 
-/// The rows of a lent table lie in the session's space, which the table cannot reach without the
-/// peer's keys: they are given back here, through them, as the table itself gives nothing back.
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> Drop for RemoteQueryablePeer<P> {
-    fn drop(&mut self) {
-        self.0.release(KIND);
+impl<P: Storage> RemoteQueryablePeer<P> {
+    /// Give the rows lent through `keys` back through them: what the owner of the keys does
+    /// before the keys change or the table goes, as the table cannot reach its rows without them.
+    #[cfg(feature = "storage-profile")]
+    pub fn release(&mut self, keys: &P::Keys) {
+        self.0.release(keys, KIND);
     }
 }
 
@@ -472,7 +479,16 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for RemoteQueryableRegistry
         Self {
             table: RemoteQueryableTable::default(),
             peer: RemoteQueryablePeer::default(),
+            keys: Default::default(),
         }
+    }
+}
+
+/// The peer's rows lent through the registry's keys go back through them.
+#[cfg(feature = "storage-profile")]
+impl<D: DeclSink, U: UndeclSink, P: Storage> Drop for RemoteQueryableRegistry<D, U, P> {
+    fn drop(&mut self) {
+        self.peer.release(&self.keys);
     }
 }
 
@@ -555,34 +571,34 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     /// [`RemoteQueryablePeer::declared_count`].
     #[cfg(feature = "storage-profile")]
     pub fn declared_count(&self) -> usize {
-        self.peer.declared_count()
+        self.peer.declared_count(&self.keys)
     }
 
     /// R288 — iterate over currently-declared peer queryables; see
     /// [`RemoteQueryablePeer::iter_declared`].
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared(&self) -> impl Iterator<Item = (u64, &str)> + '_ {
-        self.peer.iter_declared()
+        self.peer.iter_declared(&self.keys)
     }
 
     /// R311y797 — see [`RemoteQueryablePeer::iter_declared_info`].
     #[cfg(feature = "storage-profile")]
     pub fn iter_declared_info(&self) -> impl Iterator<Item = (u64, &str, bool)> + '_ {
-        self.peer.iter_declared_info()
+        self.peer.iter_declared_info(&self.keys)
     }
 
     /// Backbone for `Querier::get_matching_status`; see
     /// [`RemoteQueryablePeer::has_matching`].
     #[cfg(feature = "storage-profile")]
     pub fn has_matching(&self, query_keyexpr: &str) -> bool {
-        self.peer.has_matching(query_keyexpr)
+        self.peer.has_matching(&self.keys, query_keyexpr)
     }
 
     /// R311y797 — the criterion-aware consult; see
     /// [`RemoteQueryablePeer::has_matching_for`].
     #[cfg(feature = "alloc")]
     pub fn has_matching_for(&self, criterion: &QuerierCriterion) -> bool {
-        self.peer.has_matching_for(criterion)
+        self.peer.has_matching_for(&self.keys, criterion)
     }
 
     /// R311kh — register a matching-listener watch over `keyexpr`; see
@@ -599,7 +615,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         sink: BoxedMatchingSink,
     ) -> Result<u64, RegisterError> {
         self.table
-            .declare_matching_listener(&self.peer, keyexpr, sink)
+            .declare_matching_listener(&self.peer, &self.keys, keyexpr, sink)
     }
 
     /// R311y797 — [`Self::declare_matching_listener`] carrying the querier's full
@@ -611,8 +627,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: bool,
         sink: BoxedMatchingSink,
     ) -> u64 {
-        self.table
-            .declare_matching_listener_seeded(&self.peer, criterion, local_matching, sink)
+        self.table.declare_matching_listener_seeded(
+            &self.peer,
+            &self.keys,
+            criterion,
+            local_matching,
+            sink,
+        )
     }
 
     /// R311y797 — re-evaluate every matching watch after a change this registry
@@ -622,7 +643,8 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         &mut self,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
-        self.table.reevaluate_matching(&self.peer, local_matching)
+        self.table
+            .reevaluate_matching(&self.peer, &self.keys, local_matching)
     }
 
     /// R311y799 — the peer's link died: drop every declaration it had made; see
@@ -633,7 +655,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         self.table
-            .flush_declarations_on_link_loss(&mut self.peer, local_matching)
+            .flush_declarations_on_link_loss(&mut self.peer, &self.keys, local_matching)
     }
 
     /// Route an inbound `Declare` envelope's inner body through the
@@ -645,7 +667,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.table
-            .dispatch_declare(&mut self.peer, body, peer_keyexpr_table);
+            .dispatch_declare(&mut self.peer, &self.keys, body, peer_keyexpr_table);
     }
 
     /// R311y797 — [`Self::dispatch_declare`] with the SESSION-LOCAL half of the
@@ -659,6 +681,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     ) {
         self.table.dispatch_declare_with_local(
             &mut self.peer,
+            &self.keys,
             body,
             peer_keyexpr_table,
             local_matching,
@@ -673,7 +696,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         self.table
-            .dispatch_messages(&mut self.peer, messages, peer_keyexpr_table);
+            .dispatch_messages(&mut self.peer, &self.keys, messages, peer_keyexpr_table);
     }
 
     /// R311y797 — [`Self::dispatch_messages`] threading the session-local half.
@@ -686,6 +709,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
     ) {
         self.table.dispatch_messages_with_local(
             &mut self.peer,
+            &self.keys,
             messages,
             peer_keyexpr_table,
             local_matching,
@@ -701,8 +725,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> RemoteQueryableRegistry<D, U, P> {
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.table
-            .dispatch_record_of_kind(&mut self.peer, record, peer_keyexpr_table, &|_| false);
+        self.table.dispatch_record_of_kind(
+            &mut self.peer,
+            &self.keys,
+            record,
+            peer_keyexpr_table,
+            &|_| false,
+        );
     }
 }
 
@@ -825,11 +854,13 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn declare_matching_listener<Q: Storage>(
         &mut self,
         peer: &RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         keyexpr: &str,
         sink: M,
     ) -> Result<u64, RegisterError> {
         Ok(self.declare_matching_listener_seeded(
             peer,
+            keys,
             QuerierCriterion::intersecting(keyexpr)?,
             false,
             sink,
@@ -845,6 +876,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn declare_matching_listener_seeded<Q: Storage>(
         &mut self,
         peer: &RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         criterion: QuerierCriterion,
         local_matching: bool,
         sink: M,
@@ -852,6 +884,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.declare_matching_listener_seeded(
             KIND,
             &peer.0,
+            keys,
             Criterion::Querier(criterion),
             local_matching,
             sink,
@@ -866,10 +899,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn reevaluate_matching<Q: Storage>(
         &mut self,
         peer: &RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
         self.0
-            .reevaluate_matching(KIND, &peer.0, &querier_half(local_matching))
+            .reevaluate_matching(KIND, &peer.0, keys, &querier_half(local_matching))
     }
 
     /// The peer's link died: drop every declaration it had made and re-evaluate the matching
@@ -882,10 +916,15 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn flush_declarations_on_link_loss<Q: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
     ) -> usize {
-        self.0
-            .flush_declarations_on_link_loss(KIND, &mut peer.0, &querier_half(local_matching))
+        self.0.flush_declarations_on_link_loss(
+            KIND,
+            &mut peer.0,
+            keys,
+            &querier_half(local_matching),
+        )
     }
 
     /// Remove a matching-listener watch. Returns whether one was removed (pico
@@ -921,10 +960,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_declare<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.dispatch_declare_with_local(peer, body, peer_keyexpr_table, &|_| false)
+        self.dispatch_declare_with_local(peer, keys, body, peer_keyexpr_table, &|_| false)
     }
 
     /// [`Self::dispatch_declare`] with the SESSION-LOCAL half of the matching verdict supplied by
@@ -936,6 +976,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_declare_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         body: &DeclareOwnedVariant,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -943,6 +984,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.dispatch_declare_with_local(
             KIND,
             &mut peer.0,
+            keys,
             body,
             peer_keyexpr_table,
             &querier_half(local_matching),
@@ -956,6 +998,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_declare_view_with_local<'a, 'f, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         body: &DeclareVariant<'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -963,6 +1006,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.dispatch_declare_view_with_local(
             KIND,
             &mut peer.0,
+            keys,
             body,
             peer_keyexpr_table,
             &querier_half(local_matching),
@@ -975,10 +1019,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_messages<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
-        self.dispatch_messages_with_local(peer, messages, peer_keyexpr_table, &|_| false)
+        self.dispatch_messages_with_local(peer, keys, messages, peer_keyexpr_table, &|_| false)
     }
 
     /// [`Self::dispatch_messages`] carrying the session-local half of the matching verdict; see
@@ -987,6 +1032,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_messages_with_local<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local_matching: &dyn Fn(&QuerierCriterion) -> bool,
@@ -994,6 +1040,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
         self.0.dispatch_messages_with_local(
             KIND,
             &mut peer.0,
+            keys,
             messages,
             peer_keyexpr_table,
             &querier_half(local_matching),
@@ -1006,12 +1053,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_messages_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        self.0
-            .dispatch_messages_with_local(KIND, &mut peer.0, messages, peer_keyexpr_table, local);
+        self.0.dispatch_messages_with_local(
+            KIND,
+            &mut peer.0,
+            keys,
+            messages,
+            peer_keyexpr_table,
+            local,
+        );
     }
 
     /// [`Self::flush_declarations_on_link_loss`] with the session's own half of every kind's
@@ -1020,10 +1074,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn flush_declarations_on_link_loss_of_kind<Q: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         local: &dyn Fn(&Criterion) -> bool,
     ) -> usize {
         self.0
-            .flush_declarations_on_link_loss(KIND, &mut peer.0, local)
+            .flush_declarations_on_link_loss(KIND, &mut peer.0, keys, local)
     }
 
     /// One record lent where its frame lies, through this kind's table with the session's own half
@@ -1032,12 +1087,19 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
     pub fn dispatch_record_of_kind<'a, Q: Storage, PS: Storage, OS: Storage>(
         &mut self,
         peer: &mut RemoteQueryablePeer<Q>,
+        keys: &Q::Keys,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         local: &dyn Fn(&Criterion) -> bool,
     ) {
-        self.0
-            .dispatch_record_with_local(KIND, &mut peer.0, record, peer_keyexpr_table, local);
+        self.0.dispatch_record_with_local(
+            KIND,
+            &mut peer.0,
+            keys,
+            record,
+            peer_keyexpr_table,
+            local,
+        );
     }
 }
 
@@ -1244,7 +1306,7 @@ mod tests {
         );
         assert_eq!(reg.peer().unknown_undeclares(), 1);
         assert_eq!(
-            reg.peer().refusals(),
+            reg.peer().refusals(&reg.keys,),
             0,
             "a miss is not a refused declaration"
         );
@@ -1297,6 +1359,7 @@ mod tests {
     ))]
     #[test]
     fn the_peers_declaration_counter_moves_after_every_change_and_only_then() {
+        let keys = crate::bounded::InlineKeys::default();
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteQueryableRegistry::new();
         let counter = reg.peer().epoch();
@@ -1332,7 +1395,7 @@ mod tests {
         let mut peer = RemoteQueryablePeer::new();
         let other = peer.epoch();
         assert_eq!(other.load(Acquire), 0, "a new peer starts at zero");
-        assert_eq!(peer.forget(), 0);
+        assert_eq!(peer.forget(&keys,), 0);
         assert!(other.load(Acquire) > 0, "forgetting the table moves it");
     }
 
@@ -1639,7 +1702,7 @@ mod tests {
         for key in ["home/temp", "home/door", "home/other"] {
             for complete_required in [false, true] {
                 assert_eq!(
-                    reg.peer.answers_query(key, complete_required),
+                    reg.peer.answers_query(&reg.keys, key, complete_required),
                     reg.has_matching_for(
                         &QuerierCriterion::new(key, Locality::Remote, complete_required)
                             .expect("a short key")
@@ -1648,8 +1711,8 @@ mod tests {
                 );
             }
         }
-        assert!(reg.peer.answers_query("home/door", false));
-        assert!(!reg.peer.answers_query("home/other", false));
+        assert!(reg.peer.answers_query(&reg.keys, "home/door", false));
+        assert!(!reg.peer.answers_query(&reg.keys, "home/other", false));
     }
 
     /// A querier's criterion holds its keyexpr in place: a key of the bound is held, one byte more
@@ -1680,8 +1743,13 @@ mod tests {
                 for complete_required in [false, true] {
                     for includes in [false, true] {
                         assert_eq!(
-                            reg.peer
-                                .has_matching_at(key, locality, complete_required, includes),
+                            reg.peer.has_matching_at(
+                                &reg.keys,
+                                key,
+                                locality,
+                                complete_required,
+                                includes
+                            ),
                             reg.has_matching_for(
                                 &QuerierCriterion::new(key, locality, complete_required)
                                     .expect("a short key")
@@ -1695,10 +1763,14 @@ mod tests {
         }
         assert!(reg
             .peer
-            .has_matching_at("home/door", Locality::Remote, false, false));
-        assert!(!reg
-            .peer
-            .has_matching_at("home/door", Locality::SessionLocal, false, false));
+            .has_matching_at(&reg.keys, "home/door", Locality::Remote, false, false));
+        assert!(!reg.peer.has_matching_at(
+            &reg.keys,
+            "home/door",
+            Locality::SessionLocal,
+            false,
+            false
+        ));
     }
 
     /// A matching listener on a key longer than a criterion holds is refused, and no watch is

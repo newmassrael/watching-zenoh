@@ -457,10 +457,6 @@ struct PeerNaming<P: Storage = Profile> {
     /// session's tables resolved ([`SubscriberPeer::limit_keys_to`]), the build's value until it
     /// does. A `DeclKexpr` whose keyexpr is longer is dropped, as one a fixed row cannot hold is.
     key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// Where the alias rows keep their keys ([`Storage::Keys`]): the session's key arena on the
-    /// lent policy ([`SubscriberPeer::keep_keys_in`]). A `DeclKexpr` whose key finds no room
-    /// there is dropped and counted with the alias table's refusals.
-    keys: P::Keys,
     /// R311y739 — OUR id space, the other half of the pair the `M` bit picks
     /// between. Installed (not owned) so there is exactly ONE copy of the fact:
     /// the table itself is the session's own declarations (`crate::declared_keyexprs`),
@@ -623,11 +619,6 @@ struct InterestSide<P: Storage = Profile> {
     /// creator resolved ([`SubscriberPeer::limit_keys_to`]), the build's value until it does.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// Where the rows keep their keys ([`Storage::Keys`]): the session's key arena on the lent
-    /// policy ([`SubscriberPeer::keep_keys_in`]). An interest whose key finds no room there is
-    /// answered by its `Final` alone, as one whose key is past the bound is.
-    #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-    keys: P::Keys,
     /// The link of the face this side answers: a subscription restricted to some links is told
     /// to it only where they admit it (`RowLinks::admits`). Zero-sized without a shared half.
     face: FaceLink,
@@ -970,6 +961,9 @@ pub enum SubInterestReply {
 pub struct SubscriberRegistry<C, P: Storage = Profile> {
     table: SubscriberTable<C, P>,
     peer: SubscriberPeer<P>,
+    /// Where the peer's side keeps its keys ([`Storage::Keys`]): the registry's one handle, lent
+    /// to the side on every call that reaches its rows.
+    keys: P::Keys,
 }
 
 impl<C, P: Storage> core::ops::Deref for SubscriberRegistry<C, P> {
@@ -991,7 +985,16 @@ impl<C, P: Storage> Default for SubscriberRegistry<C, P> {
         Self {
             table: SubscriberTable::default(),
             peer: SubscriberPeer::default(),
+            keys: Default::default(),
         }
+    }
+}
+
+/// The side's rows lent through the registry's keys go back through them.
+#[cfg(feature = "storage-profile")]
+impl<C, P: Storage> Drop for SubscriberRegistry<C, P> {
+    fn drop(&mut self) {
+        self.peer.release(&self.keys);
     }
 }
 
@@ -1324,11 +1327,12 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn dispatch_record<Q: Storage>(
         &mut self,
         peer: &mut SubscriberPeer<Q>,
+        keys: &Q::Keys,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) where
         C: SampleSink,
     {
-        peer.dispatch_record(self, &mut (), record);
+        peer.dispatch_record(keys, self, &mut (), record);
     }
 
     /// [`SubscriberPeer::dispatch`] over this table, from `peer`, the side of the registry the
@@ -1337,12 +1341,13 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn dispatch<Q: Storage>(
         &mut self,
         peer: &mut SubscriberPeer<Q>,
+        keys: &Q::Keys,
         message: &NetworkMessage,
         reliability: Reliability,
     ) where
         C: SampleSink,
     {
-        peer.dispatch(self, &mut (), message, reliability);
+        peer.dispatch(keys, self, &mut (), message, reliability);
     }
 
     /// R311y530 — the no-heap staging SSOT for an inbound SUBSCRIBER
@@ -1382,6 +1387,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn respond_to_subscriber_interest_borrowed<Q: Storage>(
         &mut self,
         peer: &mut SubscriberPeer<Q>,
+        keys: &Q::Keys,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
@@ -1389,6 +1395,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         future: bool,
     ) -> usize {
         self.respond_to_interest(
+            keys,
             &mut peer.interests,
             interest_id,
             pattern,
@@ -1404,6 +1411,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     fn respond_to_interest<Q: Storage>(
         &mut self,
+        keys: &Q::Keys,
         interests: &mut InterestSide<Q>,
         interest_id: u64,
         pattern: Option<&str>,
@@ -1411,7 +1419,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         current: bool,
         future: bool,
     ) -> usize {
-        interests.answer(self, interest_id, pattern, aggregate, current, future)
+        interests.answer(keys, self, interest_id, pattern, aggregate, current, future)
     }
 
     /// R311y530 — stage an unsolicited `DeclSubscriber` for a subscription
@@ -1427,10 +1435,11 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     fn stage_future_subscriber_pushes<Q: Storage>(
         &self,
+        keys: &Q::Keys,
         interests: &mut InterestSide<Q>,
         new_id: SubscriptionId,
     ) {
-        interests.push_registered(self, new_id.as_u64());
+        interests.push_registered(keys, self, new_id.as_u64());
     }
 
     /// R2292 (open-debt item 627) — stage a retraction for every ANNOUNCED
@@ -1459,8 +1468,12 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         feature = "interest-future",
         feature = "declare-undeclare"
     ))]
-    fn stage_emptied_aggregate_retracts<Q: Storage>(&self, interests: &mut InterestSide<Q>) {
-        interests.retract_emptied(self);
+    fn stage_emptied_aggregate_retracts<Q: Storage>(
+        &self,
+        keys: &Q::Keys,
+        interests: &mut InterestSide<Q>,
+    ) {
+        interests.retract_emptied(keys, self);
     }
 
     /// R2292 (open-debt item 627) — resolve a staged
@@ -1481,9 +1494,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn take_aggregate_retract<Q: Storage>(
         &self,
         peer: &mut SubscriberPeer<Q>,
+        keys: &Q::Keys,
         interest_id: u64,
     ) -> Option<u64> {
-        peer.take_aggregate_retract(self, interest_id)
+        peer.take_aggregate_retract(keys, self, interest_id)
     }
 
     /// R311y530 — resolve one staged reply item to the `(subscriber_id,
@@ -1531,9 +1545,10 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn sub_interest_reply<'a, Q: Storage>(
         &'a self,
         peer: &'a SubscriberPeer<Q>,
+        keys: &'a Q::Keys,
         item: &SubInterestReply,
     ) -> Option<(u64, &'a str)> {
-        peer.sub_interest_reply(self, item)
+        peer.sub_interest_reply(keys, self, item)
     }
 
     /// Apply the locality filter + keyexpr pattern match against every
@@ -1679,6 +1694,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "alloc")]
     fn dispatch_push<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         push: &PushOwned,
@@ -1686,7 +1702,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
         is_remote: bool,
         sender: u64,
     ) -> usize {
-        let Some(sample) = self.project_push(&*subs, push, reliability, is_remote, sender) else {
+        let Some(sample) = self.project_push(keys, &*subs, push, reliability, is_remote, sender)
+        else {
             return 1;
         };
         // The rows this sample reaches are handed it in one fan-out, each told its turn.
@@ -1722,6 +1739,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "alloc")]
     fn project_push<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &L,
         push: &PushOwned,
         reliability: Reliability,
@@ -1743,7 +1761,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // likely FIND an entry and fire the wrong subscriber).
         let resolved: String = match resolve_wireexpr_in(
             &push.keyexpr.body,
-            self.mapping_spaces_over(subs.own_space())
+            self.mapping_spaces_over(keys, subs.own_space())
                 .from_sender(sender),
         ) {
             Some(r) => r,
@@ -2021,6 +2039,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(all(feature = "storage-profile", wz_lent_records))]
     pub fn dispatch_record<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2029,13 +2048,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let _ = &cx;
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
-            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
+            crate::driver_loop::RecordKind::Push => self.dispatch_in_place(keys, subs, cx, record),
             crate::driver_loop::RecordKind::Declare => {
-                self.take_declare_of_record(subs, record);
+                self.take_declare_of_record(keys, subs, record);
                 0
             }
             crate::driver_loop::RecordKind::Interest => {
-                self.take_interest_of_record(subs, record);
+                self.take_interest_of_record(keys, subs, record);
                 0
             }
             _ => 0,
@@ -2049,6 +2068,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "storage-profile")]
     pub fn take_declare_of_record<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) {
@@ -2060,13 +2080,13 @@ impl<Q: Storage> SubscriberPeer<Q> {
                 feature = "codec-declare",
             ))]
             if record.is_past_sender_bound() {
-                self.naming.aliases_mut().count_refused();
+                self.naming.aliases_mut(keys).count_refused();
                 return;
             }
-            self.absorb_declare_view(&declare.body, subs.own_space(), record.sender());
+            self.absorb_declare_view(keys, &declare.body, subs.own_space(), record.sender());
         }
         // A build without declarations reads none.
-        let _ = (&self, &subs, &record);
+        let _ = (&self, keys, &subs, &record);
     }
 
     /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
@@ -2076,18 +2096,19 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "storage-profile")]
     pub fn take_interest_of_record<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
     ) {
         #[cfg(feature = "declare-subscriber")]
         if let Some(interest) = record.interest() {
             #[cfg(feature = "interest-answer")]
-            self.respond_to_subscriber_interest_view(subs, interest, record.sender());
+            self.respond_to_subscriber_interest_view(keys, subs, interest, record.sender());
             #[cfg(not(feature = "interest-answer"))]
             Self::ignore_subscriber_interest(interest.interest_id);
         }
         // A build without its own subscribers answers none.
-        let _ = (&self, &subs, &record);
+        let _ = (&self, keys, &subs, &record);
     }
 
     /// Route a decoded `NetworkMessage` to matching subscriber
@@ -2111,6 +2132,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "alloc")]
     pub fn dispatch<L: LocalSubscribers, X: SampleDelivery<L::Sink, L::RowId>>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         cx: &mut X,
         message: &NetworkMessage,
@@ -2137,9 +2159,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         // unguarded — it does not depend on the wire codec gate.
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
-            return self.dispatch_push(subs, cx, push, reliability, true, 0);
+            return self.dispatch_push(keys, subs, cx, push, reliability, true, 0);
         }
-        self.take_control_record(subs, message);
+        self.take_control_record(keys, subs, message);
         // `cx` is read by the Push's arm alone, which a build with no body op lacks.
         let _ = &cx;
         0
@@ -2152,19 +2174,22 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "alloc")]
     pub fn take_control_record<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         message: &NetworkMessage,
     ) {
         match message {
             #[cfg(feature = "codec-declare")]
-            NetworkMessage::Declare(decl) => self.absorb_declare(&decl.body, subs.own_space()),
+            NetworkMessage::Declare(decl) => {
+                self.absorb_declare(keys, &decl.body, subs.own_space())
+            }
             // R311y530 — a remote publisher's SUBSCRIBER Interest. Answered
             // from this session's OWN subscriptions; see
             // [`Self::respond_to_subscriber_interest`].
             #[cfg(feature = "declare-subscriber")]
             NetworkMessage::Interest(interest) => {
                 #[cfg(feature = "interest-answer")]
-                self.respond_to_subscriber_interest(subs, interest);
+                self.respond_to_subscriber_interest(keys, subs, interest);
                 #[cfg(not(feature = "interest-answer"))]
                 Self::ignore_subscriber_interest(interest.interest_id);
             }
@@ -2172,7 +2197,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         }
         // `subs` is read by the arms that exist; with none compiled in it is not, and the
         // signature is the same in every subset.
-        let _ = &subs;
+        let _ = (keys, &subs);
     }
 
     /// The subscribers' side of `message`, one owned record of a frame, for a delivery that hands
@@ -2183,6 +2208,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     #[cfg(feature = "alloc")]
     pub fn take_record<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         message: &NetworkMessage,
         _reliability: Reliability,
@@ -2190,9 +2216,9 @@ impl<Q: Storage> SubscriberPeer<Q> {
         #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
         if let NetworkMessage::Push(push) = message {
             let reliability = _reliability;
-            return self.project_push(&*subs, push, reliability, true, 0);
+            return self.project_push(keys, &*subs, push, reliability, true, 0);
         }
-        self.take_control_record(subs, message);
+        self.take_control_record(keys, subs, message);
         None
     }
 
@@ -2234,6 +2260,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ))]
     fn respond_to_subscriber_interest<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         interest: &InterestOwned,
     ) {
@@ -2252,7 +2279,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             // a recycled id cannot inherit a dead publisher's keyexpr.
             #[cfg(feature = "interest-future")]
             if !current && !future {
-                interests.retire(interest_id);
+                interests.retire(keys, interest_id);
             }
             return;
         };
@@ -2265,7 +2292,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let pattern: Option<&str> = match &body.keyexpr {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
-                naming.spaces(),
+                naming.spaces(keys),
                 subs.own_space(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
@@ -2278,7 +2305,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             },
             None => None,
         };
-        interests.answer(subs, interest_id, pattern, body.ag(), current, future);
+        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
     }
 
     /// [`Self::respond_to_subscriber_interest`] for an `Interest` the in-place
@@ -2295,6 +2322,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     ))]
     fn respond_to_subscriber_interest_view<L: LocalSubscribers>(
         &mut self,
+        keys: &Q::Keys,
         subs: &mut L,
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
@@ -2310,7 +2338,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
             #[cfg(feature = "interest-future")]
             if !current && !future {
-                interests.retire(interest_id);
+                interests.retire(keys, interest_id);
             }
             return;
         };
@@ -2321,7 +2349,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
         let pattern: Option<&str> = match &body.keyexpr {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
-                naming.spaces().from_sender(sender),
+                naming.spaces(keys).from_sender(sender),
                 subs.own_space(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
@@ -2334,7 +2362,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             },
             None => None,
         };
-        interests.answer(subs, interest_id, pattern, body.ag(), current, future);
+        interests.answer(keys, subs, interest_id, pattern, body.ag(), current, future);
     }
 }
 
@@ -3137,7 +3165,6 @@ impl<P: Storage> Default for SubscriberPeer<P> {
                 aliases: PeerAliases::<P>::default(),
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-                keys: Default::default(),
                 #[cfg(feature = "alloc")]
                 own_mapping_space: crate::bounded::ZeroOption::NONE,
                 #[cfg(feature = "shared-key-ids")]
@@ -3179,7 +3206,6 @@ impl SubscriberPeer<crate::bounded::Static> {
                 aliases: crate::bounded::Static::ids(),
                 alias_quota: crate::limits::MaxPeerKeyexprAliasesHeld::build_default(),
                 key_quota: crate::limits::MaxKeyexprBytesHeld::build_default(),
-                keys: crate::bounded::InlineKeys,
                 #[cfg(feature = "alloc")]
                 own_mapping_space: crate::bounded::ZeroOption::NONE,
                 #[cfg(feature = "shared-key-ids")]
@@ -3246,10 +3272,6 @@ impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
         rows: usize,
     ) -> crate::bounded::RegionLines<SUBSCRIBER_PEER_LINES> {
         let lines = crate::bounded::RegionLines::EMPTY;
-        #[cfg(feature = "storage-profile")]
-        let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, naming.keys)));
-        #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        let lines = lines.keys_at(at.wrapping_add(core::mem::offset_of!(Self, interests.keys)));
         // A side that keeps the place of its staging's rows (the region policy's) has no line.
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
         let lines = if Q::ROWS_LENT_BY_SET {
@@ -3267,10 +3289,8 @@ impl<Q: crate::bounded::LaidOut> SubscriberPeer<Q> {
                 .counted(crate::bounded::RowCount::PendingDeclares),
             )
         };
-        #[cfg(not(feature = "storage-profile"))]
-        let _ = at;
         #[cfg(not(all(feature = "declare-subscriber", feature = "interest-answer")))]
-        let _ = rows;
+        let _ = (at, rows);
         lines
     }
 }
@@ -3304,7 +3324,7 @@ impl SubscriberPeer<crate::bounded::OnUse> {
     /// An empty side whose staging of the answers to the peer's interests holds at most `staged`
     /// rows, under the build's bound, taken at its first answer. The peer's aliases and interests
     /// are inline in the side at their bounds, as on the region policy, their keys kept where the
-    /// side is handed (`keep_keys_in`).
+    /// side's set is handed (`PeerTables::keep_keys_in`).
     pub fn counted(staged: usize) -> Self {
         let mut side = Self::default();
         side.count_rows(staged);
@@ -3380,8 +3400,8 @@ impl SubscriberPeer<Lent> {
     /// ([`ComposeRow`](crate::wireexpr_resolve::ComposeRow)) from `arena`, where it lies: a row
     /// the region keeps inline, so no line of the side's description ([`SubscriberPeer::places`])
     /// and lent beside them. Its staging is lent by that description, and its aliases and
-    /// interests keep their rows in the session's pools and their keys in the key arena it is
-    /// handed (`keep_keys_in`), which names both.
+    /// interests keep their rows in the session's pools and their keys in the key arena its set is
+    /// handed (`PeerTables::keep_keys_in`), which names both.
     #[cfg(feature = "storage-profile")]
     pub fn lend_compose_row(&mut self, arena: &mut Arena) -> Result<(), LendRefused> {
         self.compose = crate::wireexpr_resolve::ComposeRow::lent(arena)?;
@@ -3571,11 +3591,11 @@ impl<P: Storage> SubscriberPeer<P> {
     ///
     /// The counted refusals are kept: they say what the peer asked for and was
     /// told no to over the life of the table, not what it holds now.
-    pub fn forget_peer(&mut self) {
+    pub fn forget_peer(&mut self, keys: &P::Keys) {
         #[cfg(feature = "storage-profile")]
-        self.naming.aliases_mut().reset();
+        self.naming.aliases_mut(keys).reset();
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
-        self.interests.forget();
+        self.interests.forget(keys);
         // The next peer on this slot is not known to be the last one.
         self.set_class(None);
     }
@@ -3684,8 +3704,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// now goes through [`MappingSpaces::peer`], which cannot be reached
     /// without first holding the pair.
     #[cfg(feature = "storage-profile")]
-    pub fn mapping_spaces(&self) -> MappingSpaces<'_, P> {
-        self.naming.spaces()
+    pub fn mapping_spaces<'a>(&'a self, keys: &'a P::Keys) -> MappingSpaces<'a, P> {
+        self.naming.spaces(keys)
     }
 
     /// [`Self::mapping_spaces`] with `own`, when given, as our own space where none is installed
@@ -3694,9 +3714,10 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(feature = "storage-profile")]
     pub fn mapping_spaces_over<'a, O: Storage>(
         &'a self,
+        keys: &'a P::Keys,
         own: Option<crate::wireexpr_resolve::OwnSpace<'a, O>>,
     ) -> MappingSpaces<'a, P, O> {
-        self.naming.spaces_over(own)
+        self.naming.spaces_over(keys, own)
     }
 
     /// R237 — single-id resolver mirroring R234
@@ -3723,17 +3744,21 @@ impl<P: Storage> SubscriberPeer<P> {
     /// operation, which is the same trade-off the outbound mirror
     /// makes intentionally.
     #[cfg(feature = "alloc")]
-    pub fn resolve_inbound_mapping(&self, id: crate::wire_id::ExprId) -> Option<String> {
+    pub fn resolve_inbound_mapping(
+        &self,
+        keys: &P::Keys,
+        id: crate::wire_id::ExprId,
+    ) -> Option<String> {
         self.naming
-            .aliases_ref()
+            .aliases_ref(keys)
             .find(crate::wire_id::peer_key(id))
             .map(|text| String::from(&**text))
     }
 
     /// How many keyexpr aliases the peer has declared and not retracted.
     #[cfg(feature = "storage-profile")]
-    pub fn alias_count(&self) -> usize {
-        self.naming.aliases_ref().count()
+    pub fn alias_count(&self, keys: &P::Keys) -> usize {
+        self.naming.aliases_ref(keys).count()
     }
 
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
@@ -3794,19 +3819,14 @@ impl<P: Storage> SubscriberPeer<P> {
         self.naming.key_quota
     }
 
-    /// Keep the keys of the aliases the peer declares and the interests it asks from here on in
-    /// `keys`: the session's key arena, on the lent policy. Rows lent through the keys held before
-    /// are given back through them first, as they lie in the space those keys name and the new
-    /// keys may name another; a table that keeps its own rows keeps what it holds.
+    /// Give the alias and interest rows lent through `keys` back through them: what the owner of
+    /// the keys does before they change or the side goes, as the side cannot reach its rows
+    /// without them. A table that keeps its own rows keeps what it holds.
     #[cfg(feature = "storage-profile")]
-    pub fn keep_keys_in(&mut self, keys: P::Keys) {
-        self.naming.release_aliases();
+    pub fn release(&mut self, keys: &P::Keys) {
+        self.naming.release_aliases(keys);
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-        {
-            self.interests.release_rows();
-            self.interests.keys = keys.clone();
-        }
-        self.naming.keys = keys;
+        self.interests.release_rows(keys);
     }
 
     /// The quota the peer's alias table is held to (`MAX_PEER_KEYEXPR_ALIASES`): what the
@@ -3822,8 +3842,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// creator stated ([`Self::limit_aliases_to`]). Zero on the growable backing
     /// while no quota is stated, as its room refuses nothing.
     #[cfg(feature = "storage-profile")]
-    pub fn alias_refusals(&self) -> u32 {
-        self.naming.aliases_ref().refusals()
+    pub fn alias_refusals(&self, keys: &P::Keys) -> u32 {
+        self.naming.aliases_ref(keys).refusals()
     }
 
     /// R231 — install this session's own zid (1..=16 bytes) so
@@ -3897,6 +3917,7 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "alloc"))]
     pub(crate) fn absorb_declare<O: Storage>(
         &mut self,
+        keys: &P::Keys,
         body: &DeclareOwnedVariant,
         own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
     ) {
@@ -3927,7 +3948,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 let mut frame = Default::default();
                 let literal = match resolve_declared_keyexpr_into_over(
                     &d.keyexpr.body,
-                    self.naming.spaces(),
+                    self.naming.spaces(keys),
                     own,
                     crate::wireexpr_resolve::ComposeRoom::buffer(&mut self.compose, &mut frame),
                 ) {
@@ -3938,20 +3959,19 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text =
-                    match key_text_within::<P>(&self.naming.keys, literal, self.naming.key_quota) {
-                        Ok(text) => text,
-                        Err(crate::bounded::KeyUnkept::TooLong) => return,
-                        Err(crate::bounded::KeyUnkept::NoRoom) => {
-                            self.naming.aliases_mut().count_refused();
-                            return;
-                        }
-                    };
+                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
+                    Ok(text) => text,
+                    Err(crate::bounded::KeyUnkept::TooLong) => return,
+                    Err(crate::bounded::KeyUnkept::NoRoom) => {
+                        self.naming.aliases_mut(keys).count_refused();
+                        return;
+                    }
+                };
                 // A refusal, for want of room or past the quota, is counted by the
                 // table itself; the declaration that did not fit is dropped here, with
                 // the peer none the wiser.
                 let quota = self.naming.alias_quota;
-                let _ = self.naming.aliases_mut().bind_within(
+                let _ = self.naming.aliases_mut(keys).bind_within(
                     crate::wire_id::declared_peer_key(d.id),
                     text,
                     |count| quota.admits(count),
@@ -3959,7 +3979,7 @@ impl<P: Storage> SubscriberPeer<P> {
             }
             DeclareOwnedVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
-                    .aliases_mut()
+                    .aliases_mut(keys)
                     .unbind(crate::wire_id::declared_peer_key(u.id));
             }
             // DeclSubscriber / UndeclSubscriber are observed by
@@ -4007,6 +4027,7 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
     pub(crate) fn absorb_declare_view<O: Storage>(
         &mut self,
+        keys: &P::Keys,
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
@@ -4017,7 +4038,7 @@ impl<P: Storage> SubscriberPeer<P> {
                 let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
-                    self.naming.spaces().from_sender(sender),
+                    self.naming.spaces(keys).from_sender(sender),
                     own,
                     crate::wireexpr_resolve::ComposeRoom::buffer(&mut self.compose, &mut frame),
                 ) {
@@ -4028,18 +4049,17 @@ impl<P: Storage> SubscriberPeer<P> {
                 // Past the quota or a row's text the alias is dropped; with no room where the rows
                 // keep their keys it is dropped and counted with the alias table's refusals, as
                 // zenoh-pico drops one its heap cannot hold.
-                let text =
-                    match key_text_within::<P>(&self.naming.keys, literal, self.naming.key_quota) {
-                        Ok(text) => text,
-                        Err(crate::bounded::KeyUnkept::TooLong) => return,
-                        Err(crate::bounded::KeyUnkept::NoRoom) => {
-                            self.naming.aliases_mut().count_refused();
-                            return;
-                        }
-                    };
+                let text = match key_text_within::<P>(keys, literal, self.naming.key_quota) {
+                    Ok(text) => text,
+                    Err(crate::bounded::KeyUnkept::TooLong) => return,
+                    Err(crate::bounded::KeyUnkept::NoRoom) => {
+                        self.naming.aliases_mut(keys).count_refused();
+                        return;
+                    }
+                };
                 // A refusal is counted by the table itself, as for the owned form.
                 let quota = self.naming.alias_quota;
-                let _ = self.naming.aliases_mut().bind_within(
+                let _ = self.naming.aliases_mut(keys).bind_within(
                     crate::wire_id::declared_sender_peer_key(sender, d.id),
                     text,
                     |count| quota.admits(count),
@@ -4047,7 +4067,7 @@ impl<P: Storage> SubscriberPeer<P> {
             }
             DeclareVariant::CodecZenohUndeclKexpr(u) => {
                 self.naming
-                    .aliases_mut()
+                    .aliases_mut(keys)
                     .unbind(crate::wire_id::declared_sender_peer_key(sender, u.id));
             }
             // The other arms are the dedicated registries', as in the owned form.
@@ -4076,15 +4096,16 @@ type AliasesRef<'a, P> = crate::id_map::PairedIds<'a, PeerAliases<P>, <P as Stor
 impl<P: Storage> PeerNaming<P> {
     /// The peer's aliases lent the side's keys, to bind and unbind: the one place the table is
     /// paired with the space its rows lie in.
-    fn aliases_mut(&mut self) -> AliasesMut<'_, P> {
+    fn aliases_mut<'a>(&'a mut self, keys: &'a P::Keys) -> AliasesMut<'a, P> {
         self.names_changed();
-        // SAFETY: the alias table's rows lie only in the space the side's keys name for the
-        // aliases' slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old
-        // keys before it changes them, so the keys lend the table the space its rows lie in.
+        // SAFETY: `keys` is the handle of the set that holds this side, which every caller reads
+        // off that set; the alias table's rows lie only in the space it names for the aliases'
+        // slot, and `PeerTables::keep_keys_in` gives every row back through the old handle before
+        // it changes it, so the keys lend the table the space its rows lie in.
         unsafe {
             <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::lend(
                 &mut self.aliases,
-                &self.keys,
+                keys,
                 crate::row_pool::PeerSlot::Aliases,
             )
         }
@@ -4101,27 +4122,23 @@ impl<P: Storage> PeerNaming<P> {
     }
 
     /// The peer's aliases beside the side's keys, to read.
-    fn aliases_ref(&self) -> AliasesRef<'_, P> {
+    fn aliases_ref<'a>(&'a self, keys: &'a P::Keys) -> AliasesRef<'a, P> {
         // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to, for as
         // long as the shared borrow of the side holds them both unchanged.
         unsafe {
-            crate::id_map::PairedIds::new(
-                &self.aliases,
-                &self.keys,
-                crate::row_pool::PeerSlot::Aliases,
-            )
+            crate::id_map::PairedIds::new(&self.aliases, keys, crate::row_pool::PeerSlot::Aliases)
         }
     }
 
     /// Give the alias rows lent through the side's keys back through them, before the keys change
     /// or the side goes: nothing on a policy whose table keeps its own rows.
-    fn release_aliases(&mut self) {
+    fn release_aliases(&mut self, keys: &P::Keys) {
         self.names_changed();
         // SAFETY: as `aliases_mut`'s: the keys name the space the table was attached to.
         unsafe {
             <PeerAliases<P> as PeerIds<KeyText<P>, P::Keys>>::release(
                 &mut self.aliases,
-                &self.keys,
+                keys,
                 crate::row_pool::PeerSlot::Aliases,
             );
         }
@@ -4129,14 +4146,15 @@ impl<P: Storage> PeerNaming<P> {
 
     /// The two id spaces this session resolves a keyexpr against: the peer's
     /// aliases and, when installed, our own.
-    fn spaces(&self) -> MappingSpaces<'_, P> {
-        self.spaces_over(None)
+    fn spaces<'a>(&'a self, keys: &'a P::Keys) -> MappingSpaces<'a, P> {
+        self.spaces_over(keys, None)
     }
 
     /// [`Self::spaces`] with `tables`, the session's table of its declarations, as our own space
     /// where no space is installed here: a space a host installs is read first.
     fn spaces_over<'a, O: Storage>(
         &'a self,
+        keys: &'a P::Keys,
         tables: Option<crate::wireexpr_resolve::OwnSpace<'a, O>>,
     ) -> MappingSpaces<'a, P, O> {
         #[cfg(feature = "alloc")]
@@ -4153,21 +4171,12 @@ impl<P: Storage> PeerNaming<P> {
         // tables where it is handed them, and refuses it as the relay face does where it is not.
         #[cfg(not(feature = "alloc"))]
         let own = tables;
-        let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(), own);
+        let spaces = MappingSpaces::<P, O>::of_aliases(self.aliases_ref(keys), own);
         #[cfg(feature = "shared-key-ids")]
         if let Some(ids) = self.shared_key_ids.as_ref() {
             return spaces.with_shared(ids);
         }
         spaces
-    }
-}
-
-#[cfg(feature = "storage-profile")]
-impl<P: Storage> Drop for PeerNaming<P> {
-    /// Give every alias row back through the side's keys: a lent table cannot reach its rows
-    /// without them, and dropped holding rows it would leave them held.
-    fn drop(&mut self) {
-        self.release_aliases();
     }
 }
 
@@ -4187,8 +4196,6 @@ impl<P: Storage> Default for InterestSide<P> {
             reply_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
-            #[cfg(feature = "interest-future")]
-            keys: Default::default(),
             face: FaceLink::UNNAMED,
         }
     }
@@ -4249,8 +4256,6 @@ impl InterestSide<crate::bounded::Static> {
             reply_quota: crate::limit_binding::Limited::build_default(),
             #[cfg(feature = "interest-future")]
             key_quota: crate::limit_binding::Limited::build_default(),
-            #[cfg(feature = "interest-future")]
-            keys: crate::bounded::InlineKeys,
             face: FaceLink::UNNAMED,
         }
     }
@@ -4266,13 +4271,14 @@ impl<P: Storage> InterestSide<P> {
     #[cfg(feature = "interest-future")]
     fn keep<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         interest_id: u64,
         pattern: Option<&str>,
         aggregate: bool,
     ) -> Result<u32, Unkept> {
         if let Some(row) = self
-            .rows_ref()
+            .rows_ref(keys)
             .into_rows()
             .find(|row| row.interest_id == interest_id)
         {
@@ -4282,7 +4288,7 @@ impl<P: Storage> InterestSide<P> {
         // where the row keeps its key.
         let text = pattern.unwrap_or("**");
         let keyexpr = if self.key_quota.admits(text.len()) {
-            self.keys.key(text).ok()
+            keys.key(text).ok()
         } else {
             None
         };
@@ -4315,14 +4321,14 @@ impl<P: Storage> InterestSide<P> {
         // registrations by reading its epoch ([`SubscriberPeer::reconcile`]).
         // The count is read in a statement of its own: the lent view it is read through would
         // otherwise be held to the end of the one below, across the push.
-        let held = self.rows_ref().len();
+        let held = self.rows_ref(keys).len();
         let Some(decl_id) = subs
             .next_entity_id()
             .filter(|_| self.quota.admits(held.saturating_add(1)))
         else {
             return Err(Unkept::Full);
         };
-        let stored = Self::rows_mut(&mut self.rows, &self.keys)
+        let stored = Self::rows_mut(&mut self.rows, keys)
             .push(InboundSubInterest {
                 interest_id,
                 keyexpr,
@@ -4356,6 +4362,7 @@ impl<P: Storage> InterestSide<P> {
     #[cfg(feature = "interest-future")]
     fn answer_kept<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         interest_id: u64,
         pattern: Option<&str>,
@@ -4365,13 +4372,13 @@ impl<P: Storage> InterestSide<P> {
     ) -> usize {
         if !current && !future {
             // Interest FINAL — a cancellation, not a solicitation.
-            self.retire(interest_id);
+            self.retire(keys, interest_id);
             return 0;
         }
         // Register (or refresh) the row FIRST: the CURRENT dump's aggregate
         // reply resolves its keyexpr and its decl id THROUGH this row at drain,
         // so a CURRENT-only interest needs it too.
-        let row_held = match self.keep(subs, interest_id, pattern, aggregate) {
+        let row_held = match self.keep(keys, subs, interest_id, pattern, aggregate) {
             Ok(_) => true,
             Err(Unkept::Key) => {
                 // A keyexpr past the bounded field, or with no room where the side keeps its
@@ -4455,6 +4462,7 @@ impl<P: Storage> InterestSide<P> {
     /// stages.
     fn answer<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         interest_id: u64,
         pattern: Option<&str>,
@@ -4464,7 +4472,7 @@ impl<P: Storage> InterestSide<P> {
     ) -> usize {
         #[cfg(feature = "interest-future")]
         if subs.keeps_interests() {
-            return self.answer_kept(subs, interest_id, pattern, aggregate, current, future);
+            return self.answer_kept(keys, subs, interest_id, pattern, aggregate, current, future);
         }
         // The AGGREGATE form and the FUTURE half are a kept row's, which this answer keeps none of.
         let _ = (aggregate, future);
@@ -4541,7 +4549,12 @@ impl<P: Storage> InterestSide<P> {
     /// decides whether a publisher ever sees the subscriber, which is exactly the kind of race
     /// that reads as a flaky interop test.
     #[cfg(feature = "interest-future")]
-    fn push_registered<L: LocalSubscribers + ?Sized>(&mut self, subs: &L, new_id: u64) {
+    fn push_registered<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        keys: &P::Keys,
+        subs: &L,
+        new_id: u64,
+    ) {
         // As many rows as the interest table can hold, in a buffer of its own: a policy whose rows
         // are only lent makes none for itself (`Storage::Scratch`).
         let mut hits: BoundedVec<(u64, bool), { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
@@ -4550,7 +4563,7 @@ impl<P: Storage> InterestSide<P> {
             let Some(new_pattern) = subs.pattern_of(new_id) else {
                 return;
             };
-            for row in self.rows_ref().into_rows() {
+            for row in self.rows_ref(keys).into_rows() {
                 if subscription_matches_interest(new_pattern, Some(&*row.keyexpr))
                     && hits.push((row.interest_id, row.aggregate)).is_err()
                 {
@@ -4587,12 +4600,12 @@ impl<P: Storage> InterestSide<P> {
     /// for every unregister. `an_unrelated_unregister_stages_no_aggregate_retraction` is the
     /// red that keeps this line honest.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    fn retract_emptied<L: LocalSubscribers + ?Sized>(&mut self, subs: &L) {
+    fn retract_emptied<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
         // A buffer of its own, as in `push_registered`.
         let mut hits: BoundedVec<u64, { caps::MAX_INBOUND_SUB_INTERESTS }, P::Scratch> =
             BoundedVec::default();
         let face = self.face;
-        for row in self.rows_ref().into_rows() {
+        for row in self.rows_ref(keys).into_rows() {
             if row.aggregate
                 && row.announced
                 && !any_matches(subs, Some(&*row.keyexpr), face)
@@ -4611,15 +4624,15 @@ impl<P: Storage> InterestSide<P> {
     /// Retire the row of `interest_id`: the peer cancelled it, or a recycled id
     /// must not inherit a dead publisher's keyexpr.
     #[cfg(feature = "interest-future")]
-    fn retire(&mut self, interest_id: u64) {
-        Self::rows_mut(&mut self.rows, &self.keys).retain(|row| row.interest_id != interest_id);
+    fn retire(&mut self, keys: &P::Keys, interest_id: u64) {
+        Self::rows_mut(&mut self.rows, keys).retain(|row| row.interest_id != interest_id);
     }
 
     /// Hold the AGGREGATE declaration of the row of `interest_id` as told to the peer, so the
     /// retirement of the last subscription it stood for retracts it.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    fn mark_announced(&mut self, interest_id: u64) {
-        let mut rows = Self::rows_mut(&mut self.rows, &self.keys);
+    fn mark_announced(&mut self, keys: &P::Keys, interest_id: u64) {
+        let mut rows = Self::rows_mut(&mut self.rows, keys);
         let aggregate = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate);
@@ -4685,9 +4698,9 @@ impl<P: Storage> InterestSide<P> {
     }
 
     /// Drop the rows and the staging, in place.
-    fn forget(&mut self) {
+    fn forget(&mut self, keys: &P::Keys) {
         #[cfg(feature = "interest-future")]
-        Self::rows_mut(&mut self.rows, &self.keys).clear();
+        Self::rows_mut(&mut self.rows, keys).clear();
         self.staged.rows().clear();
     }
 
@@ -4696,9 +4709,10 @@ impl<P: Storage> InterestSide<P> {
     /// counts stay the caller's to write while the rows are lent.
     #[cfg(feature = "interest-future")]
     fn rows_mut<'a>(rows: &'a mut InterestTable<P>, keys: &'a P::Keys) -> InterestsMut<'a, P> {
-        // SAFETY: the interest rows lie only in the space the side's keys name for the interests'
-        // slot, and `SubscriberPeer::keep_keys_in` gives every row back through the old keys before
-        // it changes them, so the keys lend the rows the space they lie in.
+        // SAFETY: `keys` is the handle of the set that holds this side, which every caller reads
+        // off that set; the interest rows lie only in the space it names for the interests' slot,
+        // and `PeerTables::keep_keys_in` gives every row back through the old handle before it
+        // changes it, so the keys lend the rows the space they lie in.
         unsafe {
             <InterestTable<P> as PeerSeq<InboundSubInterest<P>, P::Keys>>::lend(
                 rows,
@@ -4710,12 +4724,12 @@ impl<P: Storage> InterestSide<P> {
 
     /// The interests' rows lent the side's keys, to read.
     #[cfg(feature = "interest-future")]
-    fn rows_ref(&self) -> InterestsRef<'_, P> {
+    fn rows_ref<'a>(&'a self, keys: &'a P::Keys) -> InterestsRef<'a, P> {
         // SAFETY: as `rows_mut`'s: the keys name the space the rows were attached to.
         unsafe {
             <InterestTable<P> as PeerSeq<InboundSubInterest<P>, P::Keys>>::lend_ref(
                 &self.rows,
-                &self.keys,
+                keys,
                 crate::row_pool::PeerSlot::Interests,
             )
         }
@@ -4724,24 +4738,15 @@ impl<P: Storage> InterestSide<P> {
     /// Give the interest rows lent through the side's keys back through them, before the keys
     /// change or the side goes: nothing on a policy whose sequence keeps its own rows.
     #[cfg(feature = "interest-future")]
-    fn release_rows(&mut self) {
+    fn release_rows(&mut self, keys: &P::Keys) {
         // SAFETY: as `rows_mut`'s: the keys name the space the rows were attached to.
         unsafe {
             <InterestTable<P> as PeerSeq<InboundSubInterest<P>, P::Keys>>::release(
                 &mut self.rows,
-                &self.keys,
+                keys,
                 crate::row_pool::PeerSlot::Interests,
             );
         }
-    }
-}
-
-#[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
-impl<P: Storage> Drop for InterestSide<P> {
-    /// Give every interest row back through the side's keys: lent rows cannot be reached without
-    /// them, and a table dropped holding rows would leave them held.
-    fn drop(&mut self) {
-        self.release_rows();
     }
 }
 
@@ -4782,8 +4787,8 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// How many interests this peer has registered and not cancelled.
     #[cfg(feature = "interest-future")]
-    pub fn interest_count(&self) -> usize {
-        self.interests.rows_ref().len()
+    pub fn interest_count(&self, keys: &P::Keys) -> usize {
+        self.interests.rows_ref(keys).len()
     }
 
     /// R311y530 — take the staged interest-response chain for the drain.
@@ -4822,8 +4827,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// resolves under a shared borrow whose `&str` is still alive while the sink
     /// encodes; this runs after that borrow has ended.
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
-    pub fn mark_aggregate_announced(&mut self, interest_id: u64) {
-        self.interests.mark_announced(interest_id);
+    pub fn mark_aggregate_announced(&mut self, keys: &P::Keys, interest_id: u64) {
+        self.interests.mark_announced(keys, interest_id);
     }
 
     /// Stage, for THIS peer, what the subscription table has done since it last
@@ -4847,7 +4852,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// A no-op when the table did not move. Staging that does not fit is counted
     /// and refused, as everywhere else.
     #[cfg(feature = "interest-future")]
-    pub fn reconcile<L: LocalSubscribers + ?Sized>(&mut self, subs: &L) {
+    pub fn reconcile<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
         let epoch = subs.epoch();
         if self.interests.reconciled_epoch == epoch {
             return;
@@ -4861,7 +4866,6 @@ impl<P: Storage> SubscriberPeer<P> {
         // rows times subscriptions on the stack.
         let InterestSide {
             rows,
-            keys,
             staged,
             refusals,
             reply_quota,
@@ -4897,7 +4901,7 @@ impl<P: Storage> SubscriberPeer<P> {
             row.watermark = next;
         }
         #[cfg(feature = "declare-undeclare")]
-        self.interests.retract_emptied(subs);
+        self.interests.retract_emptied(keys, subs);
     }
 
     /// Answer subscriber interest `interest_id` on `pattern` (`None` for every key) out of
@@ -4906,6 +4910,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// many declarations the CURRENT dump staged.
     pub fn answer_subscriber_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         interest_id: u64,
         pattern: Option<&str>,
@@ -4914,7 +4919,7 @@ impl<P: Storage> SubscriberPeer<P> {
         future: bool,
     ) -> usize {
         self.interests
-            .answer(subs, interest_id, pattern, aggregate, current, future)
+            .answer(keys, subs, interest_id, pattern, aggregate, current, future)
     }
 
     /// A linked peer's Interest `interest`, sent as `sender`, read for an answer its caller
@@ -4934,6 +4939,7 @@ impl<P: Storage> SubscriberPeer<P> {
     ))]
     pub fn take_link_interest<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &mut L,
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
@@ -4948,14 +4954,14 @@ impl<P: Storage> SubscriberPeer<P> {
         } = self;
         let id = interest.interest_id;
         let Some(body) = crate::interest_build::interest_body(&interest.header_c_or_f) else {
-            interests.retire(id);
+            interests.retire(keys, id);
             return;
         };
         let mut frame = Default::default();
         let key = match &body.keyexpr {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
-                naming.spaces().from_sender(sender),
+                naming.spaces(keys).from_sender(sender),
                 subs.own_space(),
                 crate::wireexpr_resolve::ComposeRoom::buffer(compose, &mut frame),
             ) {
@@ -4972,7 +4978,7 @@ impl<P: Storage> SubscriberPeer<P> {
         };
         // A key past the bound is held by no row, and reaches no subscription.
         let kept = match pattern.filter(|_| keeps && interest.f() && body.su()) {
-            Some(pattern) => match interests.keep(subs, id, pattern, body.ag()) {
+            Some(pattern) => match interests.keep(keys, subs, id, pattern, body.ag()) {
                 Ok(decl_id) => Some(decl_id),
                 Err(_) => {
                     interests.count_unkept_future();
@@ -4994,7 +5000,7 @@ impl<P: Storage> SubscriberPeer<P> {
             kept,
         };
         if answer(&*subs, &read) {
-            interests.mark_announced(id);
+            interests.mark_announced(keys, id);
         }
     }
 
@@ -5006,11 +5012,12 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub fn ask_declared(
         &mut self,
+        keys: &P::Keys,
         key: &str,
         aggregate: &mut dyn FnMut(u32, &str) -> bool,
     ) -> bool {
         let mut plain = false;
-        let InterestSide { rows, keys, .. } = &mut self.interests;
+        let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             if !subscription_matches_interest(key, Some(&*row.keyexpr)) {
                 continue;
@@ -5032,13 +5039,14 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub fn ask_retracted<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &L,
         key: &str,
         gone: &mut dyn FnMut(u32) -> bool,
     ) -> bool {
         let face = self.interests.face;
         let mut plain = false;
-        let InterestSide { rows, keys, .. } = &mut self.interests;
+        let InterestSide { rows, .. } = &mut self.interests;
         for row in InterestSide::<P>::rows_mut(rows, keys).iter_mut() {
             if !subscription_matches_interest(key, Some(&*row.keyexpr)) {
                 continue;
@@ -5058,17 +5066,24 @@ impl<P: Storage> SubscriberPeer<P> {
     /// What subscription `id`, just registered in `subs`, owes this side: the FUTURE half of every
     /// interest it matches, staged now, and the epoch it was staged at.
     #[cfg(feature = "interest-future")]
-    pub fn stage_registered<L: LocalSubscribers + ?Sized>(&mut self, subs: &L, id: u64) {
-        self.interests.push_registered(subs, id);
+    pub fn stage_registered<L: LocalSubscribers + ?Sized>(
+        &mut self,
+        keys: &P::Keys,
+        subs: &L,
+        id: u64,
+    ) {
+        self.interests.push_registered(keys, subs, id);
         self.interests.reconciled_epoch = subs.epoch();
     }
 
     /// What a subscription just retired from `subs` owes this side: the retraction of every
     /// announced aggregate no subscription stands for any more, and the epoch it was staged at.
     #[cfg(feature = "interest-future")]
-    pub fn stage_retired<L: LocalSubscribers + ?Sized>(&mut self, subs: &L) {
+    pub fn stage_retired<L: LocalSubscribers + ?Sized>(&mut self, keys: &P::Keys, subs: &L) {
         #[cfg(feature = "declare-undeclare")]
-        self.interests.retract_emptied(subs);
+        self.interests.retract_emptied(keys, subs);
+        #[cfg(not(feature = "declare-undeclare"))]
+        let _ = keys;
         self.interests.reconciled_epoch = subs.epoch();
     }
 
@@ -5084,10 +5099,11 @@ impl<P: Storage> SubscriberPeer<P> {
     #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
     pub fn take_aggregate_retract<L: LocalSubscribers + ?Sized>(
         &mut self,
+        keys: &P::Keys,
         subs: &L,
         interest_id: u64,
     ) -> Option<u64> {
-        let mut rows = InterestSide::<P>::rows_mut(&mut self.interests.rows, &self.interests.keys);
+        let mut rows = InterestSide::<P>::rows_mut(&mut self.interests.rows, keys);
         let row = rows
             .iter_mut()
             .find(|row| row.interest_id == interest_id && row.aggregate && row.announced)?;
@@ -5104,6 +5120,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// [`SubscriberTable::sub_interest_reply`], which is this over its table).
     pub fn sub_interest_reply<'a, L: LocalSubscribers + ?Sized>(
         &'a self,
+        keys: &'a P::Keys,
         subs: &'a L,
         item: &SubInterestReply,
     ) -> Option<(u64, &'a str)> {
@@ -5111,7 +5128,7 @@ impl<P: Storage> SubscriberPeer<P> {
             #[cfg(feature = "interest-future")]
             SubInterestReply::Aggregate { interest_id } => self
                 .interests
-                .rows_ref()
+                .rows_ref(keys)
                 .into_rows()
                 .find(|row| row.interest_id == *interest_id)
                 .filter(|row| any_matches(subs, Some(&*row.keyexpr), self.interests.face))
@@ -5134,8 +5151,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Forget this peer's interests and what was staged to it, because its
     /// session ended; see [`Self::forget_peer`]. Named for the interest plane's
     /// own callers.
-    pub fn forget_interests(&mut self) {
-        self.interests.forget();
+    pub fn forget_interests(&mut self, keys: &P::Keys) {
+        self.interests.forget(keys);
     }
 }
 
@@ -5155,11 +5172,19 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn register_sink_for(
         &mut self,
         peer: &mut SubscriberPeer<P>,
+        keys: &P::Keys,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
-        self.register_sink_for_linked(peer, keyexpr_pattern, allowed_origin, RowLinks::ANY, sink)
+        self.register_sink_for_linked(
+            peer,
+            keys,
+            keyexpr_pattern,
+            allowed_origin,
+            RowLinks::ANY,
+            sink,
+        )
     }
 
     /// [`Self::register_sink_for`] of a subscriber that hears, and is told to, only the faces
@@ -5167,6 +5192,7 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     pub fn register_sink_for_linked(
         &mut self,
         peer: &mut SubscriberPeer<P>,
+        keys: &P::Keys,
         keyexpr_pattern: &str,
         allowed_origin: crate::locality::Locality,
         links: RowLinks,
@@ -5175,11 +5201,11 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         let id = self.register_sink_linked(keyexpr_pattern, allowed_origin, links, sink)?;
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         {
-            self.stage_future_subscriber_pushes(&mut peer.interests, id);
+            self.stage_future_subscriber_pushes(keys, &mut peer.interests, id);
             peer.interests.reconciled_epoch = self.epoch;
         }
         #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
-        let _ = peer;
+        let _ = (peer, keys);
         Ok(id)
     }
 
@@ -5191,16 +5217,27 @@ impl<C, P: Storage> SubscriberTable<C, P> {
     /// it. Placed HERE, on the single removal path, for the same reason
     /// [`Self::register_sink_for`] sits on the single insert path: no
     /// retirement route can skip the retraction.
-    pub fn unregister_for(&mut self, peer: &mut SubscriberPeer<P>, id: SubscriptionId) -> bool {
+    pub fn unregister_for(
+        &mut self,
+        peer: &mut SubscriberPeer<P>,
+        keys: &P::Keys,
+        id: SubscriptionId,
+    ) -> bool {
         let removed = self.unregister(id);
         #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
         if removed {
             #[cfg(feature = "declare-undeclare")]
-            self.stage_emptied_aggregate_retracts(&mut peer.interests);
+            self.stage_emptied_aggregate_retracts(keys, &mut peer.interests);
             peer.interests.reconciled_epoch = self.epoch;
         }
         #[cfg(not(all(feature = "declare-subscriber", feature = "interest-future")))]
         let _ = peer;
+        #[cfg(not(all(
+            feature = "declare-subscriber",
+            feature = "interest-future",
+            feature = "declare-undeclare"
+        )))]
+        let _ = keys;
         removed
     }
 }
@@ -5582,14 +5619,19 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         allowed_origin: crate::locality::Locality,
         sink: C,
     ) -> Result<SubscriptionId, RegisterError> {
-        self.table
-            .register_sink_for(&mut self.peer, keyexpr_pattern, allowed_origin, sink)
+        self.table.register_sink_for(
+            &mut self.peer,
+            &self.keys,
+            keyexpr_pattern,
+            allowed_origin,
+            sink,
+        )
     }
 
     /// [`SubscriberTable::unregister`], and then what the retirement owes this
     /// registry's peer ([`SubscriberTable::unregister_for`]).
     pub fn unregister(&mut self, id: SubscriptionId) -> bool {
-        self.table.unregister_for(&mut self.peer, id)
+        self.table.unregister_for(&mut self.peer, &self.keys, id)
     }
 
     /// [`SubscriberPeer::set_own_mapping_space`] for this registry's peer.
@@ -5619,13 +5661,13 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     /// [`SubscriberPeer::mapping_spaces`] for this registry's peer.
     #[cfg(feature = "storage-profile")]
     pub fn mapping_spaces(&self) -> MappingSpaces<'_, P> {
-        self.peer.mapping_spaces()
+        self.peer.mapping_spaces(&self.keys)
     }
 
     /// [`SubscriberPeer::resolve_inbound_mapping`] for this registry's peer.
     #[cfg(feature = "alloc")]
     pub fn resolve_inbound_mapping(&self, id: crate::wire_id::ExprId) -> Option<String> {
-        self.peer.resolve_inbound_mapping(id)
+        self.peer.resolve_inbound_mapping(&self.keys, id)
     }
 
     /// R231 — install this session's own zid (1..=16 bytes); see
@@ -5654,7 +5696,8 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     where
         C: SampleSink,
     {
-        self.table.dispatch_record(&mut self.peer, record);
+        self.table
+            .dispatch_record(&mut self.peer, &self.keys, record);
     }
 
     /// [`SubscriberTable::dispatch`] for this registry's peer.
@@ -5663,7 +5706,8 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     where
         C: SampleSink,
     {
-        self.table.dispatch(&mut self.peer, message, reliability);
+        self.table
+            .dispatch(&mut self.peer, &self.keys, message, reliability);
     }
 
     /// [`SubscriberTable::respond_to_subscriber_interest_borrowed`] for this
@@ -5679,6 +5723,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     ) -> usize {
         self.table.respond_to_subscriber_interest_borrowed(
             &mut self.peer,
+            &self.keys,
             interest_id,
             pattern,
             aggregate,
@@ -5774,7 +5819,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     /// [`SubscriberTable::sub_interest_reply`] for this registry's peer.
     #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
     pub fn sub_interest_reply(&self, item: &SubInterestReply) -> Option<(u64, &str)> {
-        self.table.sub_interest_reply(&self.peer, item)
+        self.table.sub_interest_reply(&self.peer, &self.keys, item)
     }
 
     /// [`SubscriberPeer::mark_aggregate_announced`] for this registry's peer.
@@ -5784,7 +5829,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
         feature = "declare-undeclare"
     ))]
     pub fn mark_aggregate_announced(&mut self, interest_id: u64) {
-        self.peer.mark_aggregate_announced(interest_id);
+        self.peer.mark_aggregate_announced(&self.keys, interest_id);
     }
 
     /// [`SubscriberTable::take_aggregate_retract`] for this registry's peer.
@@ -5795,7 +5840,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     ))]
     pub fn take_aggregate_retract(&mut self, interest_id: u64) -> Option<u64> {
         self.table
-            .take_aggregate_retract(&mut self.peer, interest_id)
+            .take_aggregate_retract(&mut self.peer, &self.keys, interest_id)
     }
 
     /// [`SubscriberPeer::interest_staging_refusals`] for this registry's peer.
@@ -6086,15 +6131,15 @@ mod tests {
             .unwrap(),
         ));
         {
-            let SubscriberRegistry { table, peer } = &mut registry;
-            let taken = peer.take_record(table, &push, Reliability::Reliable);
+            let SubscriberRegistry { table, peer, keys } = &mut registry;
+            let taken = peer.take_record(keys, table, &push, Reliability::Reliable);
             assert_eq!(
                 taken.map(|sample| sample.keyexpr),
                 Some("topic/a".to_string()),
                 "the Push's sample, its key resolved"
             );
             assert!(
-                peer.take_record(table, &unknown, Reliability::Reliable)
+                peer.take_record(&Default::default(), table, &unknown, Reliability::Reliable)
                     .is_none(),
                 "a key that does not resolve projects nothing"
             );
@@ -6145,12 +6190,14 @@ mod tests {
             .expect("a table of the build's bound has room");
         let mut peer: SubscriberPeer = SubscriberPeer::default();
         peer.dispatch(
+            &Default::default(),
             &mut tables,
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a"))),
             Reliability::Reliable,
         );
         peer.dispatch(
+            &Default::default(),
             &mut tables,
             &mut (),
             &NetworkMessage::Push(Box::new(push_with_keyexpr("topic/b"))),
@@ -6180,21 +6227,39 @@ mod tests {
             .expect("an empty table has room");
         let mut peer: SubscriberPeer = SubscriberPeer::default();
         let push = || NetworkMessage::Push(Box::new(push_with_keyexpr("topic/a")));
-        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        peer.dispatch(
+            &Default::default(),
+            &mut table,
+            &mut (),
+            &push(),
+            Reliability::Reliable,
+        );
         assert_eq!(
             counter.load(Ordering::SeqCst),
             0,
             "a face with no link named"
         );
         peer.set_face_link(FaceLink::of(LinkSlot::new(1)));
-        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        peer.dispatch(
+            &Default::default(),
+            &mut table,
+            &mut (),
+            &push(),
+            Reliability::Reliable,
+        );
         assert_eq!(
             counter.load(Ordering::SeqCst),
             0,
             "a link the set does not name"
         );
         peer.set_face_link(FaceLink::of(LinkSlot::new(2)));
-        peer.dispatch(&mut table, &mut (), &push(), Reliability::Reliable);
+        peer.dispatch(
+            &Default::default(),
+            &mut table,
+            &mut (),
+            &push(),
+            Reliability::Reliable,
+        );
         assert_eq!(counter.load(Ordering::SeqCst), 1, "the link the set names");
         assert_eq!(peer.face_link(), FaceLink::of(LinkSlot::new(2)));
     }
@@ -7338,8 +7403,8 @@ mod tests {
         registry.dispatch_record(&record.past_sender_bound());
         assert_eq!(
             (
-                registry.peer().alias_count(),
-                registry.peer().alias_refusals()
+                registry.peer().alias_count(&registry.keys,),
+                registry.peer().alias_refusals(&registry.keys,)
             ),
             (0, 1),
             "past the member's bound: nothing bound, one refusal counted"
@@ -8035,6 +8100,7 @@ mod tests {
     /// an erroneous side-effect on one of the no-op arms.
     #[test]
     fn absorb_declare_non_keyexpr_arms_leave_table_empty() {
+        let keys = crate::bounded::InlineKeys::default();
         use wz_codecs::lent::{
             DeclFinal, DeclQueryable, DeclSubscriber, DeclToken, DeclareVariant, UndeclQueryable,
             UndeclSubscriber, UndeclToken,
@@ -8088,6 +8154,7 @@ mod tests {
                 .try_into_owned_in::<crate::transport_profile::TransportStorage>()
                 .unwrap();
             registry.peer.absorb_declare(
+                &keys,
                 &body,
                 None::<crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
             );
@@ -9058,6 +9125,7 @@ mod tests {
     #[cfg(all(feature = "transport-shm", feature = "pubsub-put"))]
     #[test]
     fn shared_memory_is_negotiated_per_peer_over_one_table() {
+        let keys = crate::bounded::InlineKeys::default();
         let mut table = SubscriberTable::<BoxedSink>::new();
         let mut negotiated: SubscriberPeer = SubscriberPeer::default();
         let mut refused: SubscriberPeer = SubscriberPeer::default();
@@ -9067,11 +9135,11 @@ mod tests {
         refused.set_shm_resolver(Box::new(CountingResolver(resolved.clone())));
         let push = NetworkMessage::Push(Box::new(unroutable(shm_push(None))));
 
-        table.dispatch(&mut refused, &push, Reliability::Reliable);
+        table.dispatch(&mut refused, &keys, &push, Reliability::Reliable);
         assert_eq!(refused.shm_unnegotiated_drops(), 1);
         assert_eq!(resolved.load(Ordering::SeqCst), 0, "no segment was opened");
 
-        table.dispatch(&mut negotiated, &push, Reliability::Reliable);
+        table.dispatch(&mut negotiated, &keys, &push, Reliability::Reliable);
         assert_eq!(negotiated.shm_unnegotiated_drops(), 0);
         assert_eq!(
             resolved.load(Ordering::SeqCst),
@@ -10860,7 +10928,7 @@ mod heap_table_interest_staging_tests {
         for interest in 0..INTERESTS {
             reg.respond_to_subscriber_interest_borrowed(interest, None, false, false, true);
         }
-        assert_eq!(reg.peer().interest_count() as u64, INTERESTS);
+        assert_eq!(reg.peer().interest_count(&reg.keys,) as u64, INTERESTS);
         reg.register_sink("t/0", Locality::Any, Noop)
             .expect("a heap table grows");
         let staged = reg.take_staged_sub_interest_replies();
@@ -11055,6 +11123,7 @@ mod local_subscribers_tests {
     ))]
     #[test]
     fn an_interest_is_answered_with_the_subscriptions_its_face_may_be_told_of() {
+        let keys = crate::bounded::InlineKeys::default();
         use crate::link_restriction::{LinkRestriction, LinkSlot};
         let mut table = SubscriberTable::<BoxedSink>::new();
         table.register("a/b", |_| {}).unwrap();
@@ -11071,12 +11140,16 @@ mod local_subscribers_tests {
         let mut far: SubscriberPeer = SubscriberPeer::default();
         far.set_face_link(FaceLink::of(LinkSlot::new(2)));
         assert_eq!(
-            table.respond_to_subscriber_interest_borrowed(&mut near, 1, None, false, true, false),
+            table.respond_to_subscriber_interest_borrowed(
+                &mut near, &keys, 1, None, false, true, false
+            ),
             1,
             "the near face is not told of the subscription restricted to the far link"
         );
         assert_eq!(
-            table.respond_to_subscriber_interest_borrowed(&mut far, 1, None, false, true, false),
+            table.respond_to_subscriber_interest_borrowed(
+                &mut far, &keys, 1, None, false, true, false
+            ),
             2
         );
     }

@@ -305,6 +305,7 @@ mod peer_tables {
 
         #[test]
         fn the_remote_subscriber_table_refuses_the_id_past_remote_decls_and_counts_it() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink> =
                 RemoteSubscriberTable::with_sink_backing();
             let mut peer = RemoteSubscriberPeer::new();
@@ -314,23 +315,29 @@ mod peer_tables {
                 for m in &msgs {
                     table.dispatch_declare(
                         &mut peer,
+                        &keys,
                         &m.body,
                         MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                     );
                 }
             });
             assert_eq!(
-                (peer.declared_count(), peer.refusals(), allocations),
+                (
+                    peer.declared_count(&keys,),
+                    peer.refusals(&keys,),
+                    allocations
+                ),
                 (caps::MAX_REMOTE_DECLS, 1, 0),
                 "(rows held, refusals counted, allocations)"
             );
             // A refused id is not a held one, and the ids that fit are all there.
-            assert!(peer.has_matching("peer/1"));
-            assert!(!peer.has_matching(&format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
+            assert!(peer.has_matching(&keys, "peer/1"));
+            assert!(!peer.has_matching(&keys, &format!("peer/{}", caps::MAX_REMOTE_DECLS + 1)));
         }
 
         #[test]
         fn one_session_filling_its_subscriber_table_leaves_the_other_session_untouched() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteSubscriberTable<NoopDeclSink, NoopUndeclSink> =
                 RemoteSubscriberTable::with_sink_backing();
             let (mut flooded, mut quiet) =
@@ -339,6 +346,7 @@ mod peer_tables {
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, sub) {
                 table.dispatch_declare(
                     &mut flooded,
+                    &keys,
                     &m.body,
                     MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                 );
@@ -347,20 +355,24 @@ mod peer_tables {
             let one = sub(3, "quiet/three");
             table.dispatch_declare(
                 &mut quiet,
+                &keys,
                 &one.body,
                 MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
             );
             assert_eq!(
                 (
-                    flooded.declared_count(),
-                    flooded.refusals(),
-                    quiet.declared_count(),
-                    quiet.refusals()
+                    flooded.declared_count(&keys,),
+                    flooded.refusals(&keys,),
+                    quiet.declared_count(&keys,),
+                    quiet.refusals(&keys,)
                 ),
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0),
                 "(flooded rows, flooded refusals, quiet rows, quiet refusals)"
             );
-            assert!(quiet.has_matching("quiet/three") && !flooded.has_matching("quiet/three"));
+            assert!(
+                quiet.has_matching(&keys, "quiet/three")
+                    && !flooded.has_matching(&keys, "quiet/three")
+            );
         }
     }
 
@@ -378,6 +390,7 @@ mod peer_tables {
 
         #[test]
         fn the_remote_queryable_table_refuses_the_id_past_remote_decls_and_counts_it() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink> =
                 RemoteQueryableTable::with_sink_backing();
             let mut peer = RemoteQueryablePeer::new();
@@ -387,13 +400,18 @@ mod peer_tables {
                 for m in &msgs {
                     table.dispatch_declare(
                         &mut peer,
+                        &keys,
                         &m.body,
                         MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                     );
                 }
             });
             assert_eq!(
-                (peer.declared_count(), peer.refusals(), allocations),
+                (
+                    peer.declared_count(&keys,),
+                    peer.refusals(&keys,),
+                    allocations
+                ),
                 (caps::MAX_REMOTE_DECLS, 1, 0),
                 "(rows held, refusals counted, allocations)"
             );
@@ -401,6 +419,7 @@ mod peer_tables {
 
         #[test]
         fn one_session_filling_its_queryable_table_leaves_the_other_session_untouched() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: RemoteQueryableTable<NoopDeclSink, NoopUndeclSink> =
                 RemoteQueryableTable::with_sink_backing();
             let (mut flooded, mut quiet) = (RemoteQueryablePeer::new(), RemoteQueryablePeer::new());
@@ -408,6 +427,7 @@ mod peer_tables {
             for m in &declares(caps::MAX_REMOTE_DECLS + 4, qbl) {
                 table.dispatch_declare(
                     &mut flooded,
+                    &keys,
                     &m.body,
                     MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
                 );
@@ -415,15 +435,16 @@ mod peer_tables {
             let one = qbl(3, "quiet/three");
             table.dispatch_declare(
                 &mut quiet,
+                &keys,
                 &one.body,
                 MappingSpaces::<Profile, Profile>::for_aliases(&aliases, None),
             );
             assert_eq!(
                 (
-                    flooded.declared_count(),
-                    flooded.refusals(),
-                    quiet.declared_count(),
-                    quiet.refusals()
+                    flooded.declared_count(&keys,),
+                    flooded.refusals(&keys,),
+                    quiet.declared_count(&keys,),
+                    quiet.refusals(&keys,)
                 ),
                 (caps::MAX_REMOTE_DECLS, 4, 1, 0)
             );
@@ -523,22 +544,30 @@ mod peer_tables {
 
         #[test]
         fn the_alias_table_refuses_the_id_past_peer_keyexpr_aliases_and_counts_it() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: SubscriberTable<NoopSampleSink> = SubscriberTable::with_sink_backing();
             let mut peer = SubscriberPeer::new();
             let msgs = messages(caps::MAX_PEER_KEYEXPR_ALIASES + 1);
             let (_, allocations) = allocations_during(|| {
                 for m in &msgs {
-                    table.dispatch(&mut peer, m, Reliability::Reliable);
+                    table.dispatch(&mut peer, &keys, m, Reliability::Reliable);
                 }
             });
             assert_eq!(
-                (peer.alias_count(), peer.alias_refusals(), allocations),
+                (
+                    peer.alias_count(&keys,),
+                    peer.alias_refusals(&keys,),
+                    allocations
+                ),
                 (caps::MAX_PEER_KEYEXPR_ALIASES, 1, 0),
                 "(aliases held, refusals counted, allocations)"
             );
-            assert_eq!(peer.resolve_inbound_mapping(1).as_deref(), Some("peer/1"));
             assert_eq!(
-                peer.resolve_inbound_mapping(caps::MAX_PEER_KEYEXPR_ALIASES as u16 + 1),
+                peer.resolve_inbound_mapping(&keys, 1).as_deref(),
+                Some("peer/1")
+            );
+            assert_eq!(
+                peer.resolve_inbound_mapping(&keys, caps::MAX_PEER_KEYEXPR_ALIASES as u16 + 1),
                 None,
                 "the refused alias is not recorded"
             );
@@ -546,29 +575,30 @@ mod peer_tables {
 
         #[test]
         fn one_session_filling_its_alias_table_leaves_the_other_session_untouched() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: SubscriberTable<NoopSampleSink> = SubscriberTable::with_sink_backing();
             let (mut flooded, mut quiet) = (SubscriberPeer::new(), SubscriberPeer::new());
             for m in &messages(caps::MAX_PEER_KEYEXPR_ALIASES + 4) {
-                table.dispatch(&mut flooded, m, Reliability::Reliable);
+                table.dispatch(&mut flooded, &keys, m, Reliability::Reliable);
             }
             // The same wire id, in the other session, is another keyexpr.
             let one = NetworkMessage::Declare(Box::new(kexpr(3, "quiet/three")));
-            table.dispatch(&mut quiet, &one, Reliability::Reliable);
+            table.dispatch(&mut quiet, &keys, &one, Reliability::Reliable);
             assert_eq!(
                 (
-                    flooded.alias_count(),
-                    flooded.alias_refusals(),
-                    quiet.alias_count(),
-                    quiet.alias_refusals()
+                    flooded.alias_count(&keys,),
+                    flooded.alias_refusals(&keys,),
+                    quiet.alias_count(&keys,),
+                    quiet.alias_refusals(&keys,)
                 ),
                 (caps::MAX_PEER_KEYEXPR_ALIASES, 4, 1, 0)
             );
             assert_eq!(
-                quiet.resolve_inbound_mapping(3).as_deref(),
+                quiet.resolve_inbound_mapping(&keys, 3).as_deref(),
                 Some("quiet/three")
             );
             assert_eq!(
-                flooded.resolve_inbound_mapping(3).as_deref(),
+                flooded.resolve_inbound_mapping(&keys, 3).as_deref(),
                 Some("peer/3")
             );
         }
@@ -585,13 +615,23 @@ mod peer_tables {
             peer: &mut SubscriberPeer,
             id: u64,
         ) {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut buf = [0u8; 16];
             let ke = key(&mut buf, id as usize);
-            table.respond_to_subscriber_interest_borrowed(peer, id, Some(ke), false, false, true);
+            table.respond_to_subscriber_interest_borrowed(
+                peer,
+                &keys,
+                id,
+                Some(ke),
+                false,
+                false,
+                true,
+            );
         }
 
         #[test]
         fn the_interest_table_refuses_the_id_past_inbound_sub_interests_and_counts_it() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: SubscriberTable<NoopSampleSink> = SubscriberTable::with_sink_backing();
             let mut peer = SubscriberPeer::new();
             let (_, allocations) = allocations_during(|| {
@@ -601,7 +641,7 @@ mod peer_tables {
             });
             assert_eq!(
                 (
-                    peer.interest_count(),
+                    peer.interest_count(&keys,),
                     peer.interest_staging_refusals().future_interests,
                     allocations
                 ),
@@ -612,6 +652,7 @@ mod peer_tables {
 
         #[test]
         fn one_session_filling_its_interest_table_leaves_the_other_session_untouched() {
+            let keys = wz_session_core::bounded::InlineKeys::default();
             let mut table: SubscriberTable<NoopSampleSink> = SubscriberTable::with_sink_backing();
             let (mut flooded, mut quiet) = (SubscriberPeer::new(), SubscriberPeer::new());
             for id in 1..=(caps::MAX_INBOUND_SUB_INTERESTS as u64 + 4) {
@@ -620,9 +661,9 @@ mod peer_tables {
             register(&mut table, &mut quiet, 3);
             assert_eq!(
                 (
-                    flooded.interest_count(),
+                    flooded.interest_count(&keys,),
                     flooded.interest_staging_refusals().future_interests,
-                    quiet.interest_count(),
+                    quiet.interest_count(&keys,),
                     quiet.interest_staging_refusals().future_interests
                 ),
                 (caps::MAX_INBOUND_SUB_INTERESTS, 4, 1, 0)

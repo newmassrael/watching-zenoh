@@ -246,9 +246,9 @@ mod tests {
         app.remote_subscribers.dispatch_declare(
             &mut peer.remote_subscribers,
             &declare.body,
-            peer.subscribers.mapping_spaces(),
+            peer.subscribers.mapping_spaces(&peer.keys),
         );
-        peer.remote_subscribers.has_matching(key)
+        peer.remote_subscribers.has_matching(&peer.keys, key)
     }
 
     /// A face added to an on-use session takes the first free place, its set built where its
@@ -287,7 +287,11 @@ mod tests {
         let next = faces.add(&mut sets, 6).expect("the place is free again");
         assert_eq!(next.at(), 1);
         assert!(
-            !faces.of(6).peer.remote_subscribers.has_matching(key),
+            !faces
+                .of(6)
+                .peer
+                .remote_subscribers
+                .has_matching(&faces.of(6).peer.keys, key),
             "the next face's set holds nothing of the last's"
         );
         assert!(declares_on(&mut app, faces.of(6), key));
@@ -450,14 +454,19 @@ mod tests {
                 let declare = build_declare_token(token, 0, Some(&key)).expect("a declaration");
                 let (_, subscribers) = state.app.tables.liveliness_mut();
                 peer.tokens.dispatch_declare_historical(
+                    &peer.keys,
                     subscribers,
                     &mut state.delivery,
                     &declare.body,
-                    peer.subscribers.mapping_spaces(),
+                    peer.subscribers.mapping_spaces(&peer.keys),
                     false,
                 );
             }
-            assert_eq!(peer.tokens.count(), 2, "face {id} holds its peer's tokens");
+            assert_eq!(
+                peer.tokens.count(&peer.keys),
+                2,
+                "face {id} holds its peer's tokens"
+            );
         }
         let held_keys = budget.counts().used;
         let mut places = std::vec::Vec::new();

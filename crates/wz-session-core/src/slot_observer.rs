@@ -1891,7 +1891,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     {
         let untaken = peers
             .subscribers
-            .dispatch_record(&mut self.tables, cx, record);
+            .dispatch_record(&peers.keys, &mut self.tables, cx, record);
         let taken = Taken {
             replies: false,
             ahead: taken,
@@ -1920,7 +1920,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         peers
             .subscribers
-            .take_declare_of_record(&mut self.tables, record);
+            .take_declare_of_record(&peers.keys, &mut self.tables, record);
         #[cfg(feature = "codec-declare")]
         self.declarations_of_record(
             cx,
@@ -1950,7 +1950,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         peers
             .subscribers
-            .take_interest_of_record(&mut self.tables, record);
+            .take_interest_of_record(&peers.keys, &mut self.tables, record);
         self.interests_of_record(peers, record);
     }
 
@@ -2012,7 +2012,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         let peer_table = peers
             .subscribers
-            .mapping_spaces_over(self.tables.own_space());
+            .mapping_spaces_over(&peers.keys, self.tables.own_space());
         replies.dispatch_lent_reply(record, peer_table);
     }
 
@@ -2038,7 +2038,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers
             .subscribers
-            .mapping_spaces_over(self.tables.own_space());
+            .mapping_spaces_over(&peers.keys, self.tables.own_space());
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2048,6 +2048,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_messages_of_kind(
             &mut peers.remote_subscribers,
+            &peers.keys,
             messages,
             peer_table,
             &own,
@@ -2055,6 +2056,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_messages_of_kind(
             &mut peers.remote_queryables,
+            &peers.keys,
             messages,
             peer_table,
             &own,
@@ -2167,7 +2169,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             record,
             peers
                 .subscribers
-                .mapping_spaces_over(self.tables.own_space()),
+                .mapping_spaces_over(&peers.keys, self.tables.own_space()),
         );
         // The answer to a queryables Interest is read off the queryables at the drain, so only the
         // Interest is kept until then.
@@ -2183,7 +2185,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 interest,
                 peers
                     .subscribers
-                    .mapping_spaces_over(self.tables.own_space())
+                    .mapping_spaces_over(&peers.keys, self.tables.own_space())
                     .from_sender(record.sender()),
             );
         }
@@ -2209,7 +2211,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // Tables that keep no queryable hand queryables none of which is reached, so a peer's query
         // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, mut queryables) = self.tables.queries_mut();
-        let spaces = peers.subscribers.mapping_spaces_over(own);
+        let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
         // Tables that keep no stage (`Storage::PeerStages`) hand the plane stages of no rows,
         // which refuse what they are handed.
         let (mut no_replies, mut no_finals);
@@ -2249,7 +2251,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         finals: &mut F,
     ) {
         let (own, mut queryables) = self.tables.queries_mut();
-        let spaces = peers.subscribers.mapping_spaces_over(own);
+        let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
         // Tables that keep no stage of replies (`Storage::PeerStages`) hand the plane one of no
         // rows, which refuses what it is handed.
         let mut no_replies;
@@ -2315,7 +2317,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     );
                 }
             } else {
-                let spaces = peers.subscribers.mapping_spaces_over(own);
+                let spaces = peers.subscribers.mapping_spaces_over(&peers.keys, own);
                 match subscribers {
                     Some(mut subscribers) => {
                         #[cfg(feature = "shared-application-half")]
@@ -2324,6 +2326,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                             holders: &mut self.token_holders,
                         };
                         peers.tokens.dispatch_record_unclaimed(
+                            &peers.keys,
                             &mut subscribers,
                             cx,
                             record,
@@ -2333,6 +2336,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     }
                     // Tables that keep no liveliness subscriber still keep the peer's tokens.
                     None => peers.tokens.dispatch_record_unclaimed(
+                        &peers.keys,
                         &mut crate::session_tables::AbsentTable::<
                             <K::Tables<P> as LivelinessTables<
                                 K::LivelinessSubscriber,
@@ -2357,7 +2361,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         ))]
         let peer_table = peers
             .subscribers
-            .mapping_spaces_over(self.tables.own_space());
+            .mapping_spaces_over(&peers.keys, self.tables.own_space());
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
         let own_tables = &self.tables;
         #[cfg(any(feature = "declare-subscriber", feature = "declare-queryable"))]
@@ -2367,6 +2371,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(feature = "declare-subscriber")]
         self.remote_subscribers.dispatch_record_of_kind(
             &mut peers.remote_subscribers,
+            &peers.keys,
             record,
             peer_table,
             &own,
@@ -2374,6 +2379,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         #[cfg(feature = "declare-queryable")]
         self.remote_queryables.dispatch_record_of_kind(
             &mut peers.remote_queryables,
+            &peers.keys,
             record,
             peer_table,
             &own,
@@ -2415,7 +2421,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 record,
                 peers
                     .subscribers
-                    .mapping_spaces_over(self.tables.own_space()),
+                    .mapping_spaces_over(&peers.keys, self.tables.own_space()),
             );
         }
     }
@@ -2537,7 +2543,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
             event,
             peers
                 .subscribers
-                .mapping_spaces_over(self.tables.own_space()),
+                .mapping_spaces_over(&peers.keys, self.tables.own_space()),
             injector,
         )
     }
@@ -2562,13 +2568,14 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                     };
                     peers
                         .tokens
-                        .flush_on_link_loss_while(&mut subscribers, cx, &mut || true)
+                        .flush_on_link_loss_while(&peers.keys, &mut subscribers, cx, &mut || true)
                         .0
                 }
                 None => {
                     peers
                         .tokens
                         .flush_on_link_loss_while(
+                            &peers.keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2600,7 +2607,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) -> bool {
         #[cfg(feature = "liveliness-subscriber")]
         {
-            let tokens = &mut peers.tokens;
+            let (tokens, keys) = (&mut peers.tokens, &peers.keys);
             let (_, subscribers) = self.tables.liveliness_mut();
             match subscribers {
                 Some(mut subscribers) => {
@@ -2610,12 +2617,13 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                         holders: &mut self.token_holders,
                     };
                     tokens
-                        .flush_on_link_loss_while(&mut subscribers, cx, room)
+                        .flush_on_link_loss_while(keys, &mut subscribers, cx, room)
                         .1
                 }
                 None => {
                     tokens
                         .flush_on_link_loss_while(
+                            keys,
                             &mut crate::session_tables::AbsentTable::<
                                 <K::Tables<P> as LivelinessTables<
                                     K::LivelinessSubscriber,
@@ -2666,14 +2674,22 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         {
             dropped = dropped.saturating_add(
                 self.remote_subscribers
-                    .flush_declarations_on_link_loss_of_kind(&mut peers.remote_subscribers, &own),
+                    .flush_declarations_on_link_loss_of_kind(
+                        &mut peers.remote_subscribers,
+                        &peers.keys,
+                        &own,
+                    ),
             );
         }
         #[cfg(feature = "declare-queryable")]
         {
             dropped = dropped.saturating_add(
                 self.remote_queryables
-                    .flush_declarations_on_link_loss_of_kind(&mut peers.remote_queryables, &own),
+                    .flush_declarations_on_link_loss_of_kind(
+                        &mut peers.remote_queryables,
+                        &peers.keys,
+                        &own,
+                    ),
             );
         }
         let _ = (&peers, others);
@@ -2741,7 +2757,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 }
                 crate::pubsub::SubInterestReply::Concrete { interest_id, .. } => {
                     if let Some((subscriber_id, keyexpr)) =
-                        peers.subscribers.sub_interest_reply(&self.tables, &item)
+                        peers
+                            .subscribers
+                            .sub_interest_reply(&peers.keys, &self.tables, &item)
                     {
                         sink.send_declare_subscriber_reply(subscriber_id, keyexpr, *interest_id);
                     }
@@ -2750,28 +2768,38 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 #[cfg(feature = "interest-future")]
                 crate::pubsub::SubInterestReply::Aggregate { interest_id } => {
                     let interest_id = *interest_id;
-                    let announced = match peers.subscribers.sub_interest_reply(&self.tables, &item)
-                    {
-                        Some((subscriber_id, keyexpr)) => {
-                            sink.send_declare_subscriber_reply(subscriber_id, keyexpr, interest_id);
-                            true
-                        }
-                        None => false,
-                    };
+                    let announced =
+                        match peers
+                            .subscribers
+                            .sub_interest_reply(&peers.keys, &self.tables, &item)
+                        {
+                            Some((subscriber_id, keyexpr)) => {
+                                sink.send_declare_subscriber_reply(
+                                    subscriber_id,
+                                    keyexpr,
+                                    interest_id,
+                                );
+                                true
+                            }
+                            None => false,
+                        };
                     // Recorded AFTER the emit and outside the borrow above, and
                     // only when the reply actually left (R2292).
                     #[cfg(feature = "declare-undeclare")]
                     if announced {
-                        peers.subscribers.mark_aggregate_announced(interest_id);
+                        peers
+                            .subscribers
+                            .mark_aggregate_announced(&peers.keys, interest_id);
                     }
                     let _ = announced;
                 }
                 #[cfg(all(feature = "interest-future", feature = "declare-undeclare"))]
                 crate::pubsub::SubInterestReply::AggregateRetract { interest_id } => {
-                    if let Some(decl_id) = peers
-                        .subscribers
-                        .take_aggregate_retract(&self.tables, *interest_id)
-                    {
+                    if let Some(decl_id) = peers.subscribers.take_aggregate_retract(
+                        &peers.keys,
+                        &self.tables,
+                        *interest_id,
+                    ) {
                         sink.send_undeclare_subscriber_reply(decl_id);
                     }
                 }
@@ -3391,7 +3419,7 @@ mod tests {
             panic!("one more new id than the member's rows is refused");
         };
         let mut f = fixture(false);
-        let refused = f.peers.remote_subscribers.refusals();
+        let refused = f.peers.remote_subscribers.refusals(&f.peers.keys);
         let record = |refused: bool| {
             let record = crate::driver_loop::InPlaceRecord::of_frame(
                 crate::driver_loop::RecordView::Declare(&declare),
@@ -3414,7 +3442,7 @@ mod tests {
             TakenAhead::default(),
         );
         assert_eq!(
-            f.peers.remote_subscribers.refusals(),
+            f.peers.remote_subscribers.refusals(&f.peers.keys),
             refused + 1,
             "the refused declaration is counted with the subscribers' table's refusals"
         );
@@ -4414,14 +4442,14 @@ mod tests {
                     log.0.is_empty(),
                     "a token the caller took is told to no row"
                 );
-                assert_eq!(peers.tokens.count(), 0, "nor bound by the plane");
+                assert_eq!(peers.tokens.count(&peers.keys), 0, "nor bound by the plane");
             } else {
                 assert_eq!(
                     log.0,
                     vec![(asked.handle, LivelinessSampleKind::Put)],
                     "CONTROL: the token is told"
                 );
-                assert_eq!(peers.tokens.count(), 1, "CONTROL: and bound");
+                assert_eq!(peers.tokens.count(&peers.keys), 1, "CONTROL: and bound");
             }
         }
     }
@@ -4647,6 +4675,7 @@ mod tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut f.peers.subscribers,
+                &f.peers.keys,
                 9,
                 Some("ours/x"),
                 false,
@@ -4690,6 +4719,7 @@ mod tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut f.peers.subscribers,
+                &f.peers.keys,
                 9,
                 Some("ours/x"),
                 false,
@@ -5338,6 +5368,7 @@ mod placed_tests {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn a_table_stages_a_future_push_for_a_peer_of_another_policy() {
+        let keys = crate::bounded::InlineKeys::default();
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&SessionLimits::defaults());
         let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Static>::default();
         let now = observer
@@ -5345,6 +5376,7 @@ mod placed_tests {
             .subscribers
             .respond_to_subscriber_interest_borrowed(
                 &mut peer,
+                &keys,
                 7,
                 Some("demo/a"),
                 false,
@@ -5358,7 +5390,7 @@ mod placed_tests {
             .subscribers
             .register_sink("demo/a", Locality::Any, sink())
             .expect("a row is free");
-        peer.reconcile(&observer.tables.subscribers);
+        peer.reconcile(&keys, &observer.tables.subscribers);
         let staged = peer.take_staged_sub_interest_replies();
         assert!(staged.iter().any(|item| matches!(
             item,

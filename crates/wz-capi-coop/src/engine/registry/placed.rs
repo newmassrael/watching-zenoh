@@ -258,8 +258,8 @@ mod tests {
             Quota::at_most(2),
             "the peer's tables are held to the session's limits"
         );
-        assert_eq!(peer.subscribers.alias_count(), 0);
-        assert_eq!(peer.remote_subscribers.declared_count(), 0);
+        assert_eq!(peer.subscribers.alias_count(&peer.keys), 0);
+        assert_eq!(peer.remote_subscribers.declared_count(&peer.keys), 0);
         let times = wz_session_core::link_life::LinkTimes {
             open_timeout_ms: 1_000,
             redial_ms: None,
@@ -426,8 +426,9 @@ mod tests {
             let declare = build_declare_subscriber(sub, 0, Some(key)).expect("a declaration");
             self.app.remote_subscribers.dispatch_declare(
                 &mut peer.remote_subscribers,
+                &peer.keys,
                 &declare.body,
-                peer.subscribers.mapping_spaces(),
+                peer.subscribers.mapping_spaces(&peer.keys),
             );
         }
     }
@@ -458,11 +459,11 @@ mod tests {
         // SAFETY: the row is whole, read alone.
         let peer = unsafe { FaceRow::peer_at(row) };
         assert!(
-            peer.remote_subscribers.has_matching(key),
+            peer.remote_subscribers.has_matching(&peer.keys, key),
             "the peer's subscriber is held"
         );
-        assert_eq!(peer.remote_subscribers.refusals(), 0);
-        assert_eq!(peer.remote_subscribers.declared_count(), 1);
+        assert_eq!(peer.remote_subscribers.refusals(&peer.keys), 0);
+        assert_eq!(peer.remote_subscribers.declared_count(&peer.keys), 1);
         assert_eq!(
             core::mem::size_of_val(&peer.finals) + core::mem::size_of_val(&peer.replies),
             0,
@@ -492,16 +493,43 @@ mod tests {
         Placed::write_face(row);
         // SAFETY: the row is whole, read alone.
         let peer = unsafe { FaceRow::peer_at(row) };
-        assert_eq!(peer.remote_subscribers.declared_count(), 0);
-        assert!(!peer.remote_subscribers.has_matching("demo/region/first"));
+        assert_eq!(peer.remote_subscribers.declared_count(&peer.keys), 0);
+        assert!(!peer
+            .remote_subscribers
+            .has_matching(&peer.keys, "demo/region/first"));
         placed.declare(row, 2, "demo/region/next");
         // SAFETY: as above.
         let peer = unsafe { FaceRow::peer_at(row) };
         assert!(
-            peer.remote_subscribers.has_matching("demo/region/next"),
+            peer.remote_subscribers
+                .has_matching(&peer.keys, "demo/region/next"),
             "CONTROL: the set made again keeps its own"
         );
         // SAFETY: as above.
         unsafe { core::ptr::drop_in_place(row) };
+    }
+
+    #[cfg(not(wz_face_spans))]
+    /// A face's tables keep every key through their set's one handle and give each back through it
+    /// as the face goes: the region's key arena holds no key of the face after. Turned red by a
+    /// table that keeps a key past its set (a block stays used).
+    #[test]
+    fn a_face_that_goes_gives_its_keys_back_through_its_sets_handle() {
+        let mut placed = Placed::new(SessionLimits::BUILD);
+        let before = placed.keys.counts().used;
+        let row = placed.make_dial_set();
+        Placed::write_face(row);
+        placed.declare(row, 1, "demo/region/kept");
+        assert!(
+            placed.keys.counts().used > before,
+            "CONTROL: the face's subscriber keeps its key"
+        );
+        // SAFETY: the row is whole and dropped once, in place, as its face goes.
+        unsafe { core::ptr::drop_in_place(row) };
+        assert_eq!(
+            placed.keys.counts().used,
+            before,
+            "the face gave its key back through its set's handle"
+        );
     }
 }

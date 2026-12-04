@@ -486,7 +486,11 @@ fn held_of(
 ) {
     match plane {
         DeclPlane::Subscribers => {
-            for (declared, keyexpr, held) in tables.peer.remote_subscribers.iter_declared_held() {
+            for (declared, keyexpr, held) in tables
+                .peer
+                .remote_subscribers
+                .iter_declared_held(&tables.peer.keys)
+            {
                 if key.admits(keyexpr) {
                     each(declared, keyexpr, held);
                 }
@@ -494,7 +498,11 @@ fn held_of(
         }
         #[cfg(any(feature = "query", feature = "queryable"))]
         DeclPlane::Queryables => {
-            for (declared, keyexpr, held) in tables.peer.remote_queryables.iter_declared_held() {
+            for (declared, keyexpr, held) in tables
+                .peer
+                .remote_queryables
+                .iter_declared_held(&tables.peer.keys)
+            {
                 if key.admits(keyexpr) {
                     each(declared, keyexpr, held);
                 }

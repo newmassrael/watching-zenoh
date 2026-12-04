@@ -59,7 +59,7 @@ fn a_row_is_whole_once_its_set_and_its_face_are_written() {
     assert_eq!(row.life.phase(), LinkPhase::Idle);
     assert_eq!(row.life.role(), LinkRole::Taken);
     assert!(!row.retracting, "a new row owes no retraction");
-    assert_eq!(row.peer.subscribers.alias_count(), 0);
+    assert_eq!(row.peer.subscribers.alias_count(&row.peer.keys), 0);
     row.retracting = true;
     row.give_back();
     assert!(!row.retracting, "a row given back owes no retraction");

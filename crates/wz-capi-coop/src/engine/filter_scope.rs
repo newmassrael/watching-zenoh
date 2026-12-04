@@ -61,7 +61,10 @@ impl<'k> FilterMatch<'k> {
     /// own answer reads them. A group's face holds what its members declared.
     pub(super) fn declared_on(self, row: &FaceRow) -> bool {
         match self.plane {
-            Plane::Subscribers => row.peer.remote_subscribers.has_matching(self.keyexpr),
+            Plane::Subscribers => row
+                .peer
+                .remote_subscribers
+                .has_matching(&row.peer.keys, self.keyexpr),
             #[cfg(any(feature = "query", feature = "queryable"))]
             Plane::Queryables { complete_required } => row
                 .peer

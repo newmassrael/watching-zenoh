@@ -208,7 +208,7 @@ fn ask<O: InBand>(opener: &'static O, key: &str) -> (Vec<(String, String)>, usiz
         asking.dispatch_messages(
             &mut registry,
             &messages,
-            peers.subscribers.mapping_spaces(),
+            peers.subscribers.mapping_spaces(&peers.keys),
             &mut peers.replies,
             &mut peers.finals.of_link(PEER_LINK, 0),
         );

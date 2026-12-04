@@ -171,8 +171,8 @@ fn a_session_that_filled_its_alias_table_loses_its_own_pushes_and_no_one_elses()
     assert_eq!(
         (
             seen.lock().expect("not poisoned").clone(),
-            flooded.subscribers.alias_refusals(),
-            quiet.subscribers.alias_refusals()
+            flooded.subscribers.alias_refusals(&flooded.keys),
+            quiet.subscribers.alias_refusals(&quiet.keys)
         ),
         (vec!["quiet/last".to_string(), "flood/1".to_string()], 1, 0),
         "(keyexprs delivered, flooded refusals, quiet refusals)"
