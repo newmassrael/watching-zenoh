@@ -195,8 +195,8 @@ git config core.hooksPath .githooks
 
 Three hooks are then active.
 
-- **pre-commit** — Cargo.lock sync, `cargo fmt --check` on staged
-  `crates/**.rs`, the atomic-store schema pin, and
+- **pre-commit** — Cargo.lock sync, rustfmt on the staged bytes of
+  every Cargo workspace's `.rs`, the atomic-store schema pin, and
   `mnemosyne-cli validate-workspace` (cross-ref orphan + atomic
   ledger drift gates).
 - **commit-msg** — enforces COMMIT_FORMAT.md (subject + body

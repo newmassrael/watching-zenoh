@@ -9,7 +9,8 @@
 #      a metadata-only edit), stage it explicitly anyway so the
 #      check is intentional.
 #
-#   2. cargo fmt --check on staged crates/**.rs (R311au-prep-hook).
+#   2. rustfmt on the staged bytes of every Cargo workspace's .rs
+#      (R311au-prep-hook; the population is in Check 2's own header).
 #      R311at landed a 5-site ap-demo migration whose follow-up commit
 #      (0bee3be) was fmt-dirty and only got caught at pre-push by
 #      run-ci.sh Layer 0, requiring an R311at-fmt-fix ledger entry to
@@ -17,12 +18,12 @@
 #      drift earlier so ledger-only commits stay ledger-only.
 #      R311y415 — the backup is no longer "pre-push run-ci.sh Layer 0":
 #      R311y386 removed run-ci.sh from the pre-push hook entirely. The
-#      backup is now the HOSTED ci job, which runs `--layer 0`. Note the
-#      scope difference that makes both worth having: this check runs
-#      `cargo fmt` in `crates` only, while Layer 0 also covers the six
-#      standalone `deploy/*` workspaces, which nothing local gates.
-#      Skipped silently when no crates/**.rs is staged — mnemosyne-only
-#      commits pay zero rustfmt boot cost.
+#      backup is now the HOSTED ci job, which runs `--layer 0`. Both
+#      are worth having: this check grades only the files a commit
+#      stages, before it exists; Layer 0 grades whole workspaces, after
+#      the push.
+#      Skipped silently when no .rs is staged — mnemosyne-only commits
+#      pay zero rustfmt boot cost.
 #
 #   3. Mnemosyne schema pin (R311y418), via scripts/lib/schema-pin-gate.sh.
 #      Blocks the commit when the INDEX's atomic store has outrun
@@ -138,11 +139,22 @@ if [[ -n "$staged_manifests" && -z "$staged_lockfile" ]]; then
     fi
 fi
 
-# ─── Check 2: rustfmt on the STAGED BYTES of crates/**.rs (R311au) ──
+# ─── Check 2: rustfmt on the STAGED BYTES of every workspace's .rs ──
 # grades: index-content
 #
-# Filter to staged `crates/**.rs` so mnemosyne-only commits skip
-# silently (no rustfmt boot cost).
+# The population is scripts/lib/rust-fmt-scope.sh's, the one run-ci.sh
+# Layer 0 grades too: every staged `.rs` whose package lies inside a
+# Cargo workspace, read from the index rather than listed here, because
+# a hand-kept `crates/` filter left every other workspace ungraded at
+# commit time and a workspace added later must be in it by
+# construction. It is graded file by file, so a module a build script
+# declares (tools/wz-verify's gates, which come in by `include!` and
+# which `cargo fmt` cannot reach) is graded like any other. Layer 0's
+# `fmt_owed` workspaces are graded too: a file this commit carries is
+# formatted whole, so what is owed only shrinks.
+#
+# Skipped silently when no `.rs` is staged, so mnemosyne-only commits
+# pay no rustfmt boot cost.
 #
 # R2283 (open-debt item 621) — this ran `cargo fmt --all -- --check`
 # in the workspace root, which reads the WORKING TREE while the paths
@@ -159,51 +171,63 @@ fi
 # `--no-verify`. Unstaged drift is in no commit, so it can red nothing
 # downstream; there was nothing to defend.
 #
-# So the bytes are read from the index. The edition is DERIVED per
-# file from the owning package's manifest (also out of the index),
-# falling back to the workspace's `[workspace.package]`, because a
-# guessed edition formats differently and a constant here would rot
-# the first time a crate moves.
+# So the bytes are read from the index, and so are the manifests the
+# edition is derived from. A rustfmt.toml below the root is refused:
+# rustfmt reading stdin takes the config of the directory it runs in,
+# not of the file's, and would grade those files against another style.
 #
 # ⚠ rustfmt reading STDIN exits 0 even when it prints a diff, so the
-# verdict is its OUTPUT, never its status. Measured while writing this.
-staged_rs=$(_staged_matching '^crates/.+\.rs$' ACM) || exit 1
+# verdict is its OUTPUT, and a pipeline that failed, never its status
+# alone. Measured while writing this.
+staged_rs=$(_staged_matching '\.rs$' ACM) || exit 1
 
 if [[ -n "$staged_rs" ]]; then
     if ! command -v rustfmt >/dev/null 2>&1; then
         echo "pre-commit: rustfmt not on PATH — needed to grade the staged" >&2
-        echo "  crates/**.rs. A check that cannot read its input must not" >&2
+        echo "  .rs files. A check that cannot read its input must not" >&2
         echo "  report green." >&2
         exit 1
     fi
-    _wz_edition_for() {
-        local path="$1" pkg manifest ed
-        pkg="${path#crates/}"
-        pkg="${pkg%%/*}"
-        manifest="crates/${pkg}/Cargo.toml"
-        ed="$(git show ":${manifest}" 2>/dev/null |
-              sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' |
-              head -1)"
-        if [[ -z "$ed" ]]; then
-            ed="$(git show ':crates/Cargo.toml' 2>/dev/null |
-                  sed -n 's/^[[:space:]]*edition[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' |
-                  head -1)"
-        fi
-        [[ -n "$ed" ]] || return 1
-        printf '%s' "$ed"
-    }
+    # shellcheck disable=SC1091  # constant path, resolved at run time
+    if ! source scripts/lib/rust-fmt-scope.sh; then
+        echo "pre-commit: scripts/lib/rust-fmt-scope.sh missing or unreadable." >&2
+        exit 1
+    fi
+    if ! fmt_configs="$(git ls-files --cached -- '*/rustfmt.toml' '*/.rustfmt.toml')"; then
+        echo "pre-commit: \`git ls-files --cached\` failed; cannot tell which" >&2
+        echo "  rustfmt config the staged .rs files are formatted with." >&2
+        exit 1
+    fi
+    if [[ -n "$fmt_configs" ]]; then
+        echo "pre-commit: the index tracks a rustfmt config below the root:" >&2
+        # shellcheck disable=SC2001  # per-LINE prefix; see the note on the
+        # matching sed in Check 1.
+        echo "$fmt_configs" | sed 's/^/    /' >&2
+        echo "  This check feeds rustfmt each blob on stdin from the root, so" >&2
+        echo "  it would grade those files against another style. Pass that" >&2
+        echo "  directory's config here before tracking one." >&2
+        exit 1
+    fi
+    wz_fmt_scope_load ':' 'pre-commit' || exit 1
     fmt_bad=""
+    fmt_nl=$'\n'
     while IFS= read -r path; do
         [[ -n "$path" ]] || continue
-        if ! edition="$(_wz_edition_for "$path")"; then
+        place="$(wz_fmt_place "$path")"
+        [[ -n "$place" ]] || continue
+        IFS=$'\t' read -r fmt_pkg fmt_ws <<<"$place"
+        if ! edition="$(wz_fmt_edition ':' "$fmt_pkg" "$fmt_ws")"; then
             echo "pre-commit: cannot resolve the Rust edition for ${path} from" >&2
-            echo "  the index — neither its package manifest nor" >&2
-            echo "  crates/Cargo.toml states one. A guessed edition formats" >&2
-            echo "  differently, so this refuses rather than assumes." >&2
+            echo "  the index: $(wz_fmt_manifest_of "$fmt_pkg") inherits one that" >&2
+            echo "  $(wz_fmt_manifest_of "$fmt_ws") does not state, or a manifest" >&2
+            echo "  cannot be read. A guessed edition formats differently, so" >&2
+            echo "  this refuses rather than assumes." >&2
             exit 1
         fi
-        if [[ -n "$(git show ":${path}" | rustfmt --check --edition "$edition" 2>&1)" ]]; then
-            fmt_bad="${fmt_bad}${path}"$'\n'
+        [[ "$edition" != - ]] || continue
+        if ! fmt_out="$(git show ":${path}" | rustfmt --check --edition "$edition" 2>&1)" \
+            || [[ -n "$fmt_out" ]]; then
+            fmt_bad="${fmt_bad}${fmt_bad:+$fmt_nl}${path} (edition ${edition})"
         fi
     done <<< "$staged_rs"
     if [[ -n "$fmt_bad" ]]; then
@@ -212,7 +236,7 @@ if [[ -n "$staged_rs" ]]; then
         # shellcheck disable=SC2001  # per-LINE prefix; see the note on the
         # matching sed in Check 1.
         echo "$fmt_bad" | sed 's/^/    /' >&2
-        echo "  fix: (cd crates && cargo fmt --all) && git add -u" >&2
+        echo "  fix: rustfmt --edition <edition> <path>, then git add <path>" >&2
         echo "  ⚠ the second half is not optional — formatting the working" >&2
         echo "    tree without staging it leaves the commit unchanged, which" >&2
         echo "    is exactly how open-debt item 621 was found." >&2
