@@ -32,7 +32,7 @@
 
 #include "example_common.h"
 
-#if !defined(WZ_FEATURE_TIME_BASE) || WZ_FEATURE_TIME_BASE != 1
+#if !defined(ZEXT_FEATURE_TIME_BASE) || ZEXT_FEATURE_TIME_BASE != 1
 #error "the model clock is a time base: build against a library with time-base"
 #endif
 

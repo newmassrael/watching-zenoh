@@ -8,7 +8,6 @@
 
 use wz_capi_port::{Refusal, SessionEngine};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
-use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::policy::{KeySet, SessionPolicy};
 
 use super::sim::{Sim, SimEngine};
@@ -92,20 +91,16 @@ fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
     assert_eq!(asked(&engine, "lab/ks/pub", EntityKind::Publisher), Ok(()));
     assert_eq!(
         asked(&engine, "lab/ks/out", EntityKind::Publisher),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
-            EntityKind::Publisher
-        ))),
+        Err(Refusal::KeyRoleUndeclared),
         "a key of the set no entity is declared on"
     );
     assert_eq!(
         asked(&engine, "lab/ks/other", EntityKind::Subscriber),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+        Err(Refusal::KeyOutsideSet)
     );
     assert_eq!(
         asked(&engine, "lab/ks/pub", EntityKind::Subscriber),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
-            EntityKind::Subscriber
-        )))
+        Err(Refusal::KeyRoleUndeclared)
     );
 }
 
@@ -118,7 +113,7 @@ fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything(
     let closed = opened(&sim, KeySet::Closed, None);
     assert_eq!(
         asked(&closed, "lab/ks/pub", EntityKind::Publisher),
-        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+        Err(Refusal::KeyOutsideSet)
     );
     let open = opened(&sim, KeySet::Open, Some(CATALOGUE));
     assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));

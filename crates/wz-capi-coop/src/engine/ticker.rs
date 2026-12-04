@@ -12,7 +12,7 @@
 //! its runner's while it runs, so a run clones nothing and a job stopped meanwhile is let go of by
 //! its runner once the run is over. Its row stands until then, so a stop made on another thread
 //! waits until the row is free (`wz_capi_port::Tickers::stop_ticker`), and one made inside the run
-//! returns at once: the runner is known by its thread's word.
+//! returns at once: the run is a delivery of the session, which the session's one join reads.
 
 use wz_capi_port::{Tick, TickerId};
 
@@ -31,22 +31,6 @@ use wz_session_core::caps::MAX_TICKERS;
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-/// What a job's runner word holds while no thread runs it.
-const NO_RUNNER: usize = 0;
-
-/// The calling thread as the table knows a job's runner: its word where calls run on several
-/// threads, one word for all where every call runs on the thread that steps the session.
-pub(super) fn runner_word() -> usize {
-    #[cfg(feature = "threads")]
-    {
-        wz_platform::os::current_word()
-    }
-    #[cfg(not(feature = "threads"))]
-    {
-        1
-    }
-}
-
 /// One periodic job.
 struct Entry {
     id: TickerId,
@@ -55,8 +39,8 @@ struct Entry {
     due_ms: u64,
     /// The job; `None` while it runs, as its runner holds it then.
     tick: Option<Tick>,
-    /// The word of the thread that runs it now, or [`NO_RUNNER`].
-    runner: usize,
+    /// Whether a thread runs it now.
+    running: bool,
     /// Stopped while it ran, or ended by its run: its row stands until its runner has let it go.
     stopped: bool,
     /// What the job holds of the column that owns it, let go of with its row.
@@ -79,10 +63,8 @@ pub(super) enum Stopped {
     /// The job was waiting for its run: handed out with its row's hold, its row free, for its taker
     /// to let go of with no lock held.
     Taken(Tick, JobHold),
-    /// The job runs on the thread that stopped it, below on its stack: its run's end lets it go.
-    InItsRun,
-    /// The job runs on another thread: its row stands until that run has ended and the job has
-    /// been let go of ([`Tickers::holds`]).
+    /// The job runs now: its row stands until that run has ended and the job has been let go of
+    /// ([`Tickers::holds`]).
     Running,
 }
 
@@ -151,7 +133,7 @@ impl Tickers {
                 period_ms,
                 due_ms: now_ms.saturating_add(period_ms),
                 tick: Some(tick),
-                runner: NO_RUNNER,
+                running: false,
                 stopped: false,
                 hold,
             })
@@ -161,16 +143,16 @@ impl Tickers {
             })
     }
 
-    /// End job `id`, stopped by the thread of `word` ([`runner_word`]). A job waiting for its run
-    /// frees its row and is handed out for its taker to let go of with no lock held, as what it
-    /// holds may take the session's lock as it goes. A job that runs now is marked stopped and
-    /// keeps its row until its runner has let it go ([`Self::rearm`], [`Self::let_go`]).
-    pub(super) fn stop(&mut self, id: TickerId, word: usize) -> Stopped {
+    /// End job `id`. A job waiting for its run frees its row and is handed out for its taker to
+    /// let go of with no lock held, as what it holds may take the session's lock as it goes. A job
+    /// that runs now is marked stopped and keeps its row until its runner has let it go
+    /// ([`Self::rearm`], [`Self::let_go`]).
+    pub(super) fn stop(&mut self, id: TickerId) -> Stopped {
         self.moved();
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
             return Stopped::Not;
         };
-        if entry.runner == NO_RUNNER {
+        if !entry.running {
             return match self.entries.take_next_where(&mut 0, |entry| entry.id == id) {
                 Some(Entry {
                     tick: Some(tick),
@@ -181,15 +163,10 @@ impl Tickers {
             };
         }
         entry.stopped = true;
-        if entry.runner == word {
-            Stopped::InItsRun
-        } else {
-            Stopped::Running
-        }
+        Stopped::Running
     }
 
     /// Whether job `id` still holds its row: waiting, running, or stopped and not yet let go of.
-    #[cfg(any(test, feature = "threads"))]
     pub(super) fn holds(&self, id: TickerId) -> bool {
         self.entries.iter().any(|entry| entry.id == id)
     }
@@ -207,10 +184,7 @@ impl Tickers {
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             moves: 0,
         };
-        while let Some(entry) = self
-            .entries
-            .take_next_where(&mut 0, |entry| entry.runner == NO_RUNNER)
-        {
+        while let Some(entry) = self.entries.take_next_where(&mut 0, |entry| !entry.running) {
             // The table it moves to is as large as this one.
             let _ = taken.entries.push(entry);
         }
@@ -232,10 +206,10 @@ impl Tickers {
             .min()
     }
 
-    /// The job that has been due the longest at `now_ms`, moved out for its run by the thread of
-    /// `word` and its row marked as running. One at a time and not all that are due: a job that
-    /// stops another must find it not yet started.
-    pub(super) fn take_next_due(&mut self, now_ms: u64, word: usize) -> Option<(TickerId, Tick)> {
+    /// The job that has been due the longest at `now_ms`, moved out for its run and its row marked
+    /// as running. One at a time and not all that are due: a job that stops another must find it
+    /// not yet started.
+    pub(super) fn take_next_due(&mut self, now_ms: u64) -> Option<(TickerId, Tick)> {
         let entry = self
             .entries
             .iter_mut()
@@ -243,7 +217,7 @@ impl Tickers {
             .min_by_key(|entry| entry.due_ms)?;
         let tick = entry.tick.take()?;
         entry.due_ms = u64::MAX;
-        entry.runner = word;
+        entry.running = true;
         let id = entry.id;
         self.moved();
         Some((id, tick))
@@ -269,7 +243,7 @@ impl Tickers {
         if goes_on && !entry.stopped {
             entry.due_ms = now_ms.saturating_add(entry.period_ms);
             entry.tick = Some(tick);
-            entry.runner = NO_RUNNER;
+            entry.running = false;
             return None;
         }
         entry.stopped = true;
@@ -359,7 +333,7 @@ mod tests {
             "the refused job holds no row"
         );
         assert!(
-            matches!(tickers.stop(1, 1), Stopped::Taken(..)),
+            matches!(tickers.stop(1), Stopped::Taken(..)),
             "a waiting job is handed out"
         );
         assert!(
@@ -431,14 +405,11 @@ mod tests {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
-        assert!(tickers.take_next_due(9, 1).is_none(), "not due yet");
-        let (id, tick) = tickers.take_next_due(10, 1).expect("due at its period");
+        assert!(tickers.take_next_due(9).is_none(), "not due yet");
+        let (id, tick) = tickers.take_next_due(10).expect("due at its period");
         assert_eq!(id, 1);
         assert_eq!(tickers.next_due_ms(), None, "a running job has no time");
-        assert!(
-            tickers.take_next_due(100, 1).is_none(),
-            "nor is it run twice"
-        );
+        assert!(tickers.take_next_due(100).is_none(), "nor is it run twice");
         assert!(tick.call());
         assert!(
             tickers.rearm(id, tick, true, 15).is_none(),
@@ -447,26 +418,26 @@ mod tests {
         assert_eq!(tickers.next_due_ms(), Some(25), "one period after the run");
         assert_eq!(alloc::sync::Arc::strong_count(&held), 2, "the row holds it");
         assert!(
-            matches!(tickers.stop(1, 1), Stopped::Taken(..)),
+            matches!(tickers.stop(1), Stopped::Taken(..)),
             "the row held the job again"
         );
         assert_eq!(alloc::sync::Arc::strong_count(&held), 1);
     }
 
-    /// A job stopped on another thread while it runs keeps its row until its runner has let it
-    /// go, which is what that stop waits on; the run's end hands the job back and not into the row.
-    /// Stopped from inside its own run, the stop is told so and returns. Turned red by a stop that
-    /// frees the row while the run still holds the job, or by a run's end that puts a stopped job
-    /// back into its row.
+    /// A job stopped while it runs keeps its row until its runner has let it go, which is what a
+    /// stop on another thread waits on; the run's end hands the job back and not into the row,
+    /// whichever thread stopped it (one inside the run returns at once by the session's join).
+    /// Turned red by a stop that frees the row while the run still holds the job, or by a run's end
+    /// that puts a stopped job back into its row.
     #[test]
     fn a_job_stopped_while_it_runs_holds_its_row_until_its_runner_lets_it_go() {
         let mut tickers = Tickers::reserved(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10, 7).expect("due");
+        let (id, tick) = tickers.take_next_due(10).expect("due");
         assert!(
-            matches!(tickers.stop(id, 8), Stopped::Running),
-            "the runner of another thread holds the job"
+            matches!(tickers.stop(id), Stopped::Running),
+            "its runner holds the job"
         );
         assert!(tickers.holds(id), "its row stands while the run holds it");
         assert!(
@@ -491,12 +462,15 @@ mod tests {
             tickers.start(2, 50, job(), unowned(), 12).is_ok(),
             "and takes a job again"
         );
-        let (id, tick) = tickers.take_next_due(62, 7).expect("due");
+        let (id, tick) = tickers.take_next_due(62).expect("due");
         assert!(
-            matches!(tickers.stop(id, 7), Stopped::InItsRun),
-            "a stop from inside its own run"
+            matches!(tickers.stop(id), Stopped::Running),
+            "a stop made while it runs again"
         );
-        assert!(tickers.rearm(id, tick, true, 63).is_some());
+        assert!(
+            tickers.rearm(id, tick, true, 63).is_some(),
+            "is handed back to its runner"
+        );
     }
 
     /// A job that runs as the session closes keeps its row, marked stopped, while the waiting ones
@@ -509,13 +483,13 @@ mod tests {
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10, 7).expect("due");
+        let (id, tick) = tickers.take_next_due(10).expect("due");
         let taken = tickers.take_all();
         assert!(taken.holds(2), "the waiting job is handed out");
         assert!(!tickers.holds(2));
         assert!(tickers.holds(id), "the running one keeps its row");
         assert!(
-            matches!(tickers.stop(id, 8), Stopped::Running),
+            matches!(tickers.stop(id), Stopped::Running),
             "a stop after the close still finds it running"
         );
         assert!(
@@ -541,7 +515,7 @@ mod tests {
     fn a_job_that_ends_frees_its_row_and_is_handed_back() {
         let mut tickers = Tickers::reserved(1);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
-        let (id, tick) = tickers.take_next_due(10, 1).expect("due");
+        let (id, tick) = tickers.take_next_due(10).expect("due");
         assert!(tickers.rearm(id, tick, false, 11).is_some());
         assert_eq!(tickers.next_due_ms(), None);
         let _ = tickers.let_go(id);
@@ -570,11 +544,11 @@ mod tests {
         moved(&tickers, &mut seen, "a start");
         assert_eq!(tickers.next_due_ms(), Some(10));
         assert_eq!(tickers.moves(), seen, "a reading moved the count");
-        let (id, tick) = tickers.take_next_due(10, 1).expect("due at its period");
+        let (id, tick) = tickers.take_next_due(10).expect("due at its period");
         moved(&tickers, &mut seen, "a job taken for its run");
         assert!(tickers.rearm(id, tick, true, 10).is_none());
         moved(&tickers, &mut seen, "a rearm");
-        assert!(matches!(tickers.stop(1, 1), Stopped::Taken(..)));
+        assert!(matches!(tickers.stop(1), Stopped::Taken(..)));
         moved(&tickers, &mut seen, "a stop");
         drop(tickers.take_all());
         moved(&tickers, &mut seen, "the taking of every job");

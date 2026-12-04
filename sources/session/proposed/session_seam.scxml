@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  session_seam: what the proposed transport machine (`transport.scxml` beside it) asks of the
+  session above it, as one seam in the document form of SCE ADR 0170 D1. With `transport_seam`
+  (the transport's frames and the life of its link) it covers every host effect the machine has:
+  a host effect is a declared operation with a contract, and an action that only changes the
+  machine's own data is an `<assign>` of the machine (the close reason is one). DRAFT: no lane
+  reads this directory.
+
+  The abstract state is what the session keeps of the row, each field changed only here:
+  - `established`: the gate the supervisor replays cached declarations through, opened when the
+    row is established and closed when it leaves Established;
+  - `up`: the link carries the session (the router's face for it), brought up once the gate is
+    open and taken down with it;
+  - `running`: a group row's running state, entered once its link is ready;
+  - `member`: a member row's admission, its expected sequence number seeded from the JOIN the host
+    decoded, and ended when its loss is told upward.
+
+  Two operations are notices: the host is told, and the contract states no change
+  (`enable_rx_tx_regions` and `free_pool_slots`; the pool is the lending link seam's,
+  `sce:std/link/lend` in SCE ADR 0111, once SCE writes it, and this operation moves there then).
+
+  The world is the session's own machinery below the seam, one call per effect; each asks and
+  states nothing, since what it changes is the session's and the contract states it here.
+
+  How the machine calls this seam: as `transport_seam`'s header says, `transport.scxml` imports
+  neither seam until SCE ADR 0170 order step 8 lets `sce-codegen model` translate a seam call, and
+  names each `<sce:action>` as the operation it becomes. None of these operations answers a value,
+  so each stays an `<sce:action>` then, written `session.<operation>`.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="seam" name="session_seam">
+  <sce:import kind="enum" src="sce:std/seam/init_outcome.scxml" as="init_outcome"/>
+
+  <sce:world>
+    <sce:call name="open_established_gate"/>
+    <sce:call name="close_established_gate"/>
+    <sce:call name="bring_face_up"/>
+    <sce:call name="take_face_down"/>
+    <sce:call name="run_group"/>
+    <sce:call name="seed_member"/>
+    <sce:call name="tell_member_lost"/>
+  </sce:world>
+
+  <sce:state>
+    <sce:field name="established" type="bool" initial="false"/>
+    <sce:field name="up" type="bool" initial="false"/>
+    <sce:field name="running" type="bool" initial="false"/>
+    <sce:field name="member" type="bool" initial="false"/>
+  </sce:state>
+
+  <sce:init result="enum:init_outcome">
+    <sce:fails outcome="refused"/>
+  </sce:init>
+
+  <!-- Established entry, a notice: the link carries the session from here on. -->
+  <sce:operation name="enable_rx_tx_regions">
+  </sce:operation>
+
+  <!-- Established entry: the instant of establishment is the session's, and the gate the
+       supervisor replays cached declarations through opens. -->
+  <sce:operation name="record_established_at">
+    <sce:require cond="!established"/>
+    <sce:ensure cond="established"/>
+  </sce:operation>
+
+  <!-- Established entry, after the gate: the link carries the session. -->
+  <sce:operation name="bring_up">
+    <sce:require cond="established"/>
+    <sce:ensure cond="up"/>
+  </sce:operation>
+
+  <!-- Established exit: the gate closes and the link no longer carries the session, whatever
+       ended it (a close, a loss, a lease). -->
+  <sce:operation name="leave_established">
+    <sce:ensure cond="!established &amp;&amp; !up"/>
+  </sce:operation>
+
+  <!-- Released entry, a notice: the link's lent slots go back to the pool. -->
+  <sce:operation name="free_pool_slots">
+  </sce:operation>
+
+  <!-- Group row (GroupRunning entry): the group's link is ready and the group runs. -->
+  <sce:operation name="enter_running">
+    <sce:ensure cond="running"/>
+  </sce:operation>
+
+  <!-- Member row (MemberActive entry): the member is admitted, its expected sequence number
+       seeded from the JOIN the host decoded. -->
+  <sce:operation name="init_rx_seq">
+    <sce:ensure cond="member"/>
+  </sce:operation>
+
+  <!-- Member row (MemberExpired entry): the member's loss is told upward. -->
+  <sce:operation name="emit_peer_lost">
+    <sce:require cond="member"/>
+    <sce:ensure cond="!member"/>
+  </sce:operation>
+</scxml>

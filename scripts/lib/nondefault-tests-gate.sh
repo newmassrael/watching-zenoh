@@ -1165,7 +1165,8 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         policy-selection,carries-multicast-declarations,carries-local-subscriber,\
         carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
-        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
+        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scout-wildcard-ask,\
+        carries-scouting-ext-read-past,\
         carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
@@ -1178,6 +1179,10 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
         fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
+    # A session of an ABI that stands in for an original opens at that original's own value of a
+    # policy where the build's domain holds it, as a build that selects policies does.
+    "wz-session-core|hook|policy-selection|\
+policy::tests::a_session_of_an_original_opens_at_that_originals_own_values"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
     "wz-session-core|hook|process-runtime|process_limits::snapshot::"
@@ -1240,6 +1245,12 @@ engine::sending_on_tests::a_droppable_put_is_judged_on_each_group_row_alone"
     # compiled with `time-base`): a wait for the next dial ends at the word, and the word joins a
     # wait on links and makes none where there was none.
     "wz-capi-coop|hook|time-base|clock_moves_tests::"
+    # The session's node clock the open builds from its config's ask and keeps in the engine's place
+    # (`node-clock`, which gates `NodeClockAsk` and `CoopEngine::node_clock`): an ask stamps over
+    # the session's zid and one clock, a config that asks for none leaves a clock that stamps
+    # nothing, and a bound the build does not allow opens nothing. One build for the two tests.
+    "wz-capi-coop|hook|node-clock|tests::the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid"
+    "wz-capi-coop|hook|node-clock|tests::an_open_whose_clock_bound_is_refused_opens_nothing"
     # The advanced publishers' and subscribers' places in the session's arena and the ring their
     # caches keep their samples in (`advanced`, which turns on `advanced-cache`): a plan with every
     # row lays out their places and the ring beside the key arena (`tests::arena::`), and an open

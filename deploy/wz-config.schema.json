@@ -551,6 +551,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "scout-wildcard-ask": {
+              "description": "Whether a scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard on an ephemeral port, its egress left to the kernel.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "scout-rx-verdicts": {
               "description": "How a scouting window accounts for a datagram it does not take as a Hello.",
               "enum": [

@@ -65,7 +65,7 @@ extern "C" {
  *
  * Z_OK with the object, or the code z_open would refuse the config with,
  * the string then naming the reason. */
-#if defined(WZ_FEATURE_DEVICE_REQUIRES) && WZ_FEATURE_DEVICE_REQUIRES == 1
+#if defined(ZEXT_FEATURE_DEVICE_REQUIRES) && ZEXT_FEATURE_DEVICE_REQUIRES == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_get_device_requires(const z_loaned_config_t *config,
                                 z_owned_string_t *out_requirement);
@@ -125,14 +125,14 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * by the cooperative engine. In a build with the switch-doors capability its
  * zext/entity-links states the rows zext_config_set_entity_links is lent (see
  * there); a build without it refuses the member. */
-#if defined(WZ_FEATURE_CONFIG_POLICY) && WZ_FEATURE_CONFIG_POLICY == 1
+#if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,
                        const char *value);
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_profile(z_loaned_config_t *config, const char *profile);
 #endif
-#if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
+#if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_apply_document(z_loaned_config_t *config, const char *json5);
 #endif
@@ -161,7 +161,7 @@ zext_config_apply_document(z_loaned_config_t *config, const char *json5);
  * leaves out or that is over the build's value answer
  * ZEXT_ERR_CONFIG_INVALID_VALUE, whenever the call comes, and change nothing;
  * a NULL json5 answers ZEXT_ERR_NULL. */
-#if defined(WZ_FEATURE_CONFIG_DOCUMENT) && WZ_FEATURE_CONFIG_DOCUMENT == 1
+#if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_runtime_limits_apply_document(const char *json5);
 #endif

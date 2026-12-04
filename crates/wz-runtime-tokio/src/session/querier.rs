@@ -761,6 +761,7 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
                 let remote = false;
                 #[cfg(feature = "query-queryable")]
                 let local = locality.allows_local()
+                    && self.session.policy().local_queryable()
                     && obs.read_app(|app| {
                         app.queryables
                             .has_local_matching(&self.keyexpr, complete_required)
@@ -928,7 +929,8 @@ impl<R: SessionRuntime, T: TimeSource> Querier<R, T> {
         )
         .map_err(|_| MatchingListenerError::KeyexprTooLong)?
         .with_remote_inclusion(self.options.remote_inclusion())
-        .with_local_any_origin(local_any_origin);
+        .with_local_any_origin(local_any_origin)
+        .counting_own(self.session.policy().local_queryable());
         let erased: BoxedMatchingCallback = Box::new(callback);
         let cell: MatchingListenerCell<R> =
             wz_session_core::deferred_fire::DeferredListenerCell::new(erased);
@@ -1212,6 +1214,7 @@ impl<R: SessionRuntime, T: TimeSource> QuerierAliased<R, T> {
                 let remote = false;
                 #[cfg(feature = "query-queryable")]
                 let local = locality.allows_local()
+                    && self.session.policy().local_queryable()
                     && obs.read_app(|app| {
                         app.queryables
                             .has_local_matching(&_effective_keyexpr, complete_required)

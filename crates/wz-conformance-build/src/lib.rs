@@ -249,6 +249,21 @@ pub fn of_build(
     } else {
         "host"
     };
+    // A stage after the build selects a policy in every build on the tokio engine, whose runtime
+    // resolves a document's policies, and in a cooperative one with a selecting feature.
+    let selects = !coop
+        || items::POLICY_SELECTION_FEATURES
+            .iter()
+            .any(|&feature| has_feature(feature));
+    let defaults_only = match stated(items::POLICY_DOMAINS_ENV).as_deref() {
+        None => platform != "host" || !selects,
+        Some("full") => false,
+        Some("defaults") => true,
+        Some(other) => panic!(
+            "{} is neither `full` nor `defaults` ({other})",
+            items::POLICY_DOMAINS_ENV
+        ),
+    };
     Statement {
         format: items::FORMAT,
         format_version: items::FORMAT_VERSION,
@@ -279,12 +294,11 @@ pub fn of_build(
             .iter()
             .map(|(id, env_name, values, upstream)| {
                 let runs = engine_fixed(env_name, abi, engine);
-                let value = policy_value(
-                    env_name,
-                    stated(env_name).as_deref(),
-                    values,
-                    runs.unwrap_or(upstream),
-                );
+                let unstated = runs.unwrap_or_else(|| {
+                    original_value(abi, env_name, defaults_only, &has_feature, &stated)
+                        .unwrap_or(upstream)
+                });
+                let value = policy_value(env_name, stated(env_name).as_deref(), values, unstated);
                 match runs {
                     Some(runs) => assert!(
                         value == runs,
@@ -297,6 +311,54 @@ pub fn of_build(
             })
             .collect(),
     }
+}
+
+/// The own value of the policy stated by `env_name` in the original `abi` stands in for
+/// (`items::ORIGINAL_DEFAULTS`), which a build that states none runs where its domain holds it, as
+/// the ABI's sessions open at it; `None` where the original has no value of its own or the
+/// domain leaves it out. The domain holds it as the session core's build decides: the build carries
+/// the capability whose code the policy turns on (`items::CARRIED`), and its allowance
+/// (`<env_name>_ALLOWS_<VALUE>`) is `on`, or unstated where `defaults_only` does not hold.
+fn original_value(
+    abi: &str,
+    env_name: &str,
+    defaults_only: bool,
+    has_feature: &impl Fn(&str) -> bool,
+    stated: &impl Fn(&str) -> Option<String>,
+) -> Option<&'static str> {
+    let original = items::ORIGINALS
+        .iter()
+        .find(|&&(of, _)| of == abi)
+        .map(|&(_, original)| original)?;
+    let own = items::ORIGINAL_DEFAULTS
+        .iter()
+        .find(|&&(name, of, _)| name == env_name && of == original)
+        .map(|&(_, _, own)| own)?;
+    let uncarried = items::CARRIED
+        .iter()
+        .any(|&(name, capability)| name == env_name && !has_feature(capability));
+    if uncarried {
+        return None;
+    }
+    let allows = allows_name(env_name, own);
+    let allowed = match stated(&allows).as_deref() {
+        None => !defaults_only,
+        Some("on") => true,
+        Some("off") => false,
+        Some(other) => {
+            panic!("a WZ_POLICY_*_ALLOWS_* value is neither `on` nor `off` ({allows}={other})")
+        }
+    };
+    allowed.then_some(own)
+}
+
+/// The name that says whether a build allows `value` of the policy stated by `env_name`:
+/// `<env_name>_ALLOWS_<VALUE>`, the value's words in capitals joined by `_`.
+fn allows_name(env_name: &str, value: &str) -> String {
+    format!(
+        "{env_name}_ALLOWS_{}",
+        value.to_ascii_uppercase().replace('-', "_")
+    )
 }
 
 /// The value a build of `abi` on `engine` runs the policy stated by `env_name` at whatever is
@@ -357,6 +419,11 @@ pub fn emit(abi: &'static str) {
     for (_, env_name, _, _) in items::POLICIES {
         println!("cargo:rerun-if-env-changed={env_name}");
     }
+    // What decides whether a build's domain holds an original's own value (`original_value`).
+    println!("cargo:rerun-if-env-changed={}", items::POLICY_DOMAINS_ENV);
+    for (env_name, _, own) in items::ORIGINAL_DEFAULTS {
+        println!("cargo:rerun-if-env-changed={}", allows_name(env_name, own));
+    }
     let statement = of_build(
         abi,
         |id| env::var_os(feature_env(id)).is_some(),
@@ -407,7 +474,7 @@ mod tests {
     /// on its own side.
     fn fixture() -> Statement<'static> {
         Statement {
-            format: "wz-conformance-statement",
+            format: "conformance-statement",
             format_version: 1,
             catalog_version: 7,
             abi: "pico",
@@ -427,13 +494,13 @@ mod tests {
             "{\"abi\":\"pico\",\"arm\":[[\"x-arm\",true]],\
              \"capabilities\":[[\"a-cap\",true],[\"b-cap\",false]],\
              \"catalog_version\":7,\"engine\":\"tokio\",\
-             \"format\":\"wz-conformance-statement\",\"format_version\":1,\
+             \"format\":\"conformance-statement\",\"format_version\":1,\
              \"limits\":[[\"L_ONE\",256],[\"L_TWO\",0]],\"platform\":\"host\",\
              \"policies\":[[\"p-one\",\"on\"],[\"p-two\",\"os-default\"]]}"
         );
         assert_eq!(
             fixture().digest(),
-            "sha256:1504af20a23a543a7613580140ff56e39f4f6324c8f15588f62ebc5d245da4bf"
+            "sha256:dfa69c02112cb5a58e9a3218eda38afcf07323ca53c4941b3d2c338fefe5e740"
         );
     }
 
@@ -602,6 +669,57 @@ mod tests {
             .all(|((_, v), (_, _, _, upstream))| v == upstream));
         assert!(s.capabilities.iter().all(|(_, on)| !on));
         assert!(s.arm.iter().all(|(_, on)| !on));
+    }
+
+    /// The value of `id` in a statement.
+    fn policy_of<'a>(s: &'a Statement<'_>, id: &str) -> &'a str {
+        s.policies
+            .iter()
+            .find(|(of, _)| *of == id)
+            .map(|(_, value)| value.as_str())
+            .expect("a policy of the declaration")
+    }
+
+    /// A build that states nothing runs a policy at the own value of the original its ABI stands
+    /// in for where its domain holds it, as its sessions open at it: zenoh-pico's
+    /// `handshake-cookie` in a pico build that selects policies, and the declared default in a
+    /// zenoh-c build, a pico build whose domain keeps the default alone (no selecting feature,
+    /// `WZ_POLICY_DOMAINS=defaults`, a platform with no operating system) and one whose allowance
+    /// leaves the value out. A statement of either value is read as stated. Turned red by a
+    /// statement that ignores the original, or states its value outside the build's domain.
+    #[test]
+    fn a_build_that_states_nothing_runs_its_originals_own_value_where_its_domain_holds_it() {
+        let (env_name, original, own) = items::ORIGINAL_DEFAULTS
+            .iter()
+            .copied()
+            .find(|&(name, _, _)| name == "WZ_POLICY_HANDSHAKE_COOKIE")
+            .expect("zenoh-pico's own handshake-cookie");
+        assert_eq!((original, own), ("zenoh-pico", "fixed"));
+        let id = "handshake-cookie";
+        let declared = items::POLICIES
+            .iter()
+            .find(|(of, _, _, _)| *of == id)
+            .map(|(_, _, _, upstream)| *upstream)
+            .expect("declared");
+        let tokio = |name: &str| name == "engine-tokio";
+        let selecting = |name: &str| name == "os-host" || name == "config-policy";
+        assert_eq!(policy_of(&of_build("pico", tokio, |_| None), id), own);
+        assert_eq!(policy_of(&of_build("pico", selecting, |_| None), id), own);
+        assert_eq!(policy_of(&of_build("c", |_| false, |_| None), id), declared);
+        let host = |name: &str| name == "os-host";
+        assert_eq!(policy_of(&of_build("pico", host, |_| None), id), declared);
+        let zephyr = |name: &str| name == "os-zephyr" || name == "config-policy";
+        assert_eq!(policy_of(&of_build("pico", zephyr, |_| None), id), declared);
+        let defaults =
+            |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("defaults"));
+        assert_eq!(policy_of(&of_build("pico", tokio, defaults), id), declared);
+        let full = |name: &str| (name == items::POLICY_DOMAINS_ENV).then(|| String::from("full"));
+        assert_eq!(policy_of(&of_build("pico", host, full), id), own);
+        let allows = allows_name(env_name, own);
+        let left_out = |name: &str| (name == allows).then(|| String::from("off"));
+        assert_eq!(policy_of(&of_build("pico", tokio, left_out), id), declared);
+        let stated = |name: &str| (name == env_name).then(|| declared.to_owned());
+        assert_eq!(policy_of(&of_build("pico", tokio, stated), id), declared);
     }
 
     #[test]

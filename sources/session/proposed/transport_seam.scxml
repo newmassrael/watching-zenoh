@@ -1,0 +1,226 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  transport_seam: the operations of the proposed transport machine (`transport.scxml` beside it) on
+  its link, as one seam in the document form of SCE ADR 0170 D1 (`sce:kind="seam"`): the seven frame
+  sends of the handshake, the keep-alive, the close and the group's JOIN, and the life of the link
+  the row holds (dial, take, give up, release, lose, the group's link, the session's end). DRAFT: no
+  lane reads this directory (`scripts/c11-lane.sh` and the code generation read `sources/*/*.scxml`
+  and named stems of `sources/session`, never one directory below).
+
+  Stacked on the standard link seam. `sce:std/link/link_tx.scxml` is imported below this one as
+  `link` (ADR 0170, the amendment for the first seam written above another, item 2): its operation
+  `tx` is a world call `link.tx` of this seam, whose precondition a body keeps and whose
+  postcondition it may assume, and its state and world state are read here as `world.link.open` and
+  `world.link.world.sent`. So a send states that the link below sent the frame the codec wrote, and
+  the link's own contract is stated once, in the standard seam. A deployment gives this seam a world
+  that holds the checked caller of `link_tx` by value, and writes no adapter for it.
+
+  One abstract state, one seam (item 3 of that amendment). `open` is the link the row holds: the
+  operations that start a link set it, the ones that end it clear it, and every send requires it,
+  so the sends and the link's life are operations of this one seam.
+
+  The frame bound is the named limit `frame_max` (item 4), written 2048, the fixed-memory build's
+  unicast batch bound: an InitAck carries a cookie of up to 128 bytes (the generated `cookie` cap in
+  wz-session-core), so a handshake frame does not fit 64 bytes, and one transport message never
+  exceeds one batch. A deployment moves it by giving sce-codegen the limit `frame_max=N`.
+
+  The results are the standard enumerations, imported: `tx_result` (`sent`, `dropped`) and the
+  init's `init_outcome`. A statechart that calls a send imports `tx_result` from the same document
+  and reads `_event.data.result` against it (item 1).
+
+  The world also holds the transport codec: `encode` and `encode_close` write one frame and state
+  its header (message id and the A flag, wz-codecs `T_MID_*` and `FLAG_T_*_A`). Which bytes a frame
+  of a kind holds (zid, resolution, lease, cookie, extensions) is the codec's correctness, judged
+  where the codec is; what this seam states is that the frame the link below sent is the one frame
+  encoded, of the kind the operation names. The life calls (`dial` .. `end`) ask the stack below;
+  the host answers the machine with the event that names the outcome, so they state nothing.
+
+  No operation states `<sce:returns within>`. The transport machine owns no bound on one send: its
+  deadlines bound the peer's answers, and the link seam below states none.
+
+  Measured on SCE b0b41618233, for the SCE session:
+  - `link_tx` writes its frame as `bytes[64]`, not as a named bound, so the limit `frame_max` moves
+    the frame of this seam and not the frame below it; item 4 names both as moving together.
+  - `link_tx`'s world states the last frame sent and no count of frames, so that a send hands the
+    link exactly one frame is no longer stated here (the restated transmit of this seam's first
+    draft counted them). It is stated again when the link seam below counts what it sent.
+
+  How the machine calls this seam. `transport.scxml` does not import it yet: `sce-codegen model`
+  refuses every `<invoke>` until SCE ADR 0170 order step 8 (item 12 of the amendment of order step
+  6), and a statechart that imports a seam calls each send, which answers `tx_result`, as
+  `<invoke type="sce:seam" sce:operation="transport.send_...">`. Until then each of its
+  `<sce:action>`s is named as the operation it becomes. Each send's `dropped` (the link did not take
+  the frame, and nothing of it was sent) is handled where the invocation stands:
+  - send_init_syn (SentInitSyn) and send_open_syn (GotInitAck): to Released, whose release_link lets
+    the link go and whose host answers with the next endpoint, a wait or the end. A handshake whose
+    frame the link refused does not proceed, and a Close on that link would be refused the same way.
+  - send_init_ack_with_cookie (SentInitAck): to Released, as the accepting side drops a handshake at
+    its bound: silently, the link let go.
+  - send_open_ack: an invocation stands in a state, so the open_syn.received transition targets a
+    substate of Accepting that invokes it; `sent` goes on to Established, `dropped` to Released.
+  - send_keep_alive: a substate of Established invokes it on a silent tick; either result goes back,
+    and the next tick is a whole interval later. A refused KeepAlive is not a loss: the peer's lease
+    decides it, and this row's own lease, armed on receipt, decides the peer.
+  - send_close_frame_with_reason (Closing): `sent` waits closing.timeout as now; `dropped` goes to
+    Released at once, since no Close is in flight to drain.
+  - send_join (GroupRunning, and a substate of it on each join.tick): either result keeps the group
+    running; the next beacon is an interval later, and the members' leases cover a missed one.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml" xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="seam" name="transport_seam">
+  <sce:import kind="enum" src="sce:std/link/tx_result.scxml" as="tx_result"/>
+  <sce:import kind="enum" src="sce:std/seam/init_outcome.scxml" as="init_outcome"/>
+  <sce:import kind="seam" src="sce:std/link/link_tx.scxml" as="link"/>
+
+  <sce:world>
+    <sce:world-state>
+      <!-- The frame the codec last wrote, and its header as the codec stated it. -->
+      <sce:field name="encoded" type="bytes[frame_max=2048]" initial=""/>
+      <sce:field name="encoded_mid" type="uint8" initial="0"/>
+      <sce:field name="encoded_ack" type="bool" initial="false"/>
+      <sce:field name="encoded_reason" type="uint8" initial="0"/>
+    </sce:world-state>
+
+    <!-- The codec: one frame of the message `mid` (1 INIT, 2 OPEN, 4 KEEP_ALIVE, 7 JOIN), its
+         A flag `ack` where the message has one. Its body comes from what the world holds of the
+         session (zid, resolution, batch size, lease, initial sequence number, the cookie it
+         mints and the one it echoes). CLOSE is `encode_close`, which carries its reason. -->
+    <sce:call name="encode" result="bytes[frame_max=2048]">
+      <sce:param name="mid" type="uint8"/>
+      <sce:param name="ack" type="bool"/>
+      <sce:require cond="mid === 1 || mid === 2 || ((mid === 4 || mid === 7) &amp;&amp; !ack)"/>
+      <sce:ensure cond="encoded === result &amp;&amp; encoded_mid === mid &amp;&amp; encoded_ack === ack"/>
+    </sce:call>
+    <sce:call name="encode_close" result="bytes[frame_max=2048]">
+      <sce:param name="reason" type="uint8"/>
+      <sce:ensure cond="encoded === result &amp;&amp; encoded_mid === 3 &amp;&amp; !encoded_ack &amp;&amp; encoded_reason === reason"/>
+    </sce:call>
+
+    <!-- The link's life in the stack below: each asks, and the host answers the machine with the
+         event that names the outcome. -->
+    <sce:call name="dial"/>
+    <sce:call name="abandon_dial"/>
+    <sce:call name="take"/>
+    <sce:call name="release"/>
+    <sce:call name="discard"/>
+    <sce:call name="lose"/>
+    <sce:call name="open_group"/>
+    <sce:call name="release_group"/>
+    <sce:call name="end"/>
+  </sce:world>
+
+  <sce:state>
+    <sce:field name="open" type="bool" initial="false"/>
+  </sce:state>
+
+  <sce:init result="enum:init_outcome">
+    <sce:fails outcome="refused"/>
+  </sce:init>
+
+  <!-- Link, dial role: the first handshake frame (SentInitSyn). -->
+  <sce:operation name="send_init_syn" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 1 &amp;&amp; !world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Link, dial role: the answer to an InitAck, echoing its cookie (GotInitAck). -->
+  <sce:operation name="send_open_syn" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 2 &amp;&amp; !world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Link, taken role: the answer to an InitSyn, with the cookie the world mints (SentInitAck). -->
+  <sce:operation name="send_init_ack_with_cookie" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 1 &amp;&amp; world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Link, taken role: the answer to an OpenSyn that establishes the session. -->
+  <sce:operation name="send_open_ack" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 2 &amp;&amp; world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Established: one KeepAlive on a silent tick. -->
+  <sce:operation name="send_keep_alive" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 4 &amp;&amp; !world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Closing: one Close carrying the reason the machine holds, a close reason code of
+       wz-session-core's CloseReason (0 generic to 7 connection to self). The reason is a value
+       of the machine's datamodel, passed here; this seam chooses none. -->
+  <sce:operation name="send_close_frame_with_reason" result="enum:tx_result">
+    <sce:param name="reason" type="uint8"/>
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:require cond="reason &lt;= 7"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 3 &amp;&amp; !world.encoded_ack &amp;&amp; world.encoded_reason === reason) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Group row: the JOIN beacon, on entering GroupRunning and on every join.tick. -->
+  <sce:operation name="send_join" result="enum:tx_result">
+    <sce:fails outcome="dropped"/>
+    <sce:require cond="open &amp;&amp; world.link.open"/>
+    <sce:ensure cond="result === tx_result.sent ? (world.link.world.sent === world.encoded &amp;&amp; world.encoded_mid === 7 &amp;&amp; !world.encoded_ack) : world.link.world.sent === old(world.link.world.sent)"/>
+  </sce:operation>
+
+  <!-- Link, dial role (Dialing entry): dial the endpoint the host holds next. The row holds the
+       link from its dial on; the host answers dial.made, or the dial is given up. -->
+  <sce:operation name="dial_endpoint">
+    <sce:ensure cond="open"/>
+  </sce:operation>
+
+  <!-- Link, taken role (Accepting entry): the row takes the link the host accepted, the
+       counterpart of dial_endpoint for a link the row did not dial. -->
+  <sce:operation name="take_link">
+    <sce:ensure cond="open"/>
+  </sce:operation>
+
+  <!-- Link, dial role (dial.timeout): abandon the dial in flight; the host answers with the event
+       that names what follows (dial.next, dial.exhausted, dial.ended). -->
+  <sce:operation name="give_up_dial">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+  <!-- Released, Departing, handshake.held: close this link's send gate and let it go; the host
+       classifies what follows. -->
+  <sce:operation name="release_link">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+  <!-- link.close while dialling or opening: drop the link without a Close. -->
+  <sce:operation name="let_go">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+  <!-- link.lost when established: the link is gone under the row. -->
+  <sce:operation name="lose_link">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+  <!-- Group row (GroupOpening): open the group's link; the host answers link.ready or link.lost. -->
+  <sce:operation name="open_multicast_link">
+    <sce:ensure cond="open"/>
+  </sce:operation>
+
+  <!-- Group row (GroupStopped): let the group's link go. -->
+  <sce:operation name="release_multicast_link">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+  <!-- dial.ended: the session ends with its last link. -->
+  <sce:operation name="end_session">
+    <sce:ensure cond="!open"/>
+  </sce:operation>
+
+</scxml>

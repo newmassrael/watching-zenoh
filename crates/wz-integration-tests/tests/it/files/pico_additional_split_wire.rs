@@ -56,7 +56,7 @@ fn forms_or_note() -> Option<PathBuf> {
     let present = [
         "single/libwz_capi_pico.so",
         "split/libwz_capi_pico.so",
-        "split/libwz_capi_pico_ext.so",
+        "split/libzext_pico.so",
     ]
     .iter()
     .all(|rel| dir.join(rel).is_file());
@@ -211,7 +211,7 @@ fn the_one_library_and_the_two_put_the_same_messages_on_the_wire() {
     let split = compile(
         &forms,
         &forms.join("split"),
-        &["wz_capi_pico", "wz_capi_pico_ext"],
+        &["wz_capi_pico", "zext_pico"],
         out_dir.path(),
         "split",
     );

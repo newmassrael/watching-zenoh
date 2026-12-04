@@ -781,8 +781,9 @@ mod tests {
     /// before its closure is let go of.
     #[test]
     fn a_token_and_a_liveliness_subscriber_are_retracted_through_the_port() {
-        let mut resources =
-            SessionResources::under(wz_session_core::policy::SessionPolicy::defaults());
+        let mut resources = SessionResources::under(
+            wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
+        );
         resources.liveliness_to_self = true;
         let shared = Arc::new(
             SharedSession::new_with_resources(

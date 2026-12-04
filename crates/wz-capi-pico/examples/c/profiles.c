@@ -15,9 +15,10 @@
  * The exchange runs three times in one process, against one library, each time with both
  * sessions opened afresh:
  *
- *   1. from configs that state nothing: the build's own defaults. The library's build states
- *      them (WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN when it is built, off unless stated), and the
- *      program reads the same variable to know which answer to expect;
+ *   1. from configs that state nothing: the build's own defaults, which the library's build
+ *      fixed. The program cannot ask a config for them, so it is told which answer to expect:
+ *      ZEXT_EXAMPLE_TIMESTAMP_OPT_IN=on when the library was built with the policy on by default,
+ *      off when it is unset;
  *   2. from configs handed the document DOC_STANDARD (zext_config_apply_document), which names the
  *      standard profile: the timestamps are seen whatever the build's default;
  *   3. from configs handed DOC_OPT_IN, the standard profile with the policy stated on in the
@@ -243,7 +244,7 @@ static void run_round(const char *what, const char *document, int opt_in) {
 }
 
 int main(void) {
-    const char *stated = getenv("WZ_POLICY_ENTITY_TIMESTAMP_OPT_IN");
+    const char *stated = getenv("ZEXT_EXAMPLE_TIMESTAMP_OPT_IN");
     int build_opt_in = stated != NULL && strcmp(stated, "on") == 0;
 
     run_round("the build's defaults, no document", NULL, build_opt_in);

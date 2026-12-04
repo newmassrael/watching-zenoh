@@ -21,7 +21,7 @@ use wz_capi_core::faces::{no_shm_clients, OpenShmClients};
 #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 use wz_capi_core::faces::{FaceEventSink, FaceSnapshot};
 use wz_capi_core::open_plan::{dial_role, AbiChoices, OpenPlan, OpenRefusal, StatedEndpoints};
-use wz_runtime_tokio::policy::SessionPolicy;
+use wz_runtime_tokio::policy::{Original, SessionPolicy};
 use wz_runtime_tokio::session::LocalDeliveryDrain;
 use wz_runtime_tokio::session_glue::TxQueueConf;
 
@@ -483,6 +483,11 @@ fn stated_endpoints(cfg: &ConfigState) -> StatedEndpoints {
 /// `wz_capi_c_config_device_requires` describes (`config-verdict`), so the two cannot read a
 /// document differently.
 ///
+/// The upstream implementation this ABI stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the config state nothing
+/// ([`SessionPolicy::of_original`]), so a plain build runs as zenoh-c does.
+pub(crate) const STANDS_IN_FOR: Original = Original::ZenohC;
+
 /// The document is read for the role the session DIALS as, because several keys are
 /// mode-dependent upstream ([`ConfigState::with_default_mode`]). It goes through wz's one reader
 /// of a stock config, in the plan.
@@ -490,7 +495,7 @@ fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
     let role = dial_role(cfg.first(MODE_KEY));
     let stated = stated_endpoints(cfg);
     let document = cfg.with_default_mode(role.to_str()).render_nested().ok();
-    let plan = OpenPlan::resolve(role, stated, document.as_deref())?;
+    let plan = OpenPlan::resolve(role, stated, document.as_deref(), STANDS_IN_FOR)?;
     // Subregions of `gateway/south` are placed by a node alone. A build with `router-node` opens
     // one where the plan fits it; a build without it has nothing here to place a remote by, and
     // the open says so and does not run without them.
@@ -1203,6 +1208,25 @@ mod policy_document_tests {
             assert_eq!(code, Z_OK);
             let handle = session_handle(z_session_loan(&session)).expect("the open made a session");
             assert_eq!(handle.session_policy().subscriber_overload().id(), value);
+            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+            z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// An open whose config states no policy runs as zenoh-c does: this ABI stands in for
+    /// zenoh-c, and the session it makes holds zenoh-c's own snapshot, not the declared defaults.
+    #[test]
+    fn a_session_that_states_no_policy_runs_as_zenoh_c_does() {
+        assert_eq!(STANDS_IN_FOR, Original::ZenohC);
+        // SAFETY: as above.
+        unsafe {
+            let (code, mut session) = open_inserting(&[]);
+            assert_eq!(code, Z_OK);
+            let handle = session_handle(z_session_loan(&session)).expect("the open made a session");
+            assert_eq!(
+                *handle.session_policy(),
+                SessionPolicy::of_original(Original::ZenohC)
+            );
             let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
             z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }

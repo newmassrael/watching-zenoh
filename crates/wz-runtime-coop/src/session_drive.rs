@@ -3425,13 +3425,17 @@ impl<D> Accept<D> for NoAccept {
 
 /// The pump of a stack whose driver is itself the datagram link: the drive loop's calls go to
 /// the driver in the slot, through the handle that keeps the slot for as long as the loop
-/// reads. What a stack with no input path of its own to advance (Zephyr's sockets: the kernel's
-/// threads run it) uses as [`SlotStack::Pump`]; one that does (lwIP) writes its own.
+/// reads. The second field is the lane an admitted session holds ([`SlotStack::Lane`]), kept
+/// for as long as the pump runs and given back when it ends; with the default `A` it is no
+/// byte at all.
 #[cfg(feature = "session-slot")]
-pub struct DriverPump<D: 'static>(pub wz_session_core::session_slot::SlotDriver<D>);
+pub struct DriverPump<D: 'static, A: 'static = core::convert::Infallible>(
+    pub wz_session_core::session_slot::SlotDriver<D>,
+    pub Option<A>,
+);
 
 #[cfg(feature = "session-slot")]
-impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
+impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for DriverPump<D, A> {
     fn service(&self) {
         self.0.service();
     }

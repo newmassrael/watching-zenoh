@@ -249,7 +249,7 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     let parsed = match role {
         Role::Dial { reads_addresses } => {
             let text = crate::endpoint::engine_text(endpoint, &mut kept);
-            let resolves = resolves::<crate::coop_host::Links>();
+            let resolves = resolves::<HostLinks>();
             dial_reader(resolves, reads_addresses)(text).map(|target| match target {
                 DialTarget::At(at) => (at, false),
                 DialTarget::Named(name) => (
@@ -276,6 +276,11 @@ fn read(endpoint: &str, role: Role) -> Result<EndpointReading, Refused> {
     };
     Ok(Ok(Endpoint::Ip { proto, named }))
 }
+
+/// The host's links as the engine reads them (`ComposedLinks::Closed`), whose network the door
+/// asks of a name.
+#[cfg(not(feature = "engine-tokio"))]
+type HostLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Closed;
 
 /// Whether the build's network answers a host name with its addresses (`SessionLinks::RESOLVES`):
 /// a host's (`getaddrinfo`), and not an image's whose platform has no resolver.
@@ -509,10 +514,7 @@ mod tests {
             reads_addresses: false,
         };
 
-        assert!(
-            resolves::<crate::coop_host::Links>(),
-            "a host build resolves"
-        );
+        assert!(resolves::<HostLinks>(), "a host build resolves");
         assert_eq!(
             read("tcp/router.example:7447", OFF),
             Ok(Ok(Endpoint::Ip {

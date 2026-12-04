@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The session's link over a serial line, its handshake, and the stack that opens it beside the
+//! The handshake of the session's link over a serial line, and the stack that opens it beside the
 //! links of another.
 //!
-//! [`SerialDriver`] is the session's outbound [`BoxedLinkDriver`] and the drive loop's
-//! [`SessionDatagramLink`] over one line: each batch is one frame of zenoh's serial framing
-//! (`wz_session_core::serial_link`), read out of the bytes the line delivers and written whole
-//! before the next. A line has its own handshake before the session's: a dial writes `INIT` and
-//! waits for `INIT|ACK` ([`SerialDial`]), and a listener answers the `INIT` it reads. Both run in
-//! the driver of the link they make, over the buffers that link reads and writes with, so a link
-//! is handed to its session the moment the handshake ends and nothing read before is lost.
+//! A link over a line is a stream link under zenoh's serial framing ([`super::SerialFraming`]),
+//! its line held as a stream link holds its socket, so it is one of the stack's own stream links
+//! and read as they are. A line has its own handshake before the session's: a dial writes `INIT`
+//! and waits for `INIT|ACK` ([`SerialDial`]), and a listener answers the `INIT` it reads. Both
+//! read into the buffer of the link they make, so a link is handed to its session the moment the
+//! handshake ends and nothing read before is lost.
 //!
 //! [`SerialLinks`] puts these beside the links of any stack of the heap profile: a `serial/`
 //! locator is dialled and listened on here, every other is the stack's, so a build without
@@ -24,567 +23,92 @@
 //! (`io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `if release_on_close {`); a dialled link
 //! lets its line go with it either way, as upstream's dialled link does when it is dropped.
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 use core::ffi::c_int;
+use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 use core::ops::Deref;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkKind, LinkRoom, LinkSendOutcome, LinkSubject,
-    LostCause, RoomAnswer, RoomWait, RxFrame, TxSlot, TxSlotGrant,
-};
-use wz_session_core::qos::Priority;
-use wz_session_core::reliability::Reliability;
 use wz_session_core::serial_link::{
-    encode_frame_stuffing, next_frame_in, pending_init_header, DestuffBuffer, HandshakeStep,
-    SerialHandshake, StuffBuffer, SERIAL_EOP, SERIAL_FLAG_ACK, SERIAL_FLAG_INIT,
-    SERIAL_MAX_COBS_BUF, SERIAL_MTU,
+    encode_frame_into, next_frame_in, pending_init_header, DestuffBuffer, HandshakeStep,
+    SerialHandshake, SERIAL_EOP, SERIAL_FLAG_ACK, SERIAL_FLAG_INIT, SERIAL_MAX_COBS_BUF,
 };
 
-use super::{SerialDevice, SerialOpen};
-use crate::ip_link::{PlacesLink, SerialKind};
+use super::{SerialDevice, SerialFraming, SerialOpen};
+use crate::erased_socket::{ErasedSocket, HoldsSocket};
+use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
-use crate::link_storage::{
-    BufferSource, RxOf, RxRegion, RxStore, TxLender, TxOf, TxRegion, TxStore,
-};
+use crate::link_storage::{BufferSource, RxOf, RxStore, TxOf};
 use crate::session_drive::{
-    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
-    SerialLocator, SessionDatagramLink, SessionLinks, WaitOn,
+    LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLocator,
+    SessionLinks, WaitOn,
 };
-use crate::udp_link::SERVICE_WAIT_MS;
-
-/// The header of a frame that carries a batch: no flag set. The receiver reads no header on the
-/// data path, as zenoh-pico's does not.
-const DATA_HEADER: u8 = 0;
-
-/// How long a service turn waits for room to write, in microseconds.
-const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
+use crate::stream_link::{StreamFlow, StreamFraming};
 
 /// The longest a dial that waits for its handshake waits, in microseconds: the connect timeout of
 /// a zenoh-pico session, which a waiting open of a program's transport is held to as well
 /// (`OPEN_WAIT_MS` in `crate::app_link`).
 const OPEN_WAIT_US: u64 = 10_000_000;
 
-/// The largest batch whose frame a buffer of `capacity` bytes holds whole: the frame adds a
-/// header, a length and a CRC (seven bytes), COBS one code byte and one more for every 254 bytes
-/// it stuffs, and the EOP; never more than the serial MTU.
-const fn payload_bound(capacity: usize) -> usize {
-    let bound = capacity.saturating_sub((capacity / 254).saturating_add(9));
-    if bound < SERIAL_MTU {
-        bound
-    } else {
-        SERIAL_MTU
+/// The room of a frame of the handshake: a header and no batch, stuffed, and its EOP.
+const HANDSHAKE_FRAME_BYTES: usize = 16;
+
+/// A frame of the handshake and how far the line has taken it.
+struct HandshakeOut {
+    bytes: [u8; HANDSHAKE_FRAME_BYTES],
+    len: usize,
+    from: usize,
+}
+
+impl HandshakeOut {
+    /// The frame of no batch behind `header`, none of it written yet.
+    fn of(header: u8) -> Result<Self, LinkOpenError> {
+        let mut bytes = [0; HANDSHAKE_FRAME_BYTES];
+        let len = encode_frame_into(header, &[], &mut bytes).map_err(|_| LinkOpenError::Refused)?;
+        Ok(Self {
+            bytes,
+            len,
+            from: 0,
+        })
+    }
+
+    /// Write what the line has not taken of the frame, as far as `line` takes it without
+    /// waiting: `true` once all of it is written; a line that fails refuses the handshake.
+    fn write<D: SerialDevice>(&mut self, line: &D) -> Result<bool, LinkOpenError> {
+        while self.from < self.len {
+            let rest = self.bytes.get(self.from..self.len).unwrap_or_default();
+            match line.write(rest) {
+                Ok(0) => return Ok(false),
+                Ok(taken) => self.from = self.from.saturating_add(taken).min(self.len),
+                Err(_) => return Err(LinkOpenError::Refused),
+            }
+        }
+        Ok(true)
     }
 }
 
-/// The session's link over one serial line `D`, its receive buffer in `B` and its outbound frames
-/// built in `T`: the heap profile's buffers, claimed from the session's tables when it lent some.
-///
-/// The receive buffer gathers what the line delivers until a frame's end marker is in it; the
-/// frame is then destuffed and checked into a buffer of the link's own and its batch handed to
-/// the session from there. A frame the line damaged is dropped and the reading goes on, as
-/// zenoh-pico drops a frame whose CRC fails. Each frame the session hands over is stuffed into the
-/// link's wire buffer and written from it; what the line does not take at once is owed and
-/// written by the next step, and the wire buffer takes no other frame until it is.
-pub struct SerialDriver<
-    D: SerialDevice,
-    B: RxStore = RxRegion,
-    T: TxStore = TxRegion,
-    M: CountKind = OneTask,
-> {
-    line: LineLease<D, M>,
-    at: SerialLocator,
-    rx: RefCell<B>,
-    /// The largest batch the receive buffer holds the frame of.
-    rx_bound: usize,
-    /// How many bytes at the front of the receive buffer were read and are not yet a frame.
-    filled: Cell<usize>,
-    /// Whether a whole frame lies in those bytes, which the next receive reads without the line.
-    ready: Cell<bool>,
-    destuffed: RefCell<DestuffBuffer>,
-    stuffed: RefCell<StuffBuffer>,
-    wire: RefCell<[u8; SERIAL_MAX_COBS_BUF]>,
-    /// The bytes of the wire buffer still to write: from, end.
-    owed: Cell<(usize, usize)>,
-    tx: TxLender<T>,
-    lost: Cell<Option<LostCause>>,
-    /// The last failure the line reported, kept for the deploy to report.
-    error: Cell<Option<D::Error>>,
-    /// The frames the copying receive let go of for want of heap room, until the loop takes them.
-    rx_drops: crate::link_storage::RxDrops,
-    owner_waits: bool,
-    /// When a dial writes its `INIT` again, after the peer's `RESET`.
-    resend_at_us: Cell<Option<u64>>,
-}
-
-impl<D: SerialDevice, B: RxStore, T: TxStore, M: CountKind> SerialDriver<D, B, T, M> {
-    /// The link over `line`, which `at` named, receiving into `rx` and building its frames in
-    /// `tx`. Its handshake is its maker's to run: a link handed to a session has made it.
-    pub fn over(line: LineLease<D, M>, at: SerialLocator, mut rx: B, tx: T) -> Self {
-        let rx_bound = payload_bound(rx.capacity());
-        Self {
-            line,
-            at,
-            rx: RefCell::new(rx),
-            rx_bound,
-            filled: Cell::new(0),
-            ready: Cell::new(false),
-            destuffed: RefCell::new(DestuffBuffer::new()),
-            stuffed: RefCell::new(StuffBuffer::new()),
-            wire: RefCell::new([0; SERIAL_MAX_COBS_BUF]),
-            owed: Cell::new((0, 0)),
-            tx: TxLender::new(tx),
-            lost: Cell::new(None),
-            error: Cell::new(None),
-            rx_drops: crate::link_storage::RxDrops::new(),
-            owner_waits: false,
-            resend_at_us: Cell::new(None),
-        }
+/// Read what `line` has queued into `bytes` behind the `filled` read before, without waiting:
+/// `true` when bytes were read, `false` when none are queued or no room is left; a line that fails
+/// or hangs up refuses the handshake.
+fn read_line<D: SerialDevice>(
+    line: &D,
+    bytes: &mut [u8],
+    filled: &mut usize,
+) -> Result<bool, LinkOpenError> {
+    let room = bytes.get_mut(*filled..).unwrap_or_default();
+    if room.is_empty() {
+        return Ok(false);
     }
-
-    /// The link, waited on by its owner when its line can be ([`SessionDatagramLink::input_wait`]),
-    /// set where the link lies.
-    pub fn wait_by_owner(&mut self) {
-        self.owner_waits = self.line.input_wait().is_some();
-    }
-
-    /// The most recent failure the line reported, if it has failed.
-    pub fn error(&self) -> Option<D::Error> {
-        self.error.get()
-    }
-
-    /// The link is gone, for `cause`; the first cause is the one kept.
-    fn end(&self, cause: LostCause) {
-        if self.lost.get().is_none() {
-            self.lost.set(Some(cause));
+    match line.try_read(room) {
+        Ok(Some(0)) | Err(_) => Err(LinkOpenError::Refused),
+        Ok(Some(read)) => {
+            *filled = filled.saturating_add(read);
+            Ok(true)
         }
-    }
-
-    /// The line failed with `error`: the link ends, and nothing it owed is written.
-    fn fail(&self, error: D::Error) {
-        self.error.set(Some(error));
-        self.end(LostCause::OsError(0));
-        self.owed.set((0, 0));
-    }
-
-    fn owes(&self) -> bool {
-        let (from, end) = self.owed.get();
-        from < end
-    }
-
-    /// Write what the link owes the line, without waiting: `true` once nothing is owed (or the
-    /// link has ended), `false` when the line took less than all of it.
-    fn write_owed(&self) -> bool {
-        loop {
-            let (from, end) = self.owed.get();
-            if from >= end {
-                return true;
-            }
-            if self.lost.get().is_some() {
-                self.owed.set((0, 0));
-                return true;
-            }
-            let wrote = {
-                let wire = self.wire.borrow();
-                self.line.write(wire.get(from..end).unwrap_or_default())
-            };
-            match wrote {
-                Ok(0) => return false,
-                Ok(taken) => self.owed.set((from.saturating_add(taken).min(end), end)),
-                Err(error) => {
-                    self.fail(error);
-                    return true;
-                }
-            }
-        }
-    }
-
-    /// Frame `payload` behind `header` and write it, as far as the line takes it now. A link
-    /// still owing the frame before has no wire buffer for it, and refuses it as having no slot.
-    fn send_frame(&self, header: u8, payload: &[u8]) -> LinkSendOutcome {
-        if !self.write_owed() {
-            return LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot);
-        }
-        if self.lost.get().is_some() {
-            return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
-        }
-        let encoded = {
-            let mut wire = self.wire.borrow_mut();
-            encode_frame_stuffing(
-                header,
-                payload,
-                &mut wire[..],
-                &mut self.stuffed.borrow_mut(),
-            )
-        };
-        let Ok(len) = encoded else {
-            return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
-        };
-        self.owed.set((0, len));
-        self.write_owed();
-        if self.lost.get().is_some() {
-            LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
-        } else {
-            LinkSendOutcome::Sent
-        }
-    }
-
-    /// Hand the next whole frame's header and payload to `f`, reading the line until there is one
-    /// or nothing more is queued; `false` when there is none. The payload is lent from the link's
-    /// destuffing buffer for the call.
-    fn next_frame(&self, f: &mut dyn FnMut(u8, &[u8])) -> bool {
-        if self.lost.get().is_some() {
-            return false;
-        }
-        let mut rx = self.rx.borrow_mut();
-        // A link of a pool that holds no buffer and finds none free reads nothing: what its peer
-        // sent waits on the line.
-        let Some(bytes) = rx.bytes() else {
-            return false;
-        };
-        let mut filled = self.filled.get().min(bytes.len());
-        let mut destuffed = self.destuffed.borrow_mut();
-        let handed = loop {
-            match next_frame_in(bytes, &mut filled, &mut destuffed) {
-                Some(Ok((header, payload))) => {
-                    f(header, payload);
-                    break true;
-                }
-                Some(Err(_)) => continue,
-                None => {}
-            }
-            let room = bytes.get_mut(filled..).unwrap_or_default();
-            if room.is_empty() {
-                break false;
-            }
-            match self.line.try_read(room) {
-                Ok(Some(0)) => {
-                    self.end(LostCause::PeerClosed);
-                    break false;
-                }
-                Ok(Some(n)) => filled = filled.saturating_add(n),
-                Ok(None) => break false,
-                Err(error) => {
-                    self.error.set(Some(error));
-                    self.end(LostCause::OsError(0));
-                    break false;
-                }
-            }
-        };
-        self.ready.set(
-            bytes
-                .get(..filled)
-                .unwrap_or_default()
-                .contains(&SERIAL_EOP),
-        );
-        self.filled.set(filled);
-        // Nothing of the link's own is left in a pooled buffer: it goes back for any link to read
-        // into.
-        if rx.pooled() && filled == 0 {
-            rx.idle();
-        }
-        handed
-    }
-
-    /// Hand the next batch to `f`: a frame's payload, its header unread; a frame with none is
-    /// passed over.
-    fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        loop {
-            let mut empty = false;
-            let handed = self.next_frame(&mut |_header, payload| {
-                if payload.is_empty() {
-                    empty = true;
-                } else {
-                    f(payload);
-                }
-            });
-            if !handed || !empty {
-                return handed;
-            }
-        }
-    }
-
-    /// One step of a dial's handshake at `now_us` on the opener's clock: the peer's `INIT|ACK`
-    /// makes the link, its `RESET` has the `INIT` written again once the locator's `tout` has
-    /// passed, and any other answer, or a line that ends, refuses the dial; `None` while it waits.
-    fn dial_step(&self, now_us: u64) -> Option<Result<(), LinkOpenError>> {
-        self.write_owed();
-        if let Some(at) = self.resend_at_us.get() {
-            if now_us < at {
-                return None;
-            }
-            self.resend_at_us.set(None);
-            // A line that failed the write ends the dial; one still writing the last INIT has it
-            // answered as the next.
-            let resent = self.send_frame(SERIAL_FLAG_INIT, &[]);
-            if resent == LinkSendOutcome::Dropped(LinkDropCause::WriterGone) {
-                return Some(Err(LinkOpenError::Refused));
-            }
-        }
-        let initiator = SerialHandshake::initiator();
-        let mut answer = None;
-        if !self.next_frame(&mut |header, _payload| answer = Some(initiator.on_header(header))) {
-            return self.lost.get().map(|_| Err(LinkOpenError::Refused));
-        }
-        match answer? {
-            HandshakeStep::Connected => Some(Ok(())),
-            HandshakeStep::Throttle => {
-                let tout_us = self.at.options.timeout_us;
-                self.resend_at_us.set(Some(now_us.saturating_add(tout_us)));
-                None
-            }
-            HandshakeStep::Failed | HandshakeStep::EmitAndConnect(_) => {
-                Some(Err(LinkOpenError::Refused))
-            }
-        }
-    }
-
-    /// One step of a listener's handshake: read what the line holds and answer the last `INIT` an
-    /// end marker closed with `INIT|ACK`, `true` once answered. Every other frame, and the
-    /// bytes before them, are stale: a peer that dials writes nothing but its `INIT` until it is
-    /// answered. The `INIT` is searched for behind stale bytes the line left in front of it
-    /// (`pending_init_header`), because the peer writes it once. A line that fails or hangs up
-    /// is [`LinkOpenError::Refused`].
-    fn accept_step(&self) -> Result<bool, LinkOpenError> {
-        let init = {
-            let mut rx = self.rx.borrow_mut();
-            let Some(bytes) = rx.bytes() else {
-                return Ok(false);
-            };
-            let mut filled = self.filled.get().min(bytes.len());
-            loop {
-                let room = bytes.get_mut(filled..).unwrap_or_default();
-                if room.is_empty() {
-                    break;
-                }
-                match self.line.try_read(room) {
-                    Ok(Some(0)) => return Err(LinkOpenError::Refused),
-                    Ok(Some(n)) => filled = filled.saturating_add(n),
-                    Ok(None) => break,
-                    Err(error) => {
-                        self.error.set(Some(error));
-                        return Err(LinkOpenError::Refused);
-                    }
-                }
-            }
-            let held = bytes.get(..filled).unwrap_or_default();
-            let init = pending_init_header(held);
-            // What an end marker closed has been searched; the tail after the last one may be the
-            // start of a frame, unless it fills the buffer and so can be none.
-            let spent = match held.iter().rposition(|&byte| byte == SERIAL_EOP) {
-                _ if init.is_some() => filled,
-                Some(eop) => eop.saturating_add(1),
-                None if filled == bytes.len() => filled,
-                None => 0,
-            };
-            bytes.copy_within(spent..filled, 0);
-            self.filled.set(filled.saturating_sub(spent));
-            init
-        };
-        if init.is_none() {
-            return Ok(false);
-        }
-        match self.send_frame(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]) {
-            LinkSendOutcome::Sent => Ok(true),
-            _ => Err(LinkOpenError::Refused),
-        }
+        Ok(None) => Ok(false),
     }
 }
-
-impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: CountKind>
-    BoxedLinkDriver for SerialDriver<D, B, T, M>
-{
-    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
-        self.send_frame(DATA_HEADER, bytes)
-    }
-
-    // A link that owes the line nothing has room: the frame is tried, and what the line does not
-    // take is owed, which makes the next frame wait here for the line to take it.
-    fn wait_for_room(&self, _priority: Priority, wait: RoomWait) -> RoomAnswer {
-        if self.write_owed() {
-            return if self.tx.claimable() {
-                RoomAnswer::at_once(LinkRoom::Free)
-            } else {
-                RoomAnswer::at_once(LinkRoom::Congested)
-            };
-        }
-        let (room, waited_us) = self.line.wait_writable(wait.wait_us());
-        let room = if room && self.write_owed() {
-            LinkRoom::Free
-        } else {
-            LinkRoom::Congested
-        };
-        RoomAnswer { room, waited_us }
-    }
-
-    // A slot is lent only while the wire buffer is free for the frame the session encodes into it.
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-        if !self.write_owed() {
-            return None;
-        }
-        self.tx.acquire(0)
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        self.tx.storage(slot)
-    }
-
-    // The batch is stuffed out of its slot into the wire buffer at once, so the slot goes back
-    // here.
-    fn tx_slot_send(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        _reliability: Reliability,
-        _priority: Priority,
-    ) -> LinkSendOutcome {
-        match self.tx.take(slot, start, len) {
-            Some(batch) => self.send_frame(DATA_HEADER, batch),
-            None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-        }
-    }
-
-    fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.release(slot);
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_spare(&self) -> bool {
-        self.tx.spare()
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_claimable(&self) -> bool {
-        self.tx.claimable()
-    }
-
-    fn open_blocking(&self) {}
-
-    // The session's Close frame has been handed over; what is owed of it is tried once more. The
-    // line itself goes with the link, or stays with the listener that keeps it.
-    fn close_blocking(&self) {
-        self.write_owed();
-        self.end(LostCause::PeerClosed);
-        self.owed.set((0, 0));
-    }
-
-    // A device's path names both ends, as upstream names a dialled serial link's; a pin pair has
-    // no name a locator row holds.
-    fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        match &self.at.line {
-            SerialLine::Device(path) => Some(LinkEnds::named(
-                LinkKind::Serial,
-                path.as_str(),
-                path.as_str(),
-            )),
-            SerialLine::Pins { .. } => None,
-        }
-    }
-
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        static SERIAL: LinkSubject = LinkSubject {
-            kind: Some(LinkKind::Serial),
-            ..LinkSubject::UNKNOWN
-        };
-        Some(&SERIAL)
-    }
-
-    fn link_mtu(&self) -> usize {
-        if self.tx.lends() {
-            self.tx.slot_len().min(SERIAL_MTU)
-        } else {
-            SERIAL_MTU
-        }
-    }
-
-    fn link_rx_capacity(&self) -> usize {
-        self.rx_bound
-    }
-}
-
-impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: CountKind>
-    SessionDatagramLink for SerialDriver<D, B, T, M>
-{
-    fn service(&self) {
-        if self.owes() {
-            self.write_owed();
-        }
-        if self.lost.get().is_none() && !self.ready.get() && !self.owner_waits {
-            if !self.owes() {
-                self.line.wait_readable(SERVICE_WAIT_MS);
-            } else if self.line.wait_writable(SERVICE_WAIT_US).0 {
-                self.write_owed();
-            }
-        }
-    }
-
-    fn try_recv(&self) -> Option<RxFrame> {
-        crate::link_storage::copied_receive(self, &self.rx_drops)
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
-    }
-
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.receive(f)
-    }
-
-    // A batch is lent from the link's destuffing buffer, which a receive alone writes
-    // (`Self::next_frame`, for a batch and for a dial's answer), never a service, which waits on
-    // the line and writes what is owed: what a receive lent lies there until the link is next
-    // asked to receive. A session whose round reads its records where they lie needs this; a link
-    // that answered the provided `false` would have every sample with a payload refused there.
-    fn lends_until_next_receive(&self) -> bool {
-        true
-    }
-
-    fn lost(&self) -> Option<LostCause> {
-        self.lost.get()
-    }
-
-    fn holds_input(&self) -> bool {
-        self.ready.get()
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn waits_for_buffer(&self) -> bool {
-        self.rx.try_borrow().is_ok_and(|rx| rx.starved())
-    }
-
-    fn owes_write(&self) -> bool {
-        self.owes()
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn write_owed_now(&self) {
-        if self.owes() {
-            self.write_owed();
-        }
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        if self.owner_waits {
-            self.line.input_wait()
-        } else {
-            None
-        }
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        self.line.room_wait()
-    }
-}
-
-/// A serial link of a stack whose sessions count its handles as `N` does: its buffers are of
-/// tables flagged as `N` flags the cells it is placed in. The stack the serial links wrap places
-/// it as one of its own links ([`PlacesLink`]).
-pub type SerialDriverOf<D, N> = SerialDriver<D, RxOf<N>, TxOf<N>, <N as CountKind>::Shared>;
-
-/// The kind a serial link over the line `D` is to the stack that places it.
-type SerialKindOf<D, N> = SerialKind<SerialDriverOf<D, N>>;
 
 /// What a listener keeps of its line between the links over it: the line, while the listener
 /// keeps it open and no link holds it, and whether a link holds it now. The line has one owner at
@@ -663,6 +187,39 @@ impl<D, M: CountKind> LineLease<D, M> {
     }
 }
 
+// The lease is the socket of the link that holds the line: asked as the line is.
+impl<D: SerialDevice, M: CountKind> SerialDevice for LineLease<D, M> {
+    type Error = D::Error;
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, D::Error> {
+        self.line.write(bytes)
+    }
+
+    fn wait_readable(&self, timeout_ms: c_int) {
+        self.line.wait_readable(timeout_ms);
+    }
+
+    fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+        self.line.wait_writable(timeout_us)
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, D::Error> {
+        self.line.try_read(buf)
+    }
+
+    fn discard_queued(&self) -> Result<(), D::Error> {
+        self.line.discard_queued()
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.line.input_wait()
+    }
+
+    fn room_wait(&self) -> Option<WaitOn> {
+        self.line.room_wait()
+    }
+}
+
 impl<D, M: CountKind> Deref for LineLease<D, M> {
     type Target = D;
 
@@ -684,12 +241,15 @@ impl<D, M: CountKind> Drop for LineLease<D, M> {
 }
 
 /// What every serial link of a [`SerialLinks`] is given besides its line: the session's tables
-/// and cells when it lent them, the slots its frames are encoded into, and whether its owner
-/// waits.
+/// and cells when it lent them, the slots its frames are encoded into, whether its owner waits,
+/// and whether it keeps what its line did not take.
 struct SerialShape<N: CountKind> {
     lent: N::Buffers,
     cells: N::Cells,
     owner_waits: bool,
+    /// Whether a link keeps what its line did not take ([`SessionLinks::owe_streams`]).
+    #[cfg(feature = "tx-stream-owed")]
+    owes_streams: bool,
     tx_slots: usize,
     tx_capacity: usize,
 }
@@ -709,6 +269,8 @@ impl<N: CountKind> Default for SerialShape<N> {
             lent: Default::default(),
             cells: Default::default(),
             owner_waits: false,
+            #[cfg(feature = "tx-stream-owed")]
+            owes_streams: true,
             tx_slots: 0,
             tx_capacity: 0,
         }
@@ -716,62 +278,171 @@ impl<N: CountKind> Default for SerialShape<N> {
 }
 
 impl<N: CountKind> SerialShape<N> {
-    /// The link over `line`, which `at` named, placed in a cell by the stack `T` as one of its
-    /// own before its handshake: its receive buffer holds the largest frame, and its buffers and
-    /// cell are claimed as every link's of the stack are, [`LinkOpenError::Exhausted`] when the
-    /// session's have none left.
+    /// The buffers of one link, claimed as every link's of the stack are: its receive buffer
+    /// holds the largest frame; [`LinkOpenError::Exhausted`] when the session's have none left.
+    fn buffers(&self) -> Result<(RxOf<N>, TxOf<N>), LinkOpenError> {
+        self.lent
+            .buffers(SERIAL_MAX_COBS_BUF, self.tx_slots, self.tx_capacity)
+    }
+
+    /// The link over `line`, which `at` named, its handshake made and `held` bytes of what the
+    /// line delivered after it at the front of `rx`: a stream link under the serial framing,
+    /// placed in a cell by the stack `T` as one of its own stream links;
+    /// [`LinkOpenError::Exhausted`] when no cell is free.
     fn link<D, T>(
         &self,
         line: LineLease<D, N::Shared>,
         at: SerialLocator,
-    ) -> Result<T::Placed, LinkOpenError>
+        rx: RxOf<N>,
+        held: usize,
+        tx: TxOf<N>,
+    ) -> Result<OpenedLink<T::Pump, N>, LinkOpenError>
     where
         D: SerialDevice + 'static,
-        T: PlacesLink<SerialKindOf<D, N>, N>,
+        T: PlacesStream<N>,
+        N::Flag: HoldsSocket<LineLease<D, N::Shared>>,
     {
-        let (rx, tx) = self
-            .lent
-            .buffers(SERIAL_MAX_COBS_BUF, self.tx_slots, self.tx_capacity)?;
         let owner_waits = self.owner_waits;
+        #[cfg(feature = "tx-stream-owed")]
+        let owes_streams = self.owes_streams;
         // A line's ends are its device's name, which every row of the build holds.
-        T::place(&self.cells, true, |place| {
-            let link = place.write(SerialDriver::over(line, at, rx, tx));
+        let placed = T::place(&self.cells, true, |place| {
+            let link = StreamFlow::erased_in(
+                place,
+                ErasedSocket::line(line),
+                rx,
+                held,
+                tx,
+                StreamFraming::Serial(SerialFraming::new(at)),
+            );
             if owner_waits {
                 link.wait_by_owner();
             }
+            #[cfg(feature = "tx-stream-owed")]
+            link.owe_stream(owes_streams);
             link
-        })
+        })?;
+        Ok(T::opened(placed))
     }
 }
 
-/// A `serial/` dial under way ([`SessionLinks::begin_initiator`]): its line open, its `INIT`
-/// written, and the peer's answer asked for at each poll, timed on the opener's clock. Its link is
-/// placed by the stack `T` the serial links wrap.
-pub struct SerialDial<O: SerialOpen, T, N: CountKind = OneTask>
-where
-    O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
-{
-    link: Option<T::Placed>,
-    opener: O,
+/// A `serial/` dial under way: its line open, its `INIT` written, and the peer's answer read
+/// into the buffer of the link it makes.
+struct SerialDialing<D, N: CountKind> {
+    line: LineLease<D, N::Shared>,
+    at: SerialLocator,
+    rx: RxOf<N>,
+    tx: TxOf<N>,
+    /// How many bytes at the front of the receive buffer were read and are not yet a frame.
+    filled: usize,
+    /// What the line has not taken of the `INIT`.
+    init: HandshakeOut,
+    /// When the `INIT` is written again, after the peer's `RESET`.
+    resend_at_us: Option<u64>,
+    destuffed: DestuffBuffer,
 }
 
-impl<O: SerialOpen, T, N: CountKind> PendingDial<T::Pump, N> for SerialDial<O, T, N>
+impl<D: SerialDevice, N: CountKind> SerialDialing<D, N> {
+    /// One step of the dial at `now_us` on the opener's clock, without waiting: the peer's
+    /// `INIT|ACK` makes the link, with what the line delivered behind it at the front of the
+    /// receive buffer, its `RESET` has the `INIT` written again once the locator's `tout` has
+    /// passed, and any other answer, or a line that fails or ends, refuses the dial; `None` while
+    /// it waits.
+    fn step(&mut self, now_us: u64) -> Option<Result<usize, LinkOpenError>> {
+        if let Some(at) = self.resend_at_us {
+            if now_us < at {
+                return None;
+            }
+            self.resend_at_us = None;
+            self.init.from = 0;
+        }
+        match self.init.write(&self.line) {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(refused) => return Some(Err(refused)),
+        }
+        let initiator = SerialHandshake::initiator();
+        // A link of a pool that holds no buffer and finds none free reads nothing yet.
+        let bytes = self.rx.bytes()?;
+        loop {
+            match next_frame_in(bytes, &mut self.filled, &mut self.destuffed) {
+                Some(Ok((header, _payload))) => {
+                    return match initiator.on_header(header) {
+                        HandshakeStep::Connected => Some(Ok(self.filled)),
+                        HandshakeStep::Throttle => {
+                            let tout_us = self.at.options.timeout_us;
+                            self.resend_at_us = Some(now_us.saturating_add(tout_us));
+                            None
+                        }
+                        HandshakeStep::Failed | HandshakeStep::EmitAndConnect(_) => {
+                            Some(Err(LinkOpenError::Refused))
+                        }
+                    };
+                }
+                // A frame the line damaged is passed over.
+                Some(Err(_)) => continue,
+                None => {}
+            }
+            match read_line(&self.line, bytes, &mut self.filled) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(refused) => return Some(Err(refused)),
+            }
+        }
+    }
+}
+
+/// The handshake of a `serial/` dial over the line `D` for sessions that count as `N` does, as a
+/// cell holds it: taken out whole once the peer answers.
+type DialCell<D, N> = RefCell<Option<SerialDialing<D, N>>>;
+
+/// A `serial/` dial ([`SessionLinks::begin_initiator`]): asked at each poll, without waiting,
+/// until the peer answers its `INIT`, timed on the opener's clock. Its handshake lies in a cell of
+/// the table its link is made in, or on the heap where the stack's links are, so a dial is a
+/// handle. Its link is placed by the stack `T` the serial links wrap.
+pub struct SerialDial<O: SerialOpen, T, N: CountKind = OneTask> {
+    dialing: Option<CellRc<DialCell<O::Device, N>, N>>,
+    opener: O,
+    shape: SerialShape<N>,
+    placing: PhantomData<fn() -> T>,
+}
+
+impl<O, T, N> PendingDial<T::Pump, N> for SerialDial<O, T, N>
 where
+    O: SerialOpen,
     O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    T: PlacesStream<N>,
+    N: CountKind,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
-        let answer = T::driver(self.link.as_ref()?)?.dial_step(self.opener.now_us())?;
-        let link = self.link.take()?;
-        Some(answer.map(|()| T::opened(link)))
+        let now_us = self.opener.now_us();
+        let made = self
+            .dialing
+            .as_deref()?
+            .borrow_mut()
+            .as_mut()?
+            .step(now_us)?;
+        // The dial's cell goes back before its link claims one, so the two hold one cell of the
+        // table between them, as the link alone does.
+        let cell = self.dialing.take()?;
+        let dialing = cell.borrow_mut().take();
+        drop(cell);
+        let dialing = dialing?;
+        Some(made.and_then(|held| {
+            self.shape
+                .link::<O::Device, T>(dialing.line, dialing.at, dialing.rx, held, dialing.tx)
+        }))
     }
 }
 
-impl<O: SerialOpen, T, N: CountKind> SerialDial<O, T, N>
+impl<O, T, N> SerialDial<O, T, N>
 where
+    O: SerialOpen,
     O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    T: PlacesStream<N>,
+    N: CountKind,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
     /// The dial, waited out: asked again each time the line has something to read or the
     /// `INIT` is due again, until the peer answers or [`OPEN_WAIT_US`] has passed on the
@@ -783,28 +454,23 @@ where
                 return made;
             }
             let now = self.opener.now_us();
-            let link = self
-                .link
-                .as_ref()
-                .and_then(T::driver)
-                .ok_or(LinkOpenError::Refused)?;
+            let cell = self.dialing.as_deref().ok_or(LinkOpenError::Refused)?;
+            let held = cell.borrow();
+            let dialing = held.as_ref().ok_or(LinkOpenError::Refused)?;
             if now >= deadline {
                 return Err(LinkOpenError::Refused);
             }
-            let until = link.resend_at_us.get().unwrap_or(deadline).min(deadline);
+            let until = dialing.resend_at_us.unwrap_or(deadline).min(deadline);
             let wait_ms = until.saturating_sub(now).div_ceil(1_000);
-            link.line
+            dialing
+                .line
                 .wait_readable(c_int::try_from(wait_ms).unwrap_or(c_int::MAX));
         }
     }
 }
 
 /// A dial of [`SerialLinks`] over the stack `T`: the stack's, or a serial one.
-pub enum SerialLinksDial<D, O: SerialOpen, T, N: CountKind = OneTask>
-where
-    O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
-{
+pub enum SerialLinksDial<D, O: SerialOpen, T, N: CountKind = OneTask> {
     /// A dial of the stack the serial links stand beside.
     Links(D),
     /// A `serial/` dial.
@@ -816,8 +482,9 @@ where
     D: PendingDial<T::Pump, N>,
     O: SerialOpen,
     O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    T: PlacesStream<N>,
     N: CountKind,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
         match self {
@@ -832,12 +499,61 @@ impl<D, O, T, N> From<OpenedLink<T::Pump, N>> for SerialLinksDial<D, O, T, N>
 where
     D: From<OpenedLink<T::Pump, N>>,
     O: SerialOpen,
-    O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    T: SessionLinks<N>,
     N: CountKind,
 {
     fn from(opened: OpenedLink<T::Pump, N>) -> Self {
         Self::Links(D::from(opened))
+    }
+}
+
+/// A line a listener waits on for its peer's `INIT`, and the buffers of the link it makes.
+struct SerialAccepting<D, N: CountKind> {
+    line: LineLease<D, N::Shared>,
+    rx: RxOf<N>,
+    tx: TxOf<N>,
+    /// How many bytes at the front of the receive buffer were read and are not yet searched.
+    filled: usize,
+    /// The `INIT|ACK` that answers the peer's `INIT`, once one is read, and how far the line has
+    /// taken it.
+    answer: Option<HandshakeOut>,
+}
+
+impl<D: SerialDevice, N: CountKind> SerialAccepting<D, N> {
+    /// One step of the listener's handshake, without waiting: read what the line holds and answer
+    /// the last `INIT` an end marker closed with `INIT|ACK`, `true` once the answer is written
+    /// whole. Every other frame, and the bytes before them, are stale: a peer that dials writes
+    /// nothing but its `INIT` until it is answered. The `INIT` is searched for behind stale bytes
+    /// the line left in front of it (`pending_init_header`), because the peer writes it once. A
+    /// line that fails or hangs up is [`LinkOpenError::Refused`].
+    fn step(&mut self) -> Result<bool, LinkOpenError> {
+        if self.answer.is_none() {
+            let Some(bytes) = self.rx.bytes() else {
+                return Ok(false);
+            };
+            while read_line(&self.line, bytes, &mut self.filled)? {}
+            let filled = self.filled;
+            let held = bytes.get(..filled).unwrap_or_default();
+            let init = pending_init_header(held);
+            // What an end marker closed has been searched; the tail after the last one may be the
+            // start of a frame, unless it fills the buffer and so can be none.
+            let spent = match held.iter().rposition(|&byte| byte == SERIAL_EOP) {
+                _ if init.is_some() => filled,
+                Some(eop) => eop.saturating_add(1),
+                None if filled == bytes.len() => filled,
+                None => 0,
+            };
+            bytes.copy_within(spent..filled, 0);
+            self.filled = filled.saturating_sub(spent);
+            if init.is_none() {
+                return Ok(false);
+            }
+            self.answer = Some(HandshakeOut::of(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK)?);
+        }
+        match self.answer.as_mut() {
+            Some(answer) => answer.write(&self.line),
+            None => Ok(false),
+        }
     }
 }
 
@@ -846,31 +562,24 @@ where
 /// `INIT` written once the listen returns is not cleared by a later open; the next accept waits
 /// for the link over it to end, as upstream's waits while its link is connected
 /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs` @ `while is_connected.load(Ordering::Acquire) {`).
-/// A link made waits on the line for the peer's `INIT` (`waiting`) and is handed over once it
-/// is answered. Its links are placed by the stack `T` the serial links wrap.
-pub struct SerialListener<O: SerialOpen, T, N: CountKind>
-where
-    O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
-{
+/// The line waits for the peer's `INIT` (`waiting`), and its link is made once the `INIT` is
+/// answered. Its links are placed by the stack `T` the serial links wrap.
+pub struct SerialListener<O: SerialOpen, T, N: CountKind> {
     opener: O,
     at: SerialLocator,
     shape: SerialShape<N>,
-    waiting: RefCell<Option<T::Placed>>,
+    waiting: RefCell<Option<SerialAccepting<O::Device, N>>>,
     /// Where the line is kept between links when the locator does not release it on close, and
     /// whether a link holds it now ([`LineLease`]).
     home: HomeOf<O::Device, N::Shared>,
+    placing: PhantomData<fn() -> T>,
 }
 
-impl<O: SerialOpen, T, N: CountKind> SerialListener<O, T, N>
-where
-    O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
-{
+impl<O: SerialOpen, T, N: CountKind> SerialListener<O, T, N> {
     /// Take the line for the next link and wait on it for the peer's `INIT` (`waiting`): the
-    /// line kept between links, or the line opened now. `false`, with nothing taken, while a link
-    /// still holds the line. Only this listener lends the line, so a line found free stays free
-    /// until the lease below takes it.
+    /// line kept between links, or the line opened now, and the buffers of its link. `false`,
+    /// with nothing taken, while a link still holds the line. Only this listener lends the line,
+    /// so a line found free stays free until the lease below takes it.
     fn wait_on_line(&self) -> Result<bool, LinkOpenError> {
         let free = <N::Shared as CountKind>::with_local::<LineHome<O::Device>, _>(
             &self.home,
@@ -884,32 +593,49 @@ where
             None => self.opener.open(&self.at)?,
         };
         let line = LineLease::homed(line, self.home.clone());
-        let link = self.shape.link::<O::Device, T>(line, self.at)?;
-        *self.waiting.borrow_mut() = Some(link);
+        let (rx, tx) = self.shape.buffers()?;
+        *self.waiting.borrow_mut() = Some(SerialAccepting {
+            line,
+            rx,
+            tx,
+            filled: 0,
+            answer: None,
+        });
         Ok(true)
     }
 }
 
-impl<O: SerialOpen, T, N: CountKind> LinkListener<T::Pump, N> for SerialListener<O, T, N>
+impl<O, T, N> LinkListener<T::Pump, N> for SerialListener<O, T, N>
 where
+    O: SerialOpen,
     O::Device: 'static,
-    T: PlacesLink<SerialKindOf<O::Device, N>, N>,
+    T: PlacesStream<N>,
+    N: CountKind,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
     fn local(&self) -> Locator {
         Locator::Serial(self.at)
     }
 
     fn accept(&self) -> Result<Option<OpenedLink<T::Pump, N>>, LinkOpenError> {
-        if self.waiting.borrow().is_none() && !self.wait_on_line()? {
+        let idle = self.waiting.borrow().is_none();
+        if idle && !self.wait_on_line()? {
             return Ok(None);
         }
-        let step = match self.waiting.borrow().as_ref().and_then(T::driver) {
-            Some(link) => link.accept_step(),
+        let step = match self.waiting.borrow_mut().as_mut() {
+            Some(one) => one.step(),
             None => return Ok(None),
         };
         match step {
             Ok(false) => Ok(None),
-            Ok(true) => Ok(self.waiting.borrow_mut().take().map(T::opened)),
+            Ok(true) => {
+                let Some(one) = self.waiting.borrow_mut().take() else {
+                    return Ok(None);
+                };
+                self.shape
+                    .link::<O::Device, T>(one.line, self.at, one.rx, one.filled, one.tx)
+                    .map(Some)
+            }
             // A line that failed is let go, kept or not, and opened again by the next call.
             Err(_) => {
                 self.waiting.borrow_mut().take();
@@ -927,16 +653,15 @@ where
         self.waiting
             .borrow()
             .as_ref()
-            .and_then(T::driver)
-            .and_then(|link| link.line.input_wait())
+            .and_then(|one| one.line.input_wait())
     }
 }
 
 /// The links of the stack `S` and serial links beside them, over the lines `O` opens: a
 /// `serial/` locator is dialled and listened on here, any other is the stack's. Serial links take
 /// their buffers and cells from what the session lends the stack, and are placed by the stack as
-/// one of its own links ([`PlacesLink`]). `N` is how the sessions they serve
-/// count the handles on a link, as `S`'s sessions do.
+/// its own stream links ([`PlacesStream`]), read as it reads every link of its own. `N` is how
+/// the sessions they serve count the handles on a link, as `S`'s sessions do.
 pub struct SerialLinks<S, O, N: CountKind = OneTask> {
     links: S,
     opener: O,
@@ -970,6 +695,8 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
                 lent: Default::default(),
                 cells: Default::default(),
                 owner_waits: self.shape.owner_waits,
+                #[cfg(feature = "tx-stream-owed")]
+                owes_streams: self.shape.owes_streams,
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
             },
@@ -983,30 +710,46 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
         self
     }
 
-    /// A dial of the line `at` names: the line opened and what it holds thrown away before the
-    /// `INIT`, as upstream clears its port before it connects; the link is made then, so the
-    /// peer's answer is read into its buffer.
-    fn dial_serial(&self, at: SerialLocator) -> Result<SerialDial<O, S, N>, LinkOpenError>
+    /// A dial of the line `at` names: a cell claimed for its handshake, the line opened and what
+    /// it holds thrown away before the `INIT`, as upstream clears its port before it connects, and
+    /// the link's buffers claimed, so the peer's answer is read into its buffer. The cell is
+    /// claimed first, so a dial the table has no cell for is refused before the line is opened.
+    fn dial_serial<T>(&self, at: SerialLocator) -> Result<SerialDial<O, T, N>, LinkOpenError>
     where
         O: Clone,
         O::Device: 'static,
-        S: PlacesLink<SerialKindOf<O::Device, N>, N>,
     {
+        let cell = CellRc::<DialCell<O::Device, N>, N>::claim_of(&self.shape.cells)
+            .ok_or(LinkOpenError::Exhausted)?;
         let line = LineLease::owned(self.opener.open(&at)?);
         line.discard_queued().map_err(|_| LinkOpenError::Refused)?;
-        let link = self.shape.link::<O::Device, S>(line, at)?;
-        let driver = S::driver(&link).ok_or(LinkOpenError::Refused)?;
-        if driver.send_frame(SERIAL_FLAG_INIT, &[]) != LinkSendOutcome::Sent {
-            return Err(LinkOpenError::Refused);
-        }
+        let (rx, tx) = self.shape.buffers()?;
+        let mut init = HandshakeOut::of(SERIAL_FLAG_INIT)?;
+        init.write(&line)?;
+        let dialing = cell
+            .made(|place| {
+                place.write(RefCell::new(Some(SerialDialing {
+                    line,
+                    at,
+                    rx,
+                    tx,
+                    filled: 0,
+                    init,
+                    resend_at_us: None,
+                    destuffed: DestuffBuffer::new(),
+                })))
+            })
+            .ok_or(LinkOpenError::Exhausted)?;
         Ok(SerialDial {
-            link: Some(link),
+            dialing: Some(dialing),
             opener: self.opener.clone(),
+            shape: self.shape,
+            placing: PhantomData,
         })
     }
 
     /// Serial links that lend the session `slots` buffers of `bytes` each to encode its frames
-    /// into; by default a slot holds the largest frame's batch.
+    /// into; by default a slot holds the largest frame.
     #[must_use]
     pub fn with_tx_buffers(mut self, slots: usize, bytes: usize) -> Self {
         self.shape.tx_slots = slots;
@@ -1017,11 +760,12 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for SerialLinks<S, O, N>
 where
-    S: PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
+    S: PlacesStream<N> + 'static,
     O: SerialOpen + Clone + 'static,
     O::Device: 'static,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
-    // A serial link is one of the wrapped stack's own, placed by it: its set closed over the kind
+    // A serial link is one of the wrapped stack's own stream links, placed by it: its set closed
     // reads it with no table, an open one behind the link's tables.
     type Pump = S::Pump;
 
@@ -1064,7 +808,7 @@ where
     // peer answers, as a waiting open is (`SerialDial::wait`).
     fn open_initiator(&self, to: Locator) -> Result<OpenedLink<S::Pump, N>, LinkOpenError> {
         match to.as_serial() {
-            Some(at) => self.dial_serial(at)?.wait(),
+            Some(at) => self.dial_serial::<S>(at)?.wait(),
             None => self.links.open_initiator(to),
         }
     }
@@ -1074,12 +818,12 @@ where
         self.links.lend_buffers(tables);
     }
 
-    // A stack that places its links on the heap has the serial links placed there too.
+    // A stack that places its links on the heap has the dials' handshakes placed there too.
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
         links => crate::link_cells::larger_cell(
             links,
-            CellRc::<SerialDriverOf<O::Device, N>>::cell_bytes(),
+            CellRc::<DialCell<O::Device, N>, N>::cell_bytes_of(),
         ),
     };
 
@@ -1088,9 +832,10 @@ where
         self.links.lend_cells(cells);
     }
 
-    // A serial link writes no stream of the policy's: the stack it wraps is told.
+    // A serial link keeps what its line did not take as the stack's stream links do.
     #[cfg(feature = "tx-stream-owed")]
     fn owe_streams(&mut self, owes: bool) {
+        self.shape.owes_streams = owes;
         self.links.owe_streams(owes);
     }
 
@@ -1155,6 +900,7 @@ where
                 !at.options.release_on_close,
             )))
             .ok_or(LinkOpenError::Exhausted)?,
+            placing: PhantomData,
         };
         // The line is open, and cleared once, before the listen is answered: a peer that dials
         // as soon as the listen returns writes its `INIT` into a line already held, which a
@@ -1170,32 +916,31 @@ where
     }
 }
 
-/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
-/// own.
-impl<K, S, O, N> PlacesLink<K, N> for SerialLinks<S, O, N>
+/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
+/// place their own.
+impl<S, O, N> PlacesStream<N> for SerialLinks<S, O, N>
 where
-    K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<SerialKindOf<O::Device, N>, N> + 'static,
+    S: PlacesStream<N> + 'static,
     O: SerialOpen + Clone + 'static,
     O::Device: 'static,
     N: CountKind,
+    N::Flag: HoldsSocket<LineLease<O::Device, N::Shared>>,
 {
-    type Placed = <S as PlacesLink<K, N>>::Placed;
+    type Place = S::Place;
+    type Placed = S::Placed;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
-        <S as PlacesLink<K, N>>::place(cells, fits, make)
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
-        <S as PlacesLink<K, N>>::driver(placed)
+        S::place(cells, fits, make)
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        <S as PlacesLink<K, N>>::opened(placed)
+        S::opened(placed)
     }
 }
 
@@ -1205,25 +950,31 @@ mod tests {
     use alloc::collections::VecDeque;
     use alloc::rc::Rc;
     use alloc::vec::Vec;
+    use core::cell::Cell;
     use core::net::{Ipv4Addr, SocketAddr};
 
+    use wz_session_core::link::{LinkEnds, LinkKind, LinkSendOutcome, LostCause};
     use wz_session_core::locator_grammar::SerialOptions;
-    use wz_session_core::serial_link::{encode_frame, SERIAL_FLAG_RESET};
+    use wz_session_core::reliability::Reliability;
+    use wz_session_core::serial_link::{encode_frame, SERIAL_FLAG_RESET, SERIAL_MTU};
 
+    use super::super::framing::{payload_bound, DATA_HEADER};
     use crate::ip_stack::OwnedHeapLink;
-    use crate::session_drive::{Dialled, NoWaits, SerialPath};
+    use crate::session_drive::{Dialled, NoWaits, SerialLine, SerialPath, SessionDatagramLink};
 
     /// One direction of a line: the bytes written into it and not read yet.
     type Queue = Rc<RefCell<VecDeque<u8>>>;
 
     /// A line of the test: what the link reads (the peer's writes), what it wrote, how many more
     /// bytes the line takes, and whether it hung up. A wait on it lets the test's clock run for
-    /// the wait, and delivers what the peer writes meanwhile (`later`).
+    /// the wait, and delivers what the peer writes meanwhile (`later`); a wait for room makes
+    /// room for every byte when the line `refills`.
     struct TestLine {
         inbox: Queue,
         outbox: Queue,
         later: Queue,
         room: Rc<Cell<usize>>,
+        refills: Rc<Cell<bool>>,
         hung: Rc<Cell<bool>>,
         now_us: Rc<Cell<u64>>,
     }
@@ -1243,6 +994,13 @@ mod tests {
             self.now_us.set(self.now_us.get().saturating_add(waited_us));
             let mut later = self.later.borrow_mut();
             self.inbox.borrow_mut().extend(later.drain(..));
+        }
+
+        fn wait_writable(&self, _timeout_us: u64) -> (bool, u64) {
+            if self.refills.get() {
+                self.room.set(usize::MAX);
+            }
+            (self.room.get() > 0, 0)
         }
 
         fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
@@ -1311,6 +1069,7 @@ mod tests {
         outbox: Queue,
         later: Queue,
         room: Rc<Cell<usize>>,
+        refills: Rc<Cell<bool>>,
         hung: Rc<Cell<bool>>,
         opens: Rc<Cell<usize>>,
         now_us: Rc<Cell<u64>>,
@@ -1347,6 +1106,7 @@ mod tests {
                 outbox: Rc::clone(&self.outbox),
                 later: Rc::clone(&self.later),
                 room: Rc::clone(&self.room),
+                refills: Rc::clone(&self.refills),
                 hung: Rc::clone(&self.hung),
                 now_us: Rc::clone(&self.now_us),
             })
@@ -1389,7 +1149,10 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks);
+    crate::ip_link::places_behind_tables!(
+        NoLinks,
+        LineLease<TestLine, <OneTask as CountKind>::Shared>
+    );
 
     fn links(open: &TestOpen) -> SerialLinks<NoLinks, TestOpen> {
         SerialLinks::new(NoLinks::default(), open.clone())
@@ -1518,6 +1281,11 @@ mod tests {
         assert_eq!(next, b"uvw");
     }
 
+    /// A link that keeps what its line did not take (`tx-stream-owed`, as the stack is told by
+    /// default) owes the rest of a frame the line took in part and the frames handed over behind
+    /// it, and the next step that finds the line room writes them, in the order they were handed
+    /// over. Turned red by a send that waits for the line, or a frame written ahead of one owed.
+    #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_frame_the_line_takes_in_part_is_owed_and_finished_by_the_next_step() {
         let open = TestOpen::new();
@@ -1530,12 +1298,45 @@ mod tests {
         assert!(link.pump().owes_write(), "the rest is owed");
         assert_eq!(
             link.sink().send_blocking(b"next", Reliability::Reliable),
-            LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot),
-            "the wire buffer holds the frame still owed"
+            LinkSendOutcome::Sent,
+            "owed behind the frame before it"
         );
         open.room.set(usize::MAX);
         link.pump().service();
         assert!(!link.pump().owes_write());
+        let mut both = frame(DATA_HEADER, b"abcdef");
+        both.extend(frame(DATA_HEADER, b"next"));
+        assert_eq!(open.written(), both);
+    }
+
+    /// A link told to write each frame whole (`tx-stream-owed` off, and every link of a build
+    /// without it) waits for the line in the send until the frame is written, as zenoh-pico's
+    /// serial write does, and owes nothing after it. Turned red by a send that returns with the
+    /// frame owed, or by links that are not told the stack's policy.
+    #[test]
+    fn a_link_that_writes_each_frame_whole_waits_for_the_line_in_the_send() {
+        let open = TestOpen::new();
+        #[cfg(feature = "tx-stream-owed")]
+        let links = {
+            let mut links = links(&open);
+            links.owe_streams(false);
+            links
+        };
+        #[cfg(not(feature = "tx-stream-owed"))]
+        let links = links(&open);
+        let mut dial = links.begin_initiator(serial(50_000, true)).expect("a dial");
+        open.written();
+        open.peer_sends(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]);
+        let Some(Ok(link)) = dial.poll() else {
+            panic!("the peer's INIT|ACK makes the link");
+        };
+        open.room.set(3);
+        open.refills.set(true);
+        assert_eq!(
+            link.sink().send_blocking(b"abcdef", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert!(!link.pump().owes_write(), "written whole in the send");
         assert_eq!(open.written(), frame(DATA_HEADER, b"abcdef"));
     }
 
@@ -1718,5 +1519,114 @@ mod tests {
         let bound = payload_bound(512);
         assert_eq!(bound, 501);
         assert!(frame(DATA_HEADER, &[0x55; 501]).len() <= 512);
+    }
+
+    /// A batch the session keeps is lent again as it was, its frame read once, and passed over
+    /// once it is let go. Turned red by a framing that reads the frame of a kept batch again,
+    /// destuffing what it had already copied out.
+    #[test]
+    fn a_kept_batch_is_lent_again_as_it_was() {
+        let open = TestOpen::new();
+        let link = made(&open);
+        open.peer_sends(DATA_HEADER, b"xyz");
+        open.peer_sends(DATA_HEADER, b"uvw");
+        let mut first = Vec::new();
+        assert!(link.pump().recv_with(&mut |batch| {
+            first.extend_from_slice(batch);
+            link.pump().keep();
+        }));
+        let mut again = Vec::new();
+        assert!(link
+            .pump()
+            .recv_with(&mut |batch| again.extend_from_slice(batch)));
+        let mut next = Vec::new();
+        assert!(link
+            .pump()
+            .recv_with(&mut |batch| next.extend_from_slice(batch)));
+        assert_eq!(
+            (first.as_slice(), again.as_slice(), next.as_slice()),
+            (&b"xyz"[..], &b"xyz"[..], &b"uvw"[..])
+        );
+    }
+
+    /// Bytes that fill the receive buffer with no end marker hold no frame: they are passed over
+    /// and the frame after the next end marker is read. Turned red by a link that ends, or reads
+    /// nothing more, once its buffer is full of a frame too long for it.
+    #[test]
+    fn bytes_too_long_for_a_frame_are_passed_over_and_the_next_frame_read() {
+        let open = TestOpen::new();
+        let link = made(&open);
+        open.inbox
+            .borrow_mut()
+            .extend(core::iter::repeat_n(0x11, SERIAL_MAX_COBS_BUF + 100));
+        open.inbox.borrow_mut().push_back(SERIAL_EOP);
+        open.peer_sends(DATA_HEADER, b"xyz");
+        let mut got = Vec::new();
+        while got.is_empty() && link.pump().lost().is_none() {
+            if !link
+                .pump()
+                .recv_with(&mut |batch| got.extend_from_slice(batch))
+            {
+                break;
+            }
+        }
+        assert_eq!(got, b"xyz");
+        assert!(link.pump().lost().is_none());
+    }
+
+    /// A serial link names its device as both its ends and is a serial link to the session; a
+    /// batch's frame fits its slot and its receive buffer, which bound the batch below the MTU.
+    /// Turned red by a link that reads the line's ends (it has none) or bounds its batch by the
+    /// slot alone.
+    #[test]
+    fn a_serial_link_names_its_device_and_bounds_its_batch_by_its_frame() {
+        let open = TestOpen::new();
+        let link = made(&open);
+        let sink = link.sink();
+        assert!(matches!(
+            sink.link_ends(),
+            Some(ends) if ends == LinkEnds::named(LinkKind::Serial, "/dev/ttyTEST0", "/dev/ttyTEST0")
+        ));
+        assert_eq!(
+            sink.link_subject().and_then(|subject| subject.kind),
+            Some(LinkKind::Serial)
+        );
+        assert!(sink.link_mtu() <= SERIAL_MTU);
+        assert_eq!(sink.link_rx_capacity(), payload_bound(SERIAL_MAX_COBS_BUF));
+        let pins = SerialFraming::new(SerialLocator {
+            line: SerialLine::Pins { tx: 1, rx: 2 },
+            baudrate: 115_200,
+            options: SerialOptions {
+                exclusive: true,
+                timeout_us: 0,
+                release_on_close: true,
+            },
+        });
+        assert!(
+            pins.link_ends().is_none(),
+            "a pin pair has no name a row holds"
+        );
+    }
+
+    /// A batch is sealed as the frame the session core writes, over its slot from the first byte,
+    /// and one whose frame outgrows the slot is refused. Turned red by a frame written behind the
+    /// batch, or one cut to the slot.
+    #[test]
+    fn a_batch_is_sealed_as_its_frame_over_its_slot() {
+        let framing = StreamFraming::Serial(SerialFraming::new(SerialLocator {
+            line: SerialLine::Device(SerialPath::new("/dev/ttyTEST0").expect("a path a row holds")),
+            baudrate: 115_200,
+            options: SerialOptions {
+                exclusive: true,
+                timeout_us: 0,
+                release_on_close: true,
+            },
+        }));
+        let mut slot = [0u8; 32];
+        slot[..3].copy_from_slice(b"abc");
+        let (from, to) = framing.seal(&mut slot, 0, 3).expect("a frame that fits");
+        assert_eq!(&slot[from..to], frame(DATA_HEADER, b"abc").as_slice());
+        let mut short = [0x55u8; 12];
+        assert_eq!(framing.seal(&mut short, 0, 10), None, "19 bytes of frame");
     }
 }
