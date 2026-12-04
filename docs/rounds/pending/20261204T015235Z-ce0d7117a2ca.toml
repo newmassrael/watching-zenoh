@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- One message crosses a link as protected segments and is joined again whole: zext/transfer.h, sender (105) and receiver (106), wz-own doors, off by default.
+- Both sides ship in the release profiles; the release proof holds each door to a size budget once its first Windows reading is committed.
+'''
+changes = '''
+- wz-capi-pico: zext_transfer_sender_* and zext_transfer_receiver_* doors, recompiled by wz-capi-pico-ext; header zext/transfer.h.
+- Pico ABI revision 14; baselines rewritten; release proof rows E45 and E46; layer gate names both doors.
+- Fuzz target pico_transfer drives both sides; seeds and the fuzz matrix carry it.
+'''
+verification = '''
+- transfer_doors integration tests 2 passed; lib transfer tests 25 passed.
+- clippy of wz-capi-pico and wz-capi-pico-ext with both features: clean.
+- capi_abi_baseline_gate --check: PASS revision 14.
+'''
+carry = '''
+- The four Windows size readings of the transfer doors and their budgets.
+'''
