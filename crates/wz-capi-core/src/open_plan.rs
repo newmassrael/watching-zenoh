@@ -2845,11 +2845,13 @@ mod tests {
             .stance;
         assert_eq!(stance.sn_resolution, other);
         assert_eq!(stance.session_policy, handed);
-        // Control: the open that resolves its own snapshot offers the build's width.
+        // Control: the open that resolves its own snapshot runs under its original's, zenoh-c's,
+        // which `plan_of` stands in for.
+        let original = SessionPolicy::of_original(Original::ZenohC);
         let own = plan_of(WhatAmI::Client, &["tcp/127.0.0.1:7447"], &[], "{}")
             .expect("a client with an endpoint opens");
-        assert_eq!(own.sn_resolution, build.sn_resolution());
-        assert_eq!(own.session_policy, build);
+        assert_eq!(own.sn_resolution, original.sn_resolution());
+        assert_eq!(own.session_policy, original);
     }
 
     /// The role is read from the `mode` key, and the default is the build's.
