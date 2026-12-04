@@ -1014,6 +1014,21 @@ impl<C: CellFlag> BoxedLinkDriver for DatagramFlow<C> {
         }
     }
 
+    // The room is the slot itself, taken where it is found free, so no other link of the pool
+    // takes it before the frame is written in it.
+    #[cfg(feature = "session-unicast-accept")]
+    fn wait_for_room_lent(
+        &self,
+        _class: Reliability,
+        priority: Priority,
+        _wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        match self.tx.acquire_for(0, priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => (RoomAnswer::at_once(LinkRoom::Congested), None),
+        }
+    }
+
     fn open_blocking(&self) {}
 
     fn close_blocking(&self) {}

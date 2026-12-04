@@ -1661,6 +1661,65 @@ impl<C: CellFlag> StreamFlow<C> {
         self.drop_owed(tx);
         LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
     }
+
+    // The question never waits: it is asked under the session's lock of the conduit, which the
+    // read that steps the link takes too to answer its peer, so a wait for the stream here would
+    // keep the stream's peer from being read. The link writes what it owes as far as the stream
+    // takes it now, and has room while its store has the memory for a slot (`claimable`): a frame
+    // the stream does not take is owed in its slot, so a stream that is full shows as slots that
+    // are out. Behind a frame still owed a droppable message has no room, as zenoh-pico drops one
+    // that finds its transmit lock held
+    // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
+    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
+    // while the link lends a slot to owe it in. The slots counted are those the message may be
+    // lent: its reserved slot too for a message that may take it (`TxLender::slots_for`). A
+    // message that finds no room is the sender's to wait for, with none of the session's holds.
+    // A link that has ended answers room, so the send that follows reports the end. With `lend`
+    // the room is taken as it is found: the slot is lent under the same hold of the lender that
+    // found it free, and a link that lends none has no room.
+    fn room_for(
+        &self,
+        priority: Priority,
+        wait: RoomWait,
+        lend: bool,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
+        let tx = if wait.is_droppable() {
+            self.tx.try_hold()
+        } else {
+            Some(self.tx.hold())
+        };
+        let Some(tx) = tx else {
+            return congested;
+        };
+        let owed_written = self.write_owed(&tx);
+        if self.lost.get().is_some() {
+            return (RoomAnswer::at_once(LinkRoom::Free), None);
+        }
+        // A frame still owed holds its slot: behind it a message that may not be dropped has room
+        // only while a slot is left to owe it in.
+        let behind = || {
+            !wait.is_droppable()
+                && tx
+                    .owed()
+                    .try_borrow()
+                    .is_ok_and(|owed| owed.len() < tx.lender().slots_for(priority))
+        };
+        if !(owed_written || behind()) {
+            return congested;
+        }
+        if !lend {
+            return if tx.lender().claimable_for(priority) {
+                (RoomAnswer::at_once(LinkRoom::Free), None)
+            } else {
+                congested
+            };
+        }
+        match tx.lender().acquire_for(self.framing.headroom(), priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => congested,
+        }
+    }
 }
 
 // Where a stack's links are one closed type (`crate::ip_link::IpLink`), its tag test calls these
@@ -1679,51 +1738,24 @@ impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
         ))
     }
 
-    // The question never waits: it is asked under the session's lock of the conduit, which the
-    // read that steps the link takes too to answer its peer, so a wait for the stream here would
-    // keep the stream's peer from being read. The link writes what it owes as far as the stream
-    // takes it now, and has room while its store has the memory for a slot (`claimable`): a frame
-    // the stream does not take is owed in its slot, so a stream that is full shows as slots that
-    // are out. Behind a frame still owed a droppable message has no room, as zenoh-pico drops one
-    // that finds its transmit lock held
-    // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
-    // while the link lends a slot to owe it in. The slots counted are those the message may be
-    // lent: its reserved slot too for a message that may take it (`TxLender::slots_for`). A
-    // message that finds no room is the sender's to wait for, with none of the session's holds.
-    // A link that has ended answers room, so the send
-    // that follows reports the end. Out of line where the link is reached through its table, which
-    // the session asks through the entry the trait derives from this one (`wait_for_room_for`):
-    // two entries, one body.
+    // The room is the link's own answer (`Self::room_for`), a question that never waits. Out of
+    // line where the link is reached through its table, which the session asks through the
+    // entries the trait derives from this one (`wait_for_room_for`): two entries, one body.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        let tx = if wait.is_droppable() {
-            self.tx.try_hold()
-        } else {
-            Some(self.tx.hold())
-        };
-        let Some(tx) = tx else {
-            return RoomAnswer::at_once(LinkRoom::Congested);
-        };
-        let owed_written = self.write_owed(&tx);
-        if self.lost.get().is_some() {
-            return RoomAnswer::at_once(LinkRoom::Free);
-        }
-        // A frame still owed holds its slot: behind it a message that may not be dropped has room
-        // only while a slot is left to owe it in.
-        let behind = || {
-            !wait.is_droppable()
-                && tx
-                    .owed()
-                    .try_borrow()
-                    .is_ok_and(|owed| owed.len() < tx.lender().slots_for(priority))
-        };
-        let room = (owed_written || behind()) && tx.lender().claimable_for(priority);
-        RoomAnswer::at_once(if room {
-            LinkRoom::Free
-        } else {
-            LinkRoom::Congested
-        })
+        self.room_for(priority, wait, false).0
+    }
+
+    // The room and the slot are one take of the link's lender, under its one hold: a slot of a
+    // pool is not left free between the answer and the frame's acquire for another link to take.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn wait_for_room_lent(
+        &self,
+        _class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        self.room_for(priority, wait, true)
     }
 
     // The session encodes a batch straight into the driver's own storage behind the room its
@@ -3992,6 +4024,41 @@ mod tests {
             LinkRoom::Free
         );
         assert_eq!(send_lent(&links[1], b"after", None), LinkSendOutcome::Sent);
+    }
+
+    /// The room a link of a pool answers with its slot is taken under the hold that found it: a
+    /// second link asking after it finds the pool's one slot held and has no room, where a room
+    /// that only looked answers both free and the frame of one of them is then refused for a
+    /// slot. The slot given back unsent is the pool's again, and the room asked without the slot
+    /// takes none. Turned red by `room_for` answering a lending ask from `claimable_for` with no
+    /// grant, whose second link is answered free.
+    #[cfg(feature = "session-unicast-accept")]
+    #[test]
+    fn a_pooled_links_room_comes_with_its_slot() {
+        let (tables, links) = pooled_tx_links(2, 1);
+        let block = RoomWait::Block { wait_us: 1_000 };
+        let lent = |link: &StreamFlow| {
+            link.wait_for_room_lent(Reliability::Reliable, Priority::DEFAULT, block)
+        };
+        let (answer, grant) = lent(&links[0]);
+        assert_eq!(answer, RoomAnswer::at_once(LinkRoom::Free));
+        let grant = grant.expect("the room comes with its slot");
+        assert_eq!(tables.tx_in_use(), 1, "the slot is held from the answer on");
+        assert_eq!(
+            lent(&links[1]),
+            (RoomAnswer::at_once(LinkRoom::Congested), None)
+        );
+        links[0].tx_slot_abort(grant.slot);
+        assert_eq!(tables.tx_in_use(), 0, "the slot given back is the pool's");
+        assert_eq!(
+            links[1].wait_for_room(Priority::DEFAULT, block).room,
+            LinkRoom::Free
+        );
+        assert_eq!(tables.tx_in_use(), 0, "a room asked alone takes no slot");
+        let (answer, grant) = lent(&links[1]);
+        assert_eq!(answer.room, LinkRoom::Free);
+        assert!(grant.is_some(), "the other link is lent the slot now");
+        assert_eq!(tables.tx_in_use(), 1);
     }
 
     /// What a link of a pool answers of its slots without sending (the place of a slot it lent,

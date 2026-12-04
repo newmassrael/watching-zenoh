@@ -418,6 +418,30 @@ impl<D: SerialDevice + 'static, B: RxStore + 'static, T: TxStore + 'static, M: C
         RoomAnswer { room, waited_us }
     }
 
+    // A slot is taken where the room is found, so no other link of the pool takes it before the
+    // frame is written in it.
+    fn wait_for_room_lent(
+        &self,
+        _class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        let answer = self.wait_for_room(priority, wait);
+        if answer.room != LinkRoom::Free {
+            return (answer, None);
+        }
+        match self.tx.acquire_for(0, priority) {
+            Some(grant) => (answer, Some(grant)),
+            None => (
+                RoomAnswer {
+                    room: LinkRoom::Congested,
+                    waited_us: answer.waited_us,
+                },
+                None,
+            ),
+        }
+    }
+
     // A slot is lent only while the wire buffer is free for the frame the session encodes into it.
     fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         if !self.write_owed() {

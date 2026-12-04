@@ -2221,7 +2221,7 @@ mod lent_handshake {
 mod lent_frame_refusal {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::{params, PlainRuntime, StillClock};
@@ -2239,9 +2239,12 @@ mod lent_frame_refusal {
     struct DryLink {
         lends: AtomicBool,
         full: AtomicBool,
+        // Whether the slot comes with the answer of room, as a link of a pool lends it.
+        lends_with_room: AtomicBool,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
         asked: Mutex<Vec<usize>>,
+        aborts: AtomicUsize,
     }
 
     impl DryLink {
@@ -2249,9 +2252,11 @@ mod lent_frame_refusal {
             Arc::new(Self {
                 lends: AtomicBool::new(lends),
                 full: AtomicBool::new(false),
+                lends_with_room: AtomicBool::new(false),
                 slot: Mutex::new(alloc::vec![0; width]),
                 sent: Mutex::new(Vec::new()),
                 asked: Mutex::new(Vec::new()),
+                aborts: AtomicUsize::new(0),
             })
         }
     }
@@ -2276,6 +2281,24 @@ mod lent_frame_refusal {
             } else {
                 LinkRoom::Free
             })
+        }
+
+        // The slot comes with every answer while `lends_with_room` says so, with one of no room
+        // too, which the session must give back.
+        fn wait_for_room_lent(
+            &self,
+            class: Reliability,
+            priority: Priority,
+            wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxSlotGrant>) {
+            let grant = self
+                .lends_with_room
+                .load(Ordering::SeqCst)
+                .then_some(TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                });
+            (self.wait_for_room_for(class, priority, wait), grant)
         }
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
@@ -2304,7 +2327,9 @@ mod lent_frame_refusal {
             LinkSendOutcome::Sent
         }
 
-        fn tx_slot_abort(&self, _slot: TxSlot) {}
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborts.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// What a send on a session's actions answers: `None` when it sent nothing.
@@ -2323,6 +2348,51 @@ mod lent_frame_refusal {
                 priority: Priority::DEFAULT,
             },
         )
+    }
+
+    /// A frame is written in the slot its link lent with the room, and asks for no slot apart:
+    /// between a room that only looked and an acquire after it, another link of a pool takes the
+    /// slot and the frame told it had room is refused. Turned red by `write_n_msg` leasing
+    /// through `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends
+    /// no slot apart and refuses the put for one.
+    #[test]
+    fn a_frame_is_written_in_the_slot_lent_with_its_room() {
+        let link = DryLink::of_width(512, false);
+        link.lends_with_room.store(true, Ordering::SeqCst);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(put(&actions), Some(Ok(())));
+        assert_eq!(
+            link.sent.lock().expect("the sends").len(),
+            1,
+            "the put left"
+        );
+        assert!(
+            link.asked.lock().expect("the asks").is_empty(),
+            "no slot was asked for apart from the room"
+        );
+        assert_eq!(link.aborts.load(Ordering::SeqCst), 0, "the slot was sent");
+    }
+
+    /// A slot that comes with an answer of no room is given back unsent, and the put is dropped
+    /// as one with no room is. Turned red by `RoomLent`'s drop not giving its slot back.
+    #[test]
+    fn a_slot_lent_with_no_room_goes_back_unsent() {
+        let link = DryLink::of_width(512, false);
+        link.lends_with_room.store(true, Ordering::SeqCst);
+        link.full.store(true, Ordering::SeqCst);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(put(&actions), Some(Ok(())), "a put with no room is dropped");
+        assert_eq!(link.aborts.load(Ordering::SeqCst), 1, "the slot went back");
+        assert!(link.sent.lock().expect("the sends").is_empty());
+        assert!(link.asked.lock().expect("the asks").is_empty());
     }
 
     #[test]

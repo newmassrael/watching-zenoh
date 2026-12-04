@@ -340,6 +340,15 @@ where
         on_added!(self, link => link.wait_for_room(priority, wait))
     }
 
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        on_added!(self, link => link.wait_for_room_lent(class, priority, wait))
+    }
+
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_added!(self, link => link.tx_slot_acquire(want, priority))
     }

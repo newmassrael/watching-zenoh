@@ -239,6 +239,17 @@ impl<C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLinkD
         on_flow!(self, flow => flow.wait_for_room(priority, wait))
     }
 
+    // Forwarded, or every session over this link asks for its slot apart from its room again.
+    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        on_flow!(self, flow => flow.wait_for_room_lent(class, priority, wait))
+    }
+
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
         on_flow!(self, flow => flow.tx_slot_acquire(want, priority))
