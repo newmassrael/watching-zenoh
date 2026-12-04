@@ -366,8 +366,17 @@ What follows the arguments:
   check of 3.4 refuses from that crate's graph, so a pinning repository's package is judged by
   its own graph and not by wz's (owner, 2026-12-02).
 
-Refused by name: `--form split` with a library name other than the default, since the additional
-library imports the core by the literal name (2.2). `--measure` and `--size-features` build wz's
+`--ext-library NAME`, default `zext_pico`, names the split form's additional library: its build is
+told the core's name (`WZ_CAPI_PICO_CORE_NAME`), which its imports from the core name, and it is
+linked again under its own, as the one library is (docs/capi-pico-additional-library.md).
+
+The licence is an input too, and the build refuses without it: `--license-file PATH` (once or more;
+each ships at the package's root under its own name), `--notice-name NAME` (how the notices name
+the library), `--spdx-id EXPRESSION` and `--copyright TEXT`, which replace the values of the
+`SPDX-License-Identifier` and `SPDX-FileCopyrightText` tags of every text of the core the package
+ships. The packager ships no licence of its own: the core's packages are made with the core's
+licence named the same way (`.github/actions/pico-windows-package/action.yml`), and the notices
+leave out the crates of the core's workspace, which are the library itself. `--measure` and `--size-features` build wz's
 own library and take no name. No `.def` or pkg-config file exists to follow the name (2.2); one
 added later is generated from the exports with it.
 

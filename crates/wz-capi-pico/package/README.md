@@ -54,7 +54,7 @@ major. `zext_version_info` tells a running program which library it is on (`zext
 | `config/` | a message catalog sample and the schemas of the catalog and of the run-time configuration |
 | `build-statement.json` | what this build is: every capability with whether it is in, every limit and policy value |
 | `RELEASE-NOTES.md` | what this release carries, and the facts of this build |
-| `LICENSE`, `LICENSE-COMMERCIAL.md` | the licence of the library |
+| <!-- licence: files --> | the licence of the library |
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | the packages the library links, and their licence texts |
 | `manifest.json` | the size and SHA-256 of every other file of the package |
 
@@ -379,6 +379,5 @@ checks that a download is the zip
 
 ## Licence
 
-The library is under the watching-zenoh Non-Commercial License 1.0 (`LICENSE`) or a
-commercial licence (`LICENSE-COMMERCIAL.md`). Read section 4 of `LICENSE` before using it in or
-for an organisation. The packages it links keep their own licences: `THIRD-PARTY-NOTICES.md`.
+<!-- licence: name --> is under `<!-- licence: spdx -->`: <!-- licence: files -->. The packages it
+links keep their own licences: `THIRD-PARTY-NOTICES.md`.

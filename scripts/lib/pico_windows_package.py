@@ -8,6 +8,8 @@ width of Windows: x64 and x86.
     pico_windows_package.py --build OUT --profile ID [--arch x64|x86] [--form single|split]
                             [--library NAME] [--crate PACKAGE] [--manifest-path CARGO_TOML]
                             [--ext-header NAME] [--ext-library NAME]
+                            --license-file PATH [--license-file PATH ...] --notice-name NAME
+                            --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
@@ -210,6 +212,12 @@ on a finding.
   and notice files it ships, which are copied. A package that names no licence at all is refused.
   The Rust standard library, which the compiler links, is noticed from the toolchain's own
   `COPYRIGHT-library.html`; the zenoh-pico headers from the vendored tree's `LICENSE` and notice.
+  The crates of the core's own workspace are the library itself and have no row.
+* The licence of the library is its maker's, given to `--build` (`Licensing`): the files
+  `--license-file` names, shipped at the package's root, the name the notices give the library
+  (`--notice-name`), and the SPDX expression and copyright line (`--spdx-id`, `--copyright`)
+  written into the licence tags of every text of the core the package ships. The packager ships
+  no licence of its own and makes no package without them; the core's own lanes name the core's.
 * The zip is deterministic for one staged tree: entries in path order, every timestamp the
   commit's (`SOURCE_DATE_EPOCH` when set), one file mode, no directory entries.
 
@@ -544,9 +552,8 @@ EXT_DIR = EXT_HEADER.parent / "zext"
 SPI_HEADER = EXT_HEADER.parent / "zext_spi.h"
 PICO_TREE = ROOT / "vendor" / "zenoh-pico"
 # Files copied as they are: (path in the package, source).
+# The licence files are not among them: a package ships the licence its maker gives it (`Licensing`).
 FIXED_FILES = (
-    ("LICENSE", ROOT / "LICENSE"),
-    ("LICENSE-COMMERCIAL.md", ROOT / "LICENSE-COMMERCIAL.md"),
     ("config/message-catalog.sample.json5", CRATES / "wz-app-frame" / "catalog" / "synthetic.json5"),
     ("config/message-catalog.schema.json", ROOT / "deploy" / "message-catalog.schema.json"),
     ("config/config.schema.json", ROOT / "deploy" / "wz-config.schema.json"),
@@ -715,6 +722,114 @@ class Naming:
     manifest: pathlib.Path = CRATES / "Cargo.toml"
     ext_header: str = DEFAULT_EXT_HEADER
     ext_library: str = EXT_LIBRARY
+
+
+# The options of `--build` that give the licence a package ships, which its maker states and the
+# packager never supplies: the licence files (`--license-file`, once or more, each shipped at the
+# package's root under its own name), the name the notices give the library, and the SPDX licence
+# expression and the copyright line that every text of the core the package ships carries in place
+# of the core's own (`licensed_text`). A package is made only with all of them.
+LICENSING_OPTIONS = ("--license-file", "--notice-name", "--spdx-id", "--copyright")
+# An SPDX licence expression: identifiers (`LicenseRef-...` among them), operators and parentheses,
+# words separated by one space.
+SPDX_EXPRESSION_RE = re.compile(r"^[A-Za-z0-9.+:()-]+(?: [A-Za-z0-9.+:()-]+)*$")
+# A name or a line the package's texts carry: one line of printable characters, no space at either
+# end.
+ONE_LINE_RE = re.compile(r"^[^\x00-\x1f\x7f\s](?:[^\x00-\x1f\x7f]*[^\x00-\x1f\x7f\s])?$")
+# A tag of a text of the core that states its licence or its copyright (REUSE's), its value up to the
+# end of the line or a comment's close on it (`licensed_text`).
+SPDX_TAG_RE = re.compile(r"(SPDX-(?:License-Identifier|FileCopyrightText):)[ \t]*([^\r\n]*?)"
+                         r"(?=[ \t]*(?:\*/)?[ \t]*\r?$)", re.MULTILINE)
+# The places in the usage notes that name the package's licence, written as the package gives it
+# (`licensed_notes`): its files, its SPDX expression and the name the notices give the library.
+LICENCE_MARKS = ("<!-- licence: files -->", "<!-- licence: spdx -->", "<!-- licence: name -->")
+
+
+@dataclass(frozen=True)
+class Licensing:
+    """The licence a package ships, as its maker gives it (`LICENSING_OPTIONS`): the licence files,
+    the name the notices give the library, and the SPDX licence expression and copyright line of
+    every text of the core the package ships."""
+    files: tuple[pathlib.Path, ...]
+    notice_name: str
+    spdx_id: str
+    copyright: str
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        """The file names the licence files ship under, at the package's root."""
+        return tuple(path.name for path in self.files)
+
+    @property
+    def own(self) -> tuple[str, ...]:
+        """What the package's texts carry of its maker's, which the shipped-name check reads as the
+        package's own words."""
+        return (self.notice_name, self.spdx_id, self.copyright)
+
+
+def licensing_selection(options: list[str]) -> tuple[list[str], Licensing]:
+    """`--build`'s options without the ones that give the package's licence (`LICENSING_OPTIONS`),
+    and the `Licensing` they give. Every one is required, `--license-file` once or more and the
+    others once, each with its value: the packager ships no licence of its own. A licence file whose
+    name does not read as one (`LICENSE_FILE_RE`) or that another shares, an SPDX expression that is
+    none, and a name or a copyright that is not one line are refused."""
+    rest: list[str] = []
+    files: list[pathlib.Path] = []
+    given: dict[str, str] = {}
+    words = list(options)
+    while words:
+        word = words.pop(0)
+        if word not in LICENSING_OPTIONS:
+            rest.append(word)
+            continue
+        if not words or (word != "--license-file" and word in given):
+            raise Refusal(f"`{word}` is given with its value, once unless it is `--license-file`")
+        value = words.pop(0)
+        if word == "--license-file":
+            files.append(pathlib.Path(value).resolve())
+        else:
+            given[word] = value
+    missing = [word for word in LICENSING_OPTIONS
+               if not (files if word == "--license-file" else word in given)]
+    if missing:
+        raise Refusal("a package ships the licence its maker gives it, and the packager has none of its own: "
+                      f"{', '.join(missing)} not given")
+    names = [path.name for path in files]
+    for named in names:
+        if not LICENSE_FILE_RE.match(named):
+            raise Refusal(f"`{named}` does not read as the name of a licence file (LICENSE, COPYING, NOTICE, ...)")
+    if len(set(names)) != len(names):
+        raise Refusal(f"two licence files would ship under one name at the package's root: {', '.join(names)}")
+    if not SPDX_EXPRESSION_RE.match(given["--spdx-id"]):
+        raise Refusal(f"`{given['--spdx-id']}` is not an SPDX licence expression")
+    for word in ("--notice-name", "--copyright"):
+        if not ONE_LINE_RE.match(given[word]):
+            raise Refusal(f"`{word}` takes one line of text, not {given[word]!r}")
+    return rest, Licensing(tuple(files), given["--notice-name"], given["--spdx-id"], given["--copyright"])
+
+
+def licensed_text(text: str, licensing: Licensing) -> str:
+    """`text`, a text of the core the package ships, with the licence and the copyright its tags
+    state (`SPDX_TAG_RE`) replaced by the package's: a package carries its maker's licence, never
+    the core's."""
+    return SPDX_TAG_RE.sub(lambda m: f"{m.group(1)} "
+                           + (licensing.spdx_id if "License" in m.group(1) else licensing.copyright), text)
+
+
+def licensed_notes(text: str, licensing: Licensing) -> str:
+    """The usage notes `text` with their tags as the package gives them (`licensed_text`) and each
+    place that names the package's licence (`LICENCE_MARKS`) written with it. Notes that name it in
+    none of those places, or keep a mark of another kind, are refused."""
+    files_mark, spdx_mark, name_mark = LICENCE_MARKS
+    if files_mark not in text:
+        raise Refusal(f"the notes name the package's licence nowhere ({files_mark})")
+    out = (licensed_text(text, licensing)
+           .replace(files_mark, ", ".join(f"`{name}`" for name in licensing.names))
+           .replace(spdx_mark, licensing.spdx_id)
+           .replace(name_mark, licensing.notice_name))
+    if "<!-- licence:" in out:
+        raise Refusal("the notes keep a mark of the licence that names nothing the package gives")
+    return out
 
 
 def naming_selection(options: list[str]) -> tuple[list[str], Naming]:
@@ -970,11 +1085,14 @@ def license_texts(pkg_dir: pathlib.Path, license_file: str | None) -> list[pathl
     return sorted(found, key=lambda p: p.as_posix())
 
 
-def notice_rows(ids: set[tuple[str, str]], metadata: dict,
-                roots: tuple[pathlib.Path, ...]) -> tuple[list[dict], list[str]]:
-    """One row per third-party package of `ids` (packages of the workspace are the library itself
-    and are left out), and the problems: a package the manifest list does not have or has twice,
-    and one that names no licence."""
+def notice_rows(ids: set[tuple[str, str]], metadata: dict, roots: tuple[pathlib.Path, ...],
+                first_party: frozenset[tuple[str, str]] = frozenset()) -> tuple[list[dict], list[str]]:
+    """One row per third-party package of `ids`, and the problems: a package the manifest list does
+    not have or has twice, and one that names no licence. Packages of the workspace are the library
+    itself and are left out, and so is a package of the core (`first_party`: the name and version
+    of each member of the core's own workspace) that no registry gave, as a pinning repository's
+    graph names the core's crates: the library is its maker's, under the licence the package
+    ships."""
     members = set(metadata["workspace_members"])
     by_key: dict[tuple[str, str], list[dict]] = {}
     for pkg in metadata["packages"]:
@@ -989,6 +1107,8 @@ def notice_rows(ids: set[tuple[str, str]], metadata: dict,
             continue
         pkg = found[0]
         if pkg["id"] in members:
+            continue
+        if key in first_party and not str(pkg.get("source") or "").startswith(CRATES_IO_SOURCES):
             continue
         expression = pkg.get("license")
         license_file = pkg.get("license_file")
@@ -1025,13 +1145,13 @@ def notice_table(rows: list[dict]) -> list[str]:
 
 
 def render_notices(built_as: str, target: str, linked: list[dict], compile_time: list[dict], rust: dict,
-                   pico: dict, libraries: tuple[str, ...] = (LIBRARY,),
+                   pico: dict, licensing: Licensing, libraries: tuple[str, ...] = (LIBRARY,),
                    crates: tuple[str, ...] = (CRATE,), major: int | None = None,
                    ext_header: str = DEFAULT_EXT_HEADER) -> str:
     """THIRD-PARTY-NOTICES.md: what the libraries link and the texts that cover it, `built_as` the
     build whose features the graph is read with, in words (`resolve_build`'s `said`), each DLL
     named as it ships (`dll_file` of `major`) and wz's header by the name `ext_header` it ships
-    under."""
+    under. The libraries are named as `licensing` names them, under the licence it gives."""
     textless = [row for row in linked if not row["texts"]]
     one = len(libraries) == 1
     named = " and ".join(f"`release/bin/{dll_file(lib, major)}` and `debug/bin/{dll_file(lib, major)}`"
@@ -1041,7 +1161,8 @@ def render_notices(built_as: str, target: str, linked: list[dict], compile_time:
         "# Third-party notices",
         "",
         f"The {'library' if one else 'libraries'} of this package ({named}) {'is' if one else 'are'}",
-        "watching-zenoh, under the licence in `LICENSE` or a commercial licence (`LICENSE-COMMERCIAL.md`).",
+        f"{licensing.notice_name}, under `{licensing.spdx_id}`: "
+        + ", ".join(f"`{name}`" for name in licensing.names) + ".",
         f"{'It links' if one else 'They link'} the packages listed below, each under its own licence.",
         "",
         "This list is derived from the build, not written by hand: it is the normal-dependency graph of",
@@ -2060,32 +2181,34 @@ def copy(src: pathlib.Path, dst: pathlib.Path) -> None:
     shutil.copyfile(src, dst)
 
 
-def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str) -> None:
+def copy_named(src: pathlib.Path, dst: pathlib.Path, header: str, licensing: Licensing | None = None) -> None:
     """Copy a C source of the package, its `#include` of wz's own header written with the name
-    `header` the package gives it (`with_ext_header`); byte for byte under the default name."""
-    if header == DEFAULT_EXT_HEADER:
+    `header` the package gives it (`with_ext_header`) and, for one the package ships, its licence
+    tags with `licensing`'s (`licensed_text`); byte for byte under the default name and no
+    licensing."""
+    if header == DEFAULT_EXT_HEADER and licensing is None:
         copy(src, dst)
         return
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
+    text = with_ext_header(src.read_text(encoding="utf-8"), header)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(with_ext_header(src.read_text(encoding="utf-8"), header), encoding="utf-8", newline="")
+    dst.write_text(text if licensing is None else licensed_text(text, licensing), encoding="utf-8", newline="")
 
 
-def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming) -> None:
+def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licensing: Licensing) -> None:
     """Copy a text of wz's own the package ships as a program reads it (a header), written in wz's
     default names, with the package's names in it (`named_text`), so it names no file the package
-    does not carry; byte for byte under the default names."""
-    if (naming.library, naming.ext_header, naming.ext_library) == (LIBRARY, DEFAULT_EXT_HEADER, EXT_LIBRARY):
-        copy(src, dst)
-        return
+    does not carry, and its licence tags with the package's (`licensed_text`)."""
     if not src.is_file():
         raise Refusal(f"{src.name} is missing")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text(named_text(src.read_text(encoding="utf-8"), naming), encoding="utf-8", newline="")
+    dst.write_text(licensed_text(named_text(src.read_text(encoding="utf-8"), naming), licensing),
+                   encoding="utf-8", newline="")
 
 
-def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
+def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming,
+                          licensing: Licensing | None = None) -> list[str]:
     """What the headers and the configuration documents of the package staged in `stage`
     (`SHIPPED_TEXT_DIRS`) hold that a shipped file must not: `rule`'s findings, which every
     shipped file is held to, and, read as text (`shipped_names.text_findings`), a name of the core
@@ -2093,7 +2216,8 @@ def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming:
     ships it under another. The library's names and the header's name the package gives are its
     own."""
     absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
-    own = tuple(rule.own) + (naming.library, naming.ext_library, naming.ext_header)
+    own = (tuple(rule.own) + (naming.library, naming.ext_library, naming.ext_header)
+           + (licensing.own if licensing is not None else ()))
     out: list[str] = []
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
@@ -2244,9 +2368,11 @@ def merged_metadata(*metadatas: dict) -> dict:
 
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
-          with_features: tuple[str, ...] = (), naming: Naming = Naming()) -> pathlib.Path:
+          with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
+          licensing: Licensing) -> pathlib.Path:
     """The package of the build `option` and `name` give (`resolve_build`, with the features `--with` adds
-    to a preset) for `arch` in `form`, named as `naming` says, written to `out`; its zip."""
+    to a preset) for `arch` in `form`, named as `naming` says, under the licence `licensing` gives,
+    written to `out`; its zip."""
     if sys.platform != "win32":
         raise Refusal("the package is built on a Windows host: its DLL, import library and symbols are "
                       "the MSVC toolchain's")
@@ -2286,10 +2412,13 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     dependency = lib_crate.key
     libraries = (naming.library,) if form == "single" else (naming.library, naming.ext_library)
     # The additional library is wz's crate, built in wz's own workspace whichever builds the core.
+    # Its workspace's members are the core's own crates, which the notices leave out (`notice_rows`).
     own_workspace = workspace.resolve() == CRATES.resolve()
-    ext_metadata = metadata if form == "single" or own_workspace else json.loads(run(
+    ext_metadata = metadata if own_workspace else json.loads(run(
         ["cargo", "metadata", "--format-version", "1", "--all-features", "--filter-platform", target,
          "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    first_party = frozenset((p["name"], p["version"]) for p in ext_metadata["packages"]
+                            if p["id"] in ext_metadata["workspace_members"])
     ext = next((p for p in ext_metadata["packages"]
                 if p["name"] == EXT_CRATE and p["id"] in ext_metadata["workspace_members"]), None)
     if form == "split" and ext is None:
@@ -2334,13 +2463,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     for src in sorted(p for p in include.rglob("*") if p.is_file()):
         copy(src, stage / "include" / src.relative_to(include))
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming)
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
     for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming)
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
     for rel, src in FIXED_FILES:
         copy(src, stage / rel)
-    found = shipped_text_findings(stage, ship_check, naming)
+    for src in licensing.files:
+        copy(src, stage / src.name)
+    found = shipped_text_findings(stage, ship_check, naming, licensing)
     if found:
         raise Refusal("the headers and the configuration documents hold what a shipped file must not: "
                       + "; ".join(found))
@@ -2430,10 +2561,11 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                                   ext_dir / "named-link" / where))
         packaged(linked, naming.ext_library, where)
 
-    (stage / "README.md").write_text(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming),
-                                     encoding="utf-8", newline="\n")
+    (stage / "README.md").write_text(
+        licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming), licensing),
+        encoding="utf-8", newline="\n")
     for src in package_examples(multi):
-        copy_named(src, stage / "examples" / src.name, naming.ext_header)
+        copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
 
     # Every library of the form links its own graph; the notices cover what any of them links.
@@ -2449,8 +2581,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     # A path package is named by its path in the tree it is part of: this checkout, or the pinning
     # repository's workspace when that lies outside it (`source_of`).
     notice_roots = (ROOT,) if workspace.is_relative_to(ROOT) else (ROOT, workspace)
-    linked, problems = notice_rows(linked_ids, graph_metadata, notice_roots)
-    compile_time, more = notice_rows(all_ids - linked_ids, graph_metadata, notice_roots)
+    linked, problems = notice_rows(linked_ids, graph_metadata, notice_roots, first_party)
+    compile_time, more = notice_rows(all_ids - linked_ids, graph_metadata, notice_roots, first_party)
     problems += more
     if problems:
         raise Refusal("the notices cannot be made: " + "; ".join(problems))
@@ -2460,7 +2592,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     rust = rust_notice(stage, "rustc " + release.split(":", 1)[1].strip())
     pico = pico_notice(stage)
     (stage / "THIRD-PARTY-NOTICES.md").write_text(
-        render_notices(plan["said"], target, linked, compile_time, rust, pico, libraries,
+        render_notices(plan["said"], target, linked, compile_time, rust, pico, licensing, libraries,
                        tuple(crate_name for crate_name, _, _ in graphs), major, naming.ext_header),
         encoding="utf-8", newline="\n")
 
@@ -2469,7 +2601,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
              "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi}
-    template = arm_text((PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8"), multi)
+    template = licensed_text(arm_text((PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8"), multi),
+                             licensing)
     (stage / "RELEASE-NOTES.md").write_text(release_notes(template, facts), encoding="utf-8", newline="\n")
 
     manifest = {
@@ -2486,6 +2619,9 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "stdlib": STDLIBS[0],
         "libraries": list(libraries),
         "headers": {"ext": naming.ext_header},
+        # The licence the package ships, as its maker gave it.
+        "licence": {"files": list(licensing.names), "notice_name": licensing.notice_name,
+                    "spdx_id": licensing.spdx_id, "copyright": licensing.copyright},
         "built_from": {"commit": commit, "tree_clean": tree_clean},
         "toolchain": {"rustc": rust["release"]},
         "statement_digest": plan["statement"]["digest"],
@@ -3205,6 +3341,9 @@ def selftest() -> int:
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
     expect("an empty environment states nothing", stated_in_environment({}) == [])
+    # The licence a package's maker gives it, which every check of what a package ships reads.
+    licensing = Licensing((pathlib.Path("/p/LICENSE"), pathlib.Path("/p/NOTICE.txt")), "Pinned Pico",
+                          "LicenseRef-pinned OR MIT", "Copyright (c) 2026 a maker")
 
     # Every build statement a check below reads is one `wz_config.conformance_statement` writes from
     # the declaration this tree carries, so no fixture states a shape a package's statement has not.
@@ -3391,7 +3530,7 @@ def selftest() -> int:
         notices = render_notices("p", "i686-pc-windows-msvc", rows, [],
                                  {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                                   "notice": "COPYRIGHT-library.html"},
-                                 {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"})
+                                 {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing)
         expect("the notices list each linked package with the place of its texts",
                "| dual | 1.2.3 | MIT OR Apache-2.0 | crates.io | `licenses/dual-1.2.3/LICENSE-APACHE`, "
                "`licenses/dual-1.2.3/LICENSE-MIT` |" in notices)
@@ -3402,17 +3541,30 @@ def selftest() -> int:
                and "except `include/pinned_ext.h`, `include/zext_spi.h`" in render_notices(
                    "p", "i686-pc-windows-msvc", rows, [],
                    {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0", "notice": "COPYRIGHT-library.html"},
-                   {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, ext_header="pinned_ext.h"))
+                   {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing, ext_header="pinned_ext.h"))
         expect("a package with no text is listed under its own heading",
                "## Linked packages that ship no licence text (1)" in notices and "- bare 3.0.0: MIT" in notices)
         expect("the same rows give the same notices",
                notices == render_notices("p", "i686-pc-windows-msvc", rows, [],
                                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                                           "notice": "COPYRIGHT-library.html"},
-                                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}))
+                                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing))
         expect("the notices name no tree the library is built in, only its source",
                "a copy of a package carried in the library's source" in notices
                and "watching-zenoh tree" not in notices)
+        expect("the notices name the library as its maker does, under the licence the package ships, and "
+               "not the core",
+               "is\nPinned Pico, under `LicenseRef-pinned OR MIT`: `LICENSE`, `NOTICE.txt`." in notices
+               and "watching" not in notices.lower() and "LICENSE-COMMERCIAL" not in notices)
+        core_crate = pkg("core-crate", "0.1.0", pinning / "external" / "core" / "crates" / "core-crate", {},
+                         license="LicenseRef-core")
+        published = pkg("core-crate", "0.2.0", reg / "core-crate-0.2.0", {}, source=crates_io, license="MIT")
+        rows, problems = notice_rows({("core-crate", "0.1.0"), ("core-crate", "0.2.0")},
+                                     {"workspace_members": [], "packages": [core_crate, published]}, roots,
+                                     frozenset({("core-crate", "0.1.0"), ("core-crate", "0.2.0")}))
+        expect("a crate of the core's own workspace that no registry gave has no row in a pinning "
+               "repository's notices, and a published crate of the same name keeps its row",
+               problems == [] and [(row["name"], row["version"]) for row in rows] == [("core-crate", "0.2.0")])
         expect("a pipe in a licence cell does not split the table", cell("A | B") == "A \\| B")
 
         stage = pathlib.Path(tmp) / "out" / "wz-capi-pico-x"
@@ -3594,8 +3746,8 @@ def selftest() -> int:
         src.parent.mkdir()
         src.write_text('/* Part of zext.h; wz_capi_pico.dll */\n#include "zext/api.h"\n', encoding="utf-8")
         kept, named = pathlib.Path(tmp) / "kept" / "h.h", pathlib.Path(tmp) / "named" / "h.h"
-        copy_text_named(src, kept, Naming())
-        copy_text_named(src, named, renamed)
+        copy_text_named(src, kept, Naming(), licensing)
+        copy_text_named(src, named, renamed, licensing)
         expect("wz's headers ship byte for byte under the default names, and in the package's names under "
                "its own, their includes of the zext/ headers kept",
                kept.read_bytes() == src.read_bytes()
@@ -3627,6 +3779,52 @@ def selftest() -> int:
         (default / "include" / "zext.h").write_text("/* zext.h, the library wz_capi_pico */\n", encoding="utf-8")
         expect("a package of the default names ships wz's header and library by those names",
                shipped_text_findings(default, shipped_names.Rule(own=(LIBRARY,)), Naming()) == [])
+    rest, given = licensing_selection(["--arch", "x64", "--license-file", "/p/LICENSE", "--notice-name", "Pinned Pico",
+                                       "--spdx-id", "LicenseRef-pinned OR MIT", "--license-file", "/p/NOTICE.txt",
+                                       "--copyright", "Copyright (c) 2026 a maker"])
+    expect("the licence options are taken out of --build's and give the package's licence, its files in order",
+           rest == ["--arch", "x64"] and given.names == licensing.names and given.own == licensing.own
+           and given.files[0].is_absolute())
+    full = ["--license-file", "/p/LICENSE", "--notice-name", "N", "--spdx-id", "MIT", "--copyright", "C"]
+    for words, why in (([], "the packager has none of its own"),
+                       (full[2:], "--license-file not given"),
+                       (full[:6], "--copyright not given"),
+                       (full + ["--spdx-id", "MIT"], "once unless"),
+                       (full + ["--license-file"], "with its value"),
+                       (full + ["--license-file", "/q/README.md"], "does not read as the name of a licence file"),
+                       (full + ["--license-file", "/q/LICENSE"], "under one name"),
+                       (full[:5] + ["MIT; rm"] + full[6:], "not an SPDX licence expression"),
+                       (full[:3] + ["two\nlines"] + full[4:], "one line of text"),
+                       (full[:7] + [" padded"], "one line of text")):
+        try:
+            licensing_selection(words)
+            expect(f"{words} is refused", False)
+        except Refusal as err:
+            expect(f"{words} is refused, saying why ({err})", why in str(err))
+    expect("a text of the core ships with the package's licence and copyright in its tags, whatever comments "
+           "them, and nothing else of it changes",
+           licensed_text("/*\n * SPDX-License-Identifier: LicenseRef-core\n * SPDX-FileCopyrightText: (c) core\n */\n"
+                         "# SPDX-License-Identifier: A OR B\r\n/* SPDX-License-Identifier: C */\nbody SPDX\n", licensing)
+           == "/*\n * SPDX-License-Identifier: LicenseRef-pinned OR MIT\n * SPDX-FileCopyrightText: Copyright (c) "
+           "2026 a maker\n */\n# SPDX-License-Identifier: LicenseRef-pinned OR MIT\r\n"
+           "/* SPDX-License-Identifier: LicenseRef-pinned OR MIT */\nbody SPDX\n")
+    expect("the usage notes name the package's licence files, its expression and its name where they mark them",
+           licensed_notes("SPDX-License-Identifier: X\n| <!-- licence: files --> | the licence |\n"
+                          "<!-- licence: name --> is under `<!-- licence: spdx -->`.\n", licensing)
+           == "SPDX-License-Identifier: LicenseRef-pinned OR MIT\n| `LICENSE`, `NOTICE.txt` | the licence |\n"
+           "Pinned Pico is under `LicenseRef-pinned OR MIT`.\n")
+    for notes, why in (("no licence here\n", "nowhere"),
+                       ("<!-- licence: files --> <!-- licence: holder -->\n", "names nothing")):
+        try:
+            licensed_notes(notes, licensing)
+            expect(f"notes {notes!r} are refused", False)
+        except Refusal as err:
+            expect(f"notes {notes!r} are refused, saying why ({err})", why in str(err))
+    readme = licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), True), Naming()), licensing)
+    expect("the package's usage notes name its maker's licence and not the core's",
+           "`LICENSE`, `NOTICE.txt`" in readme and "Pinned Pico" in readme
+           and "LicenseRef-pinned OR MIT" in readme and "watching" not in readme.lower()
+           and "LICENSE-COMMERCIAL" not in readme)
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"
@@ -4665,12 +4863,12 @@ def selftest() -> int:
     two = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                           "notice": "COPYRIGHT-library.html"},
-                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"},
+                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing,
                          FORMS["split"], (CRATE, EXT_CRATE))
     one = render_notices("p", "x86_64-pc-windows-msvc", [], [],
                          {"release": "rustc 1.0.0", "dir": "licenses/rust-std-1.0.0",
                           "notice": "COPYRIGHT-library.html"},
-                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, major=1)
+                         {"version": "1.0", "commit": "abc", "dir": "licenses/zenoh-pico"}, licensing, major=1)
     expect("the one library's notices name its DLL as it ships, with the ABI major",
            "The library of this package (`release/bin/wz_capi_pico-1.dll` and `debug/bin/wz_capi_pico-1.dll`)"
            in one)
@@ -4902,6 +5100,7 @@ def main(argv: list[str]) -> int:
         if len(argv) >= 5 and argv[1] == "--build" and argv[3] in BUILD_OPTIONS:
             options, added = with_selection(argv[5:])
             options, naming = naming_selection(options)
+            options, licensing = licensing_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
             arches, forms = build_selection(options, tuple(FORMS) if argv[3] == "--profile" else RELEASE_FORMS)
@@ -4909,7 +5108,7 @@ def main(argv: list[str]) -> int:
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
-                    build(out, argv[3], argv[4], arch, form, added, naming)
+                    build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
