@@ -92,7 +92,7 @@ runs:
       run: |
         iface="$(powershell -NoProfile -Command "(Get-NetAdapter -InterfaceIndex (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).ifIndex).InterfaceGuid" | tr -d '\r')"
         echo "group interface: ${iface:-none}"
-        echo "WZ_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
+        echo "ZEXT_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
 
     - name: build the package
       shell: bash

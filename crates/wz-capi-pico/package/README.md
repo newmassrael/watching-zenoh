@@ -336,7 +336,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 | File | What it shows |
 |---|---|
 | `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_apply_document`), and the documents the library refuses |
-| `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `WZ_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
+| `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `ZEXT_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
 | `own_transport.c` | the same three over a network stack of the program's own, registered with `zext_transport_*`: the guide to plugging in a TCP/IP stack that is not the system's, with partial sends, would-blocks, an asynchronous connect and a refused one |
 | `pico_app_transport.c` | the same three over a transport the program supplies, with partial sends and would-blocks injected |
 | `batching.c` | batching on and off, and a flush |
