@@ -281,6 +281,24 @@ program; `TRUE` (the rule of section 8.5) needs the program never to make two th
 other, and without that order a close in one callback and an undeclaration in another wait for
 ever.
 
+Decided on 2026-12-04, under the owner's delegation:
+
+1. The promise is the form `InsideWaits = FALSE`. A wait for callbacks is not made from inside a
+   callback, for the reason a thread does not join itself (POSIX `pthread_join` of the calling
+   thread answers `EDEADLK`) and a grace period is not waited from inside a read-side section
+   (Linux RCU: `synchronize_rcu` there deadlocks, `call_rcu` defers the free). The free is deferred
+   to the last release of the row's latch, which asks no order of the program. The form `TRUE`
+   stays as the configuration that shows why it is not the promise. Section 8.5 of
+   `docs/c-abi-architecture.md` states that form for an undeclaration and is to be amended by the
+   lane that owns that file.
+2. An undeclaration of what a close ended waits as one made before the close does, then answers
+   CLOSED. Its return is the point after which no call of the row runs (linearizability, Herlihy
+   and Wing, 1990), whichever call ended the row; zenoh-pico's answer at once leaves a program no
+   point at which it may free the callback's context.
+3. A declaration on a session whose close has begun answers `_Z_ERR_SESSION_CLOSED`, which names
+   the cause. zenoh-pico 1.10.2 answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` there; the preset states
+   this difference rather than copying it.
+
 | Part (constant) | What it keeps | Without it TLC is to find | Promise |
 |---|---|---|---|
 | `StopAtEnd` | the core hands out no call of a row whose end it took | a call begun after the undeclaration returned (`NothingAfterEnd`) | broken |
