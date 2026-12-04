@@ -10021,7 +10021,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// which waits for no room, is refused the put (`FanoutError::NoRoom`). What the last leg
     /// came to. A place that holds no link sends nothing, and a face whose place holds no wire is
     /// handed `leg` as it is, which answers for itself.
-    #[cfg(all(wz_room_waits, not(any(feature = "listen", feature = "group"))))]
+    #[cfg(wz_dial_alone)]
     pub(super) fn on_dial_unheld(
         &self,
         mut leg: impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,

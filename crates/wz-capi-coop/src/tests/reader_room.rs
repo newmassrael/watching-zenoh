@@ -11,6 +11,7 @@
 //! stops reading is a stream whose room the world withholds, and a wait for that room spends its
 //! whole bound of the session's clock, so a reader that waited would be read off the clock.
 
+#[cfg(feature = "listen")]
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
@@ -22,10 +23,15 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleView;
+#[cfg(feature = "listen")]
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
-use super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
+#[cfg(feature = "listen")]
+use super::client_config;
+#[cfg(feature = "listen")]
+use super::sim::SESSION_HOST;
+use super::sim::{each_seed, IpEngine, Sim, STAND_IN_AT};
+use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
 /// How long a blocking put waits for room in all, in microseconds: what a reader that waited
@@ -34,6 +40,7 @@ const CLOSE_WAIT_US: u64 = 2_000_000;
 /// The samples each test hands a session's callbacks while its link has no room.
 const COUNT: u8 = 6;
 /// How many times a sample of the two sessions' test is answered back and forth.
+#[cfg(feature = "listen")]
 const HOPS: u8 = 4;
 
 /// A blocking put that reaches the session's peers alone.
@@ -208,6 +215,7 @@ fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_k
 }
 
 /// The host of the second session of the two sessions' test.
+#[cfg(feature = "listen")]
 const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 
 /// Two sessions each send the other [`COUNT`] samples, and then each link takes nothing more in
@@ -215,6 +223,7 @@ const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 /// each with a blocking put back, which finds no room, as two peers whose readers each wait for
 /// the other's would. Once the links take bytes again the samples go back and forth up to
 /// [`HOPS`] times and the sessions rest.
+#[cfg(feature = "listen")]
 fn mutual_fill(seed: u64, keeps: bool) {
     let sim = Sim::new(seed);
     let at = SocketAddr::new(SESSION_HOST, 7447);
@@ -311,6 +320,7 @@ fn mutual_fill(seed: u64, keeps: bool) {
 /// waits for the room the other's reader would make (the clock moves by the whole wait), a want
 /// of room the expiry settles (a session closes under upstream's policy, or the refusal is
 /// `Expired`), or a refused put the link sends after all.
+#[cfg(feature = "listen")]
 #[test]
 fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room() {
     each_seed(|seed| {

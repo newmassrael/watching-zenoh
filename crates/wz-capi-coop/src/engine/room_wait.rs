@@ -3,9 +3,11 @@
 
 //! The one wait of a send that may not be dropped for its links' room. Every form of such a send
 //! calls it: a put's faces each sent apart (`CoopEngine::legs_unheld`), a plan written after the
-//! session's lock (`CoopEngine::write_plan`), and the dial role's one face
-//! (`CoopEngine::on_dial_unheld`). Each tries once, and what differs between them is only what
-//! it lets go of before it waits, which its pass holds and lets go of itself.
+//! session's lock (`CoopEngine::write_plan`), the dial role's one face
+//! (`CoopEngine::on_dial_unheld`), and faces sent under the session's lock, as their one send
+//! place or in the one-lock form (`CoopEngine::fan_out_unheld`). Each tries once, and what
+//! differs between them is only what it lets go of before it waits, which its pass holds and lets
+//! go of itself.
 
 use super::*;
 
@@ -127,6 +129,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.rooms
                 .waits()
                 .wait_room(owing.on, u64::from(ms).saturating_mul(1_000));
+            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
+            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(any(feature = "tx-held-wait", wz_behind_waiters))]
@@ -134,6 +138,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.rooms
                 .waits()
                 .wait(&[wz_runtime_coop::session_drive::LinkWait::input(on)], ms);
+            #[cfg(all(test, feature = "listen", not(wz_behind_waiters)))]
+            self.takes.slot_wakes.fetch_add(1, Ordering::Relaxed);
             return;
         }
         #[cfg(not(any(feature = "tx-held-wait", wz_behind_waiters)))]

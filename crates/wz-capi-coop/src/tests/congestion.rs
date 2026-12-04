@@ -564,7 +564,7 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
 /// of the faces that held their places when it marked them: a face that took a freed place since
 /// keeps the mark a later wait made. The CONTROL is a face out of the set, never marked. Turned
 /// red by a mark let go of on a face that came after it, or a mark that outlives its wait.
-#[cfg(all(wz_plans, wz_behind_waiters))]
+#[cfg(wz_behind_waiters)]
 #[test]
 fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
     let answers = Answers::default();
@@ -756,12 +756,10 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 // The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
 // takes each datagram whole, and a stream link keeps what its stream did not take, so the session
 // waits for room within `wait_before_close` rather than inside a write. Every build with a read
-// task beside the program's calls and the face's locks runs them: one that takes faces past the
-// dial role's (each face's send place apart) and one that dials alone. The one-lock form waits
-// for room under the session's lock, which a publish made inside that wait on the same thread
-// would take again, and which a publish on another thread finds held: none of these
-// interleavings is that form's.
-#[cfg(all(feature = "threads", feature = "tx-held-wait", not(wz_one_lock)))]
+// task beside the program's calls runs them, each of whose blocking sends waits for its room with
+// nothing held: one that takes faces past the dial role's (each face's send place apart, or every
+// face under the session's one lock) and one that dials alone.
+#[cfg(all(feature = "threads", feature = "tx-held-wait"))]
 mod stalled_link {
     use std::cell::RefCell;
     #[cfg(feature = "listen")]
@@ -1900,17 +1898,17 @@ mod stalled_link {
                 Err(FanoutError::HeldConduit),
                 "a put by options is told"
             );
-            // Where the blocking put waits for its face's room with the session let go (each face
-            // keeping its own send place, or the round probing each face, `waits_unheld`), the
-            // put takes the session, which is free, and that take answers a bare put the session's
-            // own subscriber wants not plain; its caller's put by options is then the one dropped
-            // at the face the waiting put holds. Where the blocking put waits under the session,
-            // the conduit, the bare put is dropped before any take and answered once.
+            // Where a droppable put is passed over at the face the blocking put waits on after
+            // its take of the session (each face keeping its own send place, or every face under
+            // the session's one lock), the put takes the session, which is free, and that take
+            // answers a bare put the session's own subscriber wants not plain; its caller's put by
+            // options is then the one dropped at that face. Where the dial role's face alone is
+            // passed over before any take, the bare put is dropped there and answered once.
             assert_eq!(
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(wz_face_places)
+                    cfg!(any(wz_face_places, wz_one_lock))
                 ),
                 "a declared publisher's bare put is told"
             );

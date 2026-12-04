@@ -34,13 +34,12 @@
 //! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
 //! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`). Where such a build answers
 //! queries (`queryable`), a Final a link has no room for stays in its query's row and is sent
-//! again, as the cfg `wz_finals_kept` reads it. Where a blocking send's wait for a link's room is
-//! made with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`): a
-//! build whose read steps the dial role's one face under its own place, one that writes plans,
-//! and one that holds each face's send place apart and listens, as the cfg `wz_room_waits` reads
-//! it. Where another thread's droppable send could take the room such a wait is for (a build that
-//! writes plans), a droppable send is dropped on a face a blocking send waits on, as the cfg
-//! `wz_behind_waiters` reads it.
+//! again, as the cfg `wz_finals_kept` reads it. Every form waits for a link's room for a blocking
+//! send with nothing held, by the one wait every such send makes (`src/engine/room_wait.rs`); a
+//! build whose only face is the dial role's and whose read steps it under its own place lets go of
+//! that place for it, as the cfg `wz_dial_alone` reads it. Where another thread's droppable send
+//! could take the room such a wait is for (a read task beside the program's calls), a droppable
+//! send is dropped on a face a blocking send waits on, as the cfg `wz_behind_waiters` reads it.
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -85,7 +84,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
     println!("cargo:rustc-check-cfg=cfg(wz_finals_kept)");
     println!("cargo:rustc-check-cfg=cfg(wz_behind_waiters)");
-    println!("cargo:rustc-check-cfg=cfg(wz_room_waits)");
+    println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
@@ -136,19 +135,17 @@ fn main() {
             println!("cargo:rustc-cfg=wz_finals_kept");
         }
     }
-    // A blocking send waits for its links' room with nothing held, the one way every such send
-    // waits, where it can let go of what it holds apart from the session's lock: where the read
-    // steps the dial role's one face under its own place (on one thread too), where a plan is
-    // written after the session's lock, and where each face's send place is held apart.
-    let dial_alone = !one_lock && !takes_faces;
-    if dial_alone || (threads && !one_lock) || (face_places && set("CARGO_FEATURE_LISTEN")) {
-        println!("cargo:rustc-cfg=wz_room_waits");
+    // The dial role's one face, stepped by the read under its own place (on one thread too): a
+    // blocking send holds that place and lets go of it, and not of the session's lock, for its
+    // wait for the link's room.
+    if !one_lock && !takes_faces {
+        println!("cargo:rustc-cfg=wz_dial_alone");
     }
     // A blocking send that waits for a face's room with nothing held marks the face, and a
     // droppable send that reaches a marked face is dropped there, where another thread's sends
-    // can take the room the wait is for: a read task beside the program's calls that writes
-    // plans, the dial role's face alone among them.
-    if threads && !one_lock {
+    // can take the room the wait is for: a read task beside the program's calls, in every form of
+    // its locks.
+    if threads {
         println!("cargo:rustc-cfg=wz_behind_waiters");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read

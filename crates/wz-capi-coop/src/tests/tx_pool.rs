@@ -159,7 +159,7 @@ fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
 /// room for the rest of its `wait_before_close`, while the session answers. Once the slow peer
 /// reads again the blocking publish is sent: the good peer hears it, and never the dropped one,
 /// which was published before it on the same stream. Turned red by a blocking publish that waits
-/// for its slot with the session held (`probes`).
+/// for its slot with the session held (`CoopEngine::until_room`).
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
@@ -326,12 +326,12 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
             "the blocking publish waits on the slow link"
         );
         let bound = takes.slot_wait_bound_ms.load(Ordering::Relaxed);
-        #[cfg(not(all(wz_plans, wz_behind_waiters)))]
+        #[cfg(not(wz_behind_waiters))]
         assert!(
             bound > 1_000,
             "the blocking publish waits for the rest of its wait_before_close, not {bound} ms"
         );
-        #[cfg(all(wz_plans, wz_behind_waiters))]
+        #[cfg(wz_behind_waiters)]
         assert_eq!(
             u64::try_from(bound).ok(),
             Some(crate::engine::ROOM_LOOK_MS),
