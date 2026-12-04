@@ -73,15 +73,20 @@ The time, the machine (for D and S lanes), the commit id and the branch are not 
 key holds a target's own rule and not the whole build file: the code outside the functions (the
 script's global setup, so a change there moves every lane), the lane's function, and every function
 those name, transitively; each without its comments, the code without the other lanes' dispatch
-lines (`spec.runci`: `unit` "definitions", the digest of `top` and of each of `defs`).
+lines (`spec.runci`: `unit` "definitions", the digest of `top` and of each of `defs`). A text
+names a function when it spells the function's name anywhere (`spelled`), an argument too, so a
+helper an edit moves moves exactly the lanes whose texts reach it, and a name handed to the
+function that runs it is read as the call it becomes.
 `parse_shell` reads the script as bash tokenizes it (quotes, `$(...)`, `${...}`, heredoc bodies and
 comments are units), so no brace in a string or a heredoc ends a function. A script it sources is a
 file input like any other.
 
 The script is an input whole (`unit` "file", `why` saying why, and `--explain` printing it) when
-the reader cannot split it, when the lane's function is not one it found, or when the lane reads it
-as data: a script the lane runs opens it, a text the lane runs names it (another lane run whole, the
-script read by a command), or a directory or a glob the lane reads holds it.
+the reader cannot split it, when the lane's function is not one it found, when a text the lane runs
+may call a function by a name it does not spell (`computed_calls`: `eval`, a listing of the
+functions, a word that glues an expansion onto the start of a function's name), or when the lane
+reads it as data: a script the lane runs opens it, a text the lane runs names it (another lane run
+whole, the script read by a command), or a directory or a glob the lane reads holds it.
 
 What a python script reads is read from its code. When a shell line runs it with options it spells,
 and the script parses its command line once with argparse, the body of an `if args.<flag>:` whose
@@ -92,8 +97,9 @@ where an option could stand, the script named outside a command), a script spawn
 one that could set an option some other way is read in every mode.
 
 A module a python script imports is not run: what it reads is what importing it runs and what its
-importers call (`_lib_reached`): its top-level statements but its `__main__` guard's body, and the
-definitions its importers use (`mod.name`, `from mod import name`) and those name, transitively.
+importers call (`_lib_reached`): its top-level statements but its `__main__` guard's body and the
+inert values no reached code names (a table of literals, `_inert_bindings`), and the definitions
+and values its importers use (`mod.name`, `from mod import name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
@@ -202,6 +208,16 @@ def _sha(text: str | bytes) -> str:
 # -- the dispatch script ---------------------------------------------------------------------------
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+#: A whole word in the shape a function's name takes (`_HEADER`).
+_FUNCTION_WORD = re.compile(r"(?<![\w:.-])[A-Za-z_][\w:.-]*")
+#: What lists the functions or runs a computed command: `eval`, `compgen`, and `declare` or
+#: `typeset` with `-f` or `-F` and no name after it.
+_COMPUTED_CALL = re.compile(
+    r"(?<![\w./-])(?:eval|compgen)(?![\w./-])"
+    r"|(?<![\w./-])(?:declare|typeset)[ \t]+-[A-Za-z]*[fF][A-Za-z]*(?=[ \t]*(?:$|[;&|)<>]))",
+    re.M)
+#: The name characters a word holds right before an expansion (a quote between them is no break).
+_GLUED = re.compile(r"(?<![\w:.-])([A-Za-z_][\w:.-]*)[\"']?(?=\$[{(A-Za-z_0-9@*#?!$-])")
 #: A function definition at the start of a command: `name() {`, `function name {`, `function name() {`.
 _HEADER = re.compile(r"function[ \t]+([A-Za-z_][\w:.-]*)(?:[ \t]*\([ \t]*\))?|([A-Za-z_][\w:.-]*)[ \t]*\([ \t]*\)")
 #: A word that assigns (`x=`, `x+=`, `x[i]=`); one that ends at the `=` and meets a `(` starts an array.
@@ -549,6 +565,13 @@ def executed(text: str) -> str:
     return "\n".join(line for line in joined.splitlines() if not line.lstrip().startswith("#"))
 
 
+def spelled(text: str) -> set[str]:
+    """The names a shell text spells: each identifier, and each word a function name may be
+    (`_HEADER` takes `:`, `.` and `-` in one), so a call of `a-b` names `a-b` and not only `a`."""
+    body = executed(text)
+    return set(_WORD.findall(body)) | set(_FUNCTION_WORD.findall(body))
+
+
 def function_closure(funcs: dict[str, str], seeds: set[str]) -> list[str]:
     """Every function the seeds name, and every function those name, transitively."""
     out: set[str] = set()
@@ -558,8 +581,22 @@ def function_closure(funcs: dict[str, str], seeds: set[str]) -> list[str]:
         if name in out:
             continue
         out.add(name)
-        stack.extend(w for w in set(_WORD.findall(executed(funcs[name]))) if w in funcs and w not in out)
+        stack.extend(w for w in spelled(funcs[name]) if w in funcs and w not in out)
     return sorted(out)
+
+
+def computed_calls(text: str, funcs: dict[str, str]) -> list[str]:
+    """The constructs of a shell text that can call a function by a name the text does not
+    spell, each as it is written: `eval`, `compgen` and a `declare -f`/`-F` with no name after
+    it (both list the functions), and a word that glues an expansion onto the start of a
+    function's name (`layer_${x}`). `function_closure` reads names, so a lane whose texts hold
+    one is keyed by the whole script."""
+    body = executed(text)
+    found = [" ".join(m.group(0).split()) for m in _COMPUTED_CALL.finditer(body)]
+    for m in _GLUED.finditer(body):
+        if any(name.startswith(m.group(1)) for name in funcs):
+            found.append(m.group(0))
+    return found
 
 
 # -- what a text names ---------------------------------------------------------------------------
@@ -723,12 +760,79 @@ def _is_main_guard(stmt: ast.stmt) -> bool:
             and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value == "__main__")
 
 
+#: Builtins whose call on inert arguments builds a container and runs no code of the tree.
+_INERT_BUILDERS = frozenset({"dict", "frozenset", "list", "set", "tuple"})
+
+
+def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
+    """The module's top-level assignments of an inert value to plain names, by the names they bind.
+
+    A value is inert when evaluating it runs no code of the tree and opens nothing: a literal, a
+    name, a tuple, list, set or dict of inert values, and a call, on inert arguments, of a builtin
+    of `_INERT_BUILDERS` or of a record class of the module (a class whose one base is the
+    `NamedTuple` of `typing`, which refuses a `__new__` or an `__init__` of its own). Where a
+    value is hashed or iterated (a set's member, a dict's key, a builtin's argument) a name is not
+    inert: its object's own methods would run. A builtin, `NamedTuple` or a record class the
+    module binds more than once is not one of these. What an inert value's strings name is read
+    only by code that names what it binds (`_lib_reached`): a table of evidence rows lends a lane
+    that calls one parser of the module none of the files the rows cite."""
+    bindings: dict[str, int] = {}
+    for node in ast.walk(module):
+        for name in _bound_names(node):
+            bindings[name] = bindings.get(name, 0) + 1
+    typed = bindings.get("NamedTuple") == 1 and any(
+        isinstance(s, ast.ImportFrom) and s.module == "typing" and not s.level
+        and any(a.name == "NamedTuple" and a.asname is None for a in s.names) for s in module.body)
+    records = {s.name for s in module.body
+               if typed and isinstance(s, ast.ClassDef) and not s.decorator_list and not s.keywords
+               and len(s.bases) == 1 and isinstance(s.bases[0], ast.Name) and s.bases[0].id == "NamedTuple"
+               and bindings.get(s.name) == 1}
+    builders = {b for b in _INERT_BUILDERS if b not in bindings}
+
+    def inert(e: ast.expr, stored: bool) -> bool:
+        if isinstance(e, ast.Constant):
+            return True
+        if isinstance(e, ast.Name):
+            return stored and isinstance(e.ctx, ast.Load)
+        if isinstance(e, (ast.Tuple, ast.List)):
+            return all(not isinstance(x, ast.Starred) and inert(x, stored) for x in e.elts)
+        if isinstance(e, ast.Set):
+            return all(not isinstance(x, ast.Starred) and inert(x, False) for x in e.elts)
+        if isinstance(e, ast.Dict):
+            return (all(k is not None and inert(k, False) for k in e.keys)
+                    and all(inert(v, stored) for v in e.values))
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name):
+            if e.func.id in records:
+                inner = stored
+            elif e.func.id in builders:
+                inner = False
+            else:
+                return False
+            return (all(not isinstance(a, ast.Starred) and inert(a, inner) for a in e.args)
+                    and all(k.arg is not None and inert(k.value, inner) for k in e.keywords))
+        return False
+
+    out: dict[str, list[ast.stmt]] = {}
+    for stmt in module.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.simple and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if all(isinstance(t, ast.Name) for t in targets) and inert(value, True):
+            for t in targets:
+                out.setdefault(t.id, []).append(stmt)
+    return out
+
+
 def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> list[ast.AST] | None:
     """The nodes importing the module runs when its importers use its top-level names `used`,
     parents before their children: its top-level statements but the body of its `__main__`
-    guard, what loading it evaluates of its definitions (decorators, defaults, base classes, a
-    class's own statements), the body of every decorated function (the decorator may keep it),
-    and the body of every top-level definition `used` or a reached node names, transitively.
+    guard and the inert values no reached node names (`_inert_bindings`), what loading it
+    evaluates of its definitions (decorators, defaults, base classes, a class's own statements),
+    the body of every decorated function (the decorator may keep it), and the body of every
+    top-level definition and inert value `used` or a reached node names, transitively.
     None, the whole text, when the module defines `__getattr__`, or a reached node reaches a
     definition by a computed name (`_dynamic`) or starts the module as a program (`__file__`
     on a line that starts one)."""
@@ -738,18 +842,21 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             defs.setdefault(stmt.name, []).append(stmt)
     if "__getattr__" in defs:
         return None
+    values = _inert_bindings(module)
+    deferred = {id(s) for stmts in values.values() for s in stmts}
     roots: list[ast.AST] = []
     named: set[str] = set()
 
     def enter(name: str) -> None:
-        if name not in defs or name in named:
+        if name in named or (name not in defs and name not in values):
             return
         named.add(name)
-        for d in defs[name]:
+        for d in defs.get(name, ()):
             if isinstance(d, ast.ClassDef):
                 roots.extend(s for s in d.body if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)))
             else:
                 roots.extend(d.body)
+        roots.extend(s.value for s in values.get(name, ()) if s.value is not None)
 
     for stmt in module.body:
         if isinstance(stmt, ast.ClassDef):
@@ -762,6 +869,11 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
         elif _is_main_guard(stmt):
             roots.append(stmt.test)
             roots.extend(stmt.orelse)
+        elif id(stmt) in deferred:
+            # Loading the module evaluates an annotation (unless it postpones them) and the
+            # inert value, which reads nothing; the value's strings wait for a reader.
+            if isinstance(stmt, ast.AnnAssign):
+                roots.append(stmt.annotation)
         else:
             roots.append(stmt)
     for name in sorted(used):
@@ -1527,13 +1639,19 @@ def _analyse(ctx: Ctx, lane: str) -> Analysis:
         whole.append(f"it does not split into its definitions ({ctx.runci_error})")
     elif fn not in ctx.funcs:
         whole.append(f"it defines no function {fn} this reader found")
+    functions: list[str] = []
+    if not whole:
+        seeds = {fn, "run_layer"} | spelled(ctx.preamble)
+        functions = function_closure(ctx.funcs, seeds)
+        reached = [("the code outside its functions", ctx.preamble)] + [(n, ctx.funcs[n]) for n in functions]
+        for where, text in reached:
+            for construct in computed_calls(text, ctx.funcs):
+                whole.append(f"{where} may call a function by a name it does not spell ({construct})")
     runci: dict
     if whole:
         runci = {"unit": "file"}
         texts = [ctx.text]
     else:
-        seeds = {fn, "run_layer"} | set(_WORD.findall(executed(ctx.preamble)))
-        functions = function_closure(ctx.funcs, seeds)
         runci = {"unit": "definitions", "top": _sha(ctx.preamble),
                  "defs": [[n, _sha(ctx.funcs[n])] for n in functions]}
         texts = [ctx.preamble] + [ctx.funcs[n] for n in functions]
@@ -2215,6 +2333,40 @@ def selftest() -> int:
         runci_text = _RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)").replace("echo helper", "echo helper2")
         helper = step({RUNCI: runci_text})
         expect("a function the lane calls moves it", moved(helper, "C") and not moved(helper, "G"))
+        every = ("C", "G", "O", "W", "B", "P", "R", "A")
+
+        def movers(pair: tuple[str, str]) -> list[str]:
+            return sorted(lane for lane in every if moved(pair, lane))
+
+        # O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+        shared_text = (runci_text.replace("_fixture_helper() {", "_fixture_shared() {\n    echo shared\n}\n_fixture_helper() {")
+                       .replace("    _fixture_helper\n", "    _fixture_helper\n    _fixture_shared\n")
+                       .replace("layer_b_build() {\n", "layer_b_build() {\n    _fixture_shared\n"))
+        step({RUNCI: shared_text})
+        shared = step({RUNCI: shared_text.replace("echo shared", "echo shared2")})
+        # Red if `function_closure` stops following a call, or follows one no lane makes.
+        expect("a helper two lanes call moves exactly those two of the lanes that run definitions",
+               shared_text.count("_fixture_shared") == 3 and movers(shared) == ["A", "B", "C", "O", "P"], movers(shared))
+        own_text = shared_text.replace("echo shared", "echo shared2").replace(
+            "    (cd crates && cargo test --workspace)", '    echo "log_${FIXTURE_N:-0}s"\n    (cd crates && cargo test --workspace)')
+        own = step({RUNCI: own_text})
+        # Red if a lane's key holds another lane's function, or an expansion glued to a word that
+        # starts no function's name is read as a computed call.
+        expect("a lane's own function moves that lane alone of the lanes that run definitions",
+               own_text != shared_text and movers(own) == ["A", "O", "P", "W"]
+               and record(root, own[1], "W", env_reader=reader)["spec"]["runci"]["unit"] == "definitions", movers(own))
+        for construct, says in (('"_fixture_${FIXTURE_KIND:-shared}"', "(_fixture_"), ('eval "$FIXTURE_CMD"', "(eval)"),
+                                ("declare -F", "(declare -F)"), ("compgen -A function", "(compgen)")):
+            computed = step({RUNCI: own_text.replace('    echo "log_', f"    {construct}\n    echo \"log_")})
+            held_w = record(root, computed[1], "W", env_reader=reader)["spec"]["runci"]
+            # Red if a call by a name no text spells leaves the lane on its definitions: an edit of
+            # the function it reaches would move no lane.
+            expect(f"a lane that may call a function by a name it does not spell holds the file whole ({construct})",
+                   held_w["unit"] == "file" and any(w.startswith("layer_w_workspace may call") and says in w
+                                                    for w in held_w["why"])
+                   and record(root, computed[1], "C", env_reader=reader)["spec"]["runci"]["unit"] == "definitions",
+                   held_w)
+        step({RUNCI: runci_text})
         # Every lane's run_layer runs reader.py --read; lane A alone runs its --audit, which reads
         # run-ci.sh. Red if `call_modes` or `_py_reached` stop narrowing: every lane would hold the file.
         held = record(root, helper[1], "C", env_reader=reader)
@@ -2362,6 +2514,38 @@ def selftest() -> int:
     expect("a module imported for none of its definitions runs only its top level",
            lib is not None and lib.cargo == [] and full is not None and full.cargo == [("build", None)], lib)
     expect("a definition an importer names is read", python_refs(helper, None, frozenset({"build"})).cargo == [("build", None)])
+    tabled = ('from typing import NamedTuple\n\n\nclass Row(NamedTuple):\n    path: str\n\n\n'
+              'ROWS = {("a", "b"): Row("scripts/run-ci.sh"), "c": (Row(path="deploy/table.json"), KIND)}\n'
+              'NAMES: frozenset[str] = frozenset({"docs/other.md"})\nKIND = "k"\n\n\n'
+              'def parse(text):\n    return text.split()\n\n\n'
+              'def check():\n    return [r for r in ROWS.values()] + list(NAMES)\n')
+
+    def read_by(text: str, used: set[str]) -> set[str] | None:
+        refs = python_refs(text, None, frozenset(used))
+        return None if refs is None else {f for f, _ in refs.found if "/" in f}
+
+    # Red if `_inert_bindings` stops leaving a table of literals for its readers, or leaves out one
+    # a used definition or an importer reads.
+    expect("an import that uses no reader of an inert table reads none of what it names",
+           read_by(tabled, {"parse"}) == set(), read_by(tabled, {"parse"}))
+    expect("a definition that reads an inert table reaches what it names",
+           read_by(tabled, {"check"}) == {RUNCI, "deploy/table.json", "docs/other.md"}, read_by(tabled, {"check"}))
+    expect("an importer that reads the table itself reaches what it names",
+           read_by(tabled, {"ROWS"}) == {RUNCI, "deploy/table.json"}, read_by(tabled, {"ROWS"}))
+    for shape in ('ROWS = load("scripts/run-ci.sh")\n',
+                  'class Other(tuple):\n    pass\n\n\nROWS = Other(["scripts/run-ci.sh"])\n',
+                  'frozenset = list\nROWS = frozenset({"scripts/run-ci.sh"})\n',
+                  'ROWS = {KEY: "scripts/run-ci.sh"}\n',
+                  'ROWS = {**BASE, "k": "scripts/run-ci.sh"}\n',
+                  'ROWS = ("scripts/run-ci.sh", OTHER.attr)\n'):
+        # Red if a value whose evaluation may run code of the tree (an unknown call, a class that
+        # is no record, a rebound builtin, a hashed or unpacked name, an attribute) waits for a reader.
+        expect(f"a top-level value that may run code is read by every import ({shape.splitlines()[-1]!r})",
+               RUNCI in (read_by("import os\n\n" + shape + "\n\ndef parse(text):\n    return text\n", {"parse"}) or set()))
+    # Red if `spelled` reads only identifiers: a call of a function whose name holds a `-` would
+    # leave the closure.
+    expect("a function whose name holds a - is followed",
+           "a-b" in function_closure({"a": "a() { a-b x; }", "a-b": "a-b() { :; }"}, {"a"}))
     gated = ('import os\n\nX = 1\n\n\ndef selftest():\n    import costly\n    return costly.CASES\n\n\n'
              'def main():\n    return selftest()\n\n\nif __name__ == "__main__":\n    main()\n')
     expect("the __main__ guard and what only it calls are not run by an import",
