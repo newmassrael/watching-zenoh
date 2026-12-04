@@ -833,8 +833,8 @@ pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle
 
 /// What stays in the place of a session's handle after the handle is let go of, until the last
 /// closure the session answers for (each get it issued) is let go of too: the count of those
-/// closures, which its close waits on and which a closure let go of after the handle (a close or a
-/// drop made from inside its own callback) still tells, and on the cooperative engine a hold on the
+/// closures, which a closure let go of after the handle (a close or a drop made from inside its own
+/// callback) still tells, and on the cooperative engine a hold on the
 /// session's engine, whose arena the place lies in. Whichever of the handle and those closures goes
 /// last gives the place back (`give_back_session_place`), so no closure takes memory of its own.
 pub(crate) struct SessionTail {
@@ -872,16 +872,7 @@ impl SessionTail {
     }
 }
 
-/// What stays beside the handle of the session `zs` names.
-///
-/// # Safety
-/// `zs` names a session a door read open, whose place still stands.
-unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
-    // SAFETY: the caller's: `_val` is the place `z_open` filled, and it stands.
-    unsafe { (*((*zs)._val as *const SessionPlace)).beside() }
-}
-
-/// The count of the session `zs` names, to count what its close waits for in: a closure, or a
+/// The count of the session `zs` names, to count in what keeps its place: a closure, or a
 /// background entity's place, either of which keeps the place of the session's handle standing
 /// until it is let go of.
 ///
@@ -5479,11 +5470,11 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         {
             return code;
         }
+        // The engine's close lets go of every closure the session held and returns once a call
+        // of them still running on another thread finished and their drops ran
+        // (`SessionDrive::close`).
         handle.drive.close();
         handle.ext.close_listeners();
-        // The close let go of every closure the session held; a callback still running on a
-        // dispatch thread finishes before this returns, and then the drops have run.
-        session_tail(zs).open.wait_none();
         Z_OK
     })
 }

@@ -1677,8 +1677,9 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Ret
         #[cfg(not(feature = "advanced-miss-self-retract"))]
         rows.retract_owner(owner);
     }
+    // The undeclaration joins the engine's let-goes last, so the closures it let go of were
+    // dropped when it returns.
     let found = (*state).subscriber.assume_init_read().undeclare();
-    crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
     found
 }
