@@ -2061,7 +2061,7 @@ fn declared(table: &str, test_text: &str, program_text: Option<&str>) -> Vec<Str
 }
 
 /// `str(Path(p))`: repeated slashes one, `.` components and a trailing slash gone.
-fn path_str(p: &str) -> String {
+pub(crate) fn path_str(p: &str) -> String {
     if p.is_empty() {
         return ".".to_string();
     }
@@ -2079,7 +2079,7 @@ fn path_str(p: &str) -> String {
 }
 
 /// The text of an `OSError` an open of `path` raised.
-fn os_error(error: &std::io::Error, path: &str) -> String {
+pub(crate) fn os_error(error: &std::io::Error, path: &str) -> String {
     let text = error.to_string();
     let text = text
         .rsplit_once(" (os error ")

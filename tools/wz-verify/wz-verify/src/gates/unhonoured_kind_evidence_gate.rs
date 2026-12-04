@@ -608,7 +608,7 @@ fn audit(src: &str, files: &[&Src]) -> Result<(Vec<String>, Vec<String>), String
 }
 
 /// CPython's `str` of the `UnicodeDecodeError` a strict UTF-8 read of `bytes` raises.
-fn decode_error(bytes: &[u8], error: std::str::Utf8Error) -> String {
+pub(crate) fn decode_error(bytes: &[u8], error: std::str::Utf8Error) -> String {
     let at = error.valid_up_to();
     let byte = bytes[at];
     match error.error_len() {
