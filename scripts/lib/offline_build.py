@@ -22,6 +22,11 @@ them reads when it has no network and no `.git`, and a build that proves it.
     offline_build.py --firmware-field ID FIELD
                                           one field: a string as itself, a boolean as true/false, a
                                           list one item a line, null as nothing
+    offline_build.py MODE... --print-cargo-argv
+                                          the cargo commands that run would make, one JSON object a
+                                          line ({"cwd", "env", "argv"}, cwd from the repository
+                                          root), and run none (scripts/lib/preflight_shapes.py reads
+                                          them as the builds of the lane that runs this)
 
 A consumer that builds wz as one hermetic action (no `.git`, no network, the pinned source, the
 lockfile's crates vendored and a pinned toolchain as its inputs) reads `deploy/offline-build.json`
@@ -119,6 +124,8 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 DECL = ROOT / "deploy" / "offline-build.json"
+#: The mode scripts/lib/preflight_shapes.py asks for: the cargo commands of a run, printed, none run.
+PRINT_CARGO_ARGV = "--print-cargo-argv"
 TOOLCHAIN_FILE = ROOT / "rust-toolchain.toml"
 GITMODULES = ROOT / ".gitmodules"
 
@@ -1075,11 +1082,46 @@ def script_env(messages: str, package_dir: Path, name: str) -> list[str]:
     return values
 
 
-def build(decl: dict, ids: list[str]) -> None:
-    bundles = [b for b in decl["bundles"] if not ids or b["id"] in ids]
+def bundle_argv(decl: dict, b: dict) -> list[str]:
+    """The `cargo build` of one bundle, run in the workspace of `cargo.manifest`."""
+    argv = ["cargo", "build", *decl["cargo"]["flags"], "-p", b["package"]]
+    if b["features"]:
+        argv += ["--features", ",".join(b["features"])]
+    if not b["default_features"]:
+        argv.append("--no-default-features")
+    # The messages are cargo's own record of the build: `build-script-executed` carries the
+    # environment each build script handed rustc, replayed for a script that did not run again.
+    argv.append("--message-format=json-render-diagnostics")
+    return argv
+
+
+def selected_bundles(decl: dict, ids: list[str]) -> list[dict]:
     unknown = sorted(set(ids) - {b["id"] for b in decl["bundles"]})
     if unknown:
         raise Unusable(f"no bundle {', '.join(unknown)} in the entry")
+    return [b for b in decl["bundles"] if not ids or b["id"] in ids]
+
+
+def cargo_commands(decl: dict, mode: str, ids: list[str]) -> list[dict]:
+    """The cargo commands a run in `mode` ("check", "build", or another) makes, each as it compiles
+    this checkout: `cwd` from the repository root, the `env` it is given, its `argv`. `--build`
+    runs its builds in a staged copy of the tree, whose workspace is this one's. The version it
+    hands a build (`commit_input`) is left out: it is a string the build embeds, which moves no
+    compile, and would make each commit's command a new one. The printers and the selftest run
+    none."""
+    crates = str(PurePosixPath(decl["cargo"]["manifest"]).parent)
+    if mode == "check":
+        return ([{"cwd": crates, "env": {}, "argv": tree_argv(b)} for b in decl["bundles"]]
+                + [{"cwd": crates, "env": {}, "argv": ["cargo", "metadata", "--locked", "--all-features",
+                                                        "--format-version", "1"]}])
+    if mode != "build":
+        return []
+    return ([{"cwd": crates, "env": {}, "argv": ["cargo", "vendor", "--locked", "--versioned-dirs"]}]
+            + [{"cwd": crates, "env": {}, "argv": bundle_argv(decl, b)} for b in selected_bundles(decl, ids)])
+
+
+def build(decl: dict, ids: list[str]) -> None:
+    bundles = selected_bundles(decl, ids)
     sandbox_probe()
     graph, meta = check(decl)
     reader = package_version(meta, ROOT / decl["commit_input"]["read_by"])
@@ -1110,14 +1152,7 @@ def build(decl: dict, ids: list[str]) -> None:
     failed: list[str] = []
     for b in bundles:
         calls.write_text("")
-        argv = [str(bindir / "cargo"), "build", *decl["cargo"]["flags"], "-p", b["package"]]
-        if b["features"]:
-            argv += ["--features", ",".join(b["features"])]
-        if not b["default_features"]:
-            argv.append("--no-default-features")
-        # The messages are cargo's own record of the build: `build-script-executed` carries the
-        # environment each build script handed rustc, replayed for a script that did not run again.
-        argv.append("--message-format=json-render-diagnostics")
+        argv = [str(bindir / "cargo"), *bundle_argv(decl, b)[1:]]
         log = logs / f"{b['id']}.log"
         messages = logs / f"{b['id']}.messages.jsonl"
         print(f"  offline-build: {b['id']}: {' '.join(argv[1:])} (log {log})", flush=True)
@@ -1327,6 +1362,20 @@ def selftest() -> int:
 
     selftest_firmware(decl, expect)
 
+    first = decl["bundles"][0]
+    built = cargo_commands(decl, "build", [first["id"]])
+    expect("--build --print-cargo-argv names the vendoring and the bundle's build, in the workspace",
+           [c["argv"][:2] for c in built] == [["cargo", "vendor"], ["cargo", "build"]]
+           and built[1]["argv"] == bundle_argv(decl, first) and built[1]["env"] == {}
+           and {c["cwd"] for c in built} == {str(PurePosixPath(decl["cargo"]["manifest"]).parent)})
+    expect("--check --print-cargo-argv names the reads, one tree a bundle and the metadata",
+           [c["argv"][1] for c in cargo_commands(decl, "check", [])]
+           == ["tree"] * len(decl["bundles"]) + ["metadata"])
+    expect("a printer and the selftest make no cargo command",
+           cargo_commands(decl, "selftest", []) == [] and cargo_commands(decl, "firmware", []) == [])
+    expect("--print-cargo-argv of an unknown bundle (or one the lane computes) is refused",
+           _refused(lambda: cargo_commands(decl, "build", ["@UNKNOWN@"])))
+
     if fails:
         for f in fails:
             print(f"offline_build selftest FAIL: {f}", file=sys.stderr)
@@ -1531,8 +1580,16 @@ def main() -> int:
     mode.add_argument("--firmware-commands", metavar="ID")
     mode.add_argument("--firmware-field", nargs=2, metavar=("ID", "FIELD"))
     ap.add_argument("--bundle", action="append", default=[], help="with --build: one bundle id (repeatable)")
+    ap.add_argument(PRINT_CARGO_ARGV, action="store_true",
+                    help="print the cargo commands the run would make, one JSON object a line, and run none")
     args = ap.parse_args()
     try:
+        if args.print_cargo_argv:
+            decl = load()
+            mode = "check" if args.check else ("build" if args.build else "other")
+            for command in cargo_commands(decl, mode, args.bundle):
+                print(json.dumps(command, separators=(",", ":")))
+            return 0
         if args.selftest:
             return selftest()
         decl = load()

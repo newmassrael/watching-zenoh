@@ -1,0 +1,195 @@
+# Two-tier verification: presubmit gates a landing, postsubmit judges main
+
+Status: design, 2026-12-05, branch `preflight-1204`. Owner ruling of 2026-12-05: "ignore cost,
+the most long-term correct textbook structure". The presubmit tier is this branch's; the
+postsubmit tier is another worker's (`scripts/postsubmit.sh`), and this note fixes only its
+interface. The bx changes it needs are asked in `two-tier-verification.bx-request.md`.
+
+## 1. The defect, measured
+
+`bash scripts/verify-once.sh` judges a branch by running every lane of `scripts/run-ci.sh` whose
+digest D(L, t) the branch moved (RFC 0001), in one `bx --checks ci` call. Each landing therefore
+waits on the slowest lane it moved. On the batch of 2026-12-04 the run took about two hours, and
+about thirty lanes were red, nearly all for a compile or clippy error in a feature shape that a
+compile alone finds in minutes (`scripts/preflight-shapes.sh` now does).
+
+How long each lane takes is measured: bx keeps every unit's time in its timings file (key
+`check ci/<unit>`), and the median of the last five runs, bx's own estimate, puts the 196 lanes of
+2026-12-05 in these bands:
+
+| median of the last 5 runs | lanes |
+|---|---|
+| up to 2 min | 129 |
+| 2 to 5 min | 23 |
+| 5 to 10 min | 18 |
+| 10 to 20 min | 11 |
+| over 20 min | 9 |
+| never measured | 6 |
+
+Twenty lanes decide the wall time of every landing that moves them, and most of them judge things
+no landing in a day is likely to break (an upstream suite, a sanitizer, a mutation scope).
+
+## 2. The textbook structure
+
+- Software Engineering at Google, ch. 23 (Continuous Integration): presubmit runs the fast,
+  reliable tests a change affects and gates the submit; post-submit runs everything, on the
+  submitted code, continuously, and finds the culprit of a failure (TAP). A test too slow or too
+  flaky for presubmit is not dropped: it moves to post-submit.
+- Same book, ch. 18 (Build Systems): an action is keyed by the content of its inputs, so an
+  unchanged action is not run again. Here that is D(L, t) and the receipt store
+  (`scripts/lib/lane_digest.py`, `scripts/lib/gate_ledger.py`); Bazel's action cache is the same
+  idea.
+- Bazel's test `size`: a test DECLARES how big it is, and the runner enforces it with a timeout
+  and warns when the declaration is too large. The tier below is declared the same way and held
+  to what is measured.
+- Zuul and bors (the Not Rocket Science Rule): main moves only through a queue that judges the
+  merged tree. Here that is `bx --land` and the pre-push hook; this note changes what the author
+  runs before submitting, not the queue.
+
+## 3. The two tiers
+
+**Presubmit** is the landing gate. It runs, on the branch about to land:
+
+1. the compile shapes of the selected lanes (`scripts/preflight-shapes.sh --lanes`), and no lane
+   while one fails;
+2. the selected lanes: the presubmit lanes whose inputs the branch changed (section 5), minus
+   those with a pass at their digest.
+
+`bash scripts/verify-once.sh` runs this tier by default (`--tier presubmit`). Target: 10 minutes
+of wall time. The target is measured (`--plan` prints the expected time, section 6, and a run
+prints what it took) and is not a gate: a landing is never refused for being slow.
+
+**Postsubmit** is continuous on main after landing. Its interface, which its owner implements:
+
+- Trigger: every commit main gains (a landing's merge commit). It judges main, never a branch.
+- What it runs: every lane of G(main) of class D or E whose digest moved since the last main
+  commit it judged, both tiers (postsubmit is the superset; a presubmit lane's pass is inherited
+  from the receipt its landing wrote), and the samples of the class S lanes.
+- How: `bx --checks ci` units, as presubmit runs them, with `gate_ledger.py` plans
+  (`verify-once.sh --tier postsubmit --base <main before the landing>` is the same plan).
+- Output: a receipt per lane in the clone's receipt store, keyed by digest (executor kind
+  `postsubmit`), so a later presubmit run inherits every pass and reruns every failure.
+
+## 4. Which lanes are presubmit: an attribute of the lane
+
+A lane is presubmit when all four hold, and postsubmit otherwise:
+
+1. **Deterministic**: its class is D or E. A class S lane is a statistic (RFC 0001 5.5) and never
+   gates a landing. An E lane is deterministic given the machine environment bx provides.
+2. **Inputs declared**: it is not opaque (`lane_digest.py`: its inputs are read off its commands
+   and its entry). An opaque lane's inputs are the whole tree, so it would be selected by every
+   change, and a gate that selects by inputs cannot hold it.
+3. **Within the unit budget**: its expected time (section 6) is at most
+   `PRESUBMIT_UNIT_SECS` = 300 s. Lanes run side by side, one to a machine, so the slowest selected
+   unit bounds the wall time from below. 5 minutes for a lane leaves the rest of the 10 minute
+   target for the compile shapes and bx's fixed cost (40 s on a quiet workstation, 300 s under
+   load, measured 2026-12-04). A lane never measured is postsubmit until a postsubmit run
+   measures it under the budget: presubmit is earned by a measurement, not assumed.
+4. **Runs on a fleet machine**: it is a unit of `[checks.ci]` that the fleet places (every lane of
+   the dispatch table is; a unit no machine satisfies is reported by bx and never run).
+
+The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
+(`tier = "presubmit" | "postsubmit"`, schema `wz-lanes/2`) and held to the rule:
+
+- `lane_decl.py` refuses a value other than the two words, and `tier = "presubmit"` on a class S
+  lane (rule 1);
+- `runci_plan.py --check` cross-checks the declaration against the units it plans: a unit whose
+  lane declares no tier is refused (`TIER`), every part of a parted lane is its lane's tier, and
+  the check prints how many lanes and units each tier holds;
+- `lane_digest.py --check` refuses a presubmit lane that is opaque (rule 2);
+- rule 3 is a measurement, which lives on a machine and not in the tree, so it is held the way
+  Bazel holds a size: `gate_ledger.py tiers` prints, for every lane, the tier the four rules give
+  from this machine's measurements beside the declared one, and `verify-once.sh --plan` names a
+  selected presubmit unit whose expected time is over the budget (`OVER-BUDGET`). Moving a lane is
+  an edit of its entry, reviewed like any other.
+
+The first declaration (2026-12-05) applied the rules to the measurements of that day: 152 lanes
+presubmit, 44 postsubmit (the 3 class S lanes, the 4 opaque lanes C0, Ero, Q and Z8, 31 lanes over
+the budget and 6 never measured).
+
+The tier is not part of a lane's key (`lane_decl.canonical` leaves it out): it says when a lane
+runs, not what it judges, so moving a lane between tiers reuses its receipts.
+
+## 5. Affected selection
+
+A lane's inputs, inputs(L, t), are what `lane_digest.py` hashes: the cargo closure of the packages
+its cargo calls build (`lane_graph.py`, from the workspaces' manifests and locks, the graph
+`cargo metadata` reports), every tracked script and data file its executed lines name,
+transitively, and its declared `decl` globs. A presubmit lane is selected when its digest at the
+branch's tip differs from its digest at the merge base:
+
+    selected(base, tip) = { L in presubmit(tip) : D(L, tip) != D(L, base) }
+
+That is the reverse-dependency closure of the change, computed from the other side. A changed
+path is owned by a package or is a script or data file; the lanes that read it are those whose
+closure holds that package (the package's reverse dependencies in the cargo graph, up to the
+packages a lane builds) or whose inputs name the file. A digest moves exactly when one of its
+inputs, its spec or its environment does, so comparing digests selects the same lanes as walking
+the reverse edges, and it is the one implementation: no second index of the graph to drift from
+the one the receipts are keyed by. `gate_ledger.py plan --tier presubmit` prints, for each selected
+lane, why it moved (`lane_digest.explain`).
+
+An opaque lane is never presubmit (rule 2), so no presubmit selection falls back to the whole
+tree.
+
+A lane that is a collection of independent checks is selected per check, not as a whole: its
+parts are units of their own and each part's digest reads only what its part runs. Layer C0, the
+static gates, is the first (`runci_plan.LEG_PARTED`): its leg ledger names some two hundred
+gates and what each leans on, a part is one set of legs joined by `--after` (a gate and its
+selftest), and its digest reads the lane's function less every other part's legs
+(`runci_plan.leg_slice`, in `lane_digest.py` and its Rust port). A change of one gate's script
+moves that gate's part and no other. C0 stays postsubmit until every part has declared inputs
+(the whole lane is opaque today because some of its legs are) and a measured time; then the
+whole lane moves to presubmit, and a landing runs only the gates it touched.
+
+## 6. Expected time
+
+bx records how long each unit took where it ran, one row a run: `<where> <seconds> <key>
+<host>`, in `$BX_TIMINGS` or `$XDG_STATE_HOME/bx/timings.tsv` (`~/.local/state/bx` by
+default), the key `check <set>/<unit>`. bx schedules by them: a unit's time is the median of its
+last five runs (`unit_secs` in bx's `fanout_cmd.rs`, `KEEP` = 5). `scripts/lib/unit_times.py`
+reads the same rows by the same rule, and `verify-once.sh --plan` prints:
+
+- each selected unit's expected seconds, or `unmeasured`;
+- the sum, the longest unit, and the machines that ran a `check ci` unit in the last 30 days;
+- the lower bound of the wall time: the longest unit, or the sum over the machines, whichever is
+  larger (one lane to a machine: every unit takes the `run-ci-lane` token), plus the same for the
+  compile shapes of `[checks.preflight]`.
+
+bx has no command that prints these estimates; reading its timings file is reading the format its
+`bin/bx` documents, and the request asks for a command so this reader can be dropped.
+
+## 7. A postsubmit red becomes a repay round
+
+1. The postsubmit run on main commit C writes a failing receipt for lane L.
+2. The culprit is the first landing after the last main commit with a pass of L whose merge moved
+   D(L): the receipts of L by digest along main's first parents name it, and a bisect over those
+   landings settles a lane whose digest moved more than once.
+3. The red is paid as a round of its own, as a hosted red is (`CLAUDE.local.md`): diagnose from
+   the receipt's log, attribute to the culprit's Change-Id, fix, and land the fix through
+   presubmit like any item, its ledger entry naming the lane and the culprit.
+4. Until the fix lands, presubmit runs of other branches that move L do not inherit a pass of L
+   (there is none at main's digest); a presubmit lane fails them, and a postsubmit lane is not
+   their gate.
+
+## 8. The residue, stated
+
+A failure of a postsubmit lane can live on main for one round: from the landing that causes it to
+the landing of its repair. Landings in that window may build on it, and the culprit search reads
+more than one landing when they move the same lane. That is the trade the ruling makes for a
+landing gate of minutes instead of hours. It is bounded by the postsubmit run's latency (one run
+per landing) and by rule 2: a lane whose inputs cannot be read is postsubmit, and the debt of
+declaring its inputs is what moves it back.
+
+## 9. The steps
+
+1. This note.
+2. `tier` in `lanes.toml` (schema `wz-lanes/2`, the python reader and its Rust port), every lane
+   declared from the rule, and the cross-checks of section 4.
+3. `gate_ledger.py plan --tier`: the presubmit selection of section 5, a moved lane of the other
+   tier printed as `postsubmit` and not run.
+4. `verify-once.sh --tier presubmit` as the landing default: the compile shapes, then the lanes;
+   `--plan` with the expected time of section 6, read by `unit_times.py` (which
+   `preflight_shapes.py plan` reads too).
+5. `two-tier-verification.bx-request.md`: a receipt and cache the fleet shares, scheduling by
+   measured duration, and a command that prints the estimates.

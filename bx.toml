@@ -512,6 +512,21 @@ outputs = ["docs/.atomic/**", "docs/rounds/pending/**"]
 plan = ["python3", "scripts/lib/runci_plan.py"]
 local = "never"
 
+# THE CARGO BUILD SHAPES OF THOSE LANES, compiled first and alone: `bash scripts/preflight-shapes.sh`.
+# A unit is one compile-only command (`cargo check`, or `cargo clippy` with a lane's own lints)
+# standing for every cargo build the lanes of `[checks.ci]` make in one configuration, read off
+# scripts/run-ci.sh by `scripts/lib/preflight_shapes.py`, whose docstring says why each field of a
+# unit is what it is. A compile or clippy error in a feature shape is red here in minutes; the run of
+# `[checks.ci]` gave it after its whole run (about two hours on 2026-12-04, thirty lanes red, nearly
+# all for such an error). The units of one cargo workspace share its target directory, so they take
+# its `exclusive` token; a unit whose machine has no standard library for its target exits 3, which
+# the set reads as unmeasured (`unmeasured_status`).
+#
+# `local = "never"`, as `[checks.ci]`.
+[checks.preflight]
+plan = ["python3", "scripts/lib/preflight_shapes.py", "units"]
+local = "never"
+
 # THE LANDING QUEUE (bx RFC 0024): `bx --land` submits a commit and one integrator per remote branch
 # rebases it onto `main`, files its ledger round, judges it with this repository's own pre-push hook
 # and pushes. It is main's one writer: a session lands with `scripts/land.sh`, which submits to it,

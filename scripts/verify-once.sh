@@ -19,6 +19,9 @@
 #   bash scripts/verify-once.sh --summary    one line per lane the branch moved: lane,
 #                                            digest, verdict, executor (a round's verification)
 #   --base <ref>                             the target of the diff (default origin/main)
+#   --preflight                              first compile the cargo build shapes of the lanes
+#                                            to run (scripts/preflight-shapes.sh --lanes), and
+#                                            run no lane while one fails
 #
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
 # the author receipt store and the plans are scripts/lib/gate_ledger.py's, whose docstring
@@ -33,8 +36,9 @@
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
 # to committed bytes.
 #
-# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed
-# or was not measured, or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
+# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed,
+# was not measured or is flaky (it passed and failed at the same digest, which no run
+# there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
 # be made; 3 --all refused because the store already judged these inputs.
 set -euo pipefail
 
@@ -48,9 +52,10 @@ reason=""
 plan_only=0
 check_only=0
 summary_only=0
+preflight=0
 
 usage() {
-    sed -n '5,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,24p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -91,6 +96,10 @@ while [[ $# -gt 0 ]]; do
         summary_only=1
         shift
         ;;
+    --preflight)
+        preflight=1
+        shift
+        ;;
     -h | --help)
         usage
         exit 0
@@ -129,7 +138,8 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-plan_args=(plan --mode "$mode" --base "$base" --head "$head" --ids-out "$work/ids")
+plan_args=(plan --mode "$mode" --base "$base" --head "$head" --ids-out "$work/ids"
+    --flaky-out "$work/flaky")
 if [[ -n "$reason" ]]; then
     plan_args+=(--reason "$reason")
 fi
@@ -143,6 +153,11 @@ case "$plan_rc" in
 1) ;;
 3)
     exit 3
+    ;;
+4)
+    echo "verify-once: no lane is to run, and a lane is flaky at its digest (above): it passed" >&2
+    echo "             and failed at these inputs, so it has no pass here; change its inputs" >&2
+    exit 1
     ;;
 *)
     echo "verify-once: no plan was made (exit $plan_rc; the lines above say why)" >&2
@@ -168,6 +183,27 @@ if [[ ! -s "$work/ids" ]]; then
     exit 2
 fi
 ids="$(cat "$work/ids")"
+
+# The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
+# find is the lanes' first red, given before any lane runs. Only the lanes about to run are read.
+if [[ $preflight -eq 1 ]]; then
+    preflight_rc=0
+    bash scripts/preflight-shapes.sh --lanes "$ids" || preflight_rc=$?
+    case "$preflight_rc" in
+    0) ;;
+    3)
+        echo "verify-once: a build shape was not measured (above); the lanes build it themselves" >&2
+        ;;
+    1)
+        echo "verify-once: a build shape of the lanes failed (above); no lane runs until it compiles" >&2
+        exit 1
+        ;;
+    *)
+        echo "verify-once: the build shapes could not be run (exit $preflight_rc, above)" >&2
+        exit 2
+        ;;
+    esac
+fi
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
@@ -185,6 +221,11 @@ python3 -I "$ledger" "${record_args[@]}" || record_rc=$?
 if [[ $record_rc -ne 0 ]]; then
     echo "verify-once: a lane failed or was not measured (above); repair it and run" >&2
     echo "             \`bash scripts/verify-once.sh --only-red\`" >&2
+    exit 1
+fi
+if [[ -s "$work/flaky" ]]; then
+    echo "verify-once: the lanes that ran passed, and $(tr ',' ' ' <"$work/flaky") is flaky at its" >&2
+    echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest"

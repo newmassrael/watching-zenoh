@@ -57,7 +57,27 @@ already judged here, and nothing that admits a candidate to main reads them.
 
 An S lane (a statistic) is never run or reused here; it is printed as deferred to
 its post-merge sample. A failure is never reused: a lane whose latest receipt at its
-digest failed runs again.
+digest failed runs again. A digest that holds a pass and a fail is FLAKY
+(`standing`): never inherited and not run again, since no run at the same inputs
+can clear it; a plan prints it as `flaky` and `plan` exits 4 when nothing else is
+to run, `record` fails a pass that leaves its digest flaky, and only a change of
+the lane's inputs (a new digest) leaves the state. `postsubmit.py` reads a key
+with the same two functions.
+
+## The tiers (`docs/design/two-tier-verification.md`)
+
+Every plan takes a tier. `presubmit`, the landing gate, keeps of the rows to run only
+the lanes whose entry declares `tier = "presubmit"`; a postsubmit lane it would
+have run is printed as `postsubmit`, judged on main after the landing, and not run.
+With `changed` that is the affected selection: the presubmit lanes whose digest the
+branch moved. A digest moves exactly when one of the lane's inputs does, and its
+inputs are the cargo closure of what it builds and the files its scripts read, so
+comparing digests selects the lanes in the reverse-dependency closure of the changed
+paths without a second index of the graph. A presubmit plan refuses a lane that
+declares no tier, and a presubmit lane that is opaque (its inputs are the whole
+tree, so every change would select it): the declaration is broken, and the checks
+that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
+`postsubmit`, or no tier, runs every tier, as the postsubmit runner on main does.
 
 ## What this does NOT claim
 
@@ -66,7 +86,7 @@ where the lane's log is kept: those fields are written null until the runner
 reports them. Receipts are not deleted; removal by age is left to a later stage.
 
 Usage:
-    python3 scripts/lib/gate_ledger.py plan --mode changed --base origin/main --head HEAD
+    python3 scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base origin/main --head HEAD
     python3 scripts/lib/gate_ledger.py units --head HEAD --ids C1nh,C1co
     python3 scripts/lib/gate_ledger.py record --mode changed --head H \\
         --results results.jsonl --ids C1nh,C1co --started T
@@ -98,6 +118,8 @@ CLONE_ID = "clone-id"
 SCHEMA = 1
 MODES = ("changed", "only-red", "all")
 CLASSES = ("D", "E", "S")
+#: The tiers a plan may be made for (`lane_decl.TIERS`); only `presubmit` leaves lanes out.
+TIERS = ("presubmit", "postsubmit")
 #: Variables that pin git to one repository. Every call here names its repository
 #: with `-C`, and a hook (or the selftest under a hook) must not be redirected.
 GIT_PINS = (
@@ -309,6 +331,23 @@ def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
     return measured[-1] if measured else None
 
 
+def verdicts_of(recs: list[dict]) -> list[str]:
+    """The measured verdicts of one key's receipts, oldest first; an unmeasured run is none."""
+    return [str(r["verdict"]) for r in recs if r.get("verdict") in ("pass", "fail")]
+
+
+def standing(verdicts: list[str]) -> str | None:
+    """What one key's verdicts say together: None when there is none, "flaky" when it holds a pass
+    and a fail (the same inputs judged both ways, whichever came last), else the one verdict it
+    holds. A flaky key is never a pass: neither a plan here nor the postsubmit runner
+    (`postsubmit.py`) inherits it, and a run at it cannot clear it; a change of the inputs can."""
+    if not verdicts:
+        return None
+    if "pass" in verdicts and "fail" in verdicts:
+        return "flaky"
+    return verdicts[-1]
+
+
 def clone_id(root: Path) -> str:
     """A random id for this clone, made once; it names no host, path or person."""
     path = store_root(root) / CLONE_ID
@@ -337,27 +376,49 @@ class Row:
     def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
-        self.state = state  # run | inherited | unchanged | deferred
+        self.state = state  # run | inherited | unchanged | deferred | postsubmit | flaky
         self.digest = digest
         self.last = last
 
 
 class Plan:
-    def __init__(self, mode: str, base: str, head: str, rows: list[Row], refused: bool) -> None:
+    def __init__(self, mode: str, base: str, head: str, rows: list[Row], refused: bool,
+                 tier: str | None = None) -> None:
         self.mode = mode
         self.base = base
         self.head = head
         self.rows = rows
         self.refused = refused
+        self.tier = tier
 
     def to_run(self) -> list[str]:
         return [r.id for r in self.rows if r.state == "run"]
 
+    def flaky(self) -> list[str]:
+        return [r.id for r in self.rows if r.state == "flaky"]
+
+
+def held_by(lane: dict, tier: str | None) -> bool:
+    """Whether a plan made for `tier` runs this lane (see "The tiers"). A presubmit plan
+    refuses a lane the tier's checks refuse, rather than guess which tier was meant."""
+    if tier != "presubmit":
+        return True
+    declared = lane.get("tier") or ""
+    if declared not in TIERS:
+        raise LedgerError(f"lane {lane['id']} declares no tier in scripts/lib/lanes.toml "
+                          f"(runci_plan.py --check refuses it): one of {', '.join(TIERS)}")
+    if declared == "presubmit" and lane.get("opaque"):
+        raise LedgerError(f"lane {lane['id']} is declared presubmit and is opaque, so every change "
+                          f"would select it (lane_digest.py --check refuses it)")
+    return declared == "presubmit"
+
 
 def make_plan(root: Path, provider, mode: str, base: str, head: str,
-              reason: str | None = None) -> Plan:
+              reason: str | None = None, *, tier: str | None = None) -> Plan:
     if mode not in MODES:
         raise LedgerError(f"mode {mode!r} is none of {', '.join(MODES)}")
+    if tier is not None and tier not in TIERS:
+        raise LedgerError(f"tier {tier!r} is none of {', '.join(TIERS)}")
     head_sha = resolve(root, head)
     lanes = lane_table(provider, head_sha)
     base_sha = merge_base(root, base, head_sha) if mode == "changed" else ""
@@ -369,29 +430,42 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             if mode != "only-red":
                 rows.append(Row(lane, "deferred"))
             continue
+        held = held_by(lane, tier)
         digest = provider.digest(head_sha, lane_id)
-        last = latest_verdict(root, lane_id, digest)
+        measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
+        last = measured[-1] if measured else None
+        stands = standing(verdicts_of(measured))
         if mode == "all":
-            rows.append(Row(lane, "run", digest, last))
+            state = "run"
         elif mode == "only-red":
-            if last is not None and last.get("verdict") == "fail":
-                rows.append(Row(lane, "run", digest, last))
+            if stands not in ("fail", "flaky"):
+                continue
+            state = "run" if stands == "fail" else "flaky"
         elif lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
-            rows.append(Row(lane, "unchanged", digest, last))
-        elif last is not None and last.get("verdict") == "pass":
-            rows.append(Row(lane, "inherited", digest, last))
+            state = "unchanged"
+        elif stands == "flaky":
+            state = "flaky"
+        elif stands == "pass":
+            state = "inherited"
         else:
-            rows.append(Row(lane, "run", digest, last))
+            state = "run"
+        if not held and state in ("run", "flaky"):
+            state = "postsubmit"
+        rows.append(Row(lane, state, digest, last))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
-    return Plan(mode, base, head_sha, rows, refused)
+    return Plan(mode, base, head_sha, rows, refused, tier)
 
 
 def describe(row: Row) -> str:
     last = row.last
     if row.state == "deferred":
         return f"  deferred   {row.id}  class S: judged by its sample after the merge, not here"
+    if row.state == "postsubmit":
+        return f"  postsubmit {row.id}  tier postsubmit: judged on main after the landing, not here"
+    if row.state == "flaky":
+        return f"  flaky      {row.id}  passed and failed at digest {row.digest[:12]}; not run again here"
     if row.state == "unchanged":
         return f"  unchanged  {row.id}  same inputs as the base; judged when the base was admitted"
     if row.state == "inherited" and last is not None:
@@ -412,7 +486,8 @@ def print_plan(plan: Plan, provider=None) -> None:
     for r in plan.rows:
         counts[r.state] = counts.get(r.state, 0) + 1
     summary = ", ".join(f"{n} {s}" for s, n in sorted(counts.items())) or "no lane"
-    print(f"verify-once: {plan.mode} {plan.base or '-'}..{plan.head[:12]}: {summary}")
+    mode = plan.mode if plan.tier is None else f"{plan.mode} {plan.tier}"
+    print(f"verify-once: {mode} {plan.base or '-'}..{plan.head[:12]}: {summary}")
     for r in plan.rows:
         if r.state == "unchanged":
             continue
@@ -438,6 +513,29 @@ def print_plan(plan: Plan, provider=None) -> None:
 
 def is_exit(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
+    """A unit's verdict from its line of bx's results file: (verdict, exit, why it is unmeasured).
+
+    A lane's verdict is the exit status the lane itself returned, and nothing else. bx says on
+    the line when the status is not that: `stopped` names a run bx ended (its agent's progress
+    limit, `idle` or `quiet`, whose status 124 is the limit's; its set's end; a refused tree),
+    and `state` is `not-measured` or `skipped` with no `exit` for a unit it never measured (no
+    machine free, a lost sentinel). A run that bx re-ran for memory pressure (`pressure`) is not
+    the verdict; the line's `exit` is the run that is. Each of the others is UNMEASURED, so a hung
+    machine or tool neither fails a digest nor makes it flaky (`standing` reads pass and fail
+    only); unmeasured is still no pass. The postsubmit runner reads a line with this function."""
+    exit_status = row.get("exit")
+    stopped = row.get("stopped")
+    state = row.get("state")
+    if not is_exit(exit_status):
+        return "unmeasured", None, f"bx measured no exit status ({state or 'no state'})"
+    if stopped:
+        return "unmeasured", None, f"bx ended the run ({stopped}), not the lane"
+    if state is not None and state not in ("pass", "fail"):
+        return "unmeasured", None, f"bx says {state}"
+    return ("pass" if exit_status == 0 else "fail"), exit_status, None
 
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
@@ -467,8 +565,7 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             print(f"  NO RESULT  {lane_id}: {'not in the lane set' if lane is None else 'bx reported no unit of it'}")
             failed += 1
             continue
-        exit_status = row.get("exit")
-        verdict = ("pass" if exit_status == 0 else "fail") if is_exit(exit_status) else "unmeasured"
+        verdict, exit_status, why = run_verdict(row)
         name, part = split_id(lane_id)
         receipt = {
             "schema": SCHEMA,
@@ -480,7 +577,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "manifest": lane.get("manifest"),
             "argv": list(lane["unit"].get("argv", [])),
             "verdict": verdict,
-            "exit": exit_status if is_exit(exit_status) else None,
+            "exit": exit_status,
+            "unmeasured_why": why,
             "ran": None,
             "log_sha256": None,
             "log_ref": None,
@@ -494,8 +592,14 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "reason": reason or None,
         }
         write_receipt(root, receipt)
-        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else ""))
-        if verdict != "pass":
+        print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else "")
+              + (f" ({why})" if why else ""))
+        if verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky":
+            # A pass where these inputs also failed is a flake, not a repair (`standing`).
+            print(f"  flaky      {lane_id}  passed and failed at digest {receipt['digest'][:12]}; "
+                  f"change its inputs to clear it")
+            failed += 1
+        elif verdict != "pass":
             failed += 1
     return 1 if failed else 0
 
@@ -509,7 +613,7 @@ def summary_lines(root: Path, provider, base: str, head: str) -> list[str]:
         if r.state in ("unchanged", "deferred"):
             continue
         last = r.last
-        verdict = last.get("verdict") if last else "none"
+        verdict = "flaky" if r.state == "flaky" else (last.get("verdict") if last else "none")
         executor = (last.get("executor") or {}).get("kind") if last else "-"
         out.append(f"{r.id} {r.digest} {verdict} {executor}")
     return out
@@ -527,13 +631,17 @@ class FakeDigest:
     def __init__(self, root: Path, lanes: dict[str, tuple[str, str]]) -> None:
         self.root = root
         self.spec = lanes  # id -> (class, path it reads)
+        # id -> declared tier, and the ids whose inputs are the whole tree; empty unless a case sets them
+        self.tiers: dict[str, str] = {}
+        self.opaque: set[str] = set()
         # (rev, decls_from) of every read: the fake's lanes have no declaration to
         # borrow, so the selftest asks which tree each read was told to borrow from.
         self.reads: list[tuple[str, str | None]] = []
 
     def lanes(self, rev: str, *, decls_from: str | None = None) -> list[dict]:
         self.reads.append((rev, decls_from))
-        return [{"id": i, "class": c, "unit": {"name": i, "argv": ["run", i]}}
+        return [{"id": i, "class": c, "tier": self.tiers.get(i, ""), "opaque": i in self.opaque,
+                 "unit": {"name": i, "argv": ["run", i]}}
                 for i, (c, _) in self.spec.items()]
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
@@ -645,9 +753,34 @@ def selftest() -> int:
         expect("an unmeasured run is recorded", judge("changed", c2, [("A", None)]) == 1)
         got = states(make_plan(root, lanes, "only-red", base, c2))
         expect("an unmeasured run is no verdict: the fail still stands", got == {"A": "run"}, str(got))
-        judge("changed", c2, [("A", 0)])
-        expect("--only-red has nothing once that lane passed",
-               make_plan(root, lanes, "only-red", base, c2).rows == [])
+        # Red when a pass at inputs that also failed is read as a repair: the fail would be hidden.
+        expect("a pass where the same inputs failed is recorded as a flake, not a repair",
+               judge("changed", c2, [("A", 0)]) == 1)
+        plan = make_plan(root, lanes, "only-red", base, c2)
+        expect("a digest that passed and failed is flaky: shown, and not run again",
+               states(plan) == {"A": "flaky"} and plan.to_run() == [] and plan.flaky() == ["A"],
+               str(states(plan)))
+        got = states(make_plan(root, lanes, "changed", base, c2))
+        expect("a changed plan does not inherit a flaky digest", got.get("A") == "flaky", str(got))
+        line = describe(next(r for r in make_plan(root, lanes, "changed", base, c2).rows if r.id == "A"))
+        expect("a flaky row says so", line.startswith("  flaky      A  passed and failed"), line)
+        # Red when a status bx did not take from the lane (a run it ended, a unit it never measured)
+        # is read as the lane's fail: a hung machine would make a digest red or flaky.
+        cases_rv = [({"exit": 0, "state": "pass"}, "pass"), ({"exit": 3, "state": "fail"}, "fail"),
+                    ({"exit": 1}, "fail"), ({"exit": None, "state": "not-measured"}, "unmeasured"),
+                    ({"exit": None, "state": "skipped"}, "unmeasured"),
+                    ({"exit": 124, "state": "fail", "stopped": "idle"}, "unmeasured"),
+                    ({"exit": 0, "state": "pass", "pressure": ["oom_kill on m1"]}, "pass"),
+                    ({"exit": True}, "unmeasured")]
+        got_rv = [run_verdict(row)[0] for row, _ in cases_rv]
+        expect("a unit's verdict is the lane's own exit status, and only that",
+               got_rv == [want for _, want in cases_rv], str(got_rv))
+        expect("a run bx ended keeps why, and no exit", run_verdict({"exit": 124, "stopped": "quiet"})[1:]
+               == (None, "bx ended the run (quiet), not the lane"))
+        # Red when `standing` lets the last verdict decide a key that holds both.
+        expect("a key's standing is flaky when it holds both verdicts, in either order",
+               [standing(v) for v in ([], ["pass"], ["fail", "fail"], ["fail", "pass"], ["pass", "fail"])]
+               == [None, "pass", "fail", "flaky", "flaky"])
 
         # Red when two writers of one digest overwrite each other, or publication replaces.
         digest = lanes.digest(c2, "A")
@@ -701,6 +834,34 @@ def selftest() -> int:
         sh("checkout", "-q", "-b", "fresh", base)
         put("b.txt", "fresh\n")
         fresh = commit("b moves")
+
+        # Red when a presubmit plan runs a moved postsubmit lane, or stops printing it.
+        lanes.tiers = {"A": "presubmit", "B": "postsubmit", "C1:p": "presubmit"}
+        plan = make_plan(root, lanes, "changed", base, fresh, tier="presubmit")
+        got = states(plan)
+        expect("a presubmit plan leaves a moved postsubmit lane to main",
+               got == {"A": "unchanged", "B": "postsubmit", "C1:p": "unchanged", "M": "deferred"}
+               and plan.to_run() == [], str(got))
+        line = describe(next(r for r in plan.rows if r.id == "B"))
+        expect("a postsubmit row says where it is judged", line.startswith("  postsubmit B  "), line)
+        # Red when the tier filter drops a moved presubmit lane, or a plan of every tier filters.
+        lanes.tiers["B"] = "presubmit"
+        got = states(make_plan(root, lanes, "changed", base, fresh, tier="presubmit"))
+        expect("a presubmit plan runs a moved presubmit lane", got.get("B") == "run", str(got))
+        lanes.tiers["B"] = "postsubmit"
+        got = states(make_plan(root, lanes, "changed", base, fresh, tier="postsubmit"))
+        expect("a postsubmit plan runs every tier", got.get("B") == "run", str(got))
+        # Red when a presubmit plan guesses a tier that is missing, or runs an opaque lane.
+        for tiers, opaque, what in (({"A": "presubmit", "B": "", "C1:p": "presubmit"}, set(), "no tier"),
+                                    ({"A": "presubmit", "B": "presubmit", "C1:p": "presubmit"}, {"B"}, "opaque")):
+            lanes.tiers, lanes.opaque = tiers, opaque
+            try:
+                make_plan(root, lanes, "changed", base, fresh, tier="presubmit")
+                said = ""
+            except LedgerError as exc:
+                said = str(exc)
+            expect(f"a presubmit plan refuses a lane of {what}", said.startswith("lane B "), said)
+        lanes.tiers, lanes.opaque = {}, set()
 
         # Red when the units carry a lane not asked for, or an S lane.
         units = quiet(lambda: units_for_root(root, lanes, fresh, ["B"]))
@@ -760,7 +921,10 @@ def main() -> int:
     p.add_argument("--base", default="origin/main")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--reason")
+    p.add_argument("--tier", choices=TIERS,
+                   help="presubmit: run only the presubmit lanes; postsubmit or none: every tier")
     p.add_argument("--ids-out", help="write the ids of the lanes to run here, comma-separated")
+    p.add_argument("--flaky-out", help="write the ids of the flaky lanes here, comma-separated")
     p = sub.add_parser("units")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -785,13 +949,16 @@ def main() -> int:
         if args.cmd == "plan":
             if args.reason and args.mode != "all":
                 raise LedgerError("--reason is the reason of a whole run, given with --mode all")
-            plan = make_plan(REPO_ROOT, provider, args.mode, args.base, args.head, args.reason)
+            plan = make_plan(REPO_ROOT, provider, args.mode, args.base, args.head, args.reason,
+                             tier=args.tier)
             print_plan(plan, provider)
             if plan.refused:
                 return 3
             if args.ids_out:
                 Path(args.ids_out).write_text(",".join(plan.to_run()), encoding="utf-8")
-            return 1 if plan.to_run() else 0
+            if args.flaky_out:
+                Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
+            return 1 if plan.to_run() else (4 if plan.flaky() else 0)
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
             for unit in units_for_root(REPO_ROOT, provider, args.head, ids):

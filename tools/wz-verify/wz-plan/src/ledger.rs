@@ -20,6 +20,8 @@ pub const STORE_DIR: &str = "wz-receipts";
 pub const CLONE_ID: &str = "clone-id";
 pub const SCHEMA: i64 = 1;
 pub const MODES: [&str; 3] = ["changed", "only-red", "all"];
+/// The tiers a plan may be made for; only `presubmit` leaves lanes out.
+pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
 /// The variables that pin git to one repository: every call here names its repository with `-C`.
 const GIT_PINS: [&str; 7] = [
@@ -390,6 +392,28 @@ pub fn latest_verdict(root: &Path, lane_id: &str, digest: &str) -> Result<Option
         .last())
 }
 
+/// `verdicts_of`: the measured verdicts of one key's receipts, oldest first.
+pub fn verdicts_of(recs: &[J]) -> Vec<String> {
+    recs.iter()
+        .filter_map(verdict_of)
+        .filter(|v| matches!(*v, "pass" | "fail"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// `standing`: what one key's verdicts say together; a key holding a pass and a fail is
+/// "flaky" whichever came last, and a flaky key is never a pass.
+pub fn standing(verdicts: &[String]) -> Option<&'static str> {
+    let pass = verdicts.iter().any(|v| v == "pass");
+    let fail = verdicts.iter().any(|v| v == "fail");
+    match (pass, fail) {
+        (true, true) => Some("flaky"),
+        _ => verdicts
+            .last()
+            .map(|v| if v == "pass" { "pass" } else { "fail" }),
+    }
+}
+
 /// `clone_id`: a random id for this clone, made once; it names no host, path or person.
 pub fn clone_id(root: &Path) -> Result<String, Error> {
     let path = store_root(root)?.join(CLONE_ID);
@@ -442,7 +466,7 @@ pub fn now() -> String {
     )
 }
 
-/// One lane of a plan; its state is run, inherited, unchanged or deferred.
+/// One lane of a plan; its state is run, inherited, unchanged, deferred or postsubmit.
 #[derive(Clone, Debug)]
 pub struct Row {
     pub lane: J,
@@ -473,6 +497,7 @@ pub struct Plan {
     pub head: String,
     pub rows: Vec<Row>,
     pub refused: bool,
+    pub tier: Option<String>,
 }
 
 impl Plan {
@@ -483,13 +508,45 @@ impl Plan {
             .map(|r| r.id.clone())
             .collect()
     }
+
+    pub fn flaky(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| r.state == "flaky")
+            .map(|r| r.id.clone())
+            .collect()
+    }
 }
 
 fn class_of(lane: &J) -> &str {
     lane.get("class").and_then(J::as_str).unwrap_or("")
 }
 
-/// `make_plan`: the rows of one plan mode between a base and a head.
+/// `held_by`: whether a plan made for `tier` runs this lane; a presubmit plan refuses a lane
+/// the tier's checks refuse rather than guess which tier was meant.
+pub fn held_by(lane: &J, tier: Option<&str>) -> Result<bool, Error> {
+    if tier != Some("presubmit") {
+        return Ok(true);
+    }
+    let id = lane.get("id").and_then(J::as_str).unwrap_or("");
+    let declared = lane.get("tier").and_then(J::as_str).unwrap_or("");
+    if !TIERS.contains(&declared) {
+        return Err(ledger(format!(
+            "lane {id} declares no tier in scripts/lib/lanes.toml (runci_plan.py --check refuses \
+             it): one of {}",
+            TIERS.join(", ")
+        )));
+    }
+    if declared == "presubmit" && matches!(lane.get("opaque"), Some(J::Bool(true))) {
+        return Err(ledger(format!(
+            "lane {id} is declared presubmit and is opaque, so every change would select it \
+             (lane_digest.py --check refuses it)"
+        )));
+    }
+    Ok(declared == "presubmit")
+}
+
+/// `make_plan`: the rows of one plan mode between a base and a head, for every tier.
 pub fn make_plan(
     root: &Path,
     provider: &mut dyn Provider,
@@ -498,11 +555,32 @@ pub fn make_plan(
     head: &str,
     reason: Option<&str>,
 ) -> Result<Plan, Error> {
+    make_tier_plan(root, provider, mode, base, head, reason, None)
+}
+
+/// `make_plan` with its `tier`: a presubmit plan prints a postsubmit lane it would run as
+/// `postsubmit` and does not run it.
+pub fn make_tier_plan(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    base: &str,
+    head: &str,
+    reason: Option<&str>,
+    tier: Option<&str>,
+) -> Result<Plan, Error> {
     if !MODES.contains(&mode) {
         return Err(ledger(format!(
             "mode {} is none of {}",
             py::py_repr_str(mode),
             MODES.join(", ")
+        )));
+    }
+    if let Some(t) = tier.filter(|t| !TIERS.contains(t)) {
+        return Err(ledger(format!(
+            "tier {} is none of {}",
+            py::py_repr_str(t),
+            TIERS.join(", ")
         )));
     }
     let head_sha = resolve(root, head)?;
@@ -528,24 +606,39 @@ pub fn make_plan(
             }
             continue;
         }
+        let held = held_by(lane, tier)?;
         let digest = provider.digest(&head_sha, lane_id, None)?;
-        let last = latest_verdict(root, lane_id, &digest)?;
-        let verdict = last.as_ref().and_then(verdict_of).map(str::to_string);
-        if mode == "all" {
-            rows.push(Row::new(lane, "run", &digest, last));
+        let measured: Vec<J> = receipts(root, lane_id, &digest)?
+            .into_iter()
+            .filter(|r| matches!(verdict_of(r), Some("pass" | "fail")))
+            .collect();
+        let stands = standing(&verdicts_of(&measured));
+        let last = measured.last().cloned();
+        let state = if mode == "all" {
+            "run"
         } else if mode == "only-red" {
-            if verdict.as_deref() == Some("fail") {
-                rows.push(Row::new(lane, "run", &digest, last));
+            match stands {
+                Some("fail") => "run",
+                Some("flaky") => "flaky",
+                _ => continue,
             }
         } else if base_lanes.contains_key(lane_id)
             && provider.digest(&base_sha, lane_id, Some(&head_sha))? == digest
         {
-            rows.push(Row::new(lane, "unchanged", &digest, last));
-        } else if verdict.as_deref() == Some("pass") {
-            rows.push(Row::new(lane, "inherited", &digest, last));
+            "unchanged"
+        } else if stands == Some("flaky") {
+            "flaky"
+        } else if stands == Some("pass") {
+            "inherited"
         } else {
-            rows.push(Row::new(lane, "run", &digest, last));
-        }
+            "run"
+        };
+        let state = if matches!(state, "run" | "flaky") && !held {
+            "postsubmit"
+        } else {
+            state
+        };
+        rows.push(Row::new(lane, state, &digest, last));
     }
     let mut refused = false;
     if mode == "all" && reason.is_none_or(str::is_empty) {
@@ -562,6 +655,7 @@ pub fn make_plan(
         head: head_sha,
         rows,
         refused,
+        tier: tier.map(str::to_string),
     })
 }
 
@@ -587,6 +681,17 @@ pub fn describe(row: &Row) -> String {
         ("deferred", _) => {
             return format!(
                 "  deferred   {id}  class S: judged by its sample after the merge, not here"
+            )
+        }
+        ("postsubmit", _) => {
+            return format!(
+                "  postsubmit {id}  tier postsubmit: judged on main after the landing, not here"
+            )
+        }
+        ("flaky", _) => {
+            return format!(
+                "  flaky      {id}  passed and failed at digest {}; not run again here",
+                head_chars(&row.digest, 12)
             )
         }
         ("unchanged", _) => {
@@ -653,9 +758,12 @@ pub fn print_plan(
     } else {
         plan.base.as_str()
     };
+    let mode = match &plan.tier {
+        None => plan.mode.clone(),
+        Some(t) => format!("{} {t}", plan.mode),
+    };
     out(&format!(
-        "verify-once: {} {base}..{}: {summary}",
-        plan.mode,
+        "verify-once: {mode} {base}..{}: {summary}",
         head_chars(&plan.head, 12)
     ));
     let mut provider = provider;
@@ -772,13 +880,9 @@ pub fn record(
             failed += 1;
             continue;
         };
-        let exit_status = row.get("exit");
-        let measured = is_exit(exit_status);
-        let verdict = match exit_status {
-            Some(J::Int(0)) => "pass",
-            _ if measured => "fail",
-            _ => "unmeasured",
-        };
+        let (verdict, exit_status, why) = run_verdict(row);
+        let measured = exit_status.is_some();
+        let exit_status = exit_status.as_ref();
         let (name, part) = split_id(lane_id);
         let unit = lane
             .get("unit")
@@ -802,14 +906,8 @@ pub fn record(
             ),
             ("argv".into(), argv_list(unit)?),
             ("verdict".into(), J::s(verdict)),
-            (
-                "exit".into(),
-                if measured {
-                    exit_status.cloned().unwrap_or(J::Null)
-                } else {
-                    J::Null
-                },
-            ),
+            ("exit".into(), exit_status.cloned().unwrap_or(J::Null)),
+            ("unmeasured_why".into(), why.clone().map_or(J::Null, J::s)),
             ("ran".into(), J::Null),
             ("log_sha256".into(), J::Null),
             ("log_ref".into(), J::Null),
@@ -834,12 +932,67 @@ pub fn record(
         } else {
             String::new()
         };
-        out(&format!("  {verdict:<10} {lane_id}{shown}"));
-        if verdict != "pass" {
+        let said = why.map(|w| format!(" ({w})")).unwrap_or_default();
+        out(&format!("  {verdict:<10} {lane_id}{shown}{said}"));
+        let digest = py::py_str(receipt.get("digest"));
+        if verdict == "pass"
+            && standing(&verdicts_of(&receipts(root, lane_id, &digest)?)) == Some("flaky")
+        {
+            out(&format!(
+                "  flaky      {lane_id}  passed and failed at digest {}; change its inputs to clear it",
+                head_chars(&digest, 12)
+            ));
+            failed += 1;
+        } else if verdict != "pass" {
             failed += 1;
         }
     }
     Ok(if failed > 0 { 1 } else { 0 })
+}
+
+/// `run_verdict`: a unit's verdict from its line of bx's results file, (verdict, exit, why it is
+/// unmeasured). The verdict is the lane's own exit status: a run bx ended (`stopped`) or a unit it
+/// never measured is unmeasured, so a hung machine neither fails a digest nor makes it flaky.
+pub fn run_verdict(row: &J) -> (&'static str, Option<J>, Option<String>) {
+    let exit_status = row.get("exit");
+    let state = row.get("state").filter(|s| !matches!(s, J::Null));
+    if !is_exit(exit_status) {
+        let said = if truthy(state) {
+            py::py_str(state)
+        } else {
+            "no state".to_string()
+        };
+        return (
+            "unmeasured",
+            None,
+            Some(format!("bx measured no exit status ({said})")),
+        );
+    }
+    if truthy(row.get("stopped")) {
+        return (
+            "unmeasured",
+            None,
+            Some(format!(
+                "bx ended the run ({}), not the lane",
+                py::py_str(row.get("stopped"))
+            )),
+        );
+    }
+    if let Some(s) = state {
+        if !matches!(s.as_str(), Some("pass" | "fail")) {
+            return (
+                "unmeasured",
+                None,
+                Some(format!("bx says {}", py::py_str(Some(s)))),
+            );
+        }
+    }
+    let verdict = if exit_status == Some(&J::Int(0)) {
+        "pass"
+    } else {
+        "fail"
+    };
+    (verdict, exit_status.cloned(), None)
 }
 
 /// `summary_lines`: one line per lane the change moved: lane, digest, verdict, executor class.
@@ -868,7 +1021,12 @@ pub fn summary_lines(
                         ))
                     }
                 };
-                (field(last, "verdict"), executor)
+                let verdict = if r.state == "flaky" {
+                    "flaky".to_string()
+                } else {
+                    field(last, "verdict")
+                };
+                (verdict, executor)
             }
         };
         out.push(format!("{} {} {verdict} {executor}", r.id, r.digest));
