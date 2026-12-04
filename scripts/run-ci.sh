@@ -13902,8 +13902,27 @@ _c1p32_pico_profile_tests() {
 # `#[ignore]`d so that no default sweep counts a process it shares, guarded at exactly 1 passed. A
 # leg ledger: the gate's own fixtures do not wait on the build, and the reading is judged only after
 # both passed.
+# The feature list the C program's library without `std` is built with by scripts/pico-c-program.sh,
+# which puts the cooperative engine's `os-host` in front of it: the cargo arguments a profile
+# resolved to (`wz_config.py --resolve-build`, the packager's reader), `os-host` taken out, as the
+# Platform lane's examples job takes the package's. A profile that does not resolve to that engine
+# prints nothing and fails.
+_c1nh_program_features() {
+    local words=",${1#--no-default-features --features },"
+    case "$words" in
+        *,os-host,*) ;;
+        *) return 1 ;;
+    esac
+    words="${words//,os-host,/,}"
+    words="${words#,}"
+    printf '%s\n' "${words%,}"
+}
+
 layer_c1nh_no_heap_after_open() {
     local profile="configs/profiles/host-peer-ext-admin.conf" resolved
+    # The release's single-threaded library, whose features and limits the C program's leg of
+    # that arm is built with, as the multi-threaded leg is with the profile above's.
+    local st_profile="configs/profiles/host-peer-ext-admin-st.conf" st_resolved
     local -a args=() limit_env=()
     # The profile is read by the one pinned Kconfig interpreter, provisioned as Layer C1p32 does.
     bash scripts/provision-kconfiglib.sh || return 1
@@ -13924,6 +13943,40 @@ layer_c1nh_no_heap_after_open() {
         echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
         return 1
     fi
+    if ! st_resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$st_profile")"; then
+        echo "  C1nh FAIL: profile $st_profile did not resolve" >&2
+        return 1
+    fi
+    local -a st_lines=()
+    mapfile -t st_lines <<<"$st_resolved"
+    if ! python3 scripts/lib/no_heap_ratchet_gate.py --release-form="${st_lines[0]}"; then
+        echo "  C1nh FAIL: profile $st_profile resolved to the on-use form" >&2
+        return 1
+    fi
+    # Each arm's leg reads the families of its own arm, so a feature list of the other arm would
+    # read the wrong ones: the threading switch is held to each profile here, by name.
+    local st_features mt_features
+    if ! st_features="$(_c1nh_program_features "${st_lines[0]}")"; then
+        echo "  C1nh FAIL: profile $st_profile does not resolve to the cooperative engine: ${st_lines[0]}" >&2
+        return 1
+    fi
+    if ! mt_features="$(_c1nh_program_features "${build_lines[0]}")"; then
+        echo "  C1nh FAIL: profile $profile does not resolve to the cooperative engine: ${build_lines[0]}" >&2
+        return 1
+    fi
+    case ",$st_features," in
+        *,multi-thread,*)
+            echo "  C1nh FAIL: profile $st_profile resolved to the multi-threaded arm: $st_features" >&2
+            return 1
+            ;;
+    esac
+    case ",$mt_features," in
+        *,multi-thread,*) ;;
+        *)
+            echo "  C1nh FAIL: profile $profile resolved to the single-threaded arm: $mt_features" >&2
+            return 1
+            ;;
+    esac
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
@@ -13937,19 +13990,20 @@ layer_c1nh_no_heap_after_open() {
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it counts what each of its two processes allocates from the
     # open on, in a reading of its own, which the gate reads with the test's; once in the
-    # single-threaded arm and once in the multi-threaded one, each a library and a reading of its
-    # own. The program stands in front of glibc's allocator, so the legs are Linux ones.
+    # single-threaded arm and once in the multi-threaded one, each built with the features and
+    # limits of the release library of that arm, a library and a reading of its own. The program
+    # stands in front of glibc's allocator, so the legs are Linux ones.
     local nostd_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd.txt"
     local nostd_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-mt.txt"
     rm -f "$nostd_reading" "$nostd_mt_reading"
-    _runci_leg measure_nostd -- env "${limit_env[@]}" WZ_NO_HEAP_READING="$nostd_reading" \
+    _runci_leg measure_nostd -- env "${st_lines[@]:1}" WZ_NO_HEAP_READING="$nostd_reading" \
         WZ_PICO_ENGINE=coop WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
-        "what the pico C ABI without std allocates after open" peer
+        "what the pico C ABI without std allocates after open" "$st_features"
     _runci_leg measure_nostd_mt -- env "${limit_env[@]}" WZ_NO_HEAP_READING="$nostd_mt_reading" \
         WZ_PICO_ENGINE=coop WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
-        "what the pico C ABI without std allocates after open, multi-threaded" peer,multi-thread
+        "what the pico C ABI without std allocates after open, multi-threaded" "$mt_features"
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
     _runci_legs_close
 }
