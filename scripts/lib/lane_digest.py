@@ -81,8 +81,14 @@ function that runs it is read as the call it becomes.
 comments are units), so no brace in a string or a heredoc ends a function. A script it sources is a
 file input like any other.
 
+A script the reader cannot split is no key of any lane: bash cannot run it either, so every lane of
+that tree fails before it judges anything, and reading it whole would only make every lane opaque
+and so selected without saying why. Reading the tree is a DigestError naming where it does not
+parse: `--check` fails at HEAD, and a base that does not parse leaves the lanes selected
+(`explain`, `select`).
+
 The script is an input whole (`unit` "file", `why` saying why, and `--explain` printing it) when
-the reader cannot split it, when the lane's function is not one it found, when a text the lane runs
+the lane's function is not one it found, when a text the lane runs
 may call a function by a name it does not spell (`computed_calls`: `eval`, a listing of the
 functions, a word that glues an expansion onto the start of a function's name), or when the lane
 reads it as data: a script the lane runs opens it, a text the lane runs names it (another lane run
@@ -1445,8 +1451,6 @@ class Ctx(NamedTuple):
     spaces: dict[str, lane_graph.Workspace]
     #: the lanes whose entry is another tree's (`context(..., decls_from=...)`)
     borrowed: frozenset[str] = frozenset()
-    #: why the dispatch script could not be split into its definitions ("" when it was)
-    runci_error: str = ""
 
 
 _CTX: dict[tuple[str, str], Ctx] = {}
@@ -1494,9 +1498,10 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
         raise DigestError(f"{RUNCI} is not in the tree of {rev}")
     try:
         shell = parse_shell(text)
-        funcs, preamble, error = shell.funcs, shell.top, ""
     except ShellParseError as err:
-        funcs, preamble, error = {}, "", str(err)
+        raise DigestError(f"{RUNCI} at {commit[:12]} does not parse ({err}): no lane of it can run, "
+                          f"so none has a digest") from err
+    funcs, preamble = shell.funcs, shell.top
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     entries, _findings = lane_decl.parse(tree.text(lane_decl.DECL_PATH) or "")
     dirs: set[str] = set()
@@ -1505,7 +1510,7 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
         for i in range(1, len(parts) + 1):
             dirs.add("/".join(parts[:i]))
     return Ctx(tree, text, funcs, preamble, dispatch, {e.id: e for e in entries}, _hosted(tree), dirs,
-               lane_graph.workspaces(tree), runci_error=error)
+               lane_graph.workspaces(tree))
 
 
 # -- one lane's analysis -------------------------------------------------------------------------
@@ -1635,9 +1640,7 @@ def _analyse(ctx: Ctx, lane: str) -> Analysis:
     # Why the dispatch script is an input whole (see "The dispatch script"); empty when the lane's
     # key holds only the definitions it runs.
     whole: list[str] = []
-    if ctx.runci_error:
-        whole.append(f"it does not split into its definitions ({ctx.runci_error})")
-    elif fn not in ctx.funcs:
+    if fn not in ctx.funcs:
         whole.append(f"it defines no function {fn} this reader found")
     functions: list[str] = []
     if not whole:
@@ -2025,6 +2028,11 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
     if d_before == d_after:
         return "\n".join([f"{lane_id}: not selected -- D is {d_after} at both {base} and {head}", *note])
     lines = [f"{lane_id}: selected -- D moves from {d_before} at {base} to {d_after} at {head}", *note]
+    # An opaque side's inputs are the whole tree, so the lists below compare a tree with a lane's
+    # inputs; each side says so, or a lane that stopped being opaque reads as one that lost most
+    # of the tree.
+    if before["opaque"]:
+        lines.append(f"  opaque at {base} (its inputs there are the whole tree): {'; '.join(before['opaque'])}")
     if after["opaque"]:
         lines.append(f"  opaque (its inputs are the whole tree): {'; '.join(after['opaque'])}")
     for part in ("spec", "env"):
@@ -2396,18 +2404,33 @@ def selftest() -> int:
                doc_text != noted_text and moved(doc, "G") and not moved(doc, "C") and not moved(doc, "W"))
         text = explain(root, doc[0], doc[1], "G", env_reader=reader)
         expect("explain names the definition that changed", "definitions changed: layer_g_gate" in text, text)
-        # Red if a script that does not split is read as definitions anyway, or silently.
+        # Red if a script that does not split is read at all: whole, it made every lane opaque.
         broken = step({RUNCI: doc_text + "cat <<NEVER\nno end\n"})
-        unsplit = record(root, broken[1], "C", env_reader=reader)
-        expect("a dispatch script that does not split is an input whole, and says why",
-               unsplit["spec"]["runci"]["unit"] == "file" and RUNCI in {f[0] for f in unsplit["inputs"]["files"]}
-               and any("heredoc" in why for why in unsplit["spec"]["runci"]["why"]), unsplit["spec"]["runci"])
-        text = explain(root, broken[0], broken[1], "G", env_reader=reader)
-        expect("explain says the dispatch script is an input whole", f"{RUNCI} is an input whole" in text, text)
-        step({RUNCI: runci_text})
-        cls = step({lane_decl.DECL_PATH: _DECL_FIXTURE.replace('fn = "layer_c_app"\nclass = "D"', 'fn = "layer_c_app"\nclass = "E"\nreason = "r"')})
+        try:
+            record(root, broken[1], "C", env_reader=reader)
+            refused = ""
+        except DigestError as err:
+            refused = str(err)
+        expect("a dispatch script that does not split has no digest, and says where",
+               "does not parse" in refused and "heredoc" in refused, refused)
+        mended = step({RUNCI: runci_text})
+        text = explain(root, mended[0], mended[1], "G", env_reader=reader)
+        expect("a lane is selected over a base whose dispatch script does not split",
+               text.startswith("G: selected -- it has no digest at") and "does not parse" in text, text)
+        cls_text = _DECL_FIXTURE.replace('fn = "layer_c_app"\nclass = "D"', 'fn = "layer_c_app"\nclass = "E"\nreason = "r"')
+        cls = step({lane_decl.DECL_PATH: cls_text})
         # Red if the declaration entry leaves the spec.
         expect("a lane's declaration moves it", moved(cls, "C") and not moved(cls, "G"))
+        # Red if explain stops saying the base was opaque: the lane that declares what it builds
+        # would read as one that lost most of the tree.
+        declared_text = cls_text.replace('fn = "layer_o_opaque"\nclass = "D"',
+                                         'fn = "layer_o_opaque"\nclass = "D"\npackages = ["crates:core"]')
+        declared = step({lane_decl.DECL_PATH: declared_text})
+        text = explain(root, declared[0], declared[1], "O", env_reader=reader)
+        expect("explain says the base side of a lane that stopped being opaque was the whole tree",
+               declared_text != cls_text and f"opaque at {declared[0]} (its inputs there are the whole tree)" in text
+               and "opaque (its inputs are the whole tree)" not in text and "files removed" in text, text)
+        cls = step({lane_decl.DECL_PATH: cls_text})
         machine["rustc"] = "rustc 1.0.0 (another build)"
         # Red if the machine's toolchain leaves env.
         expect("the machine's compiler moves every lane", d(cls[1], "C") != digest(root, cls[1], "C", env_reader=lambda c: dict(machine, rustc="rustc 1.0.0 (fixture)")))
