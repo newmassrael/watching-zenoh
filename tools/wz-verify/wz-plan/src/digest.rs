@@ -541,6 +541,21 @@ fn unpack(root: &Path, commit: &str) -> Result<TempDir, Error> {
     Ok(tmp)
 }
 
+/// `own_parting`: of `parted`, the lanes the dispatch script `text` parts itself, a lane of its
+/// table whose function reads the lane's part key. A lane it does not part is planned whole in it.
+pub fn own_parting(text: &str, parted: &Parted) -> Parted {
+    let bodies = runci_plan::lane_bodies(text);
+    parted
+        .iter()
+        .filter(|(lane, (key, _))| {
+            bodies
+                .get(*lane)
+                .is_some_and(|body| body.contains(&format!("${{{key}")))
+        })
+        .map(|(lane, entry)| (lane.clone(), entry.clone()))
+        .collect()
+}
+
 /// The tables the planner runs with when no selftest overrides them.
 fn planner_tables(tables: &Tables) -> (Table, Table, Parted) {
     (
@@ -1363,16 +1378,23 @@ impl Digester {
         Ok(digest_of(&self.record(rev, lane_id, reader, decls_from)?))
     }
 
-    /// `lanes`: G(t), one dict per unit, in the dispatch table's order.
+    /// `lanes`: G(t), one dict per unit, in the dispatch table's order. `judged` is the tree a
+    /// verdict is asked of, refused when a parted lane's function never reads its key; a tree
+    /// only compared with it (a base) is planned by the parting its own script supports
+    /// (`own_parting`).
     pub fn lanes(
         &mut self,
         rev: &str,
         tables: &Tables,
         decls_from: Option<&str>,
+        judged: bool,
     ) -> Result<Vec<J>, Error> {
         let ctx = self.context(rev, decls_from)?;
         let b = ctx.base.clone();
-        let (commands, packages, parted) = planner_tables(tables);
+        let (commands, packages, mut parted) = planner_tables(tables);
+        if !judged {
+            parted = own_parting(&b.text, &parted);
+        }
         // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
         // is that tree and nothing tracked is modified.
         let mut unpacked: Option<TempDir> = None;
@@ -1613,7 +1635,7 @@ impl Digester {
         tables: &Tables,
     ) -> Result<Vec<String>, Error> {
         let mut out = Vec::new();
-        for u in self.lanes(head, tables, None)? {
+        for u in self.lanes(head, tables, None, true)? {
             let id = u.get("id").and_then(J::as_str).unwrap_or("").to_string();
             let before = match self.digest(base, &id, reader, Some(head)) {
                 Ok(d) => d,
