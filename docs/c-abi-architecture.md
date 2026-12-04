@@ -95,7 +95,9 @@ and no value of the handle type means "refused". `Refusal` names the cause the c
 (`TableFull`, `KeyTooLong`, `NoEntityId`, `Closed`, `NotBuilt`); each preset ABI maps it to its
 own codes in ONE table owned by its façade (zenoh-pico: `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for the
 first three, `_Z_ERR_SESSION_CLOSED` for `Closed`). `Refusal` is one byte (the statement a
-refusal names packed into the byte of its cause) and runs no drop, so a refusal crosses a boundary in
+refusal names packed into the byte of its cause; a key the closed key set refused is named by its
+cause alone, outside the set or not declared in that role, as a second payload would take a byte of
+its own) and runs no drop, so a refusal crosses a boundary in
 a register; `wz-capi-port` asserts both when it is compiled. Measured why: a matching listener the
 cooperative engine refused came back as id 0, which the AP engine hands out as a live id, so the
 door could not tell a refusal from a listener and answered `Z_OK` for one that would never be
