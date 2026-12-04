@@ -13388,6 +13388,27 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4939": {
+      "decision_summary": "noname lane (owner ruling 12-04: no core name in anything shipped): the shipped C library package carries no core-name token. Capability macros are ZEXT_FEATURE_<ID> with no alias; the package generator takes the library, crate, headers, licence files, notice name, SPDX id and copyright from its maker; examples, package format names and third-party patch notes drop the core's name; a package that holds a core-name token is refused. The ABI major moves only for a break of a released major; none is released, so the major stays 1 and the rename moves the revision to 16.",
+      "changes_bullets": [
+        "capi: capability macros ZEXT_FEATURE_<ID>; zext/version.h and baselines at revision 16",
+        "capi-pico package: names and licence from the package's inputs; core-name refusal (shipped_names)",
+        "gates: abi major rule for released majors only; package selftest arms hold the lane's naming",
+        "repaid main reds: wz-capi-coop node-clock leg and census row; closed-session entity code test"
+      ],
+      "verification_bullets": [
+        "Static: capi_abi_baseline_gate --check/--selftest, shipped_names --selftest, pico_windows_package --selftest, wz_config --check/--selftest/--check-presets, prose, census, drop_in_header, legs, fgd, abi_stamp selftest, wz_package fixtures, layer, cite: all rc 0.",
+        "Tests (bx, once): wz-capi-core 325, wz-capi-pico 764 (6 ignored), wz-cdylib-build 20, wz-conformance-build 16, wz-integration-tests 203 (864 ignored), wz-capi-coop node-clock legs 2. wz-capi-pico-ext has no tests (0 run)."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "package repository: move its core pin to this landing and read package manifest format 8 (core.abi_major)",
+        "stab-block removes tx-stream-owed and tx-probe capabilities: revision 17 after this one"
+      ]
     }
   },
   "inventory_entries": {
