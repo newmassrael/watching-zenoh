@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land the Rust port of the lane planner of RFC 0001 (tools/wz-verify/wz-plan): the same subcommands as gate_ledger.py (plan, units, record, summary) and lane_digest.py (lanes, check, digest, record, explain, select), with the same plans, digests and exit codes, including the three rules of the commit that leaves a module's inert tables to the code that reads them. Like the gate port it is a strangler: verify-once.sh still calls the Python, and the call switches in a change of its own once parity holds; the shared readers (shell, Python parser, YAML, git tree) move into wz-corpus in the next item so the gates and the planner read the tree through one reader.
+'''
+changes = '''
+- tools/wz-verify/wz-plan: the planner, module for module beside the Python
+- wz-plan: a Python 3.12 parser checked against CPython ast on every tracked .py
+'''
+verification = '''
+On this tree, Python against Rust: lane_digest --lanes (205 lanes), --check and gate_ledger plan --mode changed against origin/main, stdout byte-equal and exit codes equal (0, 0, 1); plan took 39 s in Python and 24 s in Rust. 34 tests of wz-plan pass by name (the ported selftests of lane_digest and gate_ledger, the parse of every tracked .py against CPython). The per-lane --digest comparison was not run as a loop, which the guard refuses; the plan's selection covers it. Every lane runs once after the landing.
+'''
+carry = '''
+verify-once.sh still calls the Python planner; the switch is its own item. The runci_plan selftest is not ported as cargo tests. The explanation of a run row against the base ref rather than the merge base is kept as the Python does it and is a defect to fix in both.
+'''
