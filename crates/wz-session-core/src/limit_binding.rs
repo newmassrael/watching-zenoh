@@ -639,12 +639,12 @@ pub const fn limit_defaults_only(stated: Option<&str>) -> bool {
 /// generated domain holds the limit to ([`LimitDomain::at_least`]).
 pub const fn widest_plus(units: &[usize], plus: usize) -> usize {
     let mut widest = 0;
-    let mut at = 0;
-    while at < units.len() {
-        if units[at] > widest {
-            widest = units[at];
+    let mut rest = units;
+    while let Some((&unit, tail)) = rest.split_first() {
+        if unit > widest {
+            widest = unit;
         }
-        at += 1;
+        rest = tail;
     }
     widest.saturating_add(plus)
 }
