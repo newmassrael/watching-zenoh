@@ -4462,10 +4462,8 @@ mod tests {
         );
         assert_eq!(parsed(&["--bogus", "-h"]), Err(None));
         assert_eq!(parsed(&["-hh"]), Err(None));
-        assert_eq!(
-            parsed(&["-hx"]),
-            error("argument -h/--help: ignored explicit argument 'x'")
-        );
+        // Python 3.12.3 sets an unknown flag of a group aside and acts on `-h`.
+        assert_eq!(parsed(&["-hx"]), Err(None));
     }
 
     #[test]
