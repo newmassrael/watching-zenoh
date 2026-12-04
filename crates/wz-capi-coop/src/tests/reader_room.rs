@@ -306,8 +306,8 @@ fn mutual_fill(seed: u64, keeps: bool) {
             .cloned()
             .collect()
     };
-    assert_refused_for_room(&to_listener, &answered(&*to_client), "the listener");
-    assert_refused_for_room(&to_client, &answered(&*to_listener), "the client");
+    assert_refused_for_room(&to_listener, &answered(&to_client), "the listener");
+    assert_refused_for_room(&to_client, &answered(&to_listener), "the client");
     assert!(
         !SessionDrive::is_closed(&*listener) && !SessionDrive::is_closed(&*client),
         "the sessions are kept"
