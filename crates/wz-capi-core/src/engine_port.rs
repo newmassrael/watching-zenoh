@@ -600,6 +600,17 @@ impl SessionEngine for SharedSession {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
+    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
+    // joined by the undeclaration that makes it.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(
+            core::ptr::from_ref(self).cast(),
+            !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries()),
+        );
+    }
+
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.session_limits().max_keyexpr_bytes()
     }
@@ -1142,7 +1153,7 @@ impl SharedSession {
         }
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let fan = fan.or(own.as_deref());
+        let fan = own.as_deref().or(fan);
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the

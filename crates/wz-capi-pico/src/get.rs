@@ -1334,6 +1334,10 @@ pub(crate) struct GetSource<'a> {
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
+    /// Whom the get is asked for, which ends it as it goes: a querier's place, as zenoh-pico's
+    /// querier undeclaration ends its pending queries (`SessionEngine::cancel_gets_of`). Null for
+    /// a get of the session.
+    pub(crate) owner: *const c_void,
     pub(crate) target_peer: Option<Vec<u8>>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
@@ -1520,6 +1524,7 @@ unsafe fn session_source<'a>(
         fallback: None,
         token: token.take().map(TokenRef::shared),
         asked_for: GetFor {
+            owner: core::ptr::null(),
             target_peer,
             filter: None,
             links,
@@ -1648,6 +1653,7 @@ pub(crate) fn issue_get(
     asked_for: GetFor,
 ) -> ZResult {
     let GetFor {
+        owner,
         target_peer,
         filter,
         links,
@@ -1694,6 +1700,7 @@ pub(crate) fn issue_get(
                 wire: &wire,
                 of: wz_capi_port::GetOf::Query(&opts),
             };
+            let leg = leg.asked_for(owner);
             match filter {
                 Some(filter) => engine.get_through_filter(filter, ask, fan, leg),
                 None => engine.get(ask, fan, leg),

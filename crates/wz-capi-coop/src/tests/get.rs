@@ -841,6 +841,201 @@ fn cancel_gets_of_ends_that_owners_gets_and_no_other() {
     });
 }
 
+/// A get's end a step hands out on its own thread, past the get's row: tells it began, waits for
+/// its release, then marks the end over. Leaked by its test, the owner of its get.
+#[cfg(feature = "threads")]
+struct SlowEnd {
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    over: std::sync::atomic::AtomicBool,
+}
+
+/// [`SlowEnd`]'s end.
+#[cfg(feature = "threads")]
+unsafe fn slow_end(owner: *mut core::ffi::c_void, _tag: u64) {
+    // SAFETY: the owner is a `SlowEnd` the test leaked.
+    let end = unsafe { &*owner.cast::<SlowEnd>() };
+    let _ = end.entered.lock().unwrap().send(());
+    let _ = end
+        .release
+        .lock()
+        .unwrap()
+        .recv_timeout(std::time::Duration::from_secs(5));
+    end.over.store(true, Ordering::SeqCst);
+}
+
+/// Ask a get of the host's router stand-in, gone quiet, whose deadline ends it at once, owned by a
+/// leaked [`SlowEnd`]; read the session on a thread of its own until a step hands the end out
+/// there, then run `join` on a third thread and answer whether it waited for the end: not
+/// returned while the end runs, and returned after it.
+#[cfg(feature = "threads")]
+fn joins_an_end_handed_out_on_another_thread(join: fn(&super::Engine, *const core::ffi::c_void)) {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    super::settle(&router, &engine, Command::Silence);
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let end: &'static SlowEnd = Box::leak(Box::new(SlowEnd {
+        entered: Mutex::new(entered),
+        release: Mutex::new(released),
+        over: std::sync::atomic::AtomicBool::new(false),
+    }));
+    let owner = core::ptr::from_ref(end)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    // SAFETY: the owner stands for the process, and neither function holds a lock the engine does.
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, slow_end) };
+    let mut opts = remote_get();
+    opts.timeout_ms = 20;
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "demo/g/slow",
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&opts),
+        },
+        None,
+        callback,
+    );
+    assert_eq!(issued, Ok(1));
+    let stepping = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            while !end.over.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a step hands the get's end out");
+    let (returned, joined) = channel::<bool>();
+    let joining = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            join(&engine, core::ptr::from_ref(end).cast());
+            let _ = returned.send(end.over.load(Ordering::SeqCst));
+        })
+    };
+    assert_eq!(
+        joined.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "the join waits while the end runs past the get's row"
+    );
+    release.send(()).expect("the end waits for its release");
+    assert!(
+        joined
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the end's return woke the join"),
+        "the end was over before the join returned"
+    );
+    joining.join().expect("the join returns");
+    stepping.join().expect("the step returns");
+    SessionDrive::close(&*engine);
+}
+
+/// A cancellation of an owner's gets made on a thread no call runs on, while a step hands the end
+/// of one of them out on another, past its row, returns after that end, as zenoh-pico's querier
+/// undeclaration returns after its pending queries' drops: the row is gone, so only what the
+/// hand-out owes holds the cancellation. Turned red by a hand-out that owes nothing for the end it
+/// carries past the row (`hand_out_ended_gets`), or a cancellation that joins none
+/// (`CoopEngine::cancel_gets_of` with no `join_owed`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_cancellation_of_an_owners_gets_waits_for_an_end_handed_out_on_another_thread() {
+    joins_an_end_handed_out_on_another_thread(|engine, owner| {
+        SessionEngine::cancel_gets_of(engine, owner, true)
+    });
+}
+
+/// The close, made on a thread no call runs on while a step hands a get's end out on another past
+/// its row, returns after that end, as it returns after every callback of the session. Turned red
+/// by a close that joins nothing owed (`SessionDrive::close` with no `join_owed`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_close_waits_for_a_gets_end_handed_out_on_another_thread() {
+    joins_an_end_handed_out_on_another_thread(|engine, _| SessionDrive::close(engine));
+}
+
+/// What a get's end of [`a_join_made_inside_a_gets_end_returns_at_once`] reaches: its engine,
+/// and whether its joins returned.
+#[cfg(feature = "threads")]
+struct JoinsInside {
+    engine: std::sync::atomic::AtomicPtr<super::Engine>,
+    joined: std::sync::atomic::AtomicBool,
+}
+
+/// [`JoinsInside`]'s end: the engine's joins, made from inside the end its own hand-out owes.
+#[cfg(feature = "threads")]
+unsafe fn joins_inside(owner: *mut core::ffi::c_void, _tag: u64) {
+    // SAFETY: the owner is a `JoinsInside` the test leaked, and its engine outlives the get.
+    let inside = unsafe { &*owner.cast::<JoinsInside>() };
+    // SAFETY: as above.
+    let engine = unsafe { &*inside.engine.load(Ordering::SeqCst) };
+    engine.join_let_gos();
+    SessionEngine::cancel_gets_of(engine, owner.cast_const(), true);
+    inside.joined.store(true, Ordering::SeqCst);
+}
+
+/// A join made from inside a delivery returns at once, as D1.6's join does, though the delivery
+/// owes the very let-go it would wait for: a get's end, handed out past its row, calls the
+/// engine's join of its let-goes and the cancellation of its owner's gets, and both return. Turned
+/// red by a join that waits on a thread that delivers (`CoopEngine::join` without its
+/// `joins`), which waits for itself.
+#[cfg(feature = "threads")]
+#[test]
+fn a_join_made_inside_a_gets_end_returns_at_once() {
+    use std::time::{Duration, Instant};
+
+    let router = super::Router::start(CatchAll::None);
+    let engine = super::open(&router);
+    super::settle(&router, &engine, Command::Silence);
+    let inside: &'static JoinsInside = Box::leak(Box::new(JoinsInside {
+        engine: std::sync::atomic::AtomicPtr::new(
+            core::ptr::from_ref::<super::Engine>(&engine).cast_mut(),
+        ),
+        joined: std::sync::atomic::AtomicBool::new(false),
+    }));
+    let owner = core::ptr::from_ref(inside)
+        .cast_mut()
+        .cast::<core::ffi::c_void>();
+    // SAFETY: the owner stands for the process, and the end reaches the engine, which outlives it.
+    let callback = unsafe { ReplyCallback::of_owner(owner_reply, owner, 1, joins_inside) };
+    let mut opts = remote_get();
+    opts.timeout_ms = 20;
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr: "demo/g/inside",
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(&opts),
+        },
+        None,
+        callback,
+    );
+    assert_eq!(issued, Ok(1));
+    // Read on a thread of its own, so a join that waits for itself fails the test, not hangs it.
+    let stepping = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            while !inside.joined.load(Ordering::SeqCst) {
+                let _ = SessionDrive::read(&*engine, false);
+            }
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !inside.joined.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        inside.joined.load(Ordering::SeqCst),
+        "the joins made inside the end returned"
+    );
+    stepping.join().expect("the step returns");
+    SessionDrive::close(&*engine);
+}
+
 /// A get whose link goes ends with it, long before its deadline: the peer that owed its Final is
 /// gone, so the loss ends its leg on the get's row, and the read that read the loss hands the end
 /// out. The session dials nothing more, so that loss ends the session too, and the get's end is

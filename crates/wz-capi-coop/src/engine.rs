@@ -11898,6 +11898,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 // Whether or not the session closed meanwhile: a close leaves a running job's row
                 // for its runner to free, so a stop waiting on it returns only now. The row's hold
                 // of the column that owns the job goes after the lock.
+                // Owed from before the row goes until its hold went, after the stop is told, so
+                // the join of the let-goes after a stop (`Self::join_owed`) waits for the
+                // column's let-go the hold may run.
+                let _owed = self.deliveries.owe();
                 let _hold = self.core.lock().0.engine.tickers.let_go(id);
                 #[cfg(feature = "threads")]
                 self.deliveries.tell_let_go();
@@ -11936,8 +11940,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(call) = call else {
                     break false;
                 };
-                call.hand(told.event());
+                let handed_back = call.hand(told.event());
                 call.end();
+                // The undeclare that waits for the call takes the sink back once told. With one
+                // thread no undeclare waits on a call.
+                #[cfg(feature = "threads")]
+                if handed_back {
+                    self.deliveries.tell_let_go();
+                }
+                #[cfg(not(feature = "threads"))]
+                let _ = handed_back;
             });
             if closed {
                 return;
@@ -11987,9 +11999,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             };
             current = found;
             if tables.take_held_into(handle, &mut room) {
-                let call = tables.begin_reply(handle).map(GetCall::new);
+                // Owed from its begin to its end: a canceller that finds the get retired after
+                // waits for the call (`Self::join_owed`).
+                let call = tables
+                    .begin_reply(handle)
+                    .map(|call| (GetCall::new(call), self.deliveries.owe()));
                 drop(core);
-                if let Some(call) = call {
+                if let Some((call, _owed)) = call {
                     self.make_get_call(call, &room);
                     handed = true;
                 }
@@ -12016,6 +12032,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let retired = tables
                 .cancel_get(handle, |row: &ReplyRow| row.end_as(outcome))
                 .map(|removal| removal.map(CoopGet::into_callback));
+            // The get left the tables, its timeout's call and its drop still to come with no lock
+            // held: owed until both are over, so a cancellation of its owner's gets, or the close,
+            // that finds it gone waits for them.
+            let _owed = (timeout.is_some() || retired.is_some()).then(|| self.deliveries.owe());
             drop(core);
             current = None;
             if let Some((reply, call)) = timeout {
@@ -14570,6 +14590,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let _ = held;
     }
 
+    /// Return once no let-go of the session is owed on another thread ([`Deliveries::owes`]): a
+    /// get its deadline or its answer retired whose last call or drop still runs, a job's hold its
+    /// runner still lets go of, a column's let-go deferred behind a delivery in flight. Joined as
+    /// every wait on a call is ([`Self::join`]): at once inside a delivery, and where every call
+    /// runs on one thread. It may wait for the let-goes of other entities too, never longer than
+    /// the calls in flight on other threads they wait on.
+    #[cfg(feature = "threads")]
+    fn join_owed(&self) {
+        self.join(&mut || self.deliveries.owes());
+    }
+
+    /// See the build with threads: every let-go runs on the one thread, before this is reached.
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    fn join_owed(&self) {}
+
     /// Return once the row an undeclaration joined has no call running ([`Self::join`]), then let
     /// it go with `take` under the session's lock and drop it after: the undeclaration returns
     /// after its row's calls and its callback's drop (P11), as zenoh-pico's undeclare waits on its
@@ -16643,15 +16679,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         feature = "declarations-synced-event"
     ))]
     fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
-        // A session a step ended keeps its watches until the program's close lets them go, and the
-        // watch's owner waits for its sink to be let go of: the watch leaves its table all the
-        // same. A session the close released holds no watch.
-        let sink = match self.unreleased() {
-            Some(mut core) => self.decl_watches.undeclare(&mut core.0.session.app, id),
+        // A session a step ended keeps its watches until the program's close lets them go: the
+        // watch leaves its table all the same. A session the close released holds no watch. A
+        // call of its sink on another thread is waited for and the sink let go of here, after it
+        // (`Self::join`); from inside a delivery the call lets it go as it returns.
+        let joins = self.joins();
+        let gone = match self.unreleased() {
+            Some(mut core) => self
+                .decl_watches
+                .undeclare(&mut core.0.session.app, id, joins),
             None => None,
         };
-        let found = sink.is_some();
-        drop(sink);
+        let found = gone.is_some();
+        if let Some(gone) = gone {
+            gone.let_go(|held| self.join(held));
+        }
         found
     }
 
@@ -16817,6 +16859,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         // SAFETY: the caller's.
         unsafe { self.deliveries.defer(node) };
         true
+    }
+
+    // What the session owes on other threads, joined by the one join.
+    fn join_let_gos(&self) {
+        self.join_owed();
     }
 
     fn entity_id_of(&self, row: EntityRow) -> Option<EntityId> {
@@ -17443,6 +17490,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 }),
             }
         }
+        // A get of the owner its deadline or its answer retired before the walk, whose last call
+        // or drop still runs on another thread, is out of the tables: waited for as owed.
+        if wait {
+            self.join_owed();
+        }
     }
 
     // The column is written into the subscriber's row under the session's lock, where the dispatch
@@ -17656,6 +17708,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
         // still waits for.
         self.closing.store(true, Ordering::Release);
+        // Whether the close waits for the calls in flight on other threads, as an undeclaration
+        // does (`Self::join`): read before any lock, and not from inside a delivery, whose call
+        // may be below on this stack.
+        #[cfg(any(
+            feature = "query",
+            feature = "remote-declaration-watch",
+            feature = "declarations-synced-event"
+        ))]
+        let joins = self.joins();
         // A hold of the links' places this thread keeps goes first: the read task may wait on a
         // held place, and the close waits for the read task. A hold of another thread is that
         // thread's to let go of.
@@ -17707,7 +17768,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        let watches = self.decl_watches.close();
+        let watches = self.decl_watches.close(joins);
         // A closed session runs no periodic job, so each ends with it, and what it holds (a place
         // of the session's, which goes back under this lock) is let go of with no lock held.
         #[cfg(feature = "ticker")]
@@ -17718,11 +17779,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         self.let_go_link();
         #[cfg(feature = "ticker")]
         drop(jobs);
+        // A sink out for a call on another thread is let go of here after the call returns.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
-        drop(watches);
+        for gone in watches {
+            gone.let_go(|held| self.join(held));
+        }
         // What publishes handed to the session and it never sent goes with it, let go of with no
         // lock held, as a sent leg is.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
@@ -17736,7 +17800,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
         }
         // A get still pending, or ended and not yet handed out, ends with its session as a
         // cancellation ends it: nothing more of it is handed out, and its row is dropped here with
-        // no lock held, or by the call that ends last, a call the round owes ended unhanded below.
+        // no lock held, after a call of it in flight on another thread, as zenoh-pico's close waits
+        // for the callbacks in flight; from inside a delivery by the call that ends last, a call the
+        // round owes ended unhanded below.
         #[cfg(feature = "query")]
         {
             let mut cursor = 0;
@@ -17749,16 +17815,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
                         &mut cursor,
                         |_| true,
                         wz_capi_port::GetOutcome::Closed,
-                        false,
+                        joins,
                     )
                 };
-                let Some((_, retired, _)) = cancelled else {
+                let Some((handle, retired, joined)) = cancelled else {
                     break;
                 };
-                drop(retired);
+                match retired {
+                    Removal::Taken(callback) => drop(callback),
+                    Removal::AfterCalls => self.let_go_when_joined(joined, |tables| {
+                        tables.release_get(handle).map(CoopGet::into_callback)
+                    }),
+                }
             }
         }
         self.let_go_of_rows();
+        // Last, what the session's rows left owed on other threads: a get its deadline retired
+        // whose last call runs, a column's let-go deferred behind a delivery in flight.
+        self.join_owed();
     }
 
     fn is_closed(&self) -> bool {

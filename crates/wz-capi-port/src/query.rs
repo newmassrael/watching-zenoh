@@ -244,6 +244,8 @@ pub struct RawReplyCallback {
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
+    /// Whom the get was asked for ([`ReplyCallback::asked_for`]), null for none.
+    owner: *const core::ffi::c_void,
 }
 
 /// How a get ended, as an engine that keeps it tells the get's callback
@@ -296,6 +298,7 @@ impl ReplyCallback {
             context,
             drop,
             told: None,
+            owner: core::ptr::null(),
         })
     }
 
@@ -316,7 +319,23 @@ impl ReplyCallback {
             context,
             drop,
             told: Some(told),
+            owner: core::ptr::null(),
         })
+    }
+
+    /// A C program's closure ([`Self::raw`], [`Self::raw_told`]) asked for `owner`, which
+    /// [`crate::SessionEngine::cancel_gets_of`] finds the get by, as zenoh-pico ends a querier's
+    /// pending queries by the querier's id as it undeclares it
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`).
+    /// The closure keeps its context: the owner is only what finds it. Any other form is handed
+    /// back as it is: an owner's get ([`Self::of_owner`]) names its owner already, and a Rust
+    /// program's closure is asked for no owner.
+    pub fn asked_for(mut self, owner: *const core::ffi::c_void) -> Self {
+        if let Self::Raw(raw) = &mut self {
+            raw.owner = owner;
+        }
+        self
     }
 
     /// A Rust program's closure, shared.
@@ -349,6 +368,7 @@ impl ReplyCallback {
     pub fn owner(&self) -> Option<*const core::ffi::c_void> {
         match self {
             Self::Owned(owned) => Some(owned.owner.cast_const()),
+            Self::Raw(raw) if !raw.owner.is_null() => Some(raw.owner),
             _ => None,
         }
     }

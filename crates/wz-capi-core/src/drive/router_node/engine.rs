@@ -663,6 +663,15 @@ impl SessionEngine for RouterState {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    // As the registry's: a column's let-go runs where its last holder lets it go.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(
+            core::ptr::from_ref(self).cast(),
+            !wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries),
+        );
+    }
+
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.session_limits().max_keyexpr_bytes()
     }
@@ -892,7 +901,7 @@ impl SessionEngine for RouterState {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
                 // cancels.
                 let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-                self.query_get(ask.keyexpr, opts, fan.or(own.as_deref()), callback)
+                self.query_get(ask.keyexpr, opts, own.as_deref().or(fan), callback)
             }
             #[cfg(feature = "liveliness-get")]
             wz_capi_port::GetOf::Tokens { .. } => self.tokens_get(ask.keyexpr, fan, callback),
