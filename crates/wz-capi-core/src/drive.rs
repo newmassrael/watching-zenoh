@@ -1270,10 +1270,10 @@ impl SessionState {
         // runs the `drop(context)` of every closure the session holds, the background ones
         // included, as pico's does.
         self.shared.clear_declarations();
-        // Every get it ended has let its callback go, unless a call or an end of one still runs on
-        // a thread the drive is not: the close returns after it, so a program may free what the
-        // callback reads once the close returns.
-        self.shared.join_live_gets();
+        // And the gets the session asked for itself that still stand (one a query the program
+        // keeps holds open on the session's own queryable): ended here, then joined, so no call
+        // or end of one runs on another thread once the close returns.
+        self.shared.end_live_gets();
     }
 }
 
@@ -7076,12 +7076,114 @@ mod tests {
         )
     }
 
+    /// The close ends a get of the session's own that a query the program keeps on the session's
+    /// own queryable holds open, and returns though the query is still kept and nobody releases
+    /// it before the close returns: the get's end is handed out at the close, once, and the query's release after
+    /// it ends nothing more, as the cooperative engine's close ends its gets. The CONTROL is the
+    /// get, open before the close. Turned red by a close that joins the gets it did not end
+    /// (`LiveGets::end_all` not called), which waits for the release for ever, or a release that
+    /// hands the end out again.
+    #[cfg(all(feature = "peer", feature = "query", feature = "queryable"))]
+    #[test]
+    fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::mpsc::channel;
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        /// The get's callback's own drop: counted.
+        struct Ends(Arc<AtomicUsize>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let state = Arc::new(
+            open_peer(Vec::new(), vec!["tcp/127.0.0.1:0".to_owned()])
+                .expect("a listening peer opens"),
+        );
+        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
+        let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            if let Ok(Some(row)) = wz_capi_port::SessionEngine::keep_query(&*session, row) {
+                *keeping.lock().unwrap() = Some(row);
+            }
+        });
+        wz_capi_port::SessionEngine::declare_entity_on_wire(
+            &*state.shared,
+            "demo/close/kept",
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Queryable {
+                history: false,
+                complete: true,
+                allowed_origin: wz_session_core::locality::Locality::Any,
+                sink,
+            },
+        )
+        .expect("the session declares its queryable");
+        let ends = Arc::new(AtomicUsize::new(0));
+        let end = Ends(Arc::clone(&ends));
+        let callback = wz_capi_port::ReplyCallback::shared(move |_| {
+            let _ = &end;
+        });
+        let mut opts = wz_session_core::query_options::QueryOptions::get();
+        opts.allowed_destination = wz_session_core::locality::Locality::Any;
+        let asked = wz_capi_port::SessionEngine::get(
+            &*state.shared,
+            wz_capi_port::GetAsk {
+                keyexpr: "demo/close/kept",
+                wire: &wz_capi_port::WireKey::literal(),
+                of: wz_capi_port::GetOf::Query(&opts),
+            },
+            None,
+            callback,
+        );
+        assert!(asked.is_ok(), "{asked:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while kept.lock().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the queryable keeps the query");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ends.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the kept query holds the get open"
+        );
+        // On a thread of its own, so a close that waits for the release fails the test, not
+        // hangs it; the release is made on this thread, after the close.
+        let (returned, closed) = channel::<usize>();
+        let closing = {
+            let (state, ends) = (Arc::clone(&state), Arc::clone(&ends));
+            std::thread::spawn(move || {
+                state.close();
+                let _ = returned.send(ends.load(Ordering::SeqCst));
+            })
+        };
+        assert_eq!(
+            closed
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the close returns with the query still kept"),
+            1,
+            "the close handed the get's end out"
+        );
+        closing.join().expect("the close returns");
+        let row = kept.lock().unwrap().take().expect("the kept query");
+        wz_capi_port::SessionEngine::release_query(&*state.shared, row);
+        assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
+    }
+
     /// The close returns after a get's end that runs on a thread the drive is not: a get that
     /// reached nobody ends inside its issue, on the program's thread, and while its drop runs
     /// there a close made on a third thread waits for it, as zenoh-pico's close waits for the
     /// callbacks in flight, so a program may free what the callback reads once the close returns.
     /// The CONTROL is the close, not returned while the drop is held. Turned red by a close that
-    /// joins no get of the session (`SharedSession::join_live_gets` not called, or a get's callback
+    /// joins no get of the session (`SharedSession::end_live_gets` not called, or a get's callback
     /// not counted in `get_reaching`).
     #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
