@@ -44,14 +44,30 @@ pub enum Refusal {
     /// What the call sends went out on no link: every link it was sent on was down or did not
     /// take it. A property of the moment: the same call made once a link takes it goes out.
     Unavailable,
+    /// The session's key gate admits no local declaration on the entity's key: the key is outside
+    /// the image's closed key set. Nothing of the entity was declared or told.
+    KeyOutsideSet,
     /// The session's key gate admits no local declaration of the entity's kind on its key: the key
-    /// is outside the image's closed key set, or the image declares no entity of that kind on it.
+    /// is of the image's closed key set, and the image declares no entity of that kind on it.
     /// Nothing of the entity was declared or told.
-    KeyNotDeclared(wz_session_core::key_gate::Refusal),
+    KeyRoleUndeclared,
     /// A get reached more groups than its row counts the members' Finals of: the bound of groups
     /// a session joins at once (the cooperative engine's `GROUP_FACES`), past which no group is
     /// asked.
     GroupsPastBound,
+}
+
+/// A key the gate refused is named by its cause alone, of the two a caller can act on: the gate's
+/// own reason (the role it was asked in, a peer's row) is counted by the gate, and carrying it here
+/// would take a byte of its own beside the statement's (`docs/c-abi-architecture.md`, P10).
+impl From<wz_session_core::key_gate::Refusal> for Refusal {
+    fn from(reason: wz_session_core::key_gate::Refusal) -> Self {
+        if reason.key_is_of_set() {
+            Self::KeyRoleUndeclared
+        } else {
+            Self::KeyOutsideSet
+        }
+    }
 }
 
 impl From<StatementNotHonoured> for Refusal {
@@ -96,10 +112,8 @@ impl core::fmt::Display for Refusal {
             Self::KeyHoldsFull => "a declaration the key names has no room for one more holder",
             Self::NoRoom => "no place was lent for what the call keeps",
             Self::Unavailable => "no link took what the call sends",
-            Self::KeyNotDeclared(reason) if reason.key_is_of_set() => {
-                "the image declares no entity of this kind on the key"
-            }
-            Self::KeyNotDeclared(_) => "the key is outside the image's key set",
+            Self::KeyRoleUndeclared => "the image declares no entity of this kind on the key",
+            Self::KeyOutsideSet => "the key is outside the image's key set",
             Self::GroupsPastBound => "the get reached more groups than the session joins at once",
         })
     }
@@ -127,6 +141,8 @@ mod tests {
             Refusal::KeyHoldsFull,
             Refusal::NoRoom,
             Refusal::Unavailable,
+            Refusal::KeyOutsideSet,
+            Refusal::KeyRoleUndeclared,
             Refusal::GroupsPastBound,
         ];
         let texts: Vec<_> = all.iter().map(ToString::to_string).collect();
