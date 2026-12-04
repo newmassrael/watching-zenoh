@@ -1858,6 +1858,37 @@ abis = ["core", "pico", "c"]
 implies = ["unstable-api"]
 help = "The sending side of a declared segment profile: one message cut into the pieces the profile's header describes, put on a publisher or handed to a callback (wz_capi_c_segment_sender_*, zext_segment_sender_*, wz-own doors)."
 
+# The receiving side of a transfer: each protected frame judged by the receiving judge, its segment
+# read by the segment profile and joined per stream into storage the program lends, the whole
+# message handed back when its last segment arrives, and a transfer let go told by a closure, with
+# a timeout of silence and one of the whole transfer, read by poll. Off by default: neither
+# zenoh-c nor zenoh-pico has such doors. The pico ABI's doors are zext_* and part of its unstable
+# surface; the joining is wz-app-frame's `transfer_reassembly`, which allocates nothing per frame.
+[[capability]]
+id = "transfer-receiver"
+kconfig = "WZ_CAP_TRANSFER_RECEIVER"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api", "e2e-receiver"]
+help = "The receiving side of a transfer: protected segments judged, joined per stream into lent storage and handed back whole, a transfer let go told (zext_transfer_receiver_*, wz-own doors)."
+
+# The sending side of a transfer: one message cut into the segments a segment profile describes,
+# each protected on one stream of the end-to-end sender the program hands over, and put on a
+# publisher or handed to a visitor, in order; a message either part would refuse is refused before
+# any segment. Off by default: neither zenoh-c nor zenoh-pico has such doors. The pico ABI's doors
+# are zext_* and part of its unstable surface; the cutting is wz-app-frame's `transfer_sender`.
+[[capability]]
+id = "transfer-sender"
+kconfig = "WZ_CAP_TRANSFER_SENDER"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api", "e2e-sender"]
+help = "The sending side of a transfer: one message cut into protected segments, put on a publisher or handed to a visitor (zext_transfer_sender_*, wz-own doors)."
+
 # Reception supervision per stream: a receiver gives each periodic stream a deadline of its period
 # times a factor, and is told once when a stream stops arriving, with saturating error counts per
 # stream and per node. Judged only after a start delay and while a condition the application

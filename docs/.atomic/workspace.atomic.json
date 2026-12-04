@@ -12714,6 +12714,97 @@
       "carry_forward_bullets": [
         "guarded_count_gate on main reports four count guards off (run-ci.sh qos 44/46, zid_hex 10/11, multicast 64/71 and 112/102) and the tokio access-acl legs not compiling; taken as the next round."
       ]
+    },
+    "Round 4900": {
+      "decision_summary": "- The packager reads a build statement's threading arm from its capability row, as a pico statement states every layout switch.\n- Selftest fixtures of the packager come from the one statement generator, so a fixture cannot keep a shape no build has.",
+      "changes_bullets": [
+        "pico_windows_package: statement_capability reads one capability row; statement_multi_threaded and release notes use it.",
+        "Selftest statements built by wz_config.conformance_statement; a check pins that a pico statement's arm is empty."
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest: OK.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The Windows release proof at the landed SHA."
+      ]
+    },
+    "Round 4901": {
+      "decision_summary": "- No ABI baseline is ever frozen (owner, 2026-12-04): a break moves the ABI major, which names the shipped library, and an addition moves the revision.\n- The revision counts on across a major, so a feature test against it never turns off after a major move.",
+      "changes_bullets": [
+        "capi_abi_baseline_gate: frozen, --freeze and the pre-release rebase removed; break needs a moved major, addition a moved revision.",
+        "Baselines record their major; the gate reads major and revision from the packager's one reader.",
+        "Conventions, baseline design note, profiles' comments and release proof rows restated by the major rule."
+      ],
+      "verification_bullets": [
+        "capi_abi_baseline_gate --selftest, --write, --check: PASS (major 1, revision 13, 30 baselines).",
+        "pico_windows_package --selftest and every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The package gate reads the baseline's major (package repository)."
+      ]
+    },
+    "Round 4902": {
+      "decision_summary": "- wz's own documents are keyed under the public root zext/@/<zid>/<document>: a key peers read is an interface, and a shipped library names no internal name.",
+      "changes_bullets": [
+        "wz_root: the root is zext, DOCUMENT_SPACE derived once; every test and doc derives or names the zext root."
+      ],
+      "verification_bullets": [
+        "wz-session-core check, clippy, wz_root test; wz-admin and wz-capi-pico check and clippy.",
+        "Every pre-push gate: PASS."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The tokio engine's link barrier key and the admin bridge's surface key still under the internal name."
+      ]
+    },
+    "Round 4903": {
+      "decision_summary": "- Layer F's codec-scout and codec-hello lanes judged no code: the baseline wz-ap-demo links no scouting symbol (its scout role is behind scouting-active), so their -256 B floors judged the ripple of the features' cfg, read as -336/-344 B. They are pinned as codecs the measurement binary does not reach, judged by name (no matching baseline symbol, an empty table failing) and by a ripple bound of 512 B, and a baseline that reaches them fails and asks for a witness.\n- Three run-ci count guards moved to the printed numbers; the reassembly multicast arm names storage-profile, codec-frame and codec-close, because cb6d869311 gated fragment_pipeline on them and its eight cases had stopped running anywhere.",
+      "changes_bullets": [
+        "scripts/measure-codec-footprint.sh: CODEC_UNREACHED and CODEC_UNREACHED_NOISE replace the scout and hello floors.",
+        "scripts/run-ci.sh: C1bb qos 44 -> 46, C1p multicast 64 -> 71, the reassembly arm 112 -> 127 with three more features."
+      ],
+      "verification_bullets": [
+        "Layer F shards 0 and 3 on a build machine pass: codec-hello -320 B and codec-scout -296 B, both unreached OK; the full run before the change failed both floors at -344/-336 B.",
+        "The three guard commands, run on a build machine at 780ff127a, print 46, 71 and 127 passed; the reassembly arm without the three features prints 102 and lists none of fragment_pipeline's eight cases. Of the 26 cases it lost since 108afaa0d, eighteen were deleted by 4938f518e8 and 26d97d298b, and eight are fragment_pipeline's."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1ce leg 5, upstream z_pub.c's matching listener against a real pico z_sub, has not been reproduced yet: the build machine had no pico CLI."
+      ]
+    },
+    "Round 4904": {
+      "decision_summary": "- One message crosses a link as protected segments and is joined again whole: zext/transfer.h, sender (105) and receiver (106), wz-own doors, off by default.\n- Both sides ship in the release profiles; the release proof holds each door to a size budget once its first Windows reading is committed.",
+      "changes_bullets": [
+        "wz-capi-pico: zext_transfer_sender_* and zext_transfer_receiver_* doors, recompiled by wz-capi-pico-ext; header zext/transfer.h.",
+        "Pico ABI revision 14; baselines rewritten; release proof rows E45 and E46; layer gate names both doors.",
+        "Fuzz target pico_transfer drives both sides; seeds and the fuzz matrix carry it."
+      ],
+      "verification_bullets": [
+        "transfer_doors integration tests 2 passed; lib transfer tests 25 passed.",
+        "clippy of wz-capi-pico and wz-capi-pico-ext with both features: clean.",
+        "capi_abi_baseline_gate --check: PASS revision 14."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The four Windows size readings of the transfer doors and their budgets."
+      ]
     }
   },
   "inventory_entries": {

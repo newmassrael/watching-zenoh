@@ -171,6 +171,7 @@ crates/wz-capi-pico/tests/it/files/stream_supervision_doors.rs	pending	clock	ses
 crates/wz-capi-pico/tests/it/files/teardown_drain.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/time_base_accept.rs	system	clock,socket	the accept timeout on a program time base against a raw host stream that never speaks: the host accept is its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/tls_coop_roundtrip.rs	system	clock	the TLS link through the C doors over the host sockets: the host TLS stream is its subject; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/transfer_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/unixpipe_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/it/files/ws_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/link_roundtrip/mod.rs	system	clock	one sample across each link the host offers, through the C doors: the host link is its subject; waits on or reads the wall clock

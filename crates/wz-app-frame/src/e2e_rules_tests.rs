@@ -942,6 +942,40 @@ fn a_receiver_is_refused_by_name_when_it_cannot_judge_what_it_is_asked() {
 
 // ---------------------------------------------------------------- the sender
 
+/// Turned red by a count that is off by one at either end, a wrapping stream
+/// given an end, or a stream the sender lacks answered.
+#[test]
+fn frames_left_counts_what_a_stream_may_still_protect() {
+    let p = right();
+    let refuse = SenderOptions {
+        streams: 2,
+        first_counter: 0xFFFF_FFFD,
+        ..SenderOptions::default()
+    };
+    let mut tx = StreamSender::new(p.clone(), right_values(ADDR_A), refuse).expect("made");
+    assert_eq!(tx.frames_left(0), Ok(Some(3)));
+    for _ in 0..3 {
+        tx.protect(0, b"a").expect("sent");
+    }
+    assert_eq!(tx.frames_left(0), Ok(Some(0)));
+    assert_eq!(tx.frames_left(1), Ok(Some(3)));
+    assert_eq!(
+        tx.frames_left(2),
+        Err(SendError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
+    );
+    tx.set(1, 0).expect("set");
+    assert_eq!(tx.frames_left(1), Ok(Some(0x1_0000_0000)));
+    let wrap = SenderOptions {
+        rollover: Rollover::Wrap,
+        ..SenderOptions::default()
+    };
+    let tx = StreamSender::new(p, right_values(ADDR_A), wrap).expect("made");
+    assert_eq!(tx.frames_left(0), Ok(None));
+}
+
 #[test]
 fn the_sender_keeps_a_counter_per_stream_and_refuses_what_it_cannot_send() {
     let p = right();
