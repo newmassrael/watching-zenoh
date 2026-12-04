@@ -10,11 +10,9 @@
 //! they hold.
 //!
 //! Differences:
-//! 1. The population is the corpus's `.rs` files under `crates/wz-integration-tests/tests/`
-//!    (tracked, and untracked but not ignored), where the script lists the tracked files that
-//!    match the pathspecs of `test_sources.tracked_pathspecs`. A pathspec's `*` crosses `/` in
-//!    git, so the first pathspec already names every such file at any depth, and the second adds
-//!    none; the two readings differ only on an untracked file.
+//! 1. The population is the corpus's files the pathspecs of `test_sources.tracked_pathspecs`
+//!    match (tracked, and untracked but not ignored), where the script lists the tracked ones
+//!    (`git ls-files`); the two readings differ only on an untracked file.
 //! 2. The selftest reads each fixture from memory, where the script writes it to a temporary
 //!    file and reads it back.
 
@@ -27,6 +25,7 @@ use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Report};
 use crate::pylib::test_sources;
+use crate::text::fnmatch;
 
 const DECLARER_BINS: [&str; 2] = ["z_queryable", "z_storage"];
 const QUERIER_BINS: [&str; 2] = ["z_get", "z_querier"];
@@ -52,14 +51,15 @@ static IDENT_RE: LazyLock<Re> = LazyLock::new(|| Re::new(r"[A-Za-z_][A-Za-z0-9_]
 static SPAWN_RE: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\.arg\(\s*&?([A-Za-z_][A-Za-z0-9_]*)\s*\)", pyre::NONE));
 
-/// The tracked integration tests' paths, in the order `git ls-files` gives.
+/// The integration tests the pathspecs of `test_sources::tracked_pathspecs` name, in the order
+/// `git ls-files` gives; a pathspec's `*` crosses `/`, as git reads it.
 fn tracked_tests(corpus: &Corpus) -> Vec<String> {
-    let prefix = "crates/wz-integration-tests/tests/";
+    let specs = test_sources::tracked_pathspecs("wz-integration-tests");
     let mut out: Vec<String> = corpus
         .files()
         .iter()
         .map(|f| f.path())
-        .filter(|p| p.starts_with(prefix) && p.ends_with(".rs"))
+        .filter(|p| specs.iter().any(|spec| fnmatch(spec, p)))
         .map(str::to_string)
         .collect();
     out.sort();

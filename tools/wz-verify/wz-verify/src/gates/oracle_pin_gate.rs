@@ -28,6 +28,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use wz_corpus::pyre::{self, Re};
+use wz_corpus::Corpus;
 
 use crate::gate::{prog, Context, Gate, Report};
 use crate::pylib::artifact_root;
@@ -128,14 +129,17 @@ fn binary_version(binary: &Path) -> Option<String> {
 /// The `zenoh` package version recorded beside the binary, when there is one.
 fn metadata_version(meta: &Path) -> Option<String> {
     let text = std::fs::read_to_string(meta).ok()?;
-    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let packages = doc.get("packages")?.as_array()?;
-    for pkg in packages {
+    // Parsed by the corpus's JSON view, the reading every JSON file of the tree gets.
+    let name = "zenoh-cargo-metadata.json";
+    let single = Corpus::in_memory([(name, text)]);
+    let doc = single.json(name).ok()??;
+    for pkg in doc.get("packages")?.as_array()? {
         if pkg.get("name").and_then(|n| n.as_str()) == Some("zenoh") {
-            return match pkg.get("version") {
-                Some(serde_json::Value::String(v)) if !v.is_empty() => Some(v.clone()),
-                _ => None,
-            };
+            return pkg
+                .get("version")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty())
+                .map(str::to_string);
         }
     }
     None
