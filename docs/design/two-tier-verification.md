@@ -83,7 +83,8 @@ A lane is presubmit when all four hold, and postsubmit otherwise:
    `PRESUBMIT_UNIT_SECS` = 300 s. Lanes run side by side, one to a machine, so the slowest selected
    unit bounds the wall time from below. 5 minutes for a lane leaves the rest of the 10 minute
    target for the compile shapes and bx's fixed cost (40 s on a quiet workstation, 300 s under
-   load, measured 2026-12-04).
+   load, measured 2026-12-04). A lane never measured is postsubmit until a postsubmit run
+   measures it under the budget: presubmit is earned by a measurement, not assumed.
 4. **Runs on a fleet machine**: it is a unit of `[checks.ci]` that the fleet places (every lane of
    the dispatch table is; a unit no machine satisfies is reported by bx and never run).
 
@@ -92,15 +93,19 @@ The tier is DECLARED in the lane's entry in `scripts/lib/lanes.toml`
 
 - `lane_decl.py` refuses a value other than the two words, and `tier = "presubmit"` on a class S
   lane (rule 1);
-- `lanes_gate.py --check` refuses a dispatch lane whose entry declares no tier;
+- `runci_plan.py --check` cross-checks the declaration against the units it plans: a unit whose
+  lane declares no tier is refused (`TIER`), every part of a parted lane is its lane's tier, and
+  the check prints how many lanes and units each tier holds;
 - `lane_digest.py --check` refuses a presubmit lane that is opaque (rule 2);
-- `runci_plan.py --check` cross-checks the tiers against the dispatch table and the planner (a
-  parted lane is one tier, all its parts; every lane has exactly one) and prints the count of each;
 - rule 3 is a measurement, which lives on a machine and not in the tree, so it is held the way
-  Bazel holds a size: `runci_plan.py --tiers` prints, for every lane, the tier the four rules give
+  Bazel holds a size: `gate_ledger.py tiers` prints, for every lane, the tier the four rules give
   from this machine's measurements beside the declared one, and `verify-once.sh --plan` names a
   selected presubmit unit whose expected time is over the budget (`OVER-BUDGET`). Moving a lane is
   an edit of its entry, reviewed like any other.
+
+The first declaration (2026-12-05) applied the rules to the measurements of that day: 152 lanes
+presubmit, 44 postsubmit (the 3 class S lanes, the 4 opaque lanes C0, Ero, Q and Z8, 31 lanes over
+the budget and 6 never measured).
 
 The tier is not part of a lane's key (`lane_decl.canonical` leaves it out): it says when a lane
 runs, not what it judges, so moving a lane between tiers reuses its receipts.

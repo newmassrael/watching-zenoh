@@ -9,8 +9,8 @@
     lanes(root, rev, *, tables=None, decls_from=None) -> list[dict]
         G(t) for the tree of `rev`: one dict per unit `bx --checks ci` runs, in the dispatch table's
         order: {"id": the unit's name ("C1nh", "Qzk:<part>"), "lane": the dispatch id, "part": the
-        part or None, "class": "D" | "E" | "S", "opaque": bool, "unit": the planner's unit dict,
-        whose "name" equals "id"}. `tables` overrides the planner's lane tables (a selftest's).
+        part or None, "class": "D" | "E" | "S", "tier": "presubmit" | "postsubmit" | "" (none
+        declared), "opaque": bool, "unit": the planner's unit dict, whose "name" equals "id"}. `tables` overrides the planner's lane tables (a selftest's).
         With `decls_from` (see "Comparing two trees"), a unit neither tree declares is left out.
     digest(root, rev, lane_id, *, env_reader=None, decls_from=None) -> str
         D(L, t) as 64 lowercase hex digits. `lane_id` is a dispatch id or `<id>:<part>`.
@@ -36,7 +36,8 @@
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
-    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest
+    python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, and
+                                                    no presubmit lane is opaque
     python3 scripts/lib/lane_digest.py --selftest
 
 `--root` (default: the repository holding this file) names another checkout; R, B and H default
@@ -1978,6 +1979,7 @@ def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str |
             "lane": lane,
             "part": part,
             "class": ctx.decls[lane].cls,
+            "tier": ctx.decls[lane].tier,
             "opaque": bool(analyse(ctx, lane).opaque),
             "unit": u,
         })
@@ -2118,7 +2120,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 """
 
-_DECL_FIXTURE = """schema = "wz-lanes/1"
+_DECL_FIXTURE = """schema = "wz-lanes/2"
 
 [[lane]]
 id = "C"
@@ -2615,13 +2617,30 @@ def selftest() -> int:
     expect("a script that is given its arguments is read in every mode",
            own_list != _READER_FIXTURE and py_options(own_list) is None
            and any(f == RUNCI for f, _ in python_refs(own_list, frozenset({"read"})).found))
+    # Red if `tier_findings` lets an opaque lane gate a landing, or refuses an opaque postsubmit
+    # lane or a presubmit lane whose inputs are declared.
+    tiered = {lane: lane_decl.LaneDecl(lane, "layer_x", "D", "", (), (), (), "", tier)
+              for lane, tier in (("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit"))}
+    got = tier_findings(tiered, ["P", "Q", "Z"])
+    expect("an opaque lane is refused presubmit, and only that lane",
+           len(got) == 1 and got[0].startswith("lane P is presubmit and opaque"), got)
     print(f"lane_digest selftest: {cases} cases pass")
     return 0
 
 
+def tier_findings(decls: dict[str, lane_decl.LaneDecl], opaque: list[str]) -> list[str]:
+    """Rule 2 of the presubmit tier (docs/design/two-tier-verification.md, section 4). An opaque
+    lane's inputs are the whole tree, so every change selects it, and a gate that selects lanes by
+    what a change touches cannot hold it: it would run on every landing."""
+    return [f"lane {lane} is presubmit and opaque (its inputs are the whole tree): declare what it "
+            f"reads in {lane_decl.DECL_PATH} or make it postsubmit"
+            for lane in opaque if lane in decls and decls[lane].tier == "presubmit"]
+
+
 def check(root: Path) -> int:
     """Every declared lane of HEAD has a digest, read with a fixed machine so the check asks the
-    tree and not this host; prints how many lanes are opaque, each a debt of its entry."""
+    tree and not this host, and no presubmit lane is opaque; prints how many lanes are opaque,
+    each a debt of its entry."""
     def fixed(channel: str | None) -> dict[str, str]:
         return {"rustc": "check", "cargo": "check", "cc": "check", "python": "check", "machine": "check"}
 
@@ -2641,6 +2660,9 @@ def check(root: Path) -> int:
             continue
         if rec["opaque"]:
             opaque.append(lane)
+    for finding in tier_findings(ctx.decls, opaque):
+        print(f"lane_digest: FAIL -- {finding}", file=sys.stderr)
+        failed += 1
     if failed:
         return 1
     print(f"lane_digest: OK -- {len(ctx.dispatch)} lane(s) digested at HEAD; {len(opaque)} opaque "

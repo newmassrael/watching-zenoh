@@ -62,7 +62,7 @@ run_layer A layer_a_audit || overall=1
 exit "$overall"
 "##;
 
-const DECL_FIXTURE: &str = r#"schema = "wz-lanes/1"
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/2"
 
 [[lane]]
 id = "C"
@@ -867,4 +867,31 @@ fn digest_of_hashes_each_part_after_its_length() {
     assert_eq!(split_id("C1:p"), ("C1".to_string(), Some("p".to_string())));
     assert_eq!(split_id("C1:"), ("C1".to_string(), None));
     assert_eq!(split_id("C1"), ("C1".to_string(), None));
+}
+
+#[test]
+fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
+    let decl = |id: &str, tier: &str| LaneDecl {
+        id: id.to_string(),
+        fn_: "layer_x".to_string(),
+        cls: "D".to_string(),
+        reason: String::new(),
+        nondet: vec![],
+        decl: vec![],
+        packages: vec![],
+        legs: String::new(),
+        tier: tier.to_string(),
+    };
+    let decls: IndexMap<String, LaneDecl> =
+        [("P", "presubmit"), ("Q", "postsubmit"), ("R", "presubmit")]
+            .into_iter()
+            .map(|(id, tier)| (id.to_string(), decl(id, tier)))
+            .collect();
+    let opaque: Vec<String> = ["P", "Q", "Z"].iter().map(|s| s.to_string()).collect();
+    let got = tier_findings(&decls, &opaque);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].starts_with("lane P is presubmit and opaque"),
+        "{got:?}"
+    );
 }
