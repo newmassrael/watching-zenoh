@@ -93,7 +93,14 @@ FUNCTION = "poll_framed"
 
 SIGNATURE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?async fn " + FUNCTION + r"\b", re.M)
 REFUSAL = re.compile(r"return\s+LinkEvent::Lost\s*\{")
-CAUSE = re.compile(r"cause:\s*LostCause::(\w+)")
+CAUSE = re.compile(r"cause:\s*(?:LostCause::(\w+)|(?:crate::)?(\w+)\s*\()")
+
+# A site may DERIVE its cause from the io error rather than name it:
+# `cause: crate::lost_of_io(&error)` keeps the socket's errno (e44aa3b8bd). The
+# cause such a site stands for is the one its deriver falls back to, and the
+# gate reads that deriver's body for it rather than trusting this table: a
+# deriver that stops returning the cause named here is RED, not a pass.
+DERIVED = {"lost_of_io": "OsError"}
 MARKER = re.compile(r"//\s*REACHED-BY:\s*(\w+)\s*\(\s*(\w+)\s*\)")
 
 
@@ -173,8 +180,30 @@ def audit(text: str) -> list[str]:
 
     for site in sites:
         line_no = text[:start].count("\n") + body[: site.start()].count("\n") + 1
-        cause_m = CAUSE.search(body, site.end())
-        actual = cause_m.group(1) if cause_m else None
+        # The cause is read inside THIS refusal's own `{ .. }`: a search that ran
+        # on past it would take the next refusal's cause as this one's.
+        close = body.find("}", site.end())
+        cause_m = CAUSE.search(body, site.end(), close if close >= 0 else len(body))
+        actual = None
+        if cause_m and cause_m.group(1):
+            actual = cause_m.group(1)
+        elif cause_m:
+            deriver = cause_m.group(2)
+            if deriver not in DERIVED:
+                failures.append(
+                    f"line {line_no}: the cause is derived by `{deriver}`, which "
+                    f"this gate does not know; name it in DERIVED with the cause "
+                    f"it stands for."
+                )
+                continue
+            actual = DERIVED[deriver]
+            db = test_body(text, deriver)
+            if db is None or f"LostCause::{actual}" not in db:
+                failures.append(
+                    f"line {line_no}: `{deriver}` no longer returns "
+                    f"`LostCause::{actual}`, the cause DERIVED says it stands for."
+                )
+                continue
 
         # The marker sits on the lines immediately above the `return`.
         preceding = body[: site.start()].rsplit("\n", 4)[-4:]
@@ -279,6 +308,15 @@ def selftest() -> int:
                 "                    Ok(n) => {\n                        *offset += n;\n                    }",
                 1,
             ),
+        )
+    )
+
+    # M5b: the deriver a site reads its cause through stops yielding that cause.
+    deriver_body = test_body(text, "lost_of_io") or ""
+    cases.append(
+        (
+            "a deriver that no longer yields its cause",
+            text.replace(deriver_body, re.sub(r"LostCause::OsError\(\w+\)", "LostCause::PeerClosed", deriver_body), 1),
         )
     )
 
