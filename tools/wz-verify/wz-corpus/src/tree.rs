@@ -303,6 +303,11 @@ type CargoKey = (String, Vec<String>);
 /// Each run asked of a corpus, answered once.
 type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoMetadata>>>>>;
 
+/// Each tree outside the repository asked of a process, read once.
+type Externals = HashMap<PathBuf, Arc<OnceLock<Result<Arc<Corpus>>>>>;
+
+static EXTERNAL: OnceLock<Mutex<Externals>> = OnceLock::new();
+
 /// Each submodule asked of a corpus, read once.
 type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
 
@@ -400,6 +405,79 @@ impl Corpus {
             .iter()
             .filter(|(_, entry)| entry.is_blob())
             .map(|(path, _)| SourceFile::new(path.clone(), Arc::clone(&store), None))
+            .collect();
+        Ok(Corpus::of(
+            Some(root.to_path_buf()),
+            None,
+            listed.into_iter().collect(),
+            files,
+        ))
+    }
+
+    /// A tree outside the repository (the pinned upstream zenoh checkout), read once per root
+    /// per process; which root to read is the caller's question. A root that is the top level
+    /// of a git checkout is read as [`Corpus::work_tree`] reads one. Any other directory is
+    /// every file under it, found by a walk of the disk that skips `.git` and does not descend
+    /// through a symbolic link to a directory; a symbolic link to a file is listed with mode
+    /// `120000` and read through.
+    pub fn external(root: &Path) -> Result<Arc<Corpus>> {
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let cell = {
+            let mut memo = EXTERNAL
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(memo.entry(key.clone()).or_default())
+        };
+        cell.get_or_init(|| {
+            let corpus = if is_checkout_top(&key) {
+                Corpus::work_tree(&key)?
+            } else {
+                Corpus::walk(&key)?
+            };
+            Ok(Arc::new(corpus))
+        })
+        .clone()
+    }
+
+    /// Every file under `root`, by a walk of the disk ([`Corpus::external`]).
+    fn walk(root: &Path) -> Result<Corpus> {
+        let unreadable = |path: &Path, e: std::io::Error| {
+            Error::new(format!("{}: cannot be read: {e}", path.display()))
+        };
+        let mut listed: BTreeMap<String, Entry> = BTreeMap::new();
+        let mut pending = vec![(root.to_path_buf(), String::new())];
+        while let Some((dir, prefix)) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, e))? {
+                let entry = entry.map_err(|e| unreadable(&dir, e))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == ".git" {
+                    continue;
+                }
+                let path = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| unreadable(&entry.path(), e))?;
+                if kind.is_dir() {
+                    pending.push((entry.path(), path));
+                } else if kind.is_symlink() && entry.path().is_dir() {
+                    continue;
+                } else {
+                    let mode = disk_mode(&entry.path());
+                    listed.insert(path, Entry::Blob { mode });
+                }
+            }
+        }
+        let store = Arc::new(Store::WorkTree {
+            root: root.to_path_buf(),
+        });
+        let files = listed
+            .keys()
+            .map(|path| SourceFile::new(path.clone(), Arc::clone(&store), None))
             .collect();
         Ok(Corpus::of(
             Some(root.to_path_buf()),
@@ -788,6 +866,24 @@ impl Corpus {
     }
 }
 
+/// The mode git would list the file at `path` with.
+fn disk_mode(path: &Path) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return "100644".to_string();
+    };
+    if meta.file_type().is_symlink() {
+        return "120000".to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return "100755".to_string();
+        }
+    }
+    "100644".to_string()
+}
+
 /// Whether `dir` is the top level of a checkout of its own: an uninitialised submodule is an
 /// empty directory, which git reads as part of the superproject.
 fn is_checkout_top(dir: &Path) -> bool {
@@ -1159,6 +1255,75 @@ mod tests {
             .submodule("a")
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn an_external_directory_is_every_file_a_walk_finds_and_is_read_once() {
+        let dir = crate::scratch::TempDir::new("wz-external-").unwrap();
+        let root = dir.path.clone();
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("src/deep/b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(root.join("src/b-c.rs"), "").unwrap();
+        // A repository nested in the walked tree: its files are walked, its .git is not.
+        nested_repo(&root.join("nested"), &[("n.txt", "n\n")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap();
+            let exec = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(root.join("run.sh"), exec).unwrap();
+            std::os::unix::fs::symlink(root.join("a.txt"), root.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("src-link")).unwrap();
+        }
+
+        let corpus = Corpus::external(&root).unwrap();
+        let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
+        #[cfg(unix)]
+        assert_eq!(
+            listed,
+            [
+                "a.txt",
+                "link.txt",
+                "nested/n.txt",
+                "run.sh",
+                "src/b-c.rs",
+                "src/deep/b.rs"
+            ]
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            listed,
+            ["a.txt", "nested/n.txt", "src/b-c.rs", "src/deep/b.rs"]
+        );
+        assert_eq!(corpus.text("src/deep/b.rs").unwrap(), Some("fn b() {}\n"));
+        assert_eq!(corpus.entries()["a.txt"].mode(), "100644");
+        #[cfg(unix)]
+        {
+            assert_eq!(corpus.entries()["run.sh"].mode(), "100755");
+            assert_eq!(corpus.entries()["link.txt"].mode(), "120000");
+            assert_eq!(corpus.text("link.txt").unwrap(), Some("a\n"));
+        }
+        assert!(std::sync::Arc::ptr_eq(
+            &corpus,
+            &Corpus::external(&root).unwrap()
+        ));
+        assert!(Corpus::external(&root.join("absent")).is_err());
+    }
+
+    #[test]
+    fn an_external_checkout_is_read_as_a_work_tree() {
+        let fx = Fixture::new();
+        fx.commit(&[("src/lib.rs", Some("fn a() {}\n"))], &[]);
+        std::fs::write(fx.root().join("untracked.rs"), "fn u() {}\n").unwrap();
+        let corpus = Corpus::external(fx.root()).unwrap();
+        let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
+        assert_eq!(listed, ["src/lib.rs"]);
+        assert_eq!(corpus.commit_id(), None);
+        // A directory inside a checkout is no checkout of its own: it is walked.
+        let below = Corpus::external(&fx.root().join("src")).unwrap();
+        let listed: Vec<_> = below.entries().keys().map(String::as_str).collect();
+        assert_eq!(listed, ["lib.rs"]);
     }
 
     #[test]

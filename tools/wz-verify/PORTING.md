@@ -65,6 +65,9 @@ port gates side by side and merge without a conflict.
    - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
      corpus of the submodule's own HEAD, or none when it is not checked out, where the script
      says so.
+   - A tree outside the repository (the pinned upstream checkout): `Corpus::external(root)`,
+     read through git when `root` is a checkout's top level and by a walk of the disk
+     otherwise, once per root per process. The gate that reads it decides which root.
 9. Differences. A difference you cannot or should not remove (the Python is wrong for Rust, an
    input it reads that the corpus reads otherwise) is listed, numbered, in the file's `//!` doc
    comment, with the case that shows it. A difference not listed there is a defect of the port.
