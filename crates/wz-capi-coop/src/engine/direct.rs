@@ -2010,17 +2010,19 @@ struct PumpStep {
 }
 
 /// The receive of a face's link as the face's row holds it, under the face's read slot: the pump,
-/// written in its place as the link is placed (`CoopEngine::place_link_session`), and the face's
-/// Router, which a group's session of the row stages its members' chains in too. Where a link's
-/// fragments rejoin in the Router (`reassembly-router`), the Router is lent
+/// written in its place as the link is placed (`CoopEngine::place_link_session`), and, where a
+/// link's fragments rejoin in a Router (`reassembly-router`), the face's Router, which a group's
+/// session of the row stages its members' chains in too. The Router is lent
 /// to the pump's receive for each unit it takes through the row's own cell, which the pump was
 /// handed at its placing and no other face's pump looks in, so a read that steps this face's pump
 /// on one thread and a read that steps another face's on another each find their own face's
-/// Router; else the pump's receive rejoins them in buffers of its own, one for each reliability,
-/// written with it, and nothing is lent. Walked by the face's read (`FaceRead`) only while the
+/// Router. Without one, the pump's receive rejoins them in buffers of its own, one for each
+/// reliability, written with it, and a group's members in theirs in the group's row: no Router,
+/// nothing lent. Walked by the face's read (`FaceRead`) only while the
 /// records beside it are held, exactly while the pump is written (`pump_of`).
 struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
     pump: MaybeUninit<DirectPump<L, C>>,
+    #[cfg(feature = "reassembly-router")]
     router: SessionReassembly,
     #[cfg(feature = "reassembly-router")]
     lend: LendCell<SessionReassembly>,
@@ -2047,10 +2049,12 @@ struct LinkRx<L: CoopLinks + 'static, C: ClockSource + 'static> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
-    /// The receive of a row whose Router is `router`, no pump written, nothing lent.
-    fn new(router: SessionReassembly) -> Self {
+    /// The receive of a row whose Router is `router` where it holds one, no pump written, nothing
+    /// lent.
+    fn new(#[cfg(feature = "reassembly-router")] router: SessionReassembly) -> Self {
         Self {
             pump: MaybeUninit::uninit(),
+            #[cfg(feature = "reassembly-router")]
             router,
             #[cfg(feature = "reassembly-router")]
             lend: core::cell::Cell::new(None),
@@ -2064,16 +2068,43 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
         }
     }
 
-    /// The face's Router.
+    /// The first deadline of a chain the face's Router holds, `u64::MAX` for none: where the
+    /// link's buffers rejoin its messages (`reassembly-router` off), none, as zenoh-pico's partial
+    /// message waits for its next fragment with no deadline.
     #[inline(always)]
-    fn router(&self) -> &SessionReassembly {
-        &self.router
+    fn chains_due_ms(&self) -> u64 {
+        #[cfg(feature = "reassembly-router")]
+        {
+            self.router.due_ms()
+        }
+        #[cfg(not(feature = "reassembly-router"))]
+        {
+            u64::MAX
+        }
     }
 
-    /// The face's Router, to sweep or end chains of.
+    /// End the face's chains past their deadline at `now_ms`; nothing where none has one.
     #[inline(always)]
-    fn router_mut(&mut self) -> &mut SessionReassembly {
-        &mut self.router
+    fn sweep_chains(&mut self, now_ms: u64) {
+        #[cfg(feature = "reassembly-router")]
+        if now_ms >= self.router.due_ms() {
+            self.router.sweep(now_ms);
+        }
+        #[cfg(not(feature = "reassembly-router"))]
+        let _ = now_ms;
+    }
+
+    /// End the chains of the face's link, which is lost: the next link's fragments would be
+    /// spliced onto them. The face's Router keys its link's chains by no peer
+    /// (`ChainPeers::LINK_KEYED`), so the empty key names them all, and no zid is read for it.
+    /// The link's own buffers (`reassembly-router` off) go back to the session's chain buffers
+    /// with its pump.
+    #[inline(always)]
+    fn end_link_chains(&mut self) {
+        #[cfg(feature = "reassembly-router")]
+        {
+            let _ended = self.router.abort_peer(&[]);
+        }
     }
 
     /// Build the group's session in the row from `seat`, what a join of the group owed it, on
@@ -2124,11 +2155,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> LinkRx<L, C> {
     /// back. Read with the pump written and the Router in its place, outside a step.
     // Out of line: asked from the walk's loop and from the facts the read tells, and true only
     // where a pool is contended, it is one body for both.
+    #[cfg(feature = "reassembly-router")]
     #[inline(never)]
     fn waits_for_chain_buffer(&self) -> bool {
         // SAFETY: as `Self::lent`'s.
         unsafe { self.pump.assume_init_ref() }.waits_for_chain_buffer()
             && !self.router.staging_has_room()
+    }
+
+    /// Never, where the link's own buffers rejoin its messages (`reassembly-router` off): a first
+    /// fragment that finds no buffer free ends the link, as zenoh-pico's does, and leaves no input
+    /// to wait.
+    #[cfg(not(feature = "reassembly-router"))]
+    #[inline(always)]
+    fn waits_for_chain_buffer(&self) -> bool {
+        false
     }
 
     /// Run `step` on the written pump, with the face's Router lent where its receive looks for it
@@ -3822,20 +3863,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         }
     }
 
-    /// The face of the face table's row `row` of a session, whose Router is `router`, lent
-    /// through the face's own cell, with no link yet, made in `at` with its lock.
+    /// The face of the face table's row `row` of a session, whose Router is `router` where its
+    /// faces hold one (`reassembly-router`), lent through the face's own cell, with no link yet,
+    /// made in `at` with its lock.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The face is not moved from `at` until it is dropped there.
-    unsafe fn init_at(at: NonNull<Self>, row: usize, router: SessionReassembly) {
+    unsafe fn init_at(
+        at: NonNull<Self>,
+        row: usize,
+        #[cfg(feature = "reassembly-router")] router: SessionReassembly,
+    ) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
             <CoopForm as LockForm>::init_at(
                 NonNull::new_unchecked(addr_of_mut!((*at).slot)),
-                |slot| slot.write(Confined(FaceRead::new(LinkRx::new(router), None))),
+                |slot| {
+                    slot.write(Confined(FaceRead::new(
+                        LinkRx::new(
+                            #[cfg(feature = "reassembly-router")]
+                            router,
+                        ),
+                        None,
+                    )))
+                },
             );
             addr_of_mut!((*at).gate).write(FaceGate(RowGate::empty()));
             addr_of_mut!((*at).row).write(row);
@@ -4004,23 +4058,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static> RowMarks for DirectFace<L
 }
 
 /// The rows of the table, `rows` of them lent from `arena` and one at least, the dial role's alone
-/// made: its face in the row `0`, with a Router of its own under `policy`, staging its chains as
-/// `chains` says. Each other row's face is made where its row lies at its place's first face or
-/// its group's join (`make_face_row`), so the open writes no row but the dial role's and a page
-/// of rows no face took stays unwritten. Refused past what the arena has left.
+/// made: its face in the row `0`, with a Router of its own under `policy` where faces hold one
+/// (`reassembly-router`), staging its chains as `chains` says. Each other row's face is made where
+/// its row lies at its place's first face or its group's join (`make_face_row`), so the open
+/// writes no row but the dial role's and a page of rows no face took stays unwritten. Refused past
+/// what the arena has left.
 #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
 pub(super) fn lend_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     arena: &mut Arena,
     rows: usize,
-    policy: &SessionPolicy,
-    chains: &ChainSource,
+    #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
+    #[cfg(feature = "reassembly-router")] chains: &ChainSource,
 ) -> Result<FaceSlots<L, C>, LendRefused> {
     // The first row is the dial role's, which every table holds (`PumpRows::dial`).
     let table = FaceSlots::<L, C>::lent(arena, rows.max(1))?;
+    #[cfg(feature = "reassembly-router")]
     let router = chain_router(policy, chains);
     // SAFETY: `init_at` leaves a whole face in the row it is handed, which the table keeps where
     // it lies until it is dropped; no other make runs at the open.
-    let dial = unsafe { table.made(0, |place| DirectFace::<L, C>::init_at(place, 0, router)) };
+    let dial = unsafe {
+        table.made(0, |place| {
+            DirectFace::<L, C>::init_at(
+                place,
+                0,
+                #[cfg(feature = "reassembly-router")]
+                router,
+            )
+        })
+    };
     debug_assert!(
         dial.is_some(),
         "a table of one row at least holds the dial role's"
@@ -4030,21 +4095,31 @@ pub(super) fn lend_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 's
 
 /// The rows of the table where the session's tables take their memory on use, `rows` of them and
 /// one at least, the dial role's alone made: its face in the row `0`, with a Router of its own
-/// under `policy`, staging its chains as `chains` says. Each other row's face is made at its
+/// under `policy` where faces hold one, staging its chains as `chains` says. Each other row's face is made at its
 /// place's first face or its group's join (`make_face_row`). Refused when the allocator has no
 /// room for the rows or for the dial role's face.
 #[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
 pub(super) fn count_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     rows: usize,
-    policy: &SessionPolicy,
-    chains: &ChainSource,
+    #[cfg(feature = "reassembly-router")] policy: &SessionPolicy,
+    #[cfg(feature = "reassembly-router")] chains: &ChainSource,
 ) -> Result<FaceSlots<L, C>, ArenaRefused> {
     // The first row is the dial role's, which every table holds (`PumpRows::dial`).
     let table = OnceRows::counted(rows.max(1))?;
+    #[cfg(feature = "reassembly-router")]
     let router = chain_router(policy, chains);
     // SAFETY: `init_at` leaves a whole face in the allocation the row hands it, which the row
     // keeps where it lies until the table is dropped.
-    let dial = unsafe { table.made(0, |place| DirectFace::<L, C>::init_at(place, 0, router)) };
+    let dial = unsafe {
+        table.made(0, |place| {
+            DirectFace::<L, C>::init_at(
+                place,
+                0,
+                #[cfg(feature = "reassembly-router")]
+                router,
+            )
+        })
+    };
     if dial.is_none() {
         return Err(ArenaRefused::NoMemory {
             bytes: core::mem::size_of::<DirectFace<L, C>>(),
@@ -4055,8 +4130,8 @@ pub(super) fn count_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + '
 
 /// The face of the face table's row `at` of `rows`, made where the row holds none yet: where its
 /// row lies in the session's arena, or, where the tables take their memory on use, in an
-/// allocation of its own; with the Router `router` makes, kept where it lies for every face of its
-/// place after. The dial role's row is made at the open (`lend_face_rows`, `count_face_rows`).
+/// allocation of its own; with the Router `router` makes where faces hold one, kept where it lies
+/// for every face of its place after. The dial role's row is made at the open (`lend_face_rows`, `count_face_rows`).
 /// `None` past the rows the open lent or counted, or when the allocator has no room for the face,
 /// which a face's take answers as a face past `max_faces` and a group's join as memory the open
 /// cannot be given. Asked under the session's lock, where a face or a group is given its row, so
@@ -4065,13 +4140,18 @@ pub(super) fn count_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + '
 fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     rows: &DirectRows<L, C>,
     at: usize,
-    router: impl FnOnce() -> SessionReassembly,
+    #[cfg(feature = "reassembly-router")] router: impl FnOnce() -> SessionReassembly,
 ) -> Option<&DirectFace<L, C>> {
     // SAFETY: `init_at` leaves a whole face where the row hands it, kept there until the table is
     // dropped; the session's lock lets one make run at a time.
     unsafe {
         rows.store().made(at, |place| {
-            DirectFace::<L, C>::init_at(place, at, router());
+            DirectFace::<L, C>::init_at(
+                place,
+                at,
+                #[cfg(feature = "reassembly-router")]
+                router(),
+            );
         })
     }
 }
@@ -4084,7 +4164,11 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
 /// without being dropped. The faces are not moved from `at` until they are dropped there.
 pub(super) unsafe fn init_face_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     at: NonNull<DirectRows<L, C>>,
-    #[cfg(not(any(feature = "listen", feature = "group")))] router: SessionReassembly,
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
+    router: SessionReassembly,
     #[cfg(any(feature = "listen", feature = "group"))] rows: FaceSlots<L, C>,
 ) {
     // SAFETY: `at` is valid for writes of the table that stays there (the caller's contract);
@@ -4094,14 +4178,22 @@ pub(super) unsafe fn init_face_rows<L: CoopLinks + 'static, C: ClockSource + Clo
     unsafe {
         PumpRows::init_at(at, |store| {
             #[cfg(not(any(feature = "listen", feature = "group")))]
-            DirectFace::init_at(store.cast::<DirectFace<L, C>>(), 0, router);
+            DirectFace::init_at(
+                store.cast::<DirectFace<L, C>>(),
+                0,
+                #[cfg(feature = "reassembly-router")]
+                router,
+            );
             #[cfg(any(feature = "listen", feature = "group"))]
             store.as_ptr().write(rows);
         });
     }
 }
 
-#[cfg(any(feature = "listen", feature = "group"))]
+#[cfg(all(
+    any(feature = "listen", feature = "group"),
+    feature = "reassembly-router"
+))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
     /// The Router of a face past the dial role's, over the session's chain buffers, made where the
     /// face's read slot is made at its place's first face or its group's join
@@ -4329,10 +4421,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> FaceIo<CoopSessio
     }
 
     fn lose(&mut self, state: &mut SessionState<FaceRec<C, L>>, at: usize, ends_session: bool) {
-        // The lost link's chains end with it: the next link's fragments would be spliced onto
-        // them. The face's Router keys its link's chains by no peer (`ChainPeers::LINK_KEYED`),
-        // so the empty key names them all, and no zid is read for it.
-        let _ended = self.slot.rx_mut().router_mut().abort_peer(&[]);
+        // The lost link's chains end with it.
+        self.slot.rx_mut().end_link_chains();
         if let Some(id) = self.face.face_id(state) {
             // Read off the read's own handle on the link's actions, which the slot lets go of
             // below: the face holds no wire to read it from.
@@ -7790,7 +7880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 face.read.due.life_us() == u64::MAX
                     && records_of(slot).is_none()
                     && record.is_none_or(|row| row.opened.is_none())
-                    && slot.rx().router().due_ms() == u64::MAX
+                    && slot.rx().chains_due_ms() == u64::MAX
                     && place.is_none_or(|place| {
                         matches!(place.row.life.phase(), LinkPhase::Idle | LinkPhase::Closed)
                     })
@@ -7882,10 +7972,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ReadInput::Resume
         };
         let read = slot;
-        let router = read.rx_mut().router_mut();
-        if now_ms >= router.due_ms() {
-            router.sweep(now_ms);
-        }
+        read.rx_mut().sweep_chains(now_ms);
         let before = read.taken();
         // In the form whose values are all kept by the session's lock the step is made under it,
         // taken before the link's input is read and let go of only while a record is handed out
@@ -7912,7 +7999,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let taken = read.taken().wrapping_sub(before);
         #[cfg(test)]
         self.takes.pump_reads.fetch_add(taken, Ordering::Relaxed);
-        let chains_ms = read.rx().router().due_ms();
+        let chains_ms = read.rx().chains_due_ms();
         // SAFETY: the records are held exactly while the pump is written in its place, and the
         // walk, which they were handed to, leaves them held.
         let pump = unsafe { read.rx_mut().pump.assume_init_mut() };
@@ -8381,9 +8468,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// place's first face or its group's join; a session of its dial role's face alone holds that
     /// row from the open. Whether the row is made.
     pub(super) fn make_row(&self, core: &Core<L, C>, at: usize) -> bool {
-        #[cfg(any(feature = "listen", feature = "group"))]
+        #[cfg(all(
+            any(feature = "listen", feature = "group"),
+            feature = "reassembly-router"
+        ))]
         {
             make_face_row(&self.direct, at, || core.face_router()).is_some()
+        }
+        // A face's fragments rejoin in its link's own buffers: the row holds no Router.
+        #[cfg(all(
+            any(feature = "listen", feature = "group"),
+            not(feature = "reassembly-router")
+        ))]
+        {
+            let _ = core;
+            make_face_row(&self.direct, at).is_some()
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         {
@@ -10353,7 +10452,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .ms_at(core.0.engine.clock.now_us())
         };
         self.with_slot(self.direct.dial(), |slot| {
-            f(slot.rx_mut().router_mut(), now_ms)
+            f(&mut slot.rx_mut().router, now_ms)
         })
     }
 
@@ -10406,7 +10505,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .session_time
                 .ms_at(core.0.engine.clock.now_us())
         };
-        Some(self.with_slot(face, |slot| f(slot.rx_mut().router_mut(), now_ms)))
+        Some(self.with_slot(face, |slot| f(&mut slot.rx_mut().router, now_ms)))
     }
 
     /// The row each face of the face table answers it lies at, in the table's order, read with

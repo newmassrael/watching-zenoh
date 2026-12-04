@@ -20,11 +20,11 @@
 //! a message past the bound is dropped at its last fragment, the link kept; the last fragment
 //! hands the message where the buffer holds it.
 
+use crate::chain_staging::ChainBytes;
 use crate::chain_staging::ChainStaging;
 use crate::driver_loop::ReassemblyDropReason;
 use crate::extfragment::FragmentMarkers;
 use crate::qos::Priority;
-use crate::reassembly_dispatch::ChainBytes;
 
 /// One fragment as its face's buffers read it, its head admitted by its channel's gates.
 #[derive(Clone, Copy, Debug)]
@@ -737,6 +737,32 @@ mod tests {
         assert_eq!(
             read(&mut face, frag(false, 21, false, b"st")),
             (HANDED, Some(b"best".to_vec()))
+        );
+    }
+
+    /// A face whose link is lost goes with its pump, its buffers with it: the buffer a partial
+    /// message holds goes back to the session's chain buffers as the face's buffers drop, so the
+    /// link dialled again finds every buffer free. Turned red by a staging that holds its claims by
+    /// index alone and leaves their cells taken when it drops.
+    #[test]
+    fn a_lost_link_gives_its_buffers_back() {
+        let mut table = Table::<2>::new();
+        let cells = table.cells();
+        let mut face = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut face, frag(true, 1, true, b"ab")), (STAGED, None));
+        assert_eq!(read(&mut face, frag(false, 1, true, b"cd")), (STAGED, None));
+        assert_eq!(
+            cells.in_use(),
+            2,
+            "CONTROL: each partial message holds a buffer"
+        );
+        drop(face);
+        assert_eq!(cells.in_use(), 0, "the lost link's buffers went back");
+        let mut again = Face::new(LentStaging::over(&cells, 2));
+        assert_eq!(read(&mut again, frag(true, 7, true, b"ef")), (STAGED, None));
+        assert_eq!(
+            read(&mut again, frag(false, 7, true, b"gh")),
+            (STAGED, None)
         );
     }
 
