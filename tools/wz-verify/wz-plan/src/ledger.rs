@@ -105,7 +105,9 @@ pub fn tree_is_clean(root: &Path) -> Result<bool, Error> {
 
 /// The lane set G(t), each lane's class and unit, and D(L, t): what the plan reads of stage M1.
 pub trait Provider {
-    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error>;
+    /// `judged` is false for a tree only compared with the judged one (`lane_digest.lanes`).
+    fn lanes(&mut self, rev: &str, decls_from: Option<&str>, judged: bool)
+        -> Result<Vec<J>, Error>;
     fn digest(
         &mut self,
         rev: &str,
@@ -138,8 +140,16 @@ fn read<T>(got: Result<T, Error>) -> Result<T, Error> {
 }
 
 impl Provider for LaneDigest {
-    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error> {
-        read(self.digester.lanes(rev, &Default::default(), decls_from))
+    fn lanes(
+        &mut self,
+        rev: &str,
+        decls_from: Option<&str>,
+        judged: bool,
+    ) -> Result<Vec<J>, Error> {
+        read(
+            self.digester
+                .lanes(rev, &Default::default(), decls_from, judged),
+        )
     }
 
     fn digest(
@@ -176,14 +186,16 @@ fn repr_of(value: Option<&J>) -> String {
     value.map_or("None".to_string(), py::py_repr)
 }
 
-/// `lane_table`: G(rev) by lane id, each entry checked for the fields the plan reads.
+/// `lane_table`: G(rev) by lane id, each entry checked for the fields the plan reads; `judged`
+/// is false for a tree only compared with the judged one.
 pub fn lane_table(
     provider: &mut dyn Provider,
     rev: &str,
     decls_from: Option<&str>,
+    judged: bool,
 ) -> Result<IndexMap<String, J>, Error> {
     let mut out: IndexMap<String, J> = IndexMap::new();
-    for lane in provider.lanes(rev, decls_from)? {
+    for lane in provider.lanes(rev, decls_from, judged)? {
         let lane_id = match lane.get("id") {
             Some(J::Str(id)) if !id.is_empty() => id.clone(),
             _ => {
@@ -742,7 +754,7 @@ pub fn make_plan_on(
         )));
     }
     let head_sha = resolve(root, head)?;
-    let lanes = lane_table(provider, &head_sha, None)?;
+    let lanes = lane_table(provider, &head_sha, None, true)?;
     let base_sha = if mode == "changed" {
         merge_base(root, base, &head_sha)?
     } else {
@@ -751,7 +763,7 @@ pub fn make_plan_on(
     let base_lanes = if base_sha.is_empty() {
         IndexMap::new()
     } else {
-        lane_table(provider, &base_sha, Some(&head_sha))?
+        lane_table(provider, &base_sha, Some(&head_sha), false)?
     };
     let entries = quarantine_at(root, &head_sha, err)?;
     let today = today.map_or_else(today_utc, str::to_string);
@@ -1078,7 +1090,7 @@ pub fn record_on(
             rows.insert(py::py_str(row.get("name")), row);
         }
     }
-    let lanes = lane_table(provider, &head_sha, None)?;
+    let lanes = lane_table(provider, &head_sha, None, true)?;
     let entries = quarantine_at(root, &head_sha, err)?;
     let today = today.map_or_else(today_utc, str::to_string);
     let executor = J::Dict(vec![
@@ -1278,7 +1290,7 @@ pub fn units_for_root(
     head: &str,
     ids: &[String],
 ) -> Result<Vec<J>, Error> {
-    let lanes = lane_table(provider, &resolve(root, head)?, None)?;
+    let lanes = lane_table(provider, &resolve(root, head)?, None, true)?;
     let mut out = Vec::new();
     for lane_id in ids {
         let Some(lane) = lanes.get(lane_id) else {

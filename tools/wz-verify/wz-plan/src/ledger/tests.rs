@@ -19,12 +19,22 @@ struct FakeDigest {
     /// sets them
     tiers: Vec<(&'static str, &'static str)>,
     opaque: Vec<&'static str>,
+    /// the revs whose lane set was read as a tree only compared with the judged one
+    compared: Vec<String>,
 }
 
 impl Provider for FakeDigest {
-    fn lanes(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Vec<J>, Error> {
+    fn lanes(
+        &mut self,
+        rev: &str,
+        decls_from: Option<&str>,
+        judged: bool,
+    ) -> Result<Vec<J>, Error> {
         self.reads
             .push((rev.to_string(), decls_from.map(String::from)));
+        if !judged {
+            self.compared.push(rev.to_string());
+        }
         Ok(self
             .spec
             .iter()
@@ -195,6 +205,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
         reads: vec![],
         tiers: vec![],
         opaque: vec![],
+        compared: vec![],
     };
     git(&root, &["init", "-q", "-b", "main"], true).expect("init");
     for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
@@ -218,6 +229,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
     repo.put("a.txt", "1\n");
     let c1 = repo.commit("a moves");
     lanes.reads.clear();
+    lanes.compared.clear();
     let got = states(&make_plan(&root, &mut lanes, "changed", &base, &c1, None).expect("a plan"));
     assert_eq!(
         got,
@@ -239,6 +251,13 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
                 .all(|(_, d)| d.is_none() || d.as_deref() == Some(c1.as_str()))
             && reads.iter().all(|(r, d)| *r != c1 || d.is_none()),
         "the base is read with the tip's declaration, the tip with its own: {reads:?}"
+    );
+    // Red when the base's lane set is planned as the judged tree's: a lane the tip parts and the
+    // base does not would refuse the plan.
+    assert_eq!(
+        lanes.compared,
+        [base.clone()],
+        "the base's lane set is read as a compared tree, the tip's as the judged one"
     );
 
     // Red when an S lane is planned to run, or a D lane's pass is not reused.
@@ -553,7 +572,7 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
 
     // Red when the adapter lets the module's error through: the plan command would die with an
     // uncaught error instead of exit 2 and the module's sentence.
-    match LaneDigest::new(&root).lanes(&base, None) {
+    match LaneDigest::new(&root).lanes(&base, None, true) {
         Err(Error::Ledger(said)) => assert!(
             said.contains("run-ci.sh"),
             "a tree the lane module cannot read is a LedgerError: {said}"

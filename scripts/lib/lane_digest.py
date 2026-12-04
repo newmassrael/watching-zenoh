@@ -6,7 +6,7 @@
 ## Interface (fixed: the receipt store and `scripts/verify-once.sh`, stages M2 and M3, call these
 ## names with these signatures; a change of meaning is a new SCHEMA word)
 
-    lanes(root, rev, *, tables=None, decls_from=None) -> list[dict]
+    lanes(root, rev, *, tables=None, decls_from=None, judged=True) -> list[dict]
         G(t) for the tree of `rev`: one dict per unit `bx --checks ci` runs, in the dispatch table's
         order: {"id": the unit's name ("C1nh", "Qzk:<part>"), "lane": the dispatch id, "part": the
         part or None, "class": "D" | "E" | "S", "tier": "presubmit" | "postsubmit" | "" (none
@@ -1965,11 +1965,27 @@ def _checkout(root: Path, tree: GitTree) -> Iterator[Path]:
         yield Path(tmp)
 
 
-def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None) -> list[dict]:
+def own_parting(text: str, parted: dict[str, tuple[str, list[str]]]) -> dict[str, tuple[str, list[str]]]:
+    """Of `parted`, the lanes the dispatch script `text` parts itself: a lane of its table whose
+    function reads the lane's part key. A lane it does not part is planned whole in it."""
+    bodies = runci_plan.lane_bodies(text)
+    return {lane: entry for lane, entry in parted.items()
+            if lane in bodies and f"${{{entry[0]}" in bodies[lane]}
+
+
+def lanes(root: Path, rev: str, *, tables: dict | None = None, decls_from: str | None = None,
+          judged: bool = True) -> list[dict]:
+    """G(rev): one entry per unit of the planner. `judged` is the tree a verdict is asked of: the
+    planner refuses it when a parted lane's function never reads its key, since every part's unit
+    would run the whole lane. A tree only compared with it (a base) was planned by its own
+    script, so a lane that script does not part (`own_parting`) is one unit there, the bare lane
+    id, and every part of it at the judged tree differs from it."""
     ctx = context(root, rev, decls_from=decls_from)
     tables = tables if tables is not None else {}
     parted = tables.get("parted")
     listing = parted if parted is not None else runci_plan.PARTED_LANES
+    if not judged:
+        listing = parted = own_parting(ctx.text, listing)
     with contextlib.ExitStack() as stack:
         if listing:
             where = stack.enter_context(_checkout(Path(root), ctx.tree))
@@ -2507,6 +2523,28 @@ def selftest() -> int:
             cases += 1
         else:
             raise AssertionError("lane_digest selftest: a lane with no declaration was digested")
+        # A lane parted at the head whose function at the base never reads the part key: the base
+        # is planned whole, and every head part differs from it.
+        split_tables = {"commands": {}, "packages": {}, "parted": {"B": ("FIXTURE_B_PART", ["printf", "one\ntwo\n"])}}
+        parted_text = _RUNCI_FIXTURE.replace("layer_b_build() {\n", 'layer_b_build() {\n    local part="${FIXTURE_B_PART:-}"\n')
+        step({RUNCI: _RUNCI_FIXTURE, WORKFLOWS[0]: _CI_FIXTURE})
+        split = step({RUNCI: parted_text})
+        head_ids = [u["id"] for u in lanes(root, split[1], tables=split_tables)]
+        base_ids = [u["id"] for u in lanes(root, split[0], tables=split_tables, decls_from=split[1], judged=False)]
+        # Red if a compared tree is planned with the judged tree's parting (it refused the base).
+        expect("the head plans the lane's parts, the base that does not read the key the lane whole",
+               parted_text != _RUNCI_FIXTURE and "B:one" in head_ids and "B:two" in head_ids and "B" not in head_ids
+               and "B" in base_ids and not any(i.startswith("B:") for i in base_ids), (head_ids, base_ids))
+        sel = select(root, split[0], split[1], env_reader=reader, tables=split_tables)
+        expect("every head part of a lane the base planned whole is selected", "B:one" in sel and "B:two" in sel, sel)
+        try:
+            lanes(root, split[0], tables=split_tables)
+            deaf = ""
+        except DigestError as err:
+            deaf = str(err)
+        # Red if the judged tree's deaf lane is planned instead of refused.
+        expect("a judged tree whose lane function never reads its part key is refused",
+               "never reads its part key" in deaf, deaf)
     calls = cargo_calls('cd crates && cargo test -p a --features x\necho "cargo test failed"\ncargo build --manifest-path "$ROOT/deploy/x/Cargo.toml"\n# cargo test -p commented\n')
     expect("cargo calls are read from executed lines", [(c.sub, c.packages, c.manifest, c.cwd) for c in calls]
            == [("test", ("a",), None, "crates"), ("build", (), "$ROOT/deploy/x/Cargo.toml", None)], calls)
