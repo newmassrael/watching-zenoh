@@ -135,7 +135,7 @@
       {"job": "tasks", "owner": "wz_runtime_coop::(faces|session_drive|transport::state|threads|ticker)|driver_loop|transport_timers|tx_lease|tx_deadline|drive\\b|wz_session_core::lease|due_word"},
       {"job": "links", "owner": "wz_runtime_coop|wz_runtime_posix"},
       {"job": "unicast", "owner": "unicast|link_life|session_actions|reassembly|chain_staging|transport_tx|\\bsn\\b|initial_sn|session_init|session_timeouts|wz_session_core::link$|peer_rx|unicast_rx|link_admission|admission"},
-      {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|once_built|^sce_portable_bytes"},
+      {"job": "collections", "owner": "bounded|heapless|slot_map|row_pool|id_map|^core|^alloc|tx_buf|no source|^sce_portable_bytes"},
       {"job": "doors", "family": "advanced", "owner": "^wz_capi_pico", "name": "ze_|advanced|Advanced"},
       {"job": "doors", "family": "connectivity", "owner": "^wz_capi_pico", "name": "z_info_(links|transports)|z_links?_|z_transports?_|z_closure_(link|transport)|connectivity|link_events|transport_events"},
       {"job": "doors", "family": "liveliness", "owner": "^wz_capi_pico", "name": "liveliness|Liveliness|token|Token"},
