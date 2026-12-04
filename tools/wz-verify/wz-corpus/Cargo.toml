@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+[package]
+name = "wz-corpus"
+description = "The one reader of a watching-zenoh tree's Rust corpus: enumerated through git, each file lexed and parsed at most once."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[dependencies]
+ra-ap-rustc_lexer = { workspace = true }
+syn = { workspace = true }
+proc-macro2 = { workspace = true }
+sha1_smol = { workspace = true }
