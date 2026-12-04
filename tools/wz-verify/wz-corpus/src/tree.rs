@@ -303,6 +303,9 @@ type CargoKey = (String, Vec<String>);
 /// Each run asked of a corpus, answered once.
 type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoMetadata>>>>>;
 
+/// Each submodule asked of a corpus, read once.
+type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
+
 /// One path of a tree's listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
@@ -351,6 +354,7 @@ pub struct Corpus {
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
     cargo: Mutex<CargoRuns>,
+    submodules: Mutex<Submodules>,
 }
 
 impl Corpus {
@@ -521,6 +525,7 @@ impl Corpus {
             index,
             test_only: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
+            submodules: Mutex::new(HashMap::new()),
         }
     }
 
@@ -606,6 +611,37 @@ impl Corpus {
                 Entry::Blob { .. } => None,
             })
             .collect()
+    }
+
+    /// The tree of the submodule whose gitlink is `path` (`vendor/zenoh-pico`), as a corpus of
+    /// its own: the blobs of the submodule's own HEAD, its own tracked set, which is what the
+    /// gitlink records when the superproject commits it. The checkout is the one under this
+    /// corpus's root, whatever commit this tree's gitlink names. None when the tree has no
+    /// gitlink at `path` or the submodule is not checked out (its directory is not the top level
+    /// of a checkout), so a gate can say "not checked out" where its script does. Read once per
+    /// path per corpus.
+    pub fn submodule(&self, path: &str) -> Result<Option<Arc<Corpus>>> {
+        let Some(root) = &self.root else {
+            return Ok(None);
+        };
+        if !matches!(self.entries.get(path), Some(Entry::Gitlink { .. })) {
+            return Ok(None);
+        }
+        let cell = {
+            let mut memo = self
+                .submodules
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(memo.entry(path.to_string()).or_default())
+        };
+        cell.get_or_init(|| {
+            let dir = root.join(path);
+            if !is_checkout_top(&dir) {
+                return Ok(None);
+            }
+            Corpus::commit(&dir, "HEAD").map(|corpus| Some(Arc::new(corpus)))
+        })
+        .clone()
     }
 
     /// The file at `path` read as TOML ([`SourceFile::toml`]), once; none for a path that is no
@@ -749,6 +785,18 @@ impl Corpus {
         });
         done.sort_by_key(|(i, _)| *i);
         done.into_iter().map(|(_, value)| value).collect()
+    }
+}
+
+/// Whether `dir` is the top level of a checkout of its own: an uninitialised submodule is an
+/// empty directory, which git reads as part of the superproject.
+fn is_checkout_top(dir: &Path) -> bool {
+    let Ok(top) = git_line(dir, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(&top)) {
+        (Ok(dir), Ok(top)) => dir == top,
+        _ => false,
     }
 }
 
@@ -1032,6 +1080,85 @@ mod tests {
         );
         assert!(corpus.file("vendor/sub").is_none());
         assert_eq!(corpus.commit_id(), None);
+    }
+
+    /// A repository of its own at `dir`, with one commit of `files`.
+    fn nested_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        crate::git::git(dir, &["init", "-q"]).unwrap();
+        for (path, text) in files {
+            let target = dir.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
+        crate::git::git(dir, &["add", "."]).unwrap();
+        crate::git::git(
+            dir,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "sub",
+            ],
+        )
+        .unwrap();
+        crate::git::git_line(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn a_submodule_is_its_own_head_and_none_when_not_checked_out() {
+        let fx = Fixture::new();
+        let head = nested_repo(
+            &fx.root().join("vendor/sub"),
+            &[("include/a.h", "int a;\n"), ("README", "sub\n")],
+        );
+        fx.commit(
+            &[("top.txt", Some("t\n"))],
+            &[
+                ("vendor/sub", Some(&head)),
+                ("vendor/absent", Some(&"3".repeat(40))),
+            ],
+        );
+        // Not checked out: an empty directory, as a checkout leaves an uninitialised submodule.
+        std::fs::create_dir_all(fx.root().join("vendor/absent")).unwrap();
+        // What the submodule's HEAD does not carry is no part of it.
+        std::fs::write(fx.root().join("vendor/sub/include/a.h"), "int edited;\n").unwrap();
+        std::fs::write(fx.root().join("vendor/sub/untracked.h"), "u\n").unwrap();
+
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let sub = corpus
+            .submodule("vendor/sub")
+            .unwrap()
+            .expect("checked out");
+        let paths: Vec<_> = sub.files().iter().map(|f| f.path()).collect();
+        assert_eq!(paths, ["README", "include/a.h"]);
+        assert_eq!(sub.text("include/a.h").unwrap(), Some("int a;\n"));
+        assert_eq!(sub.commit_id(), Some(head.as_str()));
+        assert!(std::sync::Arc::ptr_eq(
+            &sub,
+            &corpus.submodule("vendor/sub").unwrap().unwrap()
+        ));
+        assert!(corpus.submodule("vendor/absent").unwrap().is_none());
+        assert!(corpus.submodule("vendor/gone").unwrap().is_none());
+        assert!(corpus.submodule("top.txt").unwrap().is_none());
+        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
+        let from_commit = commit
+            .submodule("vendor/sub")
+            .unwrap()
+            .expect("checked out");
+        assert_eq!(from_commit.text("include/a.h").unwrap(), Some("int a;\n"));
+        assert!(Corpus::in_memory([("a", "")])
+            .submodule("a")
+            .unwrap()
+            .is_none());
     }
 
     #[test]

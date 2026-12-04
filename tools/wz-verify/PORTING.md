@@ -62,6 +62,9 @@ port gates side by side and merge without a conflict.
      cargo in and its exact arguments; it runs once per directory and argument list per process
      and hands back the exit code, both streams and the parsed JSON.
    - Any other file: `Corpus::text(path)` / `read(path)`; git's listing: `Corpus::entries`.
+   - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
+     corpus of the submodule's own HEAD, or none when it is not checked out, where the script
+     says so.
 9. Differences. A difference you cannot or should not remove (the Python is wrong for Rust, an
    input it reads that the corpus reads otherwise) is listed, numbered, in the file's `//!` doc
    comment, with the case that shows it. A difference not listed there is a defect of the port.
