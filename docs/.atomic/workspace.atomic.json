@@ -12823,6 +12823,40 @@
       "carry_forward_bullets": [
         "The arena still reserves held-publish places in an every-face session because the open lays out by the default policy; the tx-held-wait form test was not run here."
       ]
+    },
+    "Round 4906": {
+      "decision_summary": "- QEMU starts only through scripts/qemu-arm.sh, which decides the guest's clock: -icount at the largest shift at which the guest runs at least its board's rate (5 for the 25 MHz mps2 machines and the 16 MHz microbit), align=off,sleep=off for a guest with no host peer (its timeline a function of the image), align=on,sleep=on for one with a host peer (held to the host's clock, idle in real time). Without -icount the guest read the host's clock, and the Qz lease fixture showed red on most runs for five days as load decided.\n- qemu_guest_clock_gate.py (pre-push and a run-ci static leg) refuses a start of QEMU outside the wrapper in any tracked script, runner, hook or test; docs/deterministic-tests.md section 12 is the design.",
+      "changes_bullets": [
+        "scripts/qemu-arm.sh (new); run-ci.sh run_qemu_case and the Qa, Qz, Qza and Qzp boots, the five deploy cargo runners and the Zephyr passive-witness test start QEMU through it.",
+        "scripts/lib/qemu_guest_clock_gate.py (new), wired into .githooks/pre-push and run-ci.sh; docs/deterministic-tests.md section 12."
+      ],
+      "verification_bullets": [
+        "On build machines: Qz 4 of 4 images PASS, Qa 30 steps OK (Qa.tcp.39 lease seen after 10125 ms, re-dial waits 1004/1999/4003/3999 ms), Qza 8 steps and 2 of 2 tests, Qzp PASS, and every Q QEMU case PASS including the clock probe at shifts 2, 5 and 9.",
+        "A first cut gave a guest with a host peer shift 0 without align; Qa.tcp.39 then saw a silent peer still listed after 20047 ms, which the align policy repaired.",
+        "qemu_guest_clock_gate.py selftest 17 rows held, check OK over 3628 files, and it flags the 13 starts of the tree before the change."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer Q on the base had reds no QEMU change touches (Q.frt2 build, Q.0s session-slot-bytes, footprint[multicast-e2e]); the peer session watching-zenoh-97 took them."
+      ]
+    },
+    "Round 4907": {
+      "decision_summary": "Land the program transport drop test. A transport handed to the library through its C doors is dropped only after every call still inside it has ended: the drop settles the counted calls of the transport table first, so a late thread never reaches a freed slot.",
+      "changes_bullets": [
+        "capi-pico: a test counts calls into a program transport until its drop"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main, the new test ran by name and passed (ran 1), and the stability, allocation fault and no-heap-after-open test targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
