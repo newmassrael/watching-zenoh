@@ -9158,7 +9158,9 @@ layer_c1af_cargo_test_shm() {
     # two repairs of zenoh-shm a C program reaches (a blocking allocation with nothing
     # outstanding, a chunk mapped into a pool that did not issue it). EIGHT, counted from the
     # module (no other test of this crate has `shm_buffer` in its path); not yet printed by a run.
-    _runci_guarded_test C1af 8 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
+    # 8 -> 10, printed on 90e89497d3: 5f4d530ad7 added the two tests of the reactor ending with the
+    # last thing it polls.
+    _runci_guarded_test C1af 10 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_buffer --quiet \
         || return 1
     # R3110 -- the auth segment's own tests (`shm_auth_segment`), which no lane counted: the
     # challenge, the protocol list and the receiver's handoff (16), and the node as a SENDER (6)
@@ -9172,7 +9174,9 @@ layer_c1af_cargo_test_shm() {
     # S6 step 3 -- 25 -> 24, counted from the module: the auth segment is zenoh-shm's
     # `StructInSHM`, which draws its ids at random, so the test of the engine's id counter went
     # with the counter; not yet printed by a run.
-    _runci_guarded_test C1af 24 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
+    # 24 -> 25, PRINTED by this command on f0e8b90c7c: the 24 above was counted from the module and
+    # not run, and the module selects 25.
+    _runci_guarded_test C1af 25 cargo test -p wz-runtime-tokio --features session-extshm,transport-unicast,transport-link-tcp --lib shm_auth_segment --quiet \
         || return 1
     # R3122 -- the same module WITH MULTILINK, which the leg above does not carry and so does not
     # select three tests: a second link of a session leases counters of its own and leaves the
@@ -9180,7 +9184,8 @@ layer_c1af_cargo_test_shm() {
     # shared-memory publish is counted on the link it leaves on, read through the real publish.
     # TWENTY-SEVEN, MEASURED by running this exact command (the 24 above and the three).
     # S6 step 3 -- 28 -> 27, the id counter's test, as above.
-    _runci_guarded_test C1af 27 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
+    # 27 -> 28, PRINTED by this command on f0e8b90c7c, for the reason the leg above gives.
+    _runci_guarded_test C1af 28 cargo test -p wz-runtime-tokio --features session-extshm,transport-multilink,transport-unicast,transport-link-tcp,transport-qos,codec-push,codec-close --lib shm_auth_segment --quiet \
         || return 1
     # R3123 -- the region-hat forwarder with a link joined to its first face, which compiles
     # only with the router hat, the extension, multilink and the push codec together and so is
@@ -13724,7 +13729,10 @@ layer_c1co_pico_client_dials_a_listener() {
     # checked against that name; and two locators of one address, or that differ only in their
     # config, each take their own keys. `tls-mbedtls` is the cooperative engine's secure channel
     # (Mbed TLS built from the pinned submodules), so there is no tokio engine in this build; with
-    # the link left out of the stack the listener itself is refused and all twelve tests fail.
+    # the link left out of the stack the listener itself is refused and all twelve tests fail. 4 -> 7:
+    # 04b0351293 and fe149a93e5 (2026-12-03) added the name check a dial states or leaves out, and
+    # a locator's own tls keys on a dial and a listen; 7 -> 12: W15 added the host-name dial, the
+    # sent server name, and the keys of two locators of one address.
     wz_test_args wz-capi-pico tls_coop_roundtrip
     _runci_guarded_test "C1co tls os-host" 12 \
         cargo test -p wz-capi-pico --no-default-features \
@@ -14259,8 +14267,10 @@ layer_c1l_reassembly() {
     # 67 -> 81 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test C1l 81 cargo test -p wz-session-core --features reassembly --lib reassembly --quiet \
         || return 1
+    # 4 -> 3: cb6d869311 (2026-12-01) dropped the group's owned ingest, and with it the test of the
+    # chain band a reassembled outcome carried.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     # R311y580 — the same eleven, on the sibling feature arm; 27 -> 37 with the
     # ten above, derived by `--list` under THIS feature set as well; 37 -> 42 with
@@ -14282,8 +14292,9 @@ layer_c1l_reassembly() {
     wz_test_args wz-runtime-tokio layer3_reassembly_tx
     _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
+    # 4 -> 3, as on the reassembly arm above.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     wz_test_args wz-runtime-tokio udp_frag_e2e
     _runci_guarded_test C1l 1 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \

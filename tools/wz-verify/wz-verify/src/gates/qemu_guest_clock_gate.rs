@@ -33,7 +33,7 @@ const WRAPPER: &str = "scripts/qemu-arm.sh";
 const SUFFIXES: [&str; 6] = [".sh", ".py", ".rs", ".toml", ".yml", ".yaml"];
 
 /// Files that spell a start of QEMU no one runs, with the reason.
-const EXEMPT: [(&str, &str); 2] = [
+const EXEMPT: [(&str, &str); 3] = [
     (
         "scripts/lib/zephyr_board_table_gate.py",
         "a fixture of run-ci.sh text its selftest parses; nothing runs it",
@@ -41,6 +41,10 @@ const EXEMPT: [(&str, &str); 2] = [
     (
         "scripts/lib/qemu_guest_clock_gate.py",
         "this gate's own fixtures",
+    ),
+    (
+        "tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs",
+        "the Rust port of this gate: its own fixtures",
     ),
 ];
 
