@@ -1093,7 +1093,7 @@ mod tests {
                 if let IterationEvent::InPlace(record) = event {
                     if let Some(d) = record.declare() {
                         std::assert_eq!(
-                            d.interest_id,
+                            d.interest_id.as_option().copied(),
                             Some(9),
                             "the DeclFinal terminates interest id 9"
                         );
