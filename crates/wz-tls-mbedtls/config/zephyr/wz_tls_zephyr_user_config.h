@@ -19,4 +19,10 @@
 #define MBEDTLS_X509_CREATE_C
 #endif
 
+/* The host name a dial names goes into its hello, as on every other profile
+ * (wz_tls_mbedtls_config.h): Zephyr's configuration leaves it out unless an image asks. */
+#if defined(MBEDTLS_X509_CRT_PARSE_C) && !defined(MBEDTLS_SSL_SERVER_NAME_INDICATION)
+#define MBEDTLS_SSL_SERVER_NAME_INDICATION
+#endif
+
 #endif /* WZ_TLS_ZEPHYR_USER_CONFIG_H */
