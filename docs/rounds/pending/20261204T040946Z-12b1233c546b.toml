@@ -1,0 +1,13 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"]
+decision = '''
+Land the first seam document of the SCE and thin-seam conversion of the zenoh-pico preset as a proposal: transport_tx, in the form of SCE ADR 0170 D1 (sce:kind="seam"), the seven sends the transport statechart makes (InitSyn, OpenSyn, InitAck with its cookie, OpenAck, KeepAlive, Close with its reason, Join). Each requires an open link, returns a tx_result and fails only as dropped; its world restates the link_tx transmit contract over frames of bytes[2048] and counts what was sent exactly (a uint64, since SCE does no implicit wrapping arithmetic, as SCE confirmed). It sits in sources/session/proposed, which no codegen lane reads, so it moves no generated code; the other actions of the statechart are classified in it (transport_link seam, data of the datamodel, a session seam, link_lend).
+'''
+changes = '''
+- sources/session/proposed/transport_tx.scxml: the transmit seam, seven operations
+'''
+verification = '''
+sce-codegen check at SCE main c7f641252df exits 0, rust and c11 accepted (seams are Rust and C11 only), contract-module emits TransportTx; the whole-tree checks that read sources/ (ext identity, deploy sessions, SPDX) pass in the commit hooks. Every lane runs once after the landing.
+'''
+carry = '''
+The pinned SCE does not parse a seam document; the statechart imports it only once SCE ADR 0170 step 6 (import seam) lands, and its enum results on calls and the frame size set by the deployment wait for the ADR 0170 amendment SCE is writing. The transport_link seam is next.
+'''
