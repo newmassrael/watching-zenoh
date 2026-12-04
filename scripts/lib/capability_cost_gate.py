@@ -431,15 +431,15 @@ ON_USE_ROWS = r"wz_session_core::on_use::take_column"
 # take and refusal ends in there. A library without those doors hands a take back as it was, so it
 # links no counting body.
 POOL_COUNTS = r"wz_capi_pico::process_pool::Pools::counted"
-# The cooperative engine's answer to a link's peer's Interest (`interest-answer`,
-# docs/c-abi-migration/feature-parity.md FP-M1a): the settle of the links' Interests after a
-# declaration, out of line by `#[inline(never)]`. Off, as in the zenoh-pico preset, a link drops a
-# peer's Interest unread even where the session core answers a group's, so none of it is linked.
+# The cooperative engine's settle of the links' Interests after a declaration (`interest-answer`,
+# docs/c-abi-migration/feature-parity.md FP-M1a), which docs/design/d4-declarations-once.md D4.5
+# took out of the source: a link's Interest is answered in its own arm, from the tables, and what a
+# kept one asks for is told with each declaration, so no build links a settle.
 LINK_INTEREST_ANSWER = r"wz_capi_coop::engine::Core\b.*::settle_links\b"
 # The cooperative engine's reconcile of a face's kept Interests with what the application declared
-# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), out of line by
-# `#[inline(never)]`. Off, as in the zenoh-pico preset, a group's member is answered what is declared
-# now and nothing of its Interest is kept, so none of it is linked.
+# since (`interest-future`, docs/c-abi-migration/feature-parity.md FP-M1b), which D4.5 took out
+# with the settle: a kept Interest filters each declaration as it is told, and nothing is
+# reconciled after it.
 KEPT_INTEREST_RECONCILE = r"wz_capi_coop::engine::registry::reconcile_face\b"
 # The cooperative engine's reads that lead and follow each other (`concurrent-reads`,
 # docs/design/receive-one-reader.md C1, Leader/Followers): the read that leads a pass in the reader's
@@ -454,10 +454,6 @@ CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
 CONTROL_PENDING: dict[str, str] = {
     POOL_COUNTS: "no case builds the pico library with `object-pool`, the doors that report the "
                  "pools: the first such case requires the counting body",
-    LINK_INTEREST_ANSWER: "no case builds the pico library with `interest-answer`: the first such "
-                          "case requires the links' settle",
-    KEPT_INTEREST_RECONCILE: "no case builds the pico library with `interest-future`: the first "
-                             "such case requires the reconcile of the kept Interests",
 }
 # The operations a session runs with every face's send place held, each wrapped in a value of its
 # own whose one method ran it (`HeldOperation`, `UnderHeldFaces`): a copy of the wrapper for each
@@ -502,6 +498,8 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     HAND_OUT_ENTERED: Removed("pico-api-coop-nostd", r"\bfn\s+hand_out_entered\b"),
     HELD_OPERATION: Removed("pico-peer-coop", r"\b(?:struct|enum|trait|type|union)\s+"
                                               r"(?:HeldOperation|UnderHeldFaces)\b"),
+    LINK_INTEREST_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+settle_links\b"),
+    KEPT_INTEREST_RECONCILE: Removed("pico-api-coop-nostd", r"\bfn\s+reconcile_face\b"),
 })
 COOP_REMOVED = tuple(REMOVED)
 
@@ -1343,16 +1341,12 @@ CASES: tuple[Case, ...] = (
     Case("pico-api-coop-nostd", "wz-capi-pico", "libwz_capi_pico.so", None, 1_056_200,
          # Without `accept-cookie`, one of wz's behaviours the twin leaves off: each accept is held
          # as zenoh-pico's peer holds it, so no cookie MAC is linked.
-         # Without `interest-answer`: a link answers no peer's Interest while the group's members
-         # are answered, so the links' settle is not linked. Without `interest-future`: a
-         # member's Interest is answered and not kept, so no reconcile of kept Interests is.
          # Nor `config-limits`, one of wz's doors: the twin holds the limits key unread, as
          # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
          # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
          # session, so no read that leads others is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
-                 STD_RUNTIME, COOKIE_MAC, LINK_INTEREST_ANSWER, KEPT_INTEREST_RECONCILE, CONFIG_LIMITS,
-                 CONCURRENT_READS, *COOP_REMOVED),
+                 STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "

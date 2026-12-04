@@ -6187,7 +6187,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // Marked as a read working out its wait, which holds no send: a droppable publish that
         // finds the session held tries it again at once (`LinkRooms::for_held`).
         let _waiting = SendingOn::enter(&self.sending_on, Holder::Waiting);
-        self.settle_links(Some(now_us));
+        self.settle_link_timers(Some(now_us));
         Some(self.links_due_us() <= now_us)
     }
 
@@ -7397,14 +7397,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.walk_dues(false);
         }
         if <LinkWord as RowWordRead>::UNLOCKED {
-            self.settle_links(now_us);
+            self.settle_link_timers(now_us);
         }
     }
 
     /// The links' half of [`Self::settle_timers`], for a cell word under the session's lock
     /// (`RowWord`): the rows walked where the words' bound came by `now_us`.
     #[cfg(any(feature = "listen", feature = "group"))]
-    fn settle_links(&self, now_us: Option<u64>) {
+    fn settle_link_timers(&self, now_us: Option<u64>) {
         if bound_came(self.link_timers.0.next_us(), now_us) {
             self.walk_dues(true);
         }
@@ -7646,7 +7646,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // bound came by the look's reading.
         #[cfg(any(feature = "listen", feature = "group"))]
         if !<LinkWord as RowWordRead>::UNLOCKED {
-            self.settle_links(Some(now_us));
+            self.settle_link_timers(Some(now_us));
         }
         // What the look changes of the face's send place and finds held by a send.
         let mut debt = SiteDebt::NONE;
