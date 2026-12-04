@@ -13543,6 +13543,98 @@
         "SNI support enlarges images that carry Mbed TLS: size budgets (Windows W04, Zephyr fit) are read at the next size round",
         "L22/L23 witnesses (tls_verify.sh, routed.sh TLS arm) have not run on the library yet"
       ]
+    },
+    "Round 4945": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 10 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. gate_reason_claims, the costliest gate measured (408 s of CPU in Python), is among them. no_allocator_link_gate, verify_plan, capi_bound_names, changed_gate_selftests, sce_autoroll and artifact_filenames drive builds or tools and are not ported.",
+      "changes_bullets": [
+        "wz-verify: 10 gates ported, claude_md_upstream_pin_gate, decline_arming_gate, gate_reason_claims, hook_script_reference_gate, multicast_stop_wiring_gate, payload_measurement_lint and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 10 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4946": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 13 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. relicense_spdx --apply rewrites tracked files and stays in Python: a gate reads the tree and never writes it; the rewrite becomes a declared bx action. debt_plane_census drives mnemosyne-cli and is not ported; coverage_floor_gate, dissect_label_census and nostd_workspace_members wait for the corpus views (bytes JSON, submodules, cargo tree).",
+      "changes_bullets": [
+        "wz-verify: 13 gates ported, anyke_reader_gate, armed_skip_guard, attachment_capacity_witness_gate, dissect_name_census, duplicate_module_lint, gate_test_pin_lint and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 13 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4947": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 15 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. hosted_cancelled_kind drives gh api and is not ported; serde_format_surface_gate, reason_citation_gate and python_floor_lint wait for the upstream view, the store inventory view and a grammar-version parser. ext_identity_gate reads whole files on the linear engine because pyre still turns a backtrack-limit error into no match; the shared fix to pyre comes in its own change.",
+      "changes_bullets": [
+        "wz-verify: 15 gates ported, artifact_root_lint, census_shard_plan, differential_literal_gate, ext_identity_gate, grading_pin_ratchet, hook_graded_surface_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 15 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4948": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 16 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. fuzz_seeds, lane_decline_read, link_policy_table and zenoh_stats_golden are ported in their pure modes only (--selftest, --audit, --header); their writing and driving modes refuse and stay in Python. footprint_attribution and admin_tls_probe drive nm and a live node; deploy_sessions waits for the XML view.",
+      "changes_bullets": [
+        "wz-verify: 16 gates ported, capi_replay_vocabulary, census_arm_gate_lint, deny_diagnostic_gate, deterministic_test_layer_gate, dissect_feature_census, doc_merge_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 16 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4949": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 14 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. sce_feature_model --write writes the tree and stays in Python. offline_build, install_zenoh_c_inputs_selftest and capi_c_config_surface drive a sandbox, a shell script and a cdylib; replication_fingerprint_recipe_gate and platform_trigger_paths_gate wait for the upstream view and the cargo tree view.",
+      "changes_bullets": [
+        "wz-verify: 14 gates ported, build_evidence_lint, doc_revision_consumer_pin, framing_refusal_reachability_gate, home_path_range_gate, job_budget_binding, link_drop_disposition_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 14 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4950": {
+      "decision_summary": "Land the remaining Rust gate port batches as one integration, verified once: the ported static gates of batches 1, 4 to 8 and h, the shared corpus views they read, and the wiring of the upstream citation anchor gate and the store reason citation gate through the one entry point scripts/wz-verify.sh, whose Python modules shrink to what their importers use. The Python regex engine port (pyre) is made fail-closed and exact at scale: \\w and \\d are held to the Unicode version CPython 3.12 carries, word boundaries and one-character look-arounds run on the automata, and the backtracking VM runs anchored only where a relaxed form of the pattern starts, so its backtrack budget is spent per start and no longer grows with the text.",
+      "changes_bullets": [
+        "tools/wz-verify: ported gates, corpus views (argparse table, xml, yaml float repr), pyre automata paths",
+        "scripts/wz-verify.sh and its call sites in pre-push, run-ci.sh and append-round.sh",
+        "scripts/lib: the anchor gate reduced to its importers' surface; store_reason_citation_gate.py removed"
+      ],
+      "verification_bullets": [
+        "On the integration tip through bx: wz-verify build, cargo test of wz-corpus (107), wz-verify (834) and wz-plan, clippy -D warnings of wz-corpus and wz-verify, cargo fmt --check, wz-verify parity --all (114 of 114 gates equal to their scripts, the last two after following main's moves), upstream_citation_anchor_gate and store_reason_citation_gate --check and --selftest through scripts/wz-verify.sh: rc 0 each."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Wire the remaining parity-proven gates through scripts/wz-verify.sh; a ported gate whose script still runs drifts when main moves the script (two did here). pyre: CPython 3.12 (?i)i also matches dotless and dotted capital I, which the regex crate does not; a case-folding difference in both the automata and the VM paths, not yet reproduced."
+      ]
     }
   },
   "inventory_entries": {
