@@ -61,6 +61,7 @@
        xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
        sce:kind="statechart"
        sce:capacity="2"
+       sce:scheduler-capacity="2"
        datamodel="sce-static"
        name="transport"
        version="1.0"
@@ -90,8 +91,9 @@
     <data id="keepalive_ms" sce:type="uint64" expr="2500"/>
     <data id="join_interval_ms" sce:type="uint64" expr="2500"/>
     <!-- The reason the Close carries, a CloseReason wire value of wz-session-core (0 generic,
-         2 invalid, 5 expired), written by the transition that leads to Closing. -->
-    <data id="close_reason" sce:type="uint8" expr="0"/>
+         2 invalid, 5 expired), written by the transition that leads to Closing. Published, so
+         the properties beside this document read it. -->
+    <data id="close_reason" sce:type="uint8" expr="0" sce:direction="out"/>
   </datamodel>
 
   <!-- A row not started: its first event says its kind. -->

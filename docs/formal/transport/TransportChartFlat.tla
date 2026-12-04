@@ -626,7 +626,7 @@ DocExecute(block, data, event, conf, pending) ==
 
 \* The capacity of the external queue, which the internal queue takes too
 \* (docs/adr/0076): 2, declared by sce:capacity; held in the slots s1..s1.
-\* The capacity of the delayed sends waiting: 32, the runtime's MAX_SCHEDULED_EVENTS: the document declares no sce:scheduler-capacity; held in the slots s1..s2.
+\* The capacity of the delayed sends waiting: 2, declared by sce:scheduler-capacity; held in the slots s1..s2.
 \* A run chooses each capacity, at most the slots its queue is held in. A
 \* run that reaches every state at a capacity with NoOverflow holding
 \* has the behaviours of every larger capacity, the document's among them,
