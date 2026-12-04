@@ -156,7 +156,12 @@ on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two
 process, which a session of one thread that dials cannot answer. It holds each build's DLL to
 the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
-sample through it.
+sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
+to the imports a count can stand in front of (`allocator_import_findings`), then
+`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation the DLL asks
+of the system after a session opens through the slots of its import address table, run in its two
+roles, and its families of the package's threading arm judged against their rows of
+`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading.
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
@@ -251,6 +256,7 @@ import pico_host_ceiling as ceiling  # noqa: E402  (the rule of a row of the cei
 import build_normalization  # noqa: E402  (the ship rule: no path of the build in a shipped file)
 import shipped_names  # noqa: E402  (the check of a shipped file's paths and names)
 import capi_library_build  # noqa: E402  (the library's crate and its build command, shared with a pinning repository)
+import no_heap_ratchet_gate  # noqa: E402  (the rows the no-heap reading of a package is judged against)
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -556,6 +562,28 @@ SINGLE_THREAD_EXAMPLE = CRATES / CRATE / "tests" / "c" / "pico_coop_single_threa
 PAIRED_EXAMPLES = {SINGLE_THREAD_EXAMPLE.name: ("listen", "dial")}
 # The static assertions that hold the Rust layer's word counts to the program's header.
 LAYOUT_PINS = CRATES / CRATE / "csrc" / "pico_layout_pins.c"
+# The program that counts what the library allocates after a session opens, run as two processes
+# in its roles against the release build of a package (`no_heap_reading`), whose library is what
+# ships; the debug build carries the same code and is not read.
+NO_HEAP_PROGRAM = CRATES / CRATE / "tests" / "c" / "pico_no_heap_after_open.c"
+NO_HEAP_ROLES = ("listen", "dial")
+NO_HEAP_BUILD = "release"
+# What the program counts on Windows, by the name a DLL imports each by: the allocators whose slots
+# of the DLL's import address table it points at a counter (its `HOOKS`). An allocator the DLL
+# imports that it has no counter for, or a way to find a function at run time, which reaches what
+# no slot shows (its `UNCOUNTED_ALLOCATORS` and `DYNAMIC_RESOLVERS`), is refused, as is any of
+# them imported late or a function imported by ordinal; the selftest holds these lists to the
+# program's.
+COUNTED_ALLOCATORS = ("HeapAlloc", "HeapReAlloc", "VirtualAlloc", "malloc", "calloc", "realloc",
+                      "_aligned_malloc", "_aligned_realloc")
+UNCOUNTED_ALLOCATORS = ("RtlAllocateHeap", "RtlReAllocateHeap", "RtlCreateHeap", "HeapCreate", "LocalAlloc",
+                        "LocalReAlloc", "GlobalAlloc", "GlobalReAlloc", "VirtualAllocEx", "VirtualAllocExNuma",
+                        "VirtualAlloc2", "NtAllocateVirtualMemory", "ZwAllocateVirtualMemory", "CoTaskMemAlloc",
+                        "CoTaskMemRealloc", "_recalloc", "_expand", "_malloc_base", "_calloc_base",
+                        "_realloc_base", "_aligned_offset_malloc", "_aligned_offset_realloc",
+                        "_aligned_recalloc", "_malloc_dbg", "_calloc_dbg", "_realloc_dbg")
+DYNAMIC_RESOLVERS = ("GetProcAddress", "LdrGetProcedureAddress", "LdrGetProcedureAddressEx",
+                     "LdrGetProcedureAddressForCaller")
 EXT_HEADER = CRATES / "wz-capi-core" / "include" / "zext.h"
 # The headers EXT_HEADER includes, one per domain, shipped as `include/zext/` under every package
 # name: the name a package gives wz's header is the file a program includes, not this directory.
@@ -1652,6 +1680,82 @@ def pe_imports(image: bytes) -> list[str]:
             names.append(pe_name(image, pe_offset(sections, int.from_bytes(row[name_at:name_at + 4], "little"))))
             at += row_size
     return names
+
+
+def pe_import_functions(image: bytes) -> list[tuple[str, str | None, bool]]:
+    """Each function a PE image imports, as (its DLL, its name or None for one imported by ordinal,
+    whether it is imported late), from the names table of each row of its import directory (its
+    address table where a row has none, which holds the same names until the image is loaded) and
+    of its delay-load import directory, in their order (PE32 and PE32+ alike)."""
+    sections, directories = pe_directories(image)
+    opt = int.from_bytes(image[0x3C:0x40], "little") + 24
+    wide = int.from_bytes(image[opt:opt + 2], "little") == 0x20B
+    width = 8 if wide else 4
+    by_ordinal = 1 << (width * 8 - 1)
+    out: list[tuple[str, str | None, bool]] = []
+    # (directory, the size of one of its rows, where in a row the DLL's name is, where its names
+    # tables are in the order they are read, whether its imports are late)
+    for index, row_size, name_at, tables_at, late in ((1, 20, 12, (0, 16), False), (13, 32, 4, (16,), True)):
+        if index >= len(directories) or directories[index][0] == 0:
+            continue
+        at = pe_offset(sections, directories[index][0])
+        while True:
+            row = image[at:at + row_size]
+            if len(row) < row_size:
+                raise Refusal("not a PE image: an import table runs past the file")
+            if not any(row):
+                break
+            dll = pe_name(image, pe_offset(sections, int.from_bytes(row[name_at:name_at + 4], "little")))
+            table = next((address for address in (int.from_bytes(row[t:t + 4], "little") for t in tables_at)
+                          if address), 0)
+            entry = pe_offset(sections, table) if table else None
+            while entry is not None:
+                word = image[entry:entry + width]
+                if len(word) < width:
+                    raise Refusal("not a PE image: an import's names table runs past the file")
+                thunk = int.from_bytes(word, "little")
+                if thunk == 0:
+                    break
+                name = None if thunk & by_ordinal else pe_name(image, pe_offset(sections, (thunk & 0x7FFFFFFF) + 2))
+                out.append((dll, name, late))
+                entry += width
+            at += row_size
+    return out
+
+
+def allocator_import_findings(image: bytes) -> list[str]:
+    """What keeps the no-heap reading of the DLL `image` from counting every allocation it asks of
+    the system (`NO_HEAP_PROGRAM`, which points the slot of each allocator the DLL imports at a
+    counter): a function imported by ordinal, which cannot be named; an allocator imported late,
+    whose slot the loader writes when it is first called; an allocator the program has no counter
+    for; and a way to find a function at run time, which reaches an allocator no slot shows."""
+    findings = []
+    for dll, name, late in pe_import_functions(image):
+        if name is None:
+            findings.append(f"imports a function of {dll} by ordinal, which the no-heap reading cannot name")
+        elif late and (name in COUNTED_ALLOCATORS or name in UNCOUNTED_ALLOCATORS):
+            findings.append(f"imports {name} of {dll} late (delay-load), whose slot the loader writes when "
+                            f"it is first called")
+        elif name in UNCOUNTED_ALLOCATORS:
+            findings.append(f"imports {name} of {dll}, an allocator the no-heap reading has no counter for")
+        elif name in DYNAMIC_RESOLVERS:
+            findings.append(f"imports {name} of {dll}, which finds a function no import slot shows")
+    return findings
+
+
+def program_import_lists(source: str) -> dict[str, tuple[str, ...]]:
+    """The names the no-heap program counts (its `HOOKS`) and refuses (`UNCOUNTED_ALLOCATORS`,
+    `DYNAMIC_RESOLVERS`), read from its source; a list the reader finds no initializer of is
+    empty."""
+    def initializer(declaration: str) -> str:
+        found = re.search(re.escape(declaration) + r"\s*=\s*\{(.*?)\};", source, re.S)
+        return found.group(1) if found else ""
+
+    return {
+        "counted": tuple(re.findall(r"\bHOOK\((\w+)\)", initializer("static const struct hook HOOKS[]"))),
+        "uncounted": tuple(re.findall(r'"(\w+)"', initializer("static const char *const UNCOUNTED_ALLOCATORS[]"))),
+        "resolvers": tuple(re.findall(r'"(\w+)"', initializer("static const char *const DYNAMIC_RESOLVERS[]"))),
+    }
 
 
 def pe_exports(image: bytes) -> list[str]:
@@ -3233,6 +3337,7 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
             return 1 if failed else 0
         failed += run_programs(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, header,
                                statement, programs)
+        failed += no_heap_reading(vs, vcvars, package, pathlib.Path(tmp), arch, libraries, statement, major)
         return 1 if failed else 0
 
 
@@ -3265,6 +3370,45 @@ def run_programs(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: path
             failed += not verdict.startswith("PASS")
             say(f"pico-package-test on Windows {arch}: {where} {src.name}{under}: {verdict}")
     return failed
+
+
+def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: pathlib.Path, arch: str,
+                    libraries: tuple[str, ...], statement: dict, major: int | None) -> int:
+    """1 when the no-heap reading of the package's release build failed, 0 when it held: each
+    library held to the imports its count can stand in front of (`allocator_import_findings`),
+    then `NO_HEAP_PROGRAM` compiled against the package and run in its two roles, each appending
+    its family's line to a reading, and the families of the package's threading arm judged against
+    their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not filled yet failing as
+    NOT-MEASURED fails Layer C1nh."""
+    multi = statement_multi_threaded(statement)
+    said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
+    findings = [f"{dll_file(library, major)} {finding}" for library in libraries
+                for finding in allocator_import_findings(
+                    (package / shipped_dll(NO_HEAP_BUILD, library, major)).read_bytes())]
+    for finding in findings:
+        say(f"{said}: {finding}")
+    if findings:
+        say(f"{said}: the DLL imports what the reading cannot count: FAIL")
+        return 1
+    work = tmp / "work-no-heap"
+    work.mkdir()
+    exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
+    if exe is None:
+        say(f"{said}: did not compile or link: FAIL")
+        return 1
+    reading = work / "reading.txt"
+    env = {**os.environ, "PATH": os.pathsep.join([str(package / NO_HEAP_BUILD / "bin"), os.environ.get("PATH", "")]),
+           "WZ_NO_HEAP_READING": str(reading)}
+    verdict = run_pair_verdict(NO_HEAP_PROGRAM, exe, NO_HEAP_ROLES, env)
+    if not verdict.startswith("PASS"):
+        say(f"{said}: {verdict}")
+        return 1
+    text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
+    only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
+    table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
+    status = no_heap_ratchet_gate.check(text, table, None, only)
+    say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
+    return 0 if status == 0 else 1
 
 
 # ---------------------------------------------------------------------------
@@ -4275,6 +4419,80 @@ def selftest() -> int:
         expect("an address in no section is refused", False)
     except Refusal:
         pass
+
+    # The no-heap reading's imports: a DLL whose allocators the program counts is no finding; one
+    # that imports an allocator it does not count, a way to find a function at run time, a function
+    # by ordinal or an allocator late is one, each.
+    def pe_with_functions(imports: list[tuple[str, list[str | int]]],
+                          delay: list[tuple[str, list[str | int]]] = (), pe32: bool = False) -> bytes:
+        """A PE image of one section at 0x1000 holding an import directory of `imports` and a
+        delay-load one of `delay`, each (a DLL, its functions: a name, or an ordinal by number),
+        with each row's names table, where its optional header points."""
+        base, stored_at = 0x1000, 0x200
+        width = 4 if pe32 else 8
+        flag = 1 << (width * 8 - 1)
+        body = bytearray()
+
+        def put(data: bytes) -> int:
+            at = base + len(body)
+            body.extend(data)
+            body.extend(b"\0" * (-len(body) % 8))
+            return at
+
+        def names_table(functions: list[str | int]) -> int:
+            entries = [flag | f if isinstance(f, int) else put(b"\0\0" + f.encode() + b"\0") for f in functions]
+            return put(b"".join(e.to_bytes(width, "little") for e in entries) + b"\0" * width)
+
+        rows = [(put(dll.encode() + b"\0"), names_table(functions)) for dll, functions in imports]
+        late = [(put(dll.encode() + b"\0"), names_table(functions)) for dll, functions in delay]
+        import_dir = put(b"".join(t.to_bytes(4, "little") + b"\0" * 8 + n.to_bytes(4, "little") + b"\0" * 4
+                                  for n, t in rows) + b"\0" * 20)
+        delay_dir = put(b"".join(b"\0" * 4 + n.to_bytes(4, "little") + b"\0" * 8 + t.to_bytes(4, "little")
+                                 + b"\0" * 12 for n, t in late) + b"\0" * 32)
+        first = 96 if pe32 else 112
+        optional = bytearray(first + 16 * 8)
+        optional[0:2] = (0x10B if pe32 else 0x20B).to_bytes(2, "little")
+        optional[2:4] = bytes((14, 0))
+        optional[first - 4:first] = (16).to_bytes(4, "little")
+        for index, address in ((1, import_dir), (13, delay_dir if delay else 0)):
+            optional[first + 8 * index:first + 8 * index + 4] = address.to_bytes(4, "little")
+        image = bytearray(b"MZ" + b"\0" * 0x3E)
+        image[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        image += (b"PE\0\0" + (0x014C if pe32 else 0x8664).to_bytes(2, "little") + (1).to_bytes(2, "little")
+                  + b"\0" * 12 + len(optional).to_bytes(2, "little") + b"\0" * 2 + bytes(optional))
+        image += (b".rdata\0\0" + len(body).to_bytes(4, "little") + base.to_bytes(4, "little")
+                  + len(body).to_bytes(4, "little") + stored_at.to_bytes(4, "little") + b"\0" * 12
+                  + (0x40000040).to_bytes(4, "little"))
+        return bytes(image.ljust(stored_at, b"\0") + body)
+
+    counted_imports = [("KERNEL32.dll", ["GetProcessHeap", "HeapAlloc", "HeapReAlloc", "HeapFree", "VirtualAlloc"]),
+                       ("api-ms-win-crt-heap-l1-1-0.dll", ["malloc", "free", "realloc"]),
+                       ("WS2_32.dll", ["send", "recv"])]
+    for pe32 in (False, True):
+        counted_image = pe_with_functions(counted_imports, pe32=pe32)
+        expect(f"a DLL's imported functions are read by name from each row's names table (pe32 {pe32})",
+               pe_import_functions(counted_image) == [(dll, name, False) for dll, names in counted_imports
+                                                      for name in names])
+        expect(f"a DLL whose allocators the no-heap reading counts is no finding (pe32 {pe32})",
+               allocator_import_findings(counted_image) == [])
+    for label, extra, delay, word in (
+            ("an allocator the reading has no counter for", [("ntdll.dll", ["RtlAllocateHeap"])], [],
+             "RtlAllocateHeap"),
+            ("a resolver of a function by name", [("KERNEL32.dll", ["GetProcAddress"])], [], "GetProcAddress"),
+            ("the system's own resolver", [("ntdll.dll", ["LdrGetProcedureAddress"])], [], "LdrGetProcedureAddress"),
+            ("a function by ordinal", [("WS2_32.dll", [23])], [], "by ordinal"),
+            ("a counted allocator imported late", [], [("KERNEL32.dll", ["HeapAlloc"])], "late"),
+            ("a resolver imported late", [], [("KERNEL32.dll", ["GetProcAddress"])], "GetProcAddress")):
+        found = allocator_import_findings(pe_with_functions(counted_imports + extra, delay))
+        expect(f"a DLL that imports {label} is one finding that names it ({found})",
+               len(found) == 1 and word in found[0])
+    expect("the late imports are read from the delay-load directory as late",
+           pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
+           == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
+    held_lists = program_import_lists(NO_HEAP_PROGRAM.read_text(encoding="utf-8"))
+    expect(f"the no-heap program counts and refuses the names this script holds a DLL to ({held_lists})",
+           held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
+                          "resolvers": DYNAMIC_RESOLVERS})
 
     def pe_exported(*names: str) -> list[str]:
         """The exports of a DLL that exports `names`, as `pe_exports` reads them back."""
