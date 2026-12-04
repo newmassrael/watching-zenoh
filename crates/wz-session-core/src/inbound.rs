@@ -2462,7 +2462,12 @@ pub(crate) fn read_control(
                 // A cookie past the build's bound is refused as the slot profile's storing refuses
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
+                refuse_unkept_cookie(
+                    view.body
+                        .cookie
+                        .as_option()
+                        .map(|cookie| cookie.inner().as_slice()),
+                )?;
                 #[cfg(feature = "handshake-regions")]
                 let (admission, answers) =
                     hook.finish_init(crate::ext_view::walked(view.extensions.as_option()))?;
@@ -2499,7 +2504,12 @@ pub(crate) fn read_control(
                 // A cookie past the build's bound is refused as the slot profile's storing refuses
                 // it, and not read only to be left out of the Open that echoes it.
                 #[cfg(all(feature = "session-fixed-storage", not(feature = "session-slot")))]
-                refuse_unkept_cookie(view.body.cookie.as_ref().map(|cookie| *cookie.inner()))?;
+                refuse_unkept_cookie(
+                    view.body
+                        .cookie
+                        .as_option()
+                        .map(|cookie| cookie.inner().as_slice()),
+                )?;
                 let (admission, answers) = hook.finish()?;
                 let list = view.extensions.as_option().map(|list| *list.inner());
                 (

@@ -51,11 +51,7 @@ use crate::session_init_params::SessionInitParams;
 // reaches with `append_byte` and a sink over it. `TxBuf` is needed for the
 // method call only when `EncodeBuf` is a concrete type (no lending); on a
 // `dyn TxBuf` the methods resolve without the import.
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-close"
-))]
+#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 use crate::transport_profile::ExtEntryOwned;
 #[cfg(any(
     feature = "codec-init-body",
