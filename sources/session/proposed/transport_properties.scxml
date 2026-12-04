@@ -4,10 +4,16 @@
   SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 -->
 <!--
-  What the transport guarantees, as its user sees it: one observation at the end of each
-  macrostep, the event it took, the states it is in and the close reason it publishes. Each
-  guarantee cites the upstream behaviour it mirrors, and names the alteration of the machine's
-  closed list (SCE ADR 0115 D15, coverage) that must break it, so that none holds for nothing.
+  What the transport guarantees under every preset, as its user sees it: one observation at the
+  end of each macrostep, the event it took, the states it is in and the close reason it
+  publishes. Each guarantee cites the upstream behaviour it mirrors, and names the alteration of
+  the machine's closed list (SCE ADR 0115 D15, coverage) that must break it, so that none holds
+  for nothing. It is judged within each search beside it, transport_exploration.scxml (the zenoh
+  presets) and transport_lease_close_exploration.scxml (the zenoh-pico presets). How the row
+  leaves Established and the reason its Close carries differ with lease-expiry-close, so they are
+  stated once per setting, in transport_lease_silent_properties.scxml and
+  transport_lease_close_properties.scxml: a part that names the lease's Close would hold for
+  nothing in the search without it.
 
   The host gives the machine an event from outside only when it has settled: that is how a
   session runs a machine, one call per event (SCE ADR 0115 D15, the amendment of 2026-11-29), and
@@ -75,47 +81,6 @@
                      &amp;&amp; (!(previous(In('GotInitAck')) &amp;&amp; _event.name == 'open_ack.received')
                      || In('Established')) &amp;&amp; (!(previous(In('SentInitAck'))
                      &amp;&amp; _event.name == 'open_syn.received') || In('Established'))"/>
-    <!-- TR-ESTABLISHED-EXIT.
-         An established row leaves only by a close it sends (asked by its session or its owner, or a
-         framing error), a close it receives, the lease expiring, the link lost or the link unable
-         to carry more; a close it decides itself goes through Closing, which sends the Close, and a
-         close received or a lost link lets go of the link without one. Upstream sends the Close on
-         every link before it deletes the transport,
-         `io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`,
-         deletes it on a Close received without answering,
-         `io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn handle_close(&self, link: &Link, _reason: u8, session: bool)`,
-         and drops a link whose reader failed or expired,
-         `io/zenoh-transport/src/unicast/universal/link.rs` @ `tracing::debug!("RX task failed: {}", e);`.
-         The lease expiry is not in the second clause: the expiry a receipt moved re-arms in
-         Established, which the model reaches only once it holds heard_ms as a value the host
-         writes. Broken by: the transition session.close of Established taken out. -->
-    <sce:step req="TR-ESTABLISHED-EXIT"
-               cond="(!previous(In('Established')) || In('Established')
-                     || _event.name == 'session.close' || _event.name == 'link.close'
-                     || _event.name == 'framing.error' || _event.name == 'lease.check'
-                     || _event.name == 'peer.close' || _event.name == 'link.lost'
-                     || _event.name == 'tx.congestion.exhaust') &amp;&amp; (!(previous(In('Established'))
-                     &amp;&amp; (_event.name == 'session.close' || _event.name == 'link.close'
-                     || _event.name == 'framing.error')) || In('Closing'))
-                     &amp;&amp; (!(previous(In('Established')) &amp;&amp; (_event.name == 'peer.close'
-                     || _event.name == 'link.lost' || _event.name == 'tx.congestion.exhaust'))
-                     || In('Released') || In('Departing'))"/>
-    <!-- TR-CLOSE-REASON.
-         Each way into Closing writes the one reason the Close carries: expired for the lease,
-         invalid for a framing error, generic for every other. The values are the wire values,
-         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const GENERIC: u8 = 0x00;`,
-         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const INVALID: u8 = 0x02;`,
-         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const EXPIRED: u8 = 0x05;`,
-         and an expired lease closes with EXPIRED as zenoh-pico does,
-         `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`;
-         an invalid message closes with INVALID as upstream accepts,
-         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.map_err(|e| (e, Some(close::reason::INVALID)))?;`.
-         Broken by: the value lease.check of Established writes to close_reason changed. -->
-    <sce:step req="TR-CLOSE-REASON"
-               cond="!In('Closing') || previous(In('Closing')) || (_event.name == 'lease.check'
-                     &amp;&amp; close_reason == 5) || (_event.name == 'framing.error' &amp;&amp; close_reason == 2)
-                     || (_event.name != 'lease.check' &amp;&amp; _event.name != 'framing.error'
-                     &amp;&amp; close_reason == 0)"/>
     <!-- TR-LEASE-TIMER.
          The lease is checked only by a row that is Established, or a member that is active: its
          delayed send is made on entry and cancelled on exit. Upstream runs the lease in the reader
