@@ -195,7 +195,7 @@ the no-allocator gate reads and the loopback multicast build Layer Q boots (Q.6)
 `scripts/check-footprint.sh` move by the measured difference for each target read.
 
 **Not taken.** `mcu-freertos-demo` is read by the stack gate (`scripts/lib/stack_frame_gate.py`),
-which keys its contract rules by function name; FreeRTOS's `tasks.c:2018` compares a task's code
+which keys its contract rules by function name; the FreeRTOS kernel compares a task's code
 with `prvIdleTask` by address, though only with `configNUMBER_OF_CORES > 1`, which the demo's
 `FreeRTOSConfig.h` does not set. `mcu-session-acceptor`, `mcu-admin-node`,
 `mcu-noheap-probe` and `mcu-link-noalloc-probe` have no size reading of their own, so no gain was
