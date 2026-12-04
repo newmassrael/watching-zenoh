@@ -337,9 +337,11 @@ struct Revision {
 
 /// The files of a tree.
 ///
-/// A work tree is its tracked files and the untracked ones git does not ignore, read from the
-/// disk; a commit is the blobs of its tree object. Either way the population is what git says it
-/// is, so a build directory or a scratch file never enters it.
+/// The population is the content a commit carries, since a gate judges what will land. A work
+/// tree is its tracked files (the index, so a staged addition too) with their working-tree
+/// content; a file git does not track, ignored or not, is no part of it. A commit is the blobs
+/// of its tree object. Either way the population is what git says it is, so a build directory
+/// or a scratch file never enters it.
 pub struct Corpus {
     root: Option<PathBuf>,
     revision: Option<Revision>,
@@ -352,7 +354,8 @@ pub struct Corpus {
 }
 
 impl Corpus {
-    /// The work tree of the repository whose top level is `root`.
+    /// The work tree of the repository whose top level is `root`: every path of the index,
+    /// read from the disk, except one deleted from the disk.
     pub fn work_tree(root: &Path) -> Result<Corpus> {
         let format = git(root, &["rev-parse", "--show-object-format"])?;
         if String::from_utf8_lossy(&format).trim() != "sha1" {
@@ -362,7 +365,6 @@ impl Corpus {
             )));
         }
         let staged = git(root, &["ls-files", "-z", "--stage"])?;
-        let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
         let deleted = git(root, &["ls-files", "-z", "--deleted"])?;
         let deleted: BTreeSet<String> = entries(&deleted).collect();
         let mut listed: BTreeMap<String, Entry> = BTreeMap::new();
@@ -386,10 +388,6 @@ impl Corpus {
                 }
             };
             listed.insert(path.to_string(), entry);
-        }
-        for path in entries(&others).filter(|path| !path.ends_with('/')) {
-            let mode = untracked_mode(&root.join(&path));
-            listed.insert(path, Entry::Blob { mode });
         }
         let store = Arc::new(Store::WorkTree {
             root: root.to_path_buf(),
@@ -797,24 +795,6 @@ pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
     Ok(Re::new(&out, pyre::NONE))
 }
 
-/// The mode `git add` would list an untracked file with.
-fn untracked_mode(path: &Path) -> String {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return "100644".to_string();
-    };
-    if meta.file_type().is_symlink() {
-        return "120000".to_string();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 != 0 {
-            return "100755".to_string();
-        }
-    }
-    "100644".to_string()
-}
-
 /// The NUL-separated entries of a `-z` listing.
 fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
     listing
@@ -933,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_tree_is_what_git_tracks_and_does_not_ignore() {
+    fn a_work_tree_is_what_a_commit_of_it_carries() {
         let repo = Scratch::new("worktree");
         repo.write(".gitignore", "target/\n");
         repo.write("src/lib.rs", "fn a() {}\n");
@@ -941,13 +921,19 @@ mod tests {
         repo.git(&["add", "."]);
         repo.git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]);
         repo.write("src/new.rs", "fn n() {}\n");
+        repo.write("src/staged.rs", "fn s() {}\n");
+        repo.git(&["add", "src/staged.rs"]);
+        repo.write("src/staged.rs", "fn s2() {}\n");
         repo.write("target/debug/build.rs", "fn b() {}\n");
         repo.write("src/lib.rs", "fn changed() {}\n");
         std::fs::remove_file(repo.root().join("src/gone.rs")).unwrap();
 
         let corpus = Corpus::work_tree(repo.root()).unwrap();
         let paths: Vec<_> = corpus.files().iter().map(|f| f.path()).collect();
-        assert_eq!(paths, [".gitignore", "src/lib.rs", "src/new.rs"]);
+        // The untracked src/new.rs is no part of it; the staged addition is, as it is on disk.
+        assert_eq!(paths, [".gitignore", "src/lib.rs", "src/staged.rs"]);
+        assert!(!corpus.entries().contains_key("src/new.rs"));
+        assert_eq!(corpus.text("src/staged.rs").unwrap(), Some("fn s2() {}\n"));
         let lib = corpus.file("src/lib.rs").unwrap();
         assert_eq!(lib.text().unwrap(), "fn changed() {}\n");
         assert_eq!(
@@ -1016,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_tree_lists_its_gitlinks_and_the_mode_of_an_untracked_file() {
+    fn a_work_tree_lists_its_gitlinks_and_the_mode_of_a_staged_file() {
         let fx = Fixture::new();
         fx.commit(
             &[("a.txt", Some("a\n"))],
@@ -1025,12 +1011,14 @@ mod tests {
         // An uninitialised submodule is an empty directory in a checkout.
         std::fs::create_dir_all(fx.root().join("vendor/sub")).unwrap();
         std::fs::write(fx.root().join("new.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(fx.root().join("untracked.txt"), "u\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let path = fx.root().join("new.sh");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        crate::git::git(fx.root(), &["add", "new.sh"]).unwrap();
         let corpus = Corpus::work_tree(fx.root()).unwrap();
         let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
         assert_eq!(listed, ["a.txt", "new.sh", "vendor/sub"]);

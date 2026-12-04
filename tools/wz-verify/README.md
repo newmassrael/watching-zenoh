@@ -41,10 +41,10 @@ tools/wz-verify/
   wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 
-**wz-corpus.** A `Corpus` is the files git says a tree has: for a work tree, the tracked files
-and the untracked ones git does not ignore (`git ls-files --stage`, `--others
---exclude-standard`, minus `--deleted`); for a commit, the blobs of its tree (`git ls-tree -r`,
-contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
+**wz-corpus.** A `Corpus` is the files git says a tree has, the content a commit of it carries:
+for a work tree, the tracked files, a staged addition included, with their working-tree content
+(`git ls-files --stage`, minus `--deleted`; a file git does not track is no part of it); for a
+commit, the blobs of its tree (`git ls-tree -r`, contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
 gitlink too) in git's order, the path table the planner reads; its `files` are the blobs in path
 order. `toml` and `json` read a file once, keys in the file's order as `tomllib` and `json` keep
 them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list.
@@ -140,9 +140,10 @@ Test-only code (`subsystem_spawn_gate.cfg_test_spans`, `cfg_test_files`):
 
 Population and inputs:
 
-12. The population is what git lists (tracked, plus untracked and not ignored); Python walks
-    the disk and skips only directories named `target` and `.git`. An ignored `.rs` file under
-    `crates/` is read by Python and not here.
+12. The population is the content a commit carries: the tracked files, a staged addition
+    included, read from the disk. Python walks the disk and skips only directories named
+    `target` and `.git`. An untracked or an ignored `.rs` file under `crates/` is read by
+    Python and not here.
 13. `limit-read` reads only `id`, `storage` and `read` of each `[[limit]]`, with a TOML parser;
     validating the whole declaration is `wz_config.py`'s own gate.
 14. A file the grammar cannot read as items, statements or an expression fails the gate with
