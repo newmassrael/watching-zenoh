@@ -421,6 +421,9 @@ pub(crate) fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize
 
 /// Where a region's receive bytes lie and who gives them back.
 enum RxBytes<F: CellFlag> {
+    /// No bytes: the link's socket lends each datagram where it queued it
+    /// (`DatagramSocket::LENT_CAPACITY`), so the link reads none into memory of its own.
+    Absent,
     /// Bytes the link allocated when it opened, freed once, with the region.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     Heap(Vec<u8>),
@@ -469,6 +472,13 @@ impl<F: CellFlag> RxRegion<F> {
 }
 
 impl<F: CellFlag> RxRegion<F> {
+    /// No receive memory, for a link whose socket lends each datagram where it queued it.
+    pub const fn absent() -> Self {
+        Self {
+            bytes: RxBytes::Absent,
+        }
+    }
+
     /// `buf`, a buffer of an image's table, for the link's life.
     pub fn table(buf: ByteBuf<F>) -> Self {
         Self {
@@ -499,6 +509,7 @@ impl<F: CellFlag> RxRegion<F> {
     pub fn holds(&self) -> bool {
         match &self.bytes {
             RxBytes::Pool { held, .. } => held.is_some(),
+            RxBytes::Absent => false,
             _ => true,
         }
     }
@@ -507,6 +518,7 @@ impl<F: CellFlag> RxRegion<F> {
     /// claimed from the pool first when the region holds none.
     fn watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
         match &mut self.bytes {
+            RxBytes::Absent => None,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             RxBytes::Heap(bytes) => Some((bytes.as_mut_slice(), None)),
             RxBytes::Table(buf) => Some((buf.as_mut_slice(), None)),
@@ -534,6 +546,7 @@ impl<F: CellFlag> RxStore for RxRegion<F> {
 
     fn capacity(&mut self) -> usize {
         match &mut self.bytes {
+            RxBytes::Absent => 0,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             RxBytes::Heap(bytes) => bytes.len(),
             RxBytes::Table(buf) => buf.raw().1,

@@ -112,9 +112,9 @@
   "rules": [
     {
       "id": "tls-ring-claim",
-      "where": {"file": "wz-tls-mbedtls/src/stream.rs", "anchor": "RingBytes::Lent(table.claim()"},
+      "where": {"file": "wz-tls-mbedtls/src/wire.rs", "anchor": "locked(|| table.claim())"},
       "callees": "ByteCells as .*ByteSource>::claim$",
-      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
+      "why": "the cell a secure stream's state and rings are kept in comes from the table the image declares (`TlsDial::with_rings`, a `&dyn ByteSource`), claimed under the library's lock (`RingBytes::lent`), as a stream link's buffers come from its byte cells (ip-claim-rx). Made where a dial or the listener's accept makes a stream, which a dial's claim of its slot and the admin node's loop inline; ahead of the rules that name those functions, which it would otherwise be counted under"
     },
     {
       "id": "accept-clock",
@@ -312,9 +312,9 @@
     },
     {
       "id": "record-walk-each-pulled",
-      "where": {"file": "network_message/pull.rs", "anchor": "each.take_record(B::walked(&body))"},
+      "where": {"file": "network_message/pull.rs", "anchor": "each.take_record(body.walked())"},
       "callees": "network_message::EachRecord>::take_record$",
-      "why": "the form that lends every kind pulls each record off the payload (`pull::hand_records`) and reads its body in the step that reads its kind, one `lend_body` per kind (Push, Request, Response, ResponseFinal, Declare, Interest, Oam), and hands it to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer, and the consumer's answer is whether the walk goes on; the one impl of the trait is the blanket one over a closure, whose take_record calls the closure directly: the closure of one of the walk's callers, or try_for_each_record_while's that counts a lent record's class first"
+      "why": "the form that lends every kind pulls each record off the payload (`pull::hand_records`) and reads its body in the step that reads its kind: each kind's arm of `pull::lend_next` (Push, Request, Response, ResponseFinal, Declare, Interest, Oam) makes its view and lends it to the one walk every kind shares, `pull::lend_slot`, which reads the body and hands it to its consumer through `&mut dyn EachRecord`, so its body and each kind's reader are compiled once for every consumer, and the consumer's answer is whether the walk goes on. The trait has two impls: the blanket one over a closure, whose take_record calls the closure directly (the closure of one of the walk's callers, or try_for_each_record_while's that counts a lent record's class first), and, in a build that asks a namespace of each record, `Admitting`, whose take_record counts the class and calls its caller's closure"
     },
     {
       "id": "record-walk-each-skipped",
@@ -354,12 +354,6 @@
       "where": {"file": "udp_link.rs"},
       "callees": "ByteCells as .*ByteSource>::claim$",
       "why": "the byte cells of the link"
-    },
-    {
-      "id": "proven-query",
-      "where": {"file": "query_sink.rs", "anchor": "self.inner."},
-      "callees": "^<(?!wz_session_core::query_sink::ProvenQuery as ).* as wz_session_core::query_sink::QueryView>::",
-      "why": "a proven query answers every accessor from the query it wraps (`&dyn QueryView`), which is the received query and never a proven one: its one construction (query_sink.rs, `ProvenQuery { inner: view, peer }`) wraps the view the sink was handed; tail calls"
     },
     {
       "id": "txbuf-append-byte-sink",
@@ -574,12 +568,6 @@
       "why": "the counter of a verified command taken through the verifier the claim holds (`SealAdmission::admit`, `&dyn SealVerifier`). The anchor's text is also the heap profile's direct call of its freshness (`SealedCommands::take`), which is no call through a register"
     },
     {
-      "id": "verbs-query-attachment",
-      "where": {"file": "admin_fixed.rs", "anchor": "query.attachment()"},
-      "callees": "QueryView>::attachment$",
-      "why": "the attachment of a verb's query, read through `&dyn QueryView`, where a sealed command is carried"
-    },
-    {
       "id": "verbs-seal-verifier",
       "where": {"file": "admin_fixed.rs", "anchor": "host.verifier()"},
       "callees": "sealed_command::SealHost>::verifier$",
@@ -593,8 +581,8 @@
     },
     {
       "id": "verbs-reply-sealed",
-      "where": {"file": "admin_fixed.rs", "anchor": "out.reply_keyed_encoded_parts("},
-      "callees": "ReplyOut>::reply_keyed_encoded_parts$",
+      "where": {"file": "admin_fixed.rs", "anchor": "out.send("},
+      "callees": "ReplyOut>::send$",
       "why": "the sealed reply written through `&mut dyn ReplyOut` (`send_sealed`), as an admin leg's reply is (admin-reply-keyed)"
     },
     {
@@ -981,34 +969,16 @@
       "why": "Zephyr's platform entropy asks the default entropy device through its driver API (entropy_get_entropy), which on the kit is the TRNG driver"
     },
     {
-      "id": "admin-query-key",
-      "where": {"file": "adminspace.rs", "anchor": "PreparedQuery::new(view.keyexpr())"},
-      "callees": "QueryView>::keyexpr$",
-      "why": "the key of the query the admin space answers, read through `&dyn QueryView`"
-    },
-    {
       "id": "admin-reply-keyed",
-      "where": {"file": "adminspace.rs", "anchor": "out.reply_keyed_encoded_parts(key, body.as_bytes()"},
-      "callees": "ReplyOut>::reply_keyed_encoded_parts$",
-      "why": "an admin leg's reply, written through `&mut dyn ReplyOut`"
+      "where": {"file": "adminspace.rs", "anchor": "out.send("},
+      "callees": "ReplyOut>::send$",
+      "why": "an admin leg's reply, written through `&mut dyn ReplyOut` (`reply_leg`, and a key the admin space answers alone)"
     },
     {
       "id": "admin-reply-err",
-      "where": {"file": "adminspace.rs", "anchor": "out.reply_err("},
-      "callees": "ReplyOut>::reply_err$",
+      "where": {"file": "adminspace.rs", "anchor": "out.send_err("},
+      "callees": "ReplyOut>::send_err$",
       "why": "the refusal of a too large admin answer, written through `&mut dyn ReplyOut`"
-    },
-    {
-      "id": "verbs-query-key",
-      "where": {"file": "admin_fixed.rs", "anchor": "let key = query.keyexpr();"},
-      "callees": "QueryView>::keyexpr$",
-      "why": "the key of a verb's query, read through `&dyn QueryView`"
-    },
-    {
-      "id": "verbs-query-requester",
-      "where": {"file": "admin_fixed.rs", "anchor": "let requester = query.requester();"},
-      "callees": "QueryView>::requester$",
-      "why": "who asked a verb, read through `&dyn QueryView`"
     },
     {
       "id": "admin-config-view",

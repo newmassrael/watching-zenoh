@@ -80,6 +80,10 @@ pub use wz_session_mcu::{admin_host, connect_manager};
 // The record of a node's lifecycle decisions, for an image that sizes or measures its rings.
 pub use wz_session_mcu::decision_log;
 pub mod driver;
+// lwIP's UDP socket as the engine's datagram socket, and the slot profile's stack over it: the
+// engine's own `IpStack`, whose link every session of the profile holds.
+#[cfg(feature = "session-slot")]
+pub mod datagram;
 // The lwIP stack's links, as the shell's `SessionLinks` seam: a socket bound on
 // a port for an acceptor, on a free port for an initiator.
 pub mod links;

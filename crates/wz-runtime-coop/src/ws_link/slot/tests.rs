@@ -263,7 +263,7 @@ fn a_ws_end_the_stack_cannot_reach_is_refused_and_keeps_nothing() {
     let mut no_stream =
         IpStack::<NoDatagram, NoDial>::new(NODE, &UNREACHED_RX, &UNREACHED_TX, NoDial)
             .with_ws(Source(Rc::clone(&clock)));
-    let none: Result<IpDriver<_>, _> = no_stream.bind(Locator::ws(ROUTER));
+    let none: Result<LinkBody<_>, _> = no_stream.bind(Locator::ws(ROUTER));
     assert!(matches!(none, Err(LinkOpenError::Unsupported)));
 
     let net = Net::new(&clock);

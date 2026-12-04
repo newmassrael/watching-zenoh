@@ -828,11 +828,10 @@ unsafe fn marshal_liveliness(
     // the marshal outlives the call, the borrowed sample is valid only for
     // its duration, and an unwind out of the C callback would tear down the
     // drive thread, so it is caught here.
-    let Some(_in_callback) = crate::ffi::InCallback::enter() else {
-        return;
-    };
-    let _ = crate::ffi::catch(|| unsafe {
-        call(sample_ptr.cast::<c_void>(), ctx);
+    crate::ffi::InCallback::run(&mut || {
+        let _ = crate::ffi::catch(|| unsafe {
+            call(sample_ptr.cast::<c_void>(), ctx);
+        });
     });
 }
 
@@ -920,11 +919,10 @@ unsafe fn marshal_sample(
     // the C callback across this `extern "C"` boundary is UB and would tear
     // down the drive thread, so it is caught here — the drive loop survives
     // a misbehaving callback.
-    let Some(_in_callback) = crate::ffi::InCallback::enter() else {
-        return;
-    };
-    let _ = crate::ffi::catch(|| unsafe {
-        call(sample_ptr.cast::<c_void>(), ctx);
+    crate::ffi::InCallback::run(&mut || {
+        let _ = crate::ffi::catch(|| unsafe {
+            call(sample_ptr.cast::<c_void>(), ctx);
+        });
     });
 }
 
