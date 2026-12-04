@@ -5101,6 +5101,74 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
+    /// An undeclaration after its session's close answers what zenoh-pico's does: a liveliness
+    /// token, an entity whose undeclaration asks its session, `Z_ERR_SESSION_CLOSED`; a publisher,
+    /// whose undeclaration asks nothing of it, `Z_OK`; a second undeclaration of either, a
+    /// gravestone, `Z_ERR_ENTITY_UNKNOWN`. Turned red by an entity's release that answers `Z_OK`
+    /// for one the close had ended (`Retraction::Closed` in `retraction_code`), or by a gravestone
+    /// answered `Z_OK` (`return vacant;` in `obj_retire`).
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "liveliness"
+    ))]
+    #[test]
+    fn an_undeclaration_after_its_sessions_close_answers_what_pico_does() {
+        use crate::liveliness::{
+            z_liveliness_declare_token, z_liveliness_token_move, z_liveliness_undeclare_token,
+            z_owned_liveliness_token_t,
+        };
+        use crate::result::{Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
+        use crate::session::{
+            listening_on_loopback, z_close, z_session_drop, z_session_loan, z_session_loan_mut,
+            z_session_move,
+        };
+
+        let mut session = listening_on_loopback();
+        let key = "demo/closed/one";
+        let caller = z_loaned_keyexpr_t::borrowed(key.as_ptr(), key.len());
+        // SAFETY: every pointer is to a live value of this frame; null options are pico's
+        // defaults; each entity's block is let go of through its moved owned value.
+        unsafe {
+            let loaned_session = z_session_loan(&session);
+            let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
+            assert_eq!(
+                z_liveliness_declare_token(loaned_session, &mut token, &caller, core::ptr::null()),
+                Z_OK
+            );
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                z_declare_publisher(loaned_session, &mut publisher, &caller, core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_close(z_session_loan_mut(&mut session), core::ptr::null()),
+                Z_OK
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_ERR_SESSION_CLOSED,
+                "the close had ended the token"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_OK,
+                "pico's publisher asks nothing of its session"
+            );
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_ERR_ENTITY_UNKNOWN,
+                "a gravestone"
+            );
+            assert_eq!(
+                z_undeclare_publisher(z_publisher_move(&mut publisher)),
+                Z_ERR_ENTITY_UNKNOWN,
+                "a gravestone"
+            );
+            z_session_drop(z_session_move(&mut session));
+        }
+    }
+
     /// What `z_subscriber_keyexpr` lends is the key the session's record of the subscription keeps:
     /// its bytes, and the declaration of the subscription's own key, which the record holds once
     /// the door let its own hold go. A key copied from the loan is one more holder of that
