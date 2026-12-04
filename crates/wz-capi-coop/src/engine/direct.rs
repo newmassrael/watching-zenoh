@@ -1962,7 +1962,8 @@ pub(super) fn send_final_reserved<C: ClockSource + 'static, D: ?Sized + DynSink>
 #[cfg(wz_plans)]
 fn entries_from(plan: &Plan, entries: u16, at: usize, refused: bool) -> u16 {
     let mut left = 1 << at;
-    for index in (at + 1..plan::PLAN_ENTRIES).filter(|index| entries & (1 << index) != 0) {
+    let after_at = (at..plan::PLAN_ENTRIES).skip(1);
+    for index in after_at.filter(|index| entries & (1 << index) != 0) {
         let replayed = refused
             && plan
                 .entry(index)
