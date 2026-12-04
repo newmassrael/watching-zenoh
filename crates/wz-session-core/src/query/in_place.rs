@@ -47,7 +47,7 @@ use super::{
 };
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{RequestExts, RequestRead};
-use crate::reply_stage::{Arrival, ReplyStage, RequestFinals};
+use crate::reply_stage::{Arrival, RequestFinals, StagesReplies};
 use crate::wireexpr_resolve::{
     resolve_wireexpr_viewed, KeyexprBuf, KeyexprPastBound, MappingSpaces,
 };
@@ -227,7 +227,6 @@ impl QueryPeer {
     pub(super) fn dispatch_request_in_place<
         L: LocalQueryables,
         X,
-        S: crate::bounded::Storage,
         F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
@@ -237,7 +236,7 @@ impl QueryPeer {
         cx: &mut X,
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -417,7 +416,6 @@ impl QueryPeer {
     fn dispatch_lent<
         L: LocalQueryables,
         X,
-        S: crate::bounded::Storage,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
     >(
@@ -427,7 +425,7 @@ impl QueryPeer {
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
         envelope: QueryEnvelope,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> Result<DispatchOutcome, Fallback>
     where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -473,7 +471,6 @@ impl QueryPeer {
     fn dispatch_owned_projection<
         L: LocalQueryables,
         X,
-        S: crate::bounded::Storage,
         F: RequestFinals,
         PS: crate::bounded::Storage,
         OS: crate::bounded::Storage,
@@ -483,7 +480,7 @@ impl QueryPeer {
         cx: &mut X,
         lent: LentRequest<'_, '_>,
         spaces: MappingSpaces<'_, PS, OS>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -565,7 +562,7 @@ mod tests {
     use crate::network_message::{parse_frame_payload, NetworkMessage};
     use crate::query::QueryReply;
     use crate::query_mode::QueryTarget;
-    use crate::reply_stage::ReplyStaging as _;
+    use crate::reply_stage::{ReplyStage, ReplyStaging as _};
     use crate::request_build::RequestQueryBuilder;
     use crate::sample::{EncodingHint, QosLevel, SourceInfo};
     use alloc::string::String;

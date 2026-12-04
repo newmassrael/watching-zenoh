@@ -121,7 +121,7 @@ use crate::reply_acceptance::ReplyKeyExpr;
 // S9a — the replies a queryable stages and the Finals owed after them: a `Vec`
 // on the growable backing and tables that refuse and count on the fixed one.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-use crate::reply_stage::{PartsKind, ReplyParts, ReplyStage, RequestFinals, StagesReplies};
+use crate::reply_stage::{PartsKind, ReplyParts, RequestFinals, StagesReplies};
 // The owned dispatch, the heap profile's, takes each request as an arrival of its own.
 #[cfg(all(feature = "codec-request", feature = "alloc"))]
 use crate::reply_stage::Arrival;
@@ -3052,14 +3052,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// R311dx — gate carried by the enclosing
     /// `#[cfg(all(codec-request, alloc))] impl` (the `&QueryOwned` param).
     #[cfg(feature = "alloc")]
-    pub fn local_query<S: Storage>(
+    pub fn local_query(
         &mut self,
         rid: crate::wire_id::RequestId,
         keyexpr: &str,
         query: &QueryOwned,
         target: Option<QueryTarget>,
         qos: QosLevel,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         // A loopback query is built in this process, so its value is never a list
         // of slices after a marker: there is nothing to un-swap.
@@ -3088,13 +3088,13 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// own value ext would have carried, and `value.1` is the same bytes the body carries
     /// for a build that reads only the plain shape, so the two readings agree.
     #[cfg(feature = "alloc")]
-    pub fn local_query_with_value<S: Storage>(
+    pub fn local_query_with_value(
         &mut self,
         envelope: QueryEnvelope,
         keyexpr: &str,
         query: &QueryOwned,
         value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         ask_local_queryables(self, &mut (), envelope, keyexpr, query, value, replies)
     }
@@ -3104,14 +3104,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     /// session's own is the one of its loopback leg (the interceptions of the node that asked,
     /// and the one of the node that answers).
     #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-    pub fn local_query_with_stack<S: Storage>(
+    pub fn local_query_with_stack(
         &mut self,
         envelope: QueryEnvelope,
         keyexpr: &str,
         query: &QueryOwned,
         value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
         ts_stack: Option<&crate::ts_stack::TsStack>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize {
         let projection = project_owned_query(query, value, ts_stack);
         fire_query(
@@ -3138,14 +3138,14 @@ impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
     feature = "storage-profile",
     feature = "alloc"
 ))]
-pub fn ask_local_queryables<L: LocalQueryables, X, S: Storage>(
+pub fn ask_local_queryables<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,
     envelope: QueryEnvelope,
     keyexpr: &str,
     query: &QueryOwned,
     value: Option<(crate::sample::EncodingHint, crate::link::RxBytes)>,
-    replies: &mut ReplyStage<S>,
+    replies: &mut dyn StagesReplies,
 ) -> usize
 where
     L::Sink: QueryDelivered<X, L::RowId>,
@@ -3207,12 +3207,12 @@ impl QueryPeer {
     /// mirror of `SubscriberRegistry::dispatch_push`). Gate carried by
     /// the enclosing `#[cfg(all(codec-request, alloc))] impl`.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_request<'a, L: LocalQueryables, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_request<'a, L: LocalQueryables, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         request: &RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> DispatchOutcome
     where
         L::Sink: ResponderSink,
@@ -3222,13 +3222,13 @@ impl QueryPeer {
 
     /// [`Self::dispatch_request`], each matched row asked through `cx` ([`QueryDelivered`]).
     #[cfg(feature = "alloc")]
-    pub fn dispatch_request_with<'a, L: LocalQueryables, X, S: Storage, PS: Storage, OS: Storage>(
+    pub fn dispatch_request_with<'a, L: LocalQueryables, X, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         request: &RequestOwned,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> DispatchOutcome
     where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3389,14 +3389,14 @@ impl QueryPeer {
     /// routed (the caller owes its final, as for one that matched nobody), so the asker's query
     /// ends with no reply and does not wait out its timeout. The one body both receive paths fire
     /// through is the one place the bound is read.
-    fn fire_projection<L: LocalQueryables, X, S: Storage>(
+    fn fire_projection<L: LocalQueryables, X>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         envelope: QueryEnvelope,
         keyexpr: &str,
         projection: QueryProjection<'_>,
-        replies: &mut ReplyStage<S>,
+        replies: &mut dyn StagesReplies,
     ) -> usize
     where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3462,19 +3462,12 @@ impl QueryPeer {
     /// [`Self::dispatch_request`]; they do not enqueue a Final
     /// either.
     #[cfg(feature = "alloc")]
-    pub fn dispatch_messages<
-        'a,
-        L: LocalQueryables,
-        S: Storage,
-        F: RequestFinals,
-        PS: Storage,
-        OS: Storage,
-    >(
+    pub fn dispatch_messages<'a, L: LocalQueryables, F: RequestFinals, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: ResponderSink,
@@ -3495,7 +3488,6 @@ impl QueryPeer {
         'a,
         L: LocalQueryables,
         X,
-        S: Storage,
         F: RequestFinals,
         PS: Storage,
         OS: Storage,
@@ -3505,7 +3497,7 @@ impl QueryPeer {
         cx: &mut X,
         messages: &[NetworkMessage],
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3589,21 +3581,13 @@ impl QueryPeer {
     // Out of line, for the stack: the observer's fan (`SlotObserverOf::dispatch_event_among`)
     // calls each plane in turn, and each plane's temporaries stay in a frame of its own.
     #[inline(never)]
-    pub fn dispatch_record<
-        'a,
-        L: LocalQueryables,
-        X,
-        S: Storage,
-        F: RequestFinals,
-        PS: Storage,
-        OS: Storage,
-    >(
+    pub fn dispatch_record<'a, L: LocalQueryables, X, F: RequestFinals, PS: Storage, OS: Storage>(
         &mut self,
         queryables: &mut L,
         cx: &mut X,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
-        pending_replies: &mut ReplyStage<S>,
+        pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
@@ -3714,14 +3698,14 @@ struct Asker {
 /// the responder and the view a handler gets cannot differ between them. `cx` is what each
 /// matched row is asked through ([`QueryDelivered`]).
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-fn fire_query<L: LocalQueryables, X, S: Storage>(
+fn fire_query<L: LocalQueryables, X>(
     queryables: &mut L,
     cx: &mut X,
     asker: Asker,
     envelope: QueryEnvelope,
     keyexpr: &str,
     projection: QueryProjection<'_>,
-    replies: &mut ReplyStage<S>,
+    replies: &mut dyn StagesReplies,
 ) -> usize
 where
     L::Sink: QueryDelivered<X, L::RowId>,
@@ -3922,7 +3906,7 @@ pub fn response_final_for(rid: crate::wire_id::RequestId) -> ResponseFinalOwned 
 mod tests {
     use super::*;
     use crate::query_sink::ReplyMeta;
-    use crate::reply_stage::TimestampParts;
+    use crate::reply_stage::{ReplyStage, TimestampParts};
 
     /// A routed Request's record is what the Request carries, under the key the reader names:
     /// its id and parameters, no value, no lent storage and no requester, since a routed view
@@ -4404,6 +4388,44 @@ mod tests {
             }
             other => panic!("expected Reply::Put, got {other:?}"),
         }
+    }
+
+    /// The plane writes each reply into whatever writer its dispatch is lent, as the queryable
+    /// makes it: here a pass that hands it on at the call and keeps nothing, so the reply is seen
+    /// inside the callback's own run, before the dispatch returns. Turned red by a plane that
+    /// writes into a stage of its own.
+    #[test]
+    fn a_dispatch_writes_each_reply_into_the_writer_it_is_lent_as_it_is_made() {
+        use crate::reply_pass::ReplyPass;
+        use crate::reply_stage::{ReplyBounds, ReplyParts};
+        let mut reg = QueryableRegistry::new();
+        let handed = Arc::new(AtomicUsize::new(0));
+        let seen_in_callback = Arc::new(AtomicUsize::new(0));
+        let (in_cb, count) = (seen_in_callback.clone(), handed.clone());
+        reg.register("home/temp", move |_query, responder| {
+            let _ = responder.send(AnswerParts::put(b"1"));
+            in_cb.store(count.load(Ordering::SeqCst), Ordering::SeqCst);
+            let _ = responder.send(AnswerParts::put(b"2"));
+        })
+        .expect("no quota is stated on this table");
+
+        let req = request_query(7, 0, Some("home/temp"));
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+            assert_eq!(parts.rid, 7, "rid echoed from inbound Request");
+            handed.fetch_add(1, Ordering::SeqCst);
+        });
+        QueryPeer::default().dispatch_request(&mut reg, &req, &HashMap::new(), &mut pass);
+
+        assert_eq!(
+            seen_in_callback.load(Ordering::SeqCst),
+            1,
+            "the first reply was written before the callback made the second"
+        );
+        assert_eq!(
+            handed.load(Ordering::SeqCst),
+            2,
+            "and each was written once"
+        );
     }
 
     #[test]
@@ -8007,6 +8029,7 @@ mod tests {
 ))]
 mod request_decode_isolation_tests {
     use super::*;
+    use crate::reply_stage::ReplyStage;
     use core::sync::atomic::{AtomicUsize, Ordering};
     use hashbrown::HashMap;
     use std::sync::Arc;
