@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(
             units("a \\\n  b\nc\n"),
             [
-                (1, "a b".to_string()),
+                (1, "a  b".to_string()),
                 (3, "c".to_string()),
                 (4, String::new())
             ]
