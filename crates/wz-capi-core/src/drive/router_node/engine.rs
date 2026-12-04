@@ -688,7 +688,9 @@ impl SessionEngine for RouterState {
         sink: MatchingSink,
         count_local: bool,
     ) -> Result<MatchId, Refusal> {
-        let origin = if count_local {
+        // The node's own entities count only where its snapshot has its own put or get reach
+        // them, as a session's do.
+        let origin = if count_local && crate::faces::counts_own(self.session_policy(), plane) {
             Locality::Any
         } else {
             Locality::Remote
@@ -767,6 +769,7 @@ impl SessionEngine for RouterState {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
         // what it counts, which its matching listeners read, and its entity's schema.
+        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
         Ok(self
             .engine
             .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))

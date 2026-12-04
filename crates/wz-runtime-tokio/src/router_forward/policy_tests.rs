@@ -143,3 +143,80 @@ fn a_forwarder_stages_hosted_replies_under_the_limits_it_was_handed() {
     let fwd = router(&[0x05], &policy).with_limits(&limits);
     assert_eq!(fwd.reply_bounds(), ReplyBounds::of(&limits));
 }
+
+/// The node's own session reaches its own subscribers and queryables, and the matching status of
+/// its own face counts them, as its `local-subscriber` and `local-queryable` policies say: on, as
+/// zenoh's and zenoh-c's session, a publication and a query of the session are handed to its own
+/// entities and the watch counts them; off, as zenoh-pico's default build, neither is handed them
+/// and the watch counts none. Red on `RouterForwarder::counts_own` not being read by the node's
+/// own publication, its own query or its matching.
+#[test]
+fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
+    use std::sync::Mutex;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::policy::{LocalQueryable, LocalSubscriber};
+    let queryables = MatchPlane::Queryables {
+        complete_required: false,
+    };
+    for own in [false, true] {
+        let mut policy = SessionPolicy::defaults();
+        if policy
+            .select_local_subscriber(LocalSubscriber::from(own))
+            .is_err()
+            || policy
+                .select_local_queryable(LocalQueryable::from(own))
+                .is_err()
+        {
+            // A build without the capabilities has only off.
+            continue;
+        }
+        let fwd = router(LOCAL, &policy);
+
+        let heard = Arc::new(Mutex::new(0usize));
+        let counted = Arc::clone(&heard);
+        fwd.host_subscriber_from(
+            "demo/own",
+            Locality::Any,
+            Box::new(move |_: &wz_session_core::sink::SampleRef<'_>| *counted.lock().unwrap() += 1),
+        );
+        fwd.publish_with("demo/own", b"x", &PublishOptions::put())
+            .expect("a short publication is routed");
+        assert_eq!(
+            *heard.lock().unwrap(),
+            usize::from(own),
+            "local-subscriber {own}"
+        );
+        assert_eq!(
+            fwd.matching(MatchPlane::Subscribers, "demo/own", Locality::Any),
+            own,
+            "the watch counts what the publication reaches"
+        );
+
+        let asked = Arc::new(Mutex::new(0usize));
+        let counted = Arc::clone(&asked);
+        fwd.host_queryable_from(
+            "demo/q",
+            true,
+            Locality::Any,
+            Box::new(move |_: &dyn QueryView, _: &mut dyn ReplyOut| {
+                *counted.lock().unwrap() += 1;
+            }),
+        );
+        let request = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key"),
+        )
+        .expect("request");
+        fwd.local_get(&request);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            usize::from(own),
+            "local-queryable {own}"
+        );
+        assert_eq!(
+            fwd.matching(queryables, "demo/q", Locality::Any),
+            own,
+            "the watch counts what the query asks"
+        );
+    }
+}

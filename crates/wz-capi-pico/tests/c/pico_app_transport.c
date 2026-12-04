@@ -3,9 +3,9 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * A zenoh-pico C program whose sessions open no socket: two sessions in one process
- * joined by an in-memory transport this program implements through the wz extension
+ * joined by an in-memory transport this program implements through the extension
  * doors (zext_transport_*, zext.h). Compiled against zenoh-pico's OWN headers for
- * this host plus zext.h, linked against the wz cdylib built with the app-transport
+ * this host plus zext.h, linked against the library built with the app-transport
  * capability.
  *
  * Three joins, each carrying a put to a subscriber and a query to its reply:

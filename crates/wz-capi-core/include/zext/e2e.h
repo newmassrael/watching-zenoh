@@ -196,7 +196,7 @@ typedef struct zext_moved_stream_supervisor_t {
  * in a build without the time base's doors; Z_EINVAL for a slot_count of 0
  * or past 2^32 - 1, a start delay past 2147483647, or under last-value a
  * value_cell of 0. */
-#if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
+#if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_stream_supervisor_new(
     zext_owned_stream_supervisor_t *this_, zext_stream_slot_t *slots,
     size_t slot_count, uint8_t *values, size_t value_cell,
@@ -303,7 +303,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_stream_supervisor_null(zext_owned_stream_supervisor_t *this_);
 ZEXT_API bool ZEXT_CALL zext_internal_stream_supervisor_check(
     const zext_owned_stream_supervisor_t *this_);
-#endif /* WZ_FEATURE_E2E_SUPERVISION */
+#endif /* ZEXT_FEATURE_E2E_SUPERVISION */
 
 /* End-to-end protection of the program's payload: a header in front of it
  * that lets a receiver judge whether the frame is the one its sender built
@@ -360,7 +360,7 @@ typedef struct zext_e2e_sender_options_t {
 } zext_e2e_sender_options_t;
 
 /* One stream, a first counter of 0, refuse after the largest, no cache. */
-#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
+#if defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1
 ZEXT_API void ZEXT_CALL
 zext_e2e_sender_options_default(zext_e2e_sender_options_t *this_);
 
@@ -423,7 +423,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_e2e_sender_null(zext_owned_e2e_sender_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_e2e_sender_check(const zext_owned_e2e_sender_t *this_);
-#endif /* WZ_FEATURE_E2E_SENDER */
+#endif /* ZEXT_FEATURE_E2E_SENDER */
 
 typedef struct zext_owned_e2e_receiver_t {
   void *_handle;
@@ -450,7 +450,7 @@ typedef struct zext_e2e_receiver_options_t {
 } zext_e2e_receiver_options_t;
 
 /* One stream named by the program, the profile's gap. */
-#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
+#if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API void ZEXT_CALL
 zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
 #endif
@@ -509,7 +509,7 @@ typedef struct zext_e2e_receiver_counts_t {
  * text or option refused (no stream, a gap above the profile's ceiling, sender
  * keying under a cell with no sender, more slots than E2E_SENDER_SLOTS, a bound
  * list that does not fit), refusal saying why. */
-#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
+#if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_new(zext_owned_e2e_receiver_t *this_,
                       const char *profile_json, const char *expected_json,
@@ -529,7 +529,7 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
  * written to out (Z_OK; ZEXT_ERR_NULL for a NULL receiver or out; Z_EINVAL
  * for a struct_size short of the struct, nothing written then), and the
  * sender a slot holds (false for a free slot or no such slot). */
-#if defined(WZ_FEATURE_E2E_SENDER_DEMUX) && WZ_FEATURE_E2E_SENDER_DEMUX == 1
+#if defined(ZEXT_FEATURE_E2E_SENDER_DEMUX) && ZEXT_FEATURE_E2E_SENDER_DEMUX == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_e2e_receiver_get_counts(const zext_loaned_e2e_receiver_t *this_,
                              zext_e2e_receiver_counts_t *out);
@@ -548,7 +548,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_e2e_receiver_null(zext_owned_e2e_receiver_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_e2e_receiver_check(const zext_owned_e2e_receiver_t *this_);
-#endif /* WZ_FEATURE_E2E_RECEIVER */
+#endif /* ZEXT_FEATURE_E2E_RECEIVER */
 
 /* ================================================ pointer types of the doors (rule D1) */
 

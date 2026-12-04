@@ -5095,16 +5095,35 @@ impl RouterForwarder {
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: the build defaults, until a run-time document is read
-    /// here. Such a forwarder runs under the build's runtime limits as well. A node whose creator
-    /// holds its own snapshots is made by [`Self::for_node`].
+    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// router, until a run-time document is read here. Such a forwarder runs under the build's
+    /// runtime limits as well. A node whose creator holds its own snapshots is made by
+    /// [`Self::for_node`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        )
     }
 
     /// The snapshot of this node's policies.
     pub fn policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
+    /// matching status of its own face is asked: its `local-subscriber` and `local-queryable`
+    /// policies, read by its publications, its queries and its matching alike so that what is
+    /// counted is what is delivered. zenoh's router hands a publication of its session to that
+    /// session's subscribers in the session itself, whenever the destination admits it
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), and
+    /// zenoh-c's session is zenoh's; zenoh-pico's default build reaches none of its own
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
+    pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
+        match plane {
+            MatchPlane::Subscribers => self.policy.local_subscriber(),
+            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+        }
     }
 
     /// Hold the node's own machines to `limits`, the snapshot of session limits its creator
@@ -12751,7 +12770,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 false,
             );
         }
-        if destination.allows_local() {
+        if destination.allows_local() && self.counts_own(MatchPlane::Subscribers) {
             self.deliver_to_hosted_subscribers(true, own, Some(own_relative));
         }
         if destination.allows_remote() {
@@ -12898,16 +12917,25 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         calls: &local_publish::DeliveryScope<'_>,
     ) -> usize {
         let target = read_request_target(request);
+        let complete_required = matches!(target, Some(QueryTarget::AllComplete));
+        // The admin space the node hosts is one of its own queryables and follows the same rule:
+        // zenoh-pico's admin space is a queryable of its session like any other
+        // (`vendor/zenoh-pico/src/api/admin_space.c` @
+        // `ret = z_declare_queryable(zs, &admin_space_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`),
+        // which a query of that session reaches only through the local delivery its default build
+        // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
+        // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
+        let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
         let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
                 .filter(|lq| keyexpr_intersects(&lq.keyexpr, keyexpr))
-                .filter(|lq| !matches!(target, Some(QueryTarget::AllComplete)) || lq.complete)
+                .filter(|lq| !complete_required || lq.complete)
                 // The query is the node's own session's when it came from the `Local` face.
                 .filter(|lq| {
                     if inbound == LOCAL_FACE {
-                        lq.origin.allows_local()
+                        asks_own && lq.origin.allows_local()
                     } else {
                         lq.origin.allows_remote()
                     }
@@ -13138,7 +13166,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         };
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
-                locality.allows_local()
+                locality.allows_local() && self.counts_own(plane)
             } else {
                 locality.allows_remote()
             };
@@ -32795,13 +32823,13 @@ mod tests {
                 is_qos: false,
                 compression: false,
                 tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_runtime_tokio_test_support::fixture_policy(),
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
                 link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
                 join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                 max_sessions: None,
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                policy: wz_runtime_tokio_test_support::fixture_policy(),
                 limits: wz_session_core::limits::SessionLimits::BUILD,
             },
         )

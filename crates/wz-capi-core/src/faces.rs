@@ -1362,6 +1362,17 @@ impl QueryLeg<'_> {
     }
 }
 
+/// Whether a session or node under `policy` counts its own entities on `plane` for a write filter
+/// and a matching verdict, as its own put and get reach them: its `local-subscriber` policy for
+/// its subscribers and its `local-queryable` policy for its queryables, both off in zenoh-pico's
+/// own build and on in zenoh's and zenoh-c's.
+pub(crate) fn counts_own(policy: &SessionPolicy, plane: FilterPlane) -> bool {
+    match plane {
+        FilterPlane::Subscribers => policy.local_subscriber(),
+        FilterPlane::Queryables { .. } => policy.local_queryable(),
+    }
+}
+
 /// A zid as zenoh prints it, for the lines a peer writes of what it tells its faces
 /// ([`wz_runtime_tokio::route_trace`]): the text a router's lines and the tests' node names use.
 fn zid_text(zid: &[u8]) -> String {
@@ -1845,7 +1856,7 @@ mod face_watch_tests {
         SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy")
     }
@@ -2280,7 +2291,7 @@ mod no_liveliness_tables {
             let shared = SharedSession::new(
                 TokioTime::new(),
                 SessionZid::from([0x11; 16]),
-                SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy");
             let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
@@ -3551,6 +3562,12 @@ impl SharedSession {
     /// ABI admits a statement by, and what the node's own machines read, never the build.
     pub fn session_policy(&self) -> &SessionPolicy {
         &self.session_policy
+    }
+
+    /// Whether the session's own entities on `plane` count for a write filter and a matching
+    /// verdict ([`counts_own`]).
+    fn counts_own(&self, plane: FilterPlane) -> bool {
+        counts_own(&self.session_policy, plane)
     }
 
     /// The session limits the node runs under, as its creator resolved them: what the observer
@@ -7704,7 +7721,7 @@ impl SharedSession {
             plane,
             keyexpr,
             sink,
-            if count_local {
+            if count_local && self.counts_own(plane) {
                 Locality::Any
             } else {
                 Locality::Remote
@@ -7899,7 +7916,10 @@ impl SharedSession {
     ///
     /// The sessions are snapshotted out of the lock before they are consulted, as everywhere here.
     pub fn matching_verdict(&self, plane: FilterPlane, keyexpr: &str, locality: Locality) -> bool {
-        if locality.allows_local() && self.lock().local_entity_matches(plane, keyexpr, true) {
+        if locality.allows_local()
+            && self.counts_own(plane)
+            && self.lock().local_entity_matches(plane, keyexpr, true)
+        {
             return true;
         }
         if !locality.allows_remote() {
@@ -8034,7 +8054,7 @@ impl SharedSession {
             keyexpr,
             mapping_id: wire.mapping_id,
             ask,
-            count_local,
+            count_local: count_local && self.counts_own(plane),
             #[cfg(target_has_atomic = "64")]
             cache: None,
             plain: None,
@@ -9396,8 +9416,12 @@ mod matching_aggregate_tests {
     /// real router's answer.
     #[test]
     fn a_write_filter_starts_active_and_a_retracted_one_does_not_suppress() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let publisher = shared
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -9442,8 +9466,12 @@ mod matching_aggregate_tests {
     /// outlive it, or one that takes another filter's.
     #[test]
     fn a_write_filters_undeclaration_retires_its_matching_listeners() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let filter = |key: &str| {
             shared
                 .declare_write_filter(
@@ -9509,8 +9537,12 @@ mod matching_aggregate_tests {
         use wz_capi_port::SessionEngine;
         use wz_session_core::session_tables::FILTER_FACTS_WORDS;
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let schema = [0xff_u8, 0x00, 0xc3, 0x28];
         let declare = |key: &str, schema: Option<&[u8]>| {
             SessionEngine::declare_write_filter(
@@ -9570,8 +9602,12 @@ mod matching_aggregate_tests {
     fn the_port_refuses_a_write_filter_by_its_cause() {
         use wz_capi_port::{Refusal, SessionEngine};
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let declare = |shared: &SharedSession| {
             SessionEngine::declare_write_filter(
                 shared,
@@ -9601,8 +9637,12 @@ mod matching_aggregate_tests {
     fn the_port_refuses_a_declaration_by_its_cause() {
         use wz_capi_port::{Refusal, SessionEngine};
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let declare = |shared: &SharedSession| {
             SessionEngine::declare_entity_on_wire(
                 shared,
@@ -9650,8 +9690,12 @@ mod matching_aggregate_tests {
     /// declaration, or keeps its hold or its key past the undeclaration.
     #[test]
     fn a_write_filter_lends_its_key_with_the_declaration_it_holds() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let key = "wz/wf/lent";
         let hold = shared
             .acquire_keyexpr(key.to_owned())
@@ -9698,8 +9742,12 @@ mod matching_aggregate_tests {
     #[cfg(feature = "queryable")]
     #[test]
     fn a_queryable_lends_its_key_with_the_declaration_it_holds() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let key = "wz/qbl/lent";
         let hold = shared
             .acquire_keyexpr(key.to_owned())
@@ -9758,8 +9806,12 @@ mod matching_aggregate_tests {
     fn a_declaration_whose_key_declaration_is_full_is_refused() {
         use wz_capi_port::{Refusal, SessionEngine};
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let mut holds = Vec::new();
         while let Some(hold) = shared.acquire_keyexpr("wz/full".to_owned()) {
             holds.push(hold);
@@ -9848,8 +9900,12 @@ mod matching_aggregate_tests {
         use wz_capi_port::{Refusal, SessionEngine};
         use wz_session_core::query_options::QueryOptions;
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         /// Counts the callback's drop.
         struct Dropped(Arc<AtomicUsize>);
         impl Drop for Dropped {
@@ -9892,8 +9948,12 @@ mod matching_aggregate_tests {
     /// nothing recorded, where upstream's counter would wrap onto an id a live one holds.
     #[test]
     fn a_session_hands_out_its_last_entity_id_and_then_refuses() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         shared.lock().node_ids.hand_out_from(Some(u32::MAX));
         let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
 
@@ -9967,8 +10027,12 @@ mod matching_aggregate_tests {
     /// undeclare, as pico's write filter calls its listeners there.
     #[test]
     fn the_sessions_own_subscriber_counts_where_the_filter_counts_local_entities() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let counting = shared
             .declare_write_filter(
                 FilterPlane::Subscribers,
@@ -10027,6 +10091,55 @@ mod matching_aggregate_tests {
         shared.port_retract(remote_sub);
     }
 
+    /// A session whose `local-subscriber` policy is off, zenoh-pico's own value, counts none of
+    /// its own subscribers, as its put reaches none of them: a write filter and a matching
+    /// listener asked to count them see nothing, and nor does the session's verdict of its own
+    /// entities. Red on `SharedSession::counts_own` not being read where a filter or a listener
+    /// is declared, or by `matching_verdict`.
+    #[test]
+    fn a_session_that_delivers_to_none_of_its_own_counts_none_of_them() {
+        use wz_session_core::policy::Original;
+        let policy = SessionPolicy::of_original(Original::ZenohPico);
+        assert!(!policy.local_subscriber());
+        let shared =
+            SharedSession::new(TokioTime::new(), test_zid(), policy).expect("test host entropy");
+        let counting = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/local/**".to_owned(),
+                &WireKey::literal(),
+                None,
+                true,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        let heard = Arc::new(StdMutex::new(Vec::new()));
+        let log = heard.clone();
+        let sink: MatchingSink =
+            MatchingSink::shared(move |matching| log.lock().unwrap().push(matching));
+        shared.declare_plane_matching_listener(
+            FilterPlane::Subscribers,
+            "wz/local/a".to_owned(),
+            sink,
+            true,
+        );
+        let no_op: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
+        let local_sub = shared
+            .port_subscriber("wz/local/a".to_owned(), Locality::Any, no_op)
+            .expect("a session with ids left declares");
+        assert!(
+            shared.write_filter_active(counting),
+            "the session's own subscriber opens no filter of a session that counts none"
+        );
+        assert!(heard.lock().unwrap().is_empty());
+        assert!(!shared.matching_verdict(
+            FilterPlane::Subscribers,
+            "wz/local/a",
+            Locality::SessionLocal
+        ));
+        shared.port_retract(local_sub);
+    }
+
     /// The port's periodic job on this engine: a task of the `net` runtime that runs every period
     /// until it is stopped, and `stop_ticker` ends it for good. The count after the stop, and
     /// again a few periods later, is what says it ended and did not merely pause.
@@ -10036,8 +10149,12 @@ mod matching_aggregate_tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use wz_capi_port::Tickers;
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let runs = Arc::new(AtomicUsize::new(0));
         let count = runs.clone();
         let id = Tickers::start_ticker(
@@ -10082,8 +10199,12 @@ mod matching_aggregate_tests {
     /// different claim that only the drain establishes.
     #[test]
     fn publish_all_delivers_locally_with_no_face() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let seen = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10128,8 +10249,12 @@ mod matching_aggregate_tests {
     /// peer never reached its own queryable (open-debt item 914).
     #[test]
     fn a_faceless_get_issues_one_local_leg_where_its_destination_admits_one() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         for (destination, expected) in [
             (Locality::Any, vec![Locality::SessionLocal]),
             (Locality::SessionLocal, vec![Locality::SessionLocal]),
@@ -10154,8 +10279,12 @@ mod matching_aggregate_tests {
     /// not tell the difference (it declares `Any`).
     #[test]
     fn a_remote_origin_subscriber_is_not_widened_by_the_local_plane() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let hits = Arc::new(StdMutex::new(0usize));
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10191,8 +10320,12 @@ mod matching_aggregate_tests {
     /// put delivers on the wire and to nobody in-process.
     #[test]
     fn publish_aliased_all_delivers_locally_with_no_face() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let seen = Arc::new(StdMutex::new(Vec::<Vec<u8>>::new()));
         let sink_log = seen.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10248,8 +10381,12 @@ mod matching_aggregate_tests {
     /// is plain whatever subscribes here.
     #[test]
     fn a_plain_put_on_a_declared_key_steps_aside_for_a_local_subscriber() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let mapping = shared
             .declare_keyexpr("wz/plain/target".to_owned())
             .expect("the first alias id is not exhausted");
@@ -10337,7 +10474,9 @@ mod matching_aggregate_tests {
                 test_zid(),
                 SessionResources {
                     policy,
-                    ..SessionResources::under(SessionPolicy::defaults())
+                    ..SessionResources::under(SessionPolicy::of_original(
+                        wz_session_core::policy::Original::ZenohC,
+                    ))
                 },
             )
             .expect("test host entropy");
@@ -10375,8 +10514,12 @@ mod matching_aggregate_tests {
     /// registry holds no more has no entity to write for.
     #[test]
     fn a_bare_put_reads_the_plain_form_its_filter_keeps() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let mapping = shared
             .declare_keyexpr("wz/plain/kept".to_owned())
             .expect("the first alias id is not exhausted");
@@ -10416,8 +10559,12 @@ mod matching_aggregate_tests {
     fn the_port_keeps_a_publishers_set_in_its_filters_entry() {
         use wz_capi_port::SessionEngine;
 
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let declare = |key: &str| {
             SessionEngine::declare_write_filter(
                 &shared,
@@ -10473,8 +10620,12 @@ mod matching_aggregate_tests {
     /// counts the session's own entities, which this node's own subscriber matches, steps aside.
     #[test]
     fn a_plain_put_behind_a_write_filter_answers_as_the_filter_and_the_lane_do() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let mapping = shared
             .declare_keyexpr("wz/plain/filtered".to_owned())
             .expect("the first alias id is not exhausted");
@@ -10553,8 +10704,12 @@ mod matching_aggregate_tests {
     /// the faces had dropped.
     #[test]
     fn an_undeclared_alias_no_longer_delivers_locally() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let hits = Arc::new(StdMutex::new(0usize));
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10593,8 +10748,12 @@ mod matching_aggregate_tests {
     /// peer no longer has.
     #[test]
     fn a_key_acquired_twice_is_retracted_by_its_last_holder() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let hits = Arc::new(StdMutex::new(0usize));
         let sink_hits = hits.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10659,8 +10818,12 @@ mod matching_aggregate_tests {
     /// retracts the new declaration.
     #[test]
     fn an_entrys_going_spares_a_declaration_that_took_a_retracted_id_again() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
         let old = shared
             .acquire_keyexpr("wz/held/old".to_owned())
@@ -10709,8 +10872,12 @@ mod matching_aggregate_tests {
     /// what this change must leave alone.
     #[test]
     fn declare_keyexpr_still_gives_every_call_its_own_id() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let first = shared
             .declare_keyexpr("wz/res/own".to_owned())
             .expect("the first id is not exhausted");
@@ -10730,8 +10897,12 @@ mod matching_aggregate_tests {
     /// to the C subscriber.
     #[test]
     fn a_delete_reaches_the_local_plane_as_a_del() {
-        let shared = SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-            .expect("test host entropy");
+        let shared = SharedSession::new(
+            TokioTime::new(),
+            test_zid(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+        )
+        .expect("test host entropy");
         let kinds = Arc::new(StdMutex::new(Vec::<bool>::new()));
         let sink_kinds = kinds.clone();
         let sink: SubscriberSink = Arc::new(move || {
@@ -10775,8 +10946,12 @@ mod matching_aggregate_tests {
     /// A node whose plane registers the matching rows of the tests below.
     fn matching_node() -> Arc<SharedSession> {
         Arc::new(
-            SharedSession::new(TokioTime::new(), test_zid(), SessionPolicy::defaults())
-                .expect("test host entropy"),
+            SharedSession::new(
+                TokioTime::new(),
+                test_zid(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+            )
+            .expect("test host entropy"),
         )
     }
 
@@ -11121,7 +11296,9 @@ mod matching_aggregate_tests {
                 test_zid(),
                 SessionResources {
                     liveliness_to_self: to_self,
-                    ..SessionResources::under(SessionPolicy::defaults())
+                    ..SessionResources::under(SessionPolicy::of_original(
+                        wz_session_core::policy::Original::ZenohC,
+                    ))
                 },
             )
             .expect("test host entropy");
@@ -11193,7 +11370,9 @@ mod matching_aggregate_tests {
             test_zid(),
             SessionResources {
                 liveliness_to_self: true,
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -11307,7 +11486,7 @@ mod admission_tests {
         } else {
             LinkTieOrder::ZidNumber
         };
-        let mut handed = SessionPolicy::defaults();
+        let mut handed = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
         if handed.select_link_tie_order(other).is_err() {
             // The build allows one order: there is no other snapshot to hand.
             return;
@@ -11433,7 +11612,9 @@ mod face_up_order_tests {
                     policy: GossipPolicy::shipped(WhatAmI::Peer),
                     dials,
                 }),
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -11527,7 +11708,9 @@ mod face_up_order_tests {
                     },
                     dials,
                 }),
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -11635,7 +11818,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
@@ -11708,7 +11891,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(
@@ -11767,7 +11950,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
@@ -11828,7 +12011,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
@@ -12527,7 +12710,9 @@ mod face_up_order_tests {
         let shared = SharedSession::new_with_resources(
             TokioTime::new(),
             SessionZid::from([0x11; 16]),
-            SessionResources::under(SessionPolicy::defaults()),
+            SessionResources::under(SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            )),
         )
         .expect("test host entropy");
         let sent = std::cell::Cell::new(0usize);
@@ -12749,7 +12934,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
@@ -12835,7 +13020,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
@@ -12898,7 +13083,9 @@ mod face_up_order_tests {
             [0x11; 16].into(),
             SessionResources {
                 liveliness_to_self: true,
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -13001,7 +13188,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let sent = |pair: &wz_runtime_tokio_test_support::EstablishedPair| {
@@ -13061,7 +13248,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false));
@@ -13117,7 +13304,9 @@ mod face_up_order_tests {
             [0x11; 16].into(),
             SessionResources {
                 liveliness_to_self: true,
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -13185,7 +13374,9 @@ mod face_up_order_tests {
         let shared = SharedSession::new_with_resources(
             TokioTime::new(),
             SessionZid::from([0x11; 16]),
-            SessionResources::under(SessionPolicy::defaults()),
+            SessionResources::under(SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            )),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false), "slot 1");
@@ -13252,7 +13443,7 @@ mod face_up_order_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(1, &near.resp_actions, false));
@@ -13368,7 +13559,7 @@ mod aggregation_tests {
         let control = SharedSession::new(
             TokioTime::new(),
             [0x10; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(control.face_up(1, &control_link.resp_actions, false));
@@ -13389,7 +13580,9 @@ mod aggregation_tests {
             [0x11; 16].into(),
             SessionResources {
                 aggregation: aggregation.clone(),
-                ..SessionResources::under(SessionPolicy::defaults())
+                ..SessionResources::under(SessionPolicy::of_original(
+                    wz_session_core::policy::Original::ZenohC,
+                ))
             },
         )
         .expect("test host entropy");
@@ -13466,7 +13659,9 @@ mod batch_window_tests {
         let shared = SharedSession::new_with_resources(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionResources::under(SessionPolicy::defaults()),
+            SessionResources::under(SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            )),
         )
         .expect("test host entropy");
         // Declared before any face exists, so each face is owed its declaration as it comes up.
@@ -13618,7 +13813,7 @@ mod sink_release_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x12; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
@@ -13657,7 +13852,7 @@ mod sink_release_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x13; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let flag = Arc::new(AtomicBool::new(false));
@@ -13766,7 +13961,7 @@ mod sink_release_tests {
             SharedSession::new(
                 TokioTime::new(),
                 [zid; 16].into(),
-                SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy"),
         )
@@ -14142,7 +14337,7 @@ mod send_deferral_tests {
             SharedSession::new(
                 TokioTime::new(),
                 [0x11; 16].into(),
-                SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy"),
         );
@@ -14218,12 +14413,15 @@ mod send_deferral_tests {
             tx_queue: TxQueueConf {
                 wait_before_drop_us: AN_HOUR_US,
                 wait_before_close_us: AN_HOUR_US,
-                ..TxQueueConf::of_snapshot(&SessionPolicy::defaults(), &SessionLimits::BUILD)
+                ..TxQueueConf::of_snapshot(
+                    &SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+                    &SessionLimits::BUILD,
+                )
             },
             link_rx: Default::default(),
             join_rule: wz_session_core::multicast_params::GroupJoinRule::Zenoh,
             max_sessions: None,
-            policy: SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,
         }
     }
@@ -14265,7 +14463,7 @@ mod send_deferral_tests {
             SharedSession::new(
                 TokioTime::new(),
                 [0x11; 16].into(),
-                SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy"),
         );
@@ -14444,7 +14642,7 @@ mod send_deferral_tests {
     ) -> FaceAndGroup {
         face_and_group_under(
             params,
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             crate::drive::GroupDeclarations::None,
         )
         .await
@@ -14612,7 +14810,7 @@ mod ext_listener_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = SessionEngine::ext_listeners(&shared).expect("an advanced session holds rows");
@@ -14638,7 +14836,7 @@ mod ext_listener_tests {
         use wz_capi_port::ext_listeners::ExtListenerRows;
         use wz_session_core::policy::AdvancedMissSelfRetract;
         for value in [AdvancedMissSelfRetract::Off, AdvancedMissSelfRetract::On] {
-            let mut policy = SessionPolicy::defaults();
+            let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
             if policy.select_advanced_miss_self_retract(value).is_err() {
                 assert_eq!(value, AdvancedMissSelfRetract::On, "every build admits off");
                 continue;
@@ -14674,7 +14872,7 @@ mod token_id_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
@@ -14723,7 +14921,7 @@ mod token_id_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let id = LISTENER_FACE_STRIDE + 1;
@@ -14753,7 +14951,7 @@ mod token_id_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &pair.resp_actions, false));
@@ -14781,7 +14979,7 @@ mod token_id_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let replayed = shared
@@ -14821,7 +15019,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         assert!(shared.local_session().shares_application_half());
@@ -14835,7 +15033,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = || {
@@ -14873,7 +15071,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = |session: &TokioSession| {
@@ -14921,7 +15119,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = || {
@@ -14960,7 +15158,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = || {
@@ -14988,7 +15186,7 @@ mod plane_half_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let rows = || {
@@ -15029,7 +15227,7 @@ mod face_match_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let replayed = shared.declare_matching_listener(
@@ -15069,7 +15267,7 @@ mod face_match_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let observed = Arc::new(StdMutex::new(Vec::new()));
@@ -15207,7 +15405,7 @@ mod write_filter_scope_tests {
     /// (`policy-selection` reaches the session core through the runtime), so a value it leaves out
     /// is a broken test build and fails here rather than passing unrun.
     fn node_under(scope: WriteFilterScope) -> SharedSession {
-        let mut policy = SessionPolicy::defaults();
+        let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
         policy
             .select_write_filter_scope(scope)
             .expect("the test build keeps every value of write-filter-scope in its domain");
@@ -15426,7 +15624,7 @@ mod write_filter_scope_tests {
             (WriteFilterScope::Link, (0, 1)),
             (WriteFilterScope::Session, (1, 1)),
         ] {
-            let mut policy = SessionPolicy::defaults();
+            let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC);
             policy
                 .select_write_filter_scope(scope)
                 .expect("the test build keeps every value of write-filter-scope in its domain");
@@ -15538,7 +15736,7 @@ mod dispatch_wake_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let face = LISTENER_FACE_STRIDE + 1;
@@ -15590,7 +15788,7 @@ mod dispatch_wake_tests {
             SharedSession::new(
                 TokioTime::new(),
                 [0x11; 16].into(),
-                SessionPolicy::defaults(),
+                SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             )
             .expect("test host entropy"),
         );
@@ -15743,7 +15941,7 @@ mod dispatch_wake_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let face = LISTENER_FACE_STRIDE + 1;
@@ -15987,7 +16185,9 @@ mod face_reception_tests {
     /// twice; the count is read once the face's drive has handled both frames.
     async fn heard_through(face: u64, dialled: bool, before: bool) -> usize {
         heard_under(
-            SessionResources::under(SessionPolicy::defaults()),
+            SessionResources::under(SessionPolicy::of_original(
+                wz_session_core::policy::Original::ZenohC,
+            )),
             face,
             dialled,
             before,
@@ -16141,7 +16341,9 @@ mod face_reception_tests {
             )),
             links: vec![(LISTEN_AT.to_owned(), KeyWireForm::Shared)],
         };
-        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        let mut resources = SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ));
         resources.key_ids = KeyIdPlan::new(
             &at_open,
             KeyWireForm::Declared,
@@ -16324,7 +16526,9 @@ mod face_reception_tests {
             |_| {},
         )
         .await;
-        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        let mut resources = SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ));
         if resources
             .session_limits
             .select_max_subscriptions(Quota::at_most(1))
@@ -16365,7 +16569,10 @@ mod face_reception_tests {
     #[cfg(feature = "shared-key-ids")]
     #[tokio::test(start_paused = true)]
     async fn both_subscriptions_are_told_to_an_accepted_face() {
-        both_subscriptions_are_told_under(SessionPolicy::defaults()).await;
+        both_subscriptions_are_told_under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ))
+        .await;
     }
 
     /// Under the policies of a deployment of fixed key ids, whose declarations are replayed paced.
@@ -16393,7 +16600,9 @@ mod face_reception_tests {
     /// does, hears on an accepted face as well.
     #[tokio::test(start_paused = true)]
     async fn a_node_that_ends_its_push_hears_on_an_accepted_face() {
-        let mut resources = SessionResources::under(SessionPolicy::defaults());
+        let mut resources = SessionResources::under(SessionPolicy::of_original(
+            wz_session_core::policy::Original::ZenohC,
+        ));
         resources.initial_interest = true;
         let face = LISTENER_FACE_STRIDE + 1;
         assert_eq!(heard_under(resources, face, false, true, None).await, 2);
@@ -16415,7 +16624,7 @@ mod link_set_read_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let sink: SubscriberSink = Arc::new(|| Box::new(|_sample: &SampleRef<'_>| {}));
@@ -16486,7 +16695,7 @@ mod link_set_read_tests {
         let shared = SharedSession::new(
             TokioTime::new(),
             [0x11; 16].into(),
-            SessionPolicy::defaults(),
+            SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
         )
         .expect("test host entropy");
         let limited = shared

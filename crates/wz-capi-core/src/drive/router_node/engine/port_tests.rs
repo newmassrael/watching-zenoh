@@ -123,6 +123,7 @@ fn plan_stating(
         whatami,
         StatedEndpoints { connect, listen },
         Some(&document),
+        wz_runtime_tokio::policy::Original::ZenohC,
     )
     .expect("a document a session opens on")
 }
@@ -856,6 +857,107 @@ fn a_matching_listener_through_the_port_follows_a_subscriber_of_the_other_node()
         "an undeclared matching listener was told"
     );
     other.undeclare_entity(again);
+}
+
+/// A router node on loopback opened under `handed`, listening on a port it chooses.
+fn open_node_under(handed: wz_session_core::policy::SessionPolicy) -> Arc<RouterState> {
+    let plan = OpenPlan::resolve_under(
+        WhatAmI::Router,
+        StatedEndpoints {
+            connect: Vec::new(),
+            listen: vec![format!(
+                "tcp/127.0.0.1:{}",
+                wz_runtime_tokio_test_support::free_port()
+            )],
+        },
+        Some(r#"{ mode: "router", scouting: { multicast: { enabled: false } } }"#),
+        |_| wz_session_core::policy_document::Resolved::unchanged(handed),
+    )
+    .expect("a document a router opens on");
+    Arc::new(
+        plan.into_arguments(abi_choices())
+            .run_node(NodeRole::Router)
+            .expect("the node opens"),
+    )
+}
+
+/// A node counts its own subscriber, for a matching listener and a write filter that ask for the
+/// session's own, only where its snapshot's `local-subscriber` is on, as a session does: zenoh-c's
+/// snapshot counts it and zenoh-pico's does not. Turned red by a node that counts its own
+/// entities whatever its snapshot (`counts_own` not read where a listener or a filter is
+/// declared).
+#[test]
+fn a_node_counts_its_own_subscriber_only_under_its_local_subscriber_policy() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::ZenohC, true), (Original::ZenohPico, false)] {
+        let handed = SessionPolicy::of_original(original);
+        if handed.local_subscriber() != own {
+            // The build's domain holds one value, which both originals open at.
+            continue;
+        }
+        let node = open_node_under(handed);
+        let engine = node.as_engine();
+        let subscriber = engine
+            .declare_entity_on_wire(
+                "wz/port/own/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: wz_capi_port::SubscriberSink::shared(
+                        |_: &wz_session_core::sink::SampleRef<'_>| {},
+                    ),
+                },
+            )
+            .expect("a node with ids left declares")
+            .id;
+        let told: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let sink = Arc::clone(&told);
+        let listener = engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "wz/port/own/a",
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    sink.lock().unwrap().push(matching)
+                }),
+                true,
+            )
+            .expect("a node holds every matching listener it is asked for");
+        if own {
+            assert!(
+                eventually(|| told.lock().unwrap().last() == Some(&true)),
+                "{original:?}: the listener was not told of the node's own subscriber"
+            );
+        } else {
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !told.lock().unwrap().contains(&true),
+                "{original:?}: the listener counted the node's own subscriber"
+            );
+        }
+        let filter = engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "wz/port/own/b",
+                &WireKey::literal(),
+                None,
+                true,
+                None,
+            )
+            .expect("a node keeps every filter")
+            .id;
+        assert_eq!(
+            node.engine
+                .filter_facts(filter)
+                .map(|(_, _, counts)| counts),
+            Some(own),
+            "{original:?}: the filter's count of the node's own"
+        );
+        engine.undeclare_write_filter(filter);
+        engine.undeclare_matching_listener(listener);
+        engine.undeclare_entity(subscriber);
+        node.close();
+    }
 }
 
 /// A write filter's record keeps its entity's schema as given, a non-UTF-8 one included, and the

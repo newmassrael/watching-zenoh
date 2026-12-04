@@ -92,6 +92,15 @@ pub fn scout_interface_addresses() -> Option<Vec<IpAddr>> {
     }
 }
 
+/// Whether a scouting window whose interface walk gave `walked` ([`scout_interface_addresses`])
+/// asks on the family wildcard where it has no interface to ask on: always where the build could
+/// not walk the interfaces (`None`), the wildcard standing in for the walk it cannot make; where
+/// the walk ran, only where `asked`, the session's `scout-wildcard-ask` policy: on as zenoh's
+/// scout asks on `[::]`, off as zenoh-pico's, which finds nobody with no interface.
+pub fn asks_on_the_wildcard(walked: Option<&[IpAddr]>, asked: bool) -> bool {
+    walked.is_none() || asked
+}
+
 /// Bind one ask socket per address in `locals`, and say which addresses
 /// refused.
 ///
@@ -117,13 +126,16 @@ pub fn scout_interface_addresses() -> Option<Vec<IpAddr>> {
 /// sent.
 ///
 /// `policy` is the snapshot of the node that scouts: each socket sets
-/// `IP_MULTICAST_LOOP` as its `multicast-loopback` value says.
+/// `IP_MULTICAST_LOOP` as its `multicast-loopback` value says. `wildcard` says whether a window
+/// with no address in `locals` asks on one socket bound to the family wildcard
+/// ([`asks_on_the_wildcard`]); without it such a window has no ask socket.
 pub async fn bind_scout_sockets(
     group: IpAddr,
     port: u16,
     locals: &[IpAddr],
     ttl: Option<u32>,
     policy: &SessionPolicy,
+    wildcard: bool,
 ) -> (Vec<UdpDriver>, Vec<(IpAddr, io::Error)>) {
     let mut bound = Vec::new();
     let mut refused = Vec::new();
@@ -153,7 +165,7 @@ pub async fn bind_scout_sockets(
             Err(error) => refused.push((*local, error)),
         }
     }
-    if locals.is_empty() {
+    if locals.is_empty() && wildcard {
         // Upstream's floor: a host with no interface to name (Windows answers none, and so does a
         // host with no multicast interface up) scouts from ONE socket bound to the family
         // wildcard on an ephemeral port, its egress left to the kernel
@@ -455,6 +467,7 @@ mod tests {
             &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
             None,
             &DEFAULTS,
+            true,
         )
         .await;
         let (fan, shape) =
@@ -490,7 +503,7 @@ mod tests {
             IpAddr::V4(Ipv4Addr::LOCALHOST),
             IpAddr::V4(Ipv4Addr::LOCALHOST),
         ];
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &locals, None, &DEFAULTS).await;
+        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &locals, None, &DEFAULTS, true).await;
         assert!(refused.is_empty(), "loopback must bind: {refused:?}");
         assert_eq!(ask.len(), 2, "one ask socket per offered address");
 
@@ -527,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn an_address_that_cannot_be_a_pin_is_refused_by_name() {
         let locals = vec![IpAddr::V4(Ipv4Addr::LOCALHOST), OTHER_FAMILY];
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &locals, None, &DEFAULTS).await;
+        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &locals, None, &DEFAULTS, true).await;
         assert_eq!(ask.len(), 1, "the address that can pin still binds");
         assert_eq!(refused.len(), 1, "and the one that cannot is reported");
         assert_eq!(refused[0].0, OTHER_FAMILY, "named, not counted");
@@ -564,7 +577,7 @@ mod tests {
     #[tokio::test]
     async fn each_ask_socket_leaves_by_the_interface_it_was_given() {
         let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[local], None, &DEFAULTS).await;
+        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[local], None, &DEFAULTS, true).await;
         assert!(refused.is_empty(), "loopback must bind: {refused:?}");
         assert_eq!(ask.len(), 1);
         assert_eq!(
@@ -603,7 +616,8 @@ mod tests {
                 continue;
             }
             let local = IpAddr::V4(Ipv4Addr::LOCALHOST);
-            let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[local], None, &policy).await;
+            let (ask, refused) =
+                bind_scout_sockets(GROUP, 7446, &[local], None, &policy, true).await;
             assert!(refused.is_empty(), "loopback must bind: {refused:?}");
             assert_eq!(ask.len(), 1);
             let sending = ask[0].sending_socket().expect("the ask socket sends");
@@ -625,7 +639,7 @@ mod tests {
     /// shape must say that nothing fell back to the group socket.
     #[tokio::test]
     async fn an_empty_offer_binds_one_unpinned_ask_socket_of_its_own() {
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[], None, &DEFAULTS).await;
+        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[], None, &DEFAULTS, true).await;
         assert!(refused.is_empty(), "the floor binds: {refused:?}");
         assert_eq!(ask.len(), 1, "one socket asks");
         let local = ask[0].local_addr().expect("the ask socket's own address");
@@ -646,5 +660,46 @@ mod tests {
             !shape.fell_back_to_group,
             "the group socket only receives while an ask socket exists"
         );
+    }
+
+    /// An empty offer of a window that does not ask on the wildcard binds nothing, as zenoh-pico's
+    /// scout opens no link with no interface; a window asks on the wildcard where the build could
+    /// not walk the interfaces whatever its policy, and where the walk found none only under its
+    /// `scout-wildcard-ask` policy. Turned red by a floor bound whatever the window says, or one
+    /// the policy cannot turn on.
+    #[tokio::test]
+    async fn an_empty_offer_binds_the_wildcard_only_where_the_window_asks_on_it() {
+        use crate::policy::{Original, ScoutWildcardAsk};
+        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[], None, &DEFAULTS, false).await;
+        assert!(ask.is_empty(), "no ask socket");
+        assert!(refused.is_empty(), "and nothing refused");
+        assert!(
+            asks_on_the_wildcard(None, false),
+            "it stands in for the walk"
+        );
+        assert!(!asks_on_the_wildcard(Some(&[]), false), "off unless asked");
+        assert!(asks_on_the_wildcard(Some(&[]), true), "on where asked");
+        let mut policy = SessionPolicy::defaults();
+        let holds_on = policy
+            .select_scout_wildcard_ask(ScoutWildcardAsk::On)
+            .is_ok();
+        assert_eq!(
+            policy.scout_wildcard_ask(),
+            holds_on || DEFAULTS.scout_wildcard_ask()
+        );
+        if !ScoutWildcardAsk::STATED {
+            assert!(
+                !DEFAULTS.scout_wildcard_ask(),
+                "the declared default is zenoh-pico's"
+            );
+            let of = |original| SessionPolicy::of_original(original).scout_wildcard_ask();
+            assert_eq!(
+                of(Original::Zenoh),
+                holds_on,
+                "zenoh's scout asks on the wildcard"
+            );
+            assert_eq!(of(Original::ZenohC), holds_on, "and zenoh-c's");
+            assert!(!of(Original::ZenohPico), "zenoh-pico's does not");
+        }
     }
 }

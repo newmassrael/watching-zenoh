@@ -243,7 +243,7 @@ fn target_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
 /// The code a refused target answers.
 fn target_refusal(refusal: PeerTargetError) -> ZResult {
     match refusal {
-        PeerTargetError::PolicyOff => WZ_CAPI_C_E_POLICY_OFF,
+        PeerTargetError::PolicyOff(_) => WZ_CAPI_C_E_POLICY_OFF,
         PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_EINVAL,
     }
 }
@@ -595,22 +595,27 @@ pub unsafe extern "C" fn wz_capi_c_liveliness_get_ext(
 mod tests {
     use super::*;
 
-    /// What a declaration states, admitted under the build defaults: the snapshot an open
-    /// resolves until a document states a policy.
-    fn entity_links(ext: Option<&wz_capi_c_entity_ext_t>) -> Result<LinkRestriction, ZResult> {
-        super::admitted_by(ext, &SessionPolicy::defaults())
+    /// The snapshot an open of this ABI resolves until a document states a policy: zenoh-c's
+    /// own values.
+    fn opened() -> SessionPolicy {
+        SessionPolicy::of_original(crate::session::STANDS_IN_FOR)
     }
 
-    /// What a publish states, admitted under the build defaults.
+    /// What a declaration states, admitted under the snapshot an open resolves.
+    fn entity_links(ext: Option<&wz_capi_c_entity_ext_t>) -> Result<LinkRestriction, ZResult> {
+        super::admitted_by(ext, &opened())
+    }
+
+    /// What a publish states, admitted under the snapshot an open resolves.
     fn publish_statement(
         ext: Option<&wz_capi_c_publish_ext_t>,
     ) -> Result<PublishStatement, ZResult> {
-        super::admitted_by(ext, &SessionPolicy::defaults())
+        super::admitted_by(ext, &opened())
     }
 
-    /// What a query states, admitted under the build defaults.
+    /// What a query states, admitted under the snapshot an open resolves.
     fn query_statement(ext: Option<&wz_capi_c_query_ext_t>) -> Result<QueryStatement, ZResult> {
-        super::admitted_by(ext, &SessionPolicy::defaults())
+        super::admitted_by(ext, &opened())
     }
 
     /// Each statement is admitted by the snapshot it is handed and not by the build: a snapshot
@@ -869,7 +874,7 @@ mod tests {
             WZ_CAPI_C_E_POLICY_OFF
         );
         assert_eq!(
-            target_refusal(PeerTargetError::PolicyOff),
+            target_refusal(PeerTargetError::PolicyOff(peer_target::TargetPolicy::Query)),
             WZ_CAPI_C_E_POLICY_OFF
         );
         assert_eq!(target_refusal(PeerTargetError::Empty), Z_EINVAL);

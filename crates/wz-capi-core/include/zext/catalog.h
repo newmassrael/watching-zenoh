@@ -96,7 +96,7 @@ typedef struct zext_message_entry_t {
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or text; Z_EINVAL (-75) for text that is
  * not UTF-8; ZEXT_ERR_CONFIG_INVALID_VALUE for a catalog refused. */
-#if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
+#if defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_message_catalog_new(zext_owned_message_catalog_t *this_, const char *text,
                          z_owned_string_t *refusal);
@@ -145,7 +145,7 @@ ZEXT_API uint32_t ZEXT_CALL zext_message_catalog_get_supervision_start_delay(
  * rollover; ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not publish the
  * message, the message is not protected or an option is refused, refusal
  * saying why; ZEXT_ERR_NULL for a NULL catalog or this_. */
-#if defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1
+#if defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_from_catalog(
     zext_owned_e2e_sender_t *this_,
     const zext_loaned_message_catalog_t *catalog, size_t index, size_t node,
@@ -164,7 +164,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_sender_from_catalog(
  * ZEXT_ERR_CONFIG_INVALID_VALUE when the node does not subscribe to the message
  * or it is not protected, refusal saying why; ZEXT_ERR_NULL for a NULL catalog
  * or this_. */
-#if defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1
+#if defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_from_catalog(
     zext_owned_e2e_receiver_t *this_,
     const zext_loaned_message_catalog_t *catalog, size_t index, size_t node,
@@ -185,7 +185,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_e2e_receiver_from_catalog(
  * or its reception is not supervised; the code of
  * zext_stream_supervisor_add when the supervisor refuses a row, the rows
  * before it added and counted in written; ZEXT_ERR_NULL for a NULL argument. */
-#if defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1
+#if defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1
 ZEXT_API z_result_t ZEXT_CALL zext_message_catalog_get_supervision_rows(
     const zext_loaned_message_catalog_t *this_, size_t index, size_t node,
     size_t *out_rows, z_owned_string_t *refusal);
@@ -205,7 +205,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_message_catalog_null(zext_owned_message_catalog_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_message_catalog_check(const zext_owned_message_catalog_t *this_);
-#endif /* WZ_FEATURE_MESSAGE_CATALOG */
+#endif /* ZEXT_FEATURE_MESSAGE_CATALOG */
 
 /* ================================================ pointer types of the doors (rule D1) */
 

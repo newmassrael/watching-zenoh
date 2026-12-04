@@ -58,10 +58,14 @@ lanes in a wave edit the same header.
 
 **Rule.** No baseline of the C ABI is ever frozen (owner's ruling,
 2026-12-04). Whenever a better structure is found it is taken, whatever it
-costs. Within one ABI major the surface only grows: each addition moves the
-revision (V1). A break, anything `capi_abi_baseline_gate.py --write` calls
-one, is allowed at any time and moves the ABI major in the same commit, with
-the revision and a reason recorded in each baseline's changes. The major is
+costs. Within one ABI major a release has shipped the surface only grows:
+each addition moves the revision (V1). A break, anything
+`capi_abi_baseline_gate.py --write` calls one, is allowed at any time and
+moves the revision with a reason recorded in each baseline's changes; within a
+shipped major (`WZ_CAPI_PICO_RELEASED_MAJORS` in `revision.rs`, the one
+record, which the package's `--release` holds) it moves the ABI major in the
+same commit too. Before a major ships no program can be built against it, so
+its breaks move the revision alone. The major is
 one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
 `crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
 (V5), the gate reads it with the package script's reader, `zext_version_info`
@@ -172,7 +176,7 @@ spelling, lets the gate (G2) and every reader treat it alike.
 **Rule.** `z_result_t zext_version_info(zext_version_info_t *out)` is
 exported by every build, whatever its features. Its sized struct carries
 `abi_major`, `revision`, the layout bits (pointer width and the
-`Z_FEATURE_*` / `WZ_FEATURE_*` arms that change a struct's layout) and the
+`Z_FEATURE_*` / `ZEXT_FEATURE_*` arms that change a struct's layout) and the
 engine. The header defines `ZEXT_ABI_REVISION`. The documented start-up
 check is: runtime `revision >= ZEXT_ABI_REVISION`, the majors equal, and the
 layout bits equal. The DLL carries a PE `VERSIONINFO` resource with the same
@@ -256,11 +260,11 @@ OpenGL extension queries.
 
 ### D2. The feature macros are part of the surface
 
-**Rule.** The ABI gate's population includes the `WZ_FEATURE_*` and
+**Rule.** The ABI gate's population includes the `ZEXT_FEATURE_*` and
 `ZEXT_HAS_*` macros that a program compiles by. Renaming one, or removing
 one, is a recorded change.
 
-**Rationale.** A program written as `#if WZ_FEATURE_X` breaks as surely as
+**Rationale.** A program written as `#if ZEXT_FEATURE_X` breaks as surely as
 one that calls a removed door.
 
 **Precedent.** zenoh-pico's `Z_FEATURE_*` in its generated `config.h`.
@@ -652,7 +656,7 @@ cannot be forward-declared, and C++ mangles its name by its typedef.
 
 ### H1. Feature guards on functions only
 
-**Rule.** `WZ_FEATURE_*` guards wrap function declarations only. Types,
+**Rule.** `ZEXT_FEATURE_*` guards wrap function declarations only. Types,
 constants and error codes are declared in every build.
 
 **Rationale.** A program that names a type in a struct of its own must
@@ -668,7 +672,7 @@ the commands are what one checks for.
 only under a `Z_FEATURE_*` follows that type's condition: a struct with such
 a member, the member of a union or struct that holds it, and a
 `zext_pfn_X_t` with such a parameter are declared under the same
-`Z_FEATURE_*`, and under nothing else (a `WZ_FEATURE_*` still never guards a
+`Z_FEATURE_*`, and under nothing else (a `ZEXT_FEATURE_*` still never guards a
 type). Such a member never decides the size of what holds it, so the layout
 is one in every build, and the header check compiles every header under a
 zenoh-pico configuration with those features off as well as with all on and
@@ -694,7 +698,7 @@ OpenSSL 3's `core_dispatch.h` for providers.
 
 **Rule.** A door that exists so a test can force a state
 (`zext_session_hold_transmit`) is a test hook of wz, not its product API: it
-is declared in `zext_testing.h`, inside `#if WZ_FEATURE_TESTING_DOORS`, and
+is declared in `zext_testing.h`, inside `#if ZEXT_FEATURE_TESTING_DOORS`, and
 exported only by a build with the capability `testing-doors` (default off,
 `deploy/wz-config.toml`), which the capability of every such door implies
 (`transmit-hold`, the engine's hold behind that door). wz's own test builds

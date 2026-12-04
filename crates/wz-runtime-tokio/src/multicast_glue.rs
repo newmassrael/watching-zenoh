@@ -2978,7 +2978,9 @@ mod tests {
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             join_rule: GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         }
     }
@@ -3194,7 +3196,9 @@ mod tests {
             },
             join_rule: GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
         assert_eq!(group.tx_queue, operator);
@@ -3229,7 +3233,9 @@ mod tests {
             beacon,
             join_rule: GroupJoinRule::Zenoh,
             max_sessions: Some(9),
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         });
         assert_eq!(group.join_rule, GroupJoinRule::Zenoh);

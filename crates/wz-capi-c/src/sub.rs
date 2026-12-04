@@ -795,7 +795,7 @@ mod tests {
             SharedSession::new(
                 wz_runtime_tokio::runtime_impl::TokioTime::new(),
                 [0x5a; 16].into(),
-                wz_session_core::policy::SessionPolicy::defaults(),
+                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             )
             .expect("test host entropy"),
         );

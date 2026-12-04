@@ -514,7 +514,7 @@ opt-level = "s"
 # `TCP_KEEPALIVE` there. ring 0.17.14 compiles for QNX but has no entropy source for it
 # (`SystemRandom` implements nothing), and quinn-udp 0.5.14 asks for an IP option `libc` does not
 # declare there. Each copy below is upstream's with one arm changed; what it changes, why, and when
-# to delete it are in its `WZ-PATCH.md`. Each reaches every crate that uses it and is identical to
+# to delete it are in its `PATCH-NOTE.md`. Each reaches every crate that uses it and is identical to
 # upstream on every other target. tokio was patched here until 1.54.1, whose QNX peer credentials
 # come from `getpeereid`, which `libc` declares on both network stacks.
 [patch.crates-io]

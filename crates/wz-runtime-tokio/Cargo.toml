@@ -177,7 +177,21 @@ default = [
     "query-reply-err",
     "query-source-info",
     "query-value",
+    "local-subscriber",
+    "local-queryable",
+    "interest-future",
+    "interest-answer",
 ]
+# `local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`
+# (deploy/wz-config.toml): a session of this runtime has the code of each in every build and runs
+# it where its policy of the same name is on; the feature puts `on` in that policy's domain, so a
+# session opened as zenoh's runs as zenoh does. A build without it has only `off`, as zenoh-pico's
+# default build: a C ABI crate takes this crate without its defaults and names the capability
+# itself, so one that leaves the capability out keeps `on` out of the domain.
+local-subscriber = ["wz-session-core/carries-local-subscriber"]
+local-queryable = ["wz-session-core/carries-local-queryable"]
+interest-future = ["wz-session-core/carries-interest-future"]
+interest-answer = ["wz-session-core/carries-interest-answer"]
 # R311dz — liveliness-* / declare-{subscriber,queryable} additionally
 # forward to the wz-session-core same-named gate-only feature so the
 # migrated `ApplicationLayerObserver` field for that domain is composed
@@ -2192,9 +2206,12 @@ wz-runtime-core = { path = "../wz-runtime-core", features = ["alloc"] }
 # (`zenoh_config`, `RouterForwarder::with_south_partition`).
 # `handshake-regions`: the region name and the bound of each handshake, which this runtime's nodes
 # place their faces by.
-# `interest-future`: a session of this runtime answers the Interests its peer asks, in every
-# mode, and keeps each to answer what is declared later (it brings `interest-answer`); its nodes
-# take sessions and join groups.
+# `interest-future`: a session of this runtime has the code that answers the Interests its peer
+# asks and keeps each to answer what is declared later (it brings `interest-answer`); its nodes
+# take sessions and join groups. A session answers a unicast face where its `interest-answer`
+# policy is on and its group's members whatever is named, and keeps a row where that or its
+# `interest-future` policy is; whether `on` is in the build's domain is this crate's features of
+# the same names.
 # `policy-selection`: the runtime resolves the policies of a zenoh document (`zenoh_config`), so
 # every value a build does not leave out of a policy's domain stays selectable.
 # `link-wire-reports`: this runtime's drivers queue their writes (the writer queues) and a QUIC

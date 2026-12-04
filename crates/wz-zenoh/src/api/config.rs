@@ -206,6 +206,13 @@ impl Config {
     }
 }
 
+/// The upstream implementation this API stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the configuration state nothing
+/// (`SessionPolicy::of_original`), so a plain build runs as zenoh does.
+#[cfg(feature = "engine-tokio")]
+pub(crate) const STANDS_IN_FOR: wz_session_core::policy::Original =
+    wz_session_core::policy::Original::Zenoh;
+
 /// `overrides` resolved over the build defaults with no document: what the build refuses of them
 /// whatever document they are stated beside.
 #[cfg(feature = "open-policies")]
@@ -365,6 +372,8 @@ impl ExtStatements {
             .map_err(|refusals| zerror!("the `{EXT_MEMBER}` member is refused: {refusals}").into())
     }
 
+    /// The member over the snapshot a session of this API opens from, zenoh's own behaviour
+    /// where the build states none ([`STANDS_IN_FOR`]), then the open's own layer.
     #[cfg(feature = "engine-tokio")]
     fn resolve(&self) -> ZResult<wz_session_core::policy_document::Resolved> {
         use wz_session_core::{
@@ -378,7 +387,7 @@ impl ExtStatements {
             statements: LayerStated::Set(&self.policies),
             ..Overrides::default()
         };
-        resolve_document_under(SessionPolicy::defaults(), &tree, overrides)
+        resolve_document_under(SessionPolicy::of_original(STANDS_IN_FOR), &tree, overrides)
             .map_err(|refusals| zerror!("the `{EXT_MEMBER}` member is refused: {refusals}").into())
     }
 }
@@ -1137,15 +1146,14 @@ mod tests {
             r#"{ zext: { policies: { "subscriber-overload": "block", "key-set": "open" } } }"#;
         let config = Config::from_json5(document).unwrap();
         let tree = parse(document).unwrap();
+        let opened = SessionPolicy::of_original(super::STANDS_IN_FOR);
         assert_eq!(
             config.resolve_policies().ok(),
-            policy_document::resolve_document(SessionPolicy::defaults(), &tree).ok()
+            policy_document::resolve_document(opened, &tree).ok()
         );
         assert_eq!(
             Config::default().resolve_policies().ok(),
-            Some(policy_document::Resolved::unchanged(
-                SessionPolicy::defaults()
-            ))
+            Some(policy_document::Resolved::unchanged(opened))
         );
         let refused =
             Config::from_json5(r#"{ zext: { profile: "no-such-profile", colour: "blue" } }"#)

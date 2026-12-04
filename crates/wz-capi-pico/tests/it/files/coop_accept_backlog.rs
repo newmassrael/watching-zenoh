@@ -9,27 +9,33 @@
 //! all open, one after another, and a connection is not closed unread for arriving while the one
 //! handshake is held.
 //!
-//! The one handshake is held by a bare TCP client that sends nothing, and a second one waits
-//! behind it; three peers then dial at once. The bare clients are let go well inside the accept
-//! timeout, so the peers' handshakes follow at once.
+//! The first test holds the one handshake with a bare TCP client that sends nothing, and a second
+//! one waits behind it; three peers then dial at once. The bare clients are let go well inside the
+//! accept timeout, so the peers' handshakes follow at once. The second opens, at once, stable
+//! sessions of both modes and sessions that open and close over and over beside them, each with a
+//! liveliness token the listener's subscriber is told of, as a long run of a program does: every
+//! open succeeds and the listener ends holding each stable session.
 //!
 //! ```text
 //! cargo test -p wz-capi-pico --features object-pool --test it files::coop_accept_backlog::
 //! ```
 #![cfg(all(feature = "os-host", feature = "peer", feature = "multi-thread"))]
 
-use std::ffi::{c_void, CString};
+use std::ffi::{c_void, CStr, CString};
 use std::io::Read;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid};
+use wz_capi_pico::zid::{
+    z_closure_zid, z_closure_zid_move, z_id_t, z_info_peers_zid, z_moved_closure_zid_t,
+};
 use wz_capi_pico::{
-    z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
-    z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_close, z_config_default, z_config_loan_mut, z_config_move, z_loaned_session_t, z_open,
+    z_owned_config_t, z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut,
+    z_session_move, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 use wz_session_core::caps::PICO_ACCEPT_TIMEOUT_MS;
@@ -64,16 +70,21 @@ fn closed(stream: &mut TcpStream) -> bool {
     }
 }
 
-/// A session opened in peer mode on `endpoint` under `endpoint_key`, with the limits `limits`
+/// A session opened in `mode` on `endpoint` under `endpoint_key`, with the limits `limits`
 /// states when there are any; what `z_open` answered when it refused.
-unsafe fn open(endpoint_key: u8, endpoint: &str, limits: Option<&str>) -> Result<Session, ZResult> {
+unsafe fn open(
+    mode: &CStr,
+    endpoint_key: u8,
+    endpoint: &str,
+    limits: Option<&str>,
+) -> Result<Session, ZResult> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
             Z_CONFIG_MODE_KEY,
-            c"peer".as_ptr()
+            mode.as_ptr()
         ),
         Z_OK
     );
@@ -122,8 +133,18 @@ unsafe extern "C" fn count_peer(_id: *const z_id_t, context: *mut c_void) {
     (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
 }
 
+/// One of the pico API's lists of the remote sessions a session is connected to
+/// (`z_info_peers_zid`, `z_info_routers_zid`).
+type Enumerate =
+    unsafe extern "C" fn(*const z_loaned_session_t, *mut z_moved_closure_zid_t) -> ZResult;
+
 /// How many peers `session` lists (`z_info_peers_zid`).
 unsafe fn peers(session: &Session) -> usize {
+    listed(session, z_info_peers_zid)
+}
+
+/// How many remote sessions `session` lists through `enumerate`.
+unsafe fn listed(session: &Session, enumerate: Enumerate) -> usize {
     let peers = AtomicUsize::new(0);
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -135,7 +156,7 @@ unsafe fn peers(session: &Session) -> usize {
         ),
         Z_OK
     );
-    let _ = z_info_peers_zid(z_session_loan(&session.0), z_closure_zid_move(&mut closure));
+    let _ = enumerate(z_session_loan(&session.0), z_closure_zid_move(&mut closure));
     peers.load(Ordering::SeqCst)
 }
 
@@ -145,11 +166,17 @@ fn peers_that_dial_a_listener_of_one_handshake_at_once_all_open() {
     let port = free_port();
     let endpoint = format!("tcp/127.0.0.1:{port}");
     // SAFETY: the session is let go of once, by its drop.
-    let listener =
-        match unsafe { open(Z_CONFIG_LISTEN_KEY, &endpoint, Some("MAX_ACCEPT_PENDING=1")) } {
-            Ok(listener) => listener,
-            Err(rc) => panic!("the listener opens on {endpoint}: {rc}"),
-        };
+    let listener = match unsafe {
+        open(
+            c"peer",
+            Z_CONFIG_LISTEN_KEY,
+            &endpoint,
+            Some("MAX_ACCEPT_PENDING=1"),
+        )
+    } {
+        Ok(listener) => listener,
+        Err(rc) => panic!("the listener opens on {endpoint}: {rc}"),
+    };
     let bound = Duration::from_millis(PICO_ACCEPT_TIMEOUT_MS as u64);
     let started = Instant::now();
 
@@ -162,7 +189,7 @@ fn peers_that_dial_a_listener_of_one_handshake_at_once_all_open() {
             std::thread::Builder::new()
                 .name(format!("backlog-dial{at}"))
                 // SAFETY: the session is let go of once, by its drop.
-                .spawn(move || unsafe { open(Z_CONFIG_CONNECT_KEY, &endpoint, None) })
+                .spawn(move || unsafe { open(c"peer", Z_CONFIG_CONNECT_KEY, &endpoint, None) })
                 .expect("a dialler's thread")
         })
         .collect();
@@ -208,4 +235,242 @@ fn peers_that_dial_a_listener_of_one_handshake_at_once_all_open() {
     // The diallers first, then the listener.
     drop(sessions);
     drop(listener);
+}
+
+/// Stable sessions of both modes and sessions that open and close over and over, dialling one
+/// listener at once, as a long run of a program has them.
+#[cfg(feature = "liveliness")]
+mod churn {
+    use super::*;
+
+    use std::sync::{Arc, Barrier, Mutex};
+
+    use wz_capi_pico::liveliness::{
+        z_liveliness_declare_subscriber, z_liveliness_declare_token,
+        z_liveliness_subscriber_options_default, z_liveliness_subscriber_options_t,
+        z_liveliness_token_drop, z_liveliness_token_move, z_liveliness_undeclare_token,
+        z_owned_liveliness_token_t,
+    };
+    use wz_capi_pico::zid::z_info_routers_zid;
+    use wz_capi_pico::{
+        z_closure_sample, z_closure_sample_move, z_loaned_sample_t, z_owned_subscriber_t,
+        z_subscriber_move, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
+        z_view_keyexpr_t,
+    };
+
+    /// The sessions that stay open, clients and peers in turn.
+    const STABLE: usize = 4;
+
+    /// The threads that open a session, declare a token on it and close it, over and over.
+    const CHURNERS: usize = 2;
+
+    /// The sessions each of those threads opens.
+    const CYCLES: usize = 12;
+
+    /// What the listener's liveliness subscriber hears: the churned sessions' tokens.
+    const TOKENS: &CStr = c"accept/churn/**";
+
+    /// The changes of the churned sessions' tokens the listener heard.
+    static HEARD: AtomicUsize = AtomicUsize::new(0);
+
+    /// The mode of the session numbered `at`: odd ones clients, even ones peers.
+    fn mode(at: usize) -> &'static CStr {
+        if at % 2 == 1 {
+            c"client"
+        } else {
+            c"peer"
+        }
+    }
+
+    unsafe extern "C" fn heard(_sample: *const z_loaned_sample_t, _context: *mut c_void) {
+        HEARD.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many remote sessions `session` lists over both of the pico API's lists: a client's
+    /// listener may be named in either.
+    unsafe fn connections(session: &Session) -> usize {
+        listed(session, z_info_peers_zid) + listed(session, z_info_routers_zid)
+    }
+
+    /// A view of `key`, which borrows it.
+    unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
+        let mut ke: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut ke, key.as_ptr()), Z_OK);
+        ke
+    }
+
+    /// One churned session: opened on `endpoint` in `mode`, a token declared on it under
+    /// `key`, held for `held`, and closed, its token undeclared before the close when
+    /// `undeclare` and dropped after it otherwise. What `z_open` answered when it refused.
+    unsafe fn churn_once(
+        endpoint: &str,
+        mode: &CStr,
+        key: &CStr,
+        held: Duration,
+        undeclare: bool,
+    ) -> Result<(), ZResult> {
+        let session = open(mode, Z_CONFIG_CONNECT_KEY, endpoint, None)?;
+        let ke = view(key);
+        let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+        assert_eq!(
+            z_liveliness_declare_token(
+                z_session_loan(&session.0),
+                &mut token,
+                z_view_keyexpr_loan(&ke),
+                std::ptr::null(),
+            ),
+            Z_OK,
+            "a token on a fresh session"
+        );
+        std::thread::sleep(held);
+        if undeclare {
+            assert_eq!(
+                z_liveliness_undeclare_token(z_liveliness_token_move(&mut token)),
+                Z_OK
+            );
+            drop(session);
+        } else {
+            drop(session);
+            z_liveliness_token_drop(z_liveliness_token_move(&mut token));
+        }
+        Ok(())
+    }
+
+    /// A listener of one handshake at a time and as many faces as zenoh-pico's peer holds
+    /// (`MAX_ACCEPT_PENDING=1`, `MAX_FACES=10`) is dialled at once by stable sessions and by
+    /// threads that open and close sessions over and over: every open succeeds, and once the
+    /// churn ends the listener holds each stable session and each holds the listener. The
+    /// CONTROL is the listener's liveliness subscriber, which hears the churned sessions' tokens,
+    /// so the churned sessions did reach it. Turned red by a listener that closes a connection it
+    /// cannot take yet, or that leaves its port held after a handshake ends.
+    #[test]
+    fn stable_and_churned_sessions_dialling_a_listener_of_one_handshake_all_open() {
+        let _program = crate::programs::admit();
+        let port = free_port();
+        let endpoint = format!("tcp/127.0.0.1:{port}");
+        let limits = Some("MAX_ACCEPT_PENDING=1,MAX_FACES=10");
+        // SAFETY: the session is let go of once, by its drop.
+        let listener = match unsafe { open(c"peer", Z_CONFIG_LISTEN_KEY, &endpoint, limits) } {
+            Ok(listener) => listener,
+            Err(rc) => panic!("the listener opens on {endpoint}: {rc}"),
+        };
+        let mut subscriber: z_owned_subscriber_t = unsafe { std::mem::zeroed() };
+        // SAFETY: the listener is open; the view borrows a static key.
+        unsafe {
+            let mut closure = std::mem::zeroed();
+            assert_eq!(
+                z_closure_sample(&mut closure, Some(heard), None, std::ptr::null_mut()),
+                Z_OK
+            );
+            let mut options: z_liveliness_subscriber_options_t = std::mem::zeroed();
+            assert_eq!(z_liveliness_subscriber_options_default(&mut options), Z_OK);
+            let ke = view(TOKENS);
+            assert_eq!(
+                z_liveliness_declare_subscriber(
+                    z_session_loan(&listener.0),
+                    &mut subscriber,
+                    z_view_keyexpr_loan(&ke),
+                    z_closure_sample_move(&mut closure),
+                    &mut options,
+                ),
+                Z_OK
+            );
+        }
+
+        let start = Arc::new(Barrier::new(STABLE + CHURNERS));
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let stable: Vec<_> = (1..=STABLE)
+            .map(|at| {
+                let (endpoint, start) = (endpoint.clone(), Arc::clone(&start));
+                std::thread::Builder::new()
+                    .name(format!("stable-{at}"))
+                    .spawn(move || {
+                        start.wait();
+                        // SAFETY: the session is let go of once, by its drop.
+                        unsafe { open(mode(at), Z_CONFIG_CONNECT_KEY, &endpoint, None) }
+                    })
+                    .expect("a stable session's thread")
+            })
+            .collect();
+        let churners: Vec<_> = (1..=CHURNERS)
+            .map(|at| {
+                let (endpoint, start) = (endpoint.clone(), Arc::clone(&start));
+                let refused = Arc::clone(&refused);
+                std::thread::Builder::new()
+                    .name(format!("churn-{at}"))
+                    .spawn(move || {
+                        let key = CString::new(format!("accept/churn/s{at}")).unwrap();
+                        start.wait();
+                        for cycle in 0..CYCLES {
+                            let mode = mode(cycle + 1);
+                            let held =
+                                Duration::from_millis((10 + (at * 7 + cycle * 13) % 40) as u64);
+                            // SAFETY: each session is let go of once, by its drop.
+                            if let Err(rc) =
+                                unsafe { churn_once(&endpoint, mode, &key, held, cycle % 2 == 0) }
+                            {
+                                refused
+                                    .lock()
+                                    .unwrap()
+                                    .push(format!("S{at} cycle {cycle} ({mode:?}): {rc}"));
+                            }
+                        }
+                    })
+                    .expect("a churning thread")
+            })
+            .collect();
+
+        let mut sessions = Vec::new();
+        for (at, thread) in (1..=STABLE).zip(stable) {
+            match thread.join().expect("a stable session's thread returns") {
+                Ok(session) => sessions.push(session),
+                Err(rc) => refused
+                    .lock()
+                    .unwrap()
+                    .push(format!("D{at} ({:?}): {rc}", mode(at))),
+            }
+        }
+        for thread in churners {
+            thread.join().expect("a churning thread returns");
+        }
+        let refused = refused.lock().unwrap().clone();
+        assert!(
+            refused.is_empty(),
+            "every open succeeds; refused: {refused:?}"
+        );
+        assert!(
+            HEARD.load(Ordering::SeqCst) > 0,
+            "CONTROL: the listener heard the churned sessions' tokens"
+        );
+
+        let deadline = Instant::now() + KNOWN_WITHIN;
+        // SAFETY: every session is open.
+        let settled = || unsafe {
+            connections(&listener) == STABLE && sessions.iter().all(|s| connections(s) == 1)
+        };
+        while !settled() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: every session is open.
+        let (held, each) = unsafe {
+            (
+                connections(&listener),
+                sessions.iter().map(|s| connections(s)).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(held, STABLE, "the listener holds each stable session");
+        assert_eq!(
+            each,
+            vec![1; STABLE],
+            "each stable session holds the listener"
+        );
+
+        // SAFETY: the subscriber was declared on the open listener.
+        assert_eq!(
+            unsafe { z_undeclare_subscriber(z_subscriber_move(&mut subscriber)) },
+            Z_OK
+        );
+        drop(sessions);
+        drop(listener);
+    }
 }

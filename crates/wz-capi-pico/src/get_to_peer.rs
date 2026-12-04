@@ -20,7 +20,7 @@
 //! get reported over with no reply.
 
 #[cfg(feature = "get-to-peer")]
-use wz_session_core::peer_target::{self, PeerTargetError};
+use wz_session_core::peer_target::{self, PeerTargetError, TargetPolicy};
 #[cfg(any(
     feature = "get-to-peer",
     all(
@@ -94,9 +94,9 @@ fn addressed(peer: Option<&z_id_t>, enabled: bool) -> Result<Option<Vec<u8>>, ZR
         return Err(Z_ERR_NULL);
     };
     let zid = wire_bytes(&peer.id);
-    match peer_target::admit(Some(&zid), enabled) {
+    match peer_target::admit(Some(&zid), enabled, TargetPolicy::Query) {
         Ok(()) => Ok(Some(zid)),
-        Err(PeerTargetError::PolicyOff) => Err(ZEXT_ERR_POLICY_OFF),
+        Err(PeerTargetError::PolicyOff(_)) => Err(ZEXT_ERR_POLICY_OFF),
         Err(PeerTargetError::Empty | PeerTargetError::TooLong(_)) => Err(Z_EINVAL),
     }
 }

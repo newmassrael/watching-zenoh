@@ -7456,7 +7456,7 @@ mod tests {
     }
 
     /// The `zext` member of the configuration is what the session runs under, and a configuration
-    /// with none runs under the build defaults.
+    /// with none runs as zenoh does.
     #[test]
     fn a_session_runs_under_the_policies_its_wz_member_states() {
         let value = another_overload();
@@ -7478,7 +7478,7 @@ mod tests {
         let plain = open(peer("c8a1a2")).wait().expect("opens");
         assert_eq!(
             *plain.0.engine.session_policy(),
-            wz_session_core::policy::SessionPolicy::defaults()
+            wz_session_core::policy::SessionPolicy::of_original(crate::api::config::STANDS_IN_FOR)
         );
     }
 
@@ -9942,10 +9942,10 @@ mod tests {
         assert!(!session.delete("demo/reach/a2").publisher.atomic);
     }
 
-    /// The snapshot of a session opened with the build defaults, which is what `open` resolves
-    /// until a run-time document is read.
+    /// The snapshot of a session opened with no document: zenoh's own values, which is what
+    /// `open` resolves until a run-time document is read.
     fn build_policy() -> Policy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(crate::api::config::STANDS_IN_FOR)
     }
 
     #[test]

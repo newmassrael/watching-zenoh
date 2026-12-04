@@ -255,12 +255,22 @@ pub struct ScoutedHello {
 /// the heap list's read, whose host reads past wherever the build does; a window over a lent table
 /// reads by the rules its host hands it ([`ScoutWindowPlace::build_over`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
-    let hello = read_hello(
+    decode_scouted_hello_by(
         bytes,
         ScoutingExtRule::BUILD,
         crate::ext_admit::ChainRules::BUILD,
-    )?
-    .body;
+    )
+}
+
+/// [`decode_scouted_hello`] with its chain read by `rule` and judged by `rules`: the read of a
+/// session's window, which reads by its session's policies
+/// ([`hello_list::HelloList::read_chains_by`]).
+pub fn decode_scouted_hello_by(
+    bytes: &[u8],
+    rule: ScoutingExtRule,
+    rules: crate::ext_admit::ChainRules,
+) -> Option<ScoutedHello> {
+    let hello = read_hello(bytes, rule, rules)?.body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
     let zid = SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;

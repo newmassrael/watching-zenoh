@@ -611,11 +611,17 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                 }
                 #[cfg(feature = "declare-queryable")]
                 MatchingScope::RemoteQueryables => {
+                    use wz_session_core::declare::queryable::QuerierCriterion;
+                    #[cfg(feature = "query-queryable")]
                     let queryables = &*app.queryables;
+                    #[cfg(feature = "query-queryable")]
+                    let local = |c: &QuerierCriterion| c.matches_local(queryables);
+                    // A build that keeps no queryable of the session's own has no local half, as
+                    // a querier's watch is seeded (`querier.rs`).
+                    #[cfg(not(feature = "query-queryable"))]
+                    let local = |_: &QuerierCriterion| false;
                     app.remote_queryables
-                        .reevaluate_matching(&*face.remote_queryables, &|c| {
-                            c.matches_local(queryables)
-                        });
+                        .reevaluate_matching(&*face.remote_queryables, &local);
                 }
             });
         });

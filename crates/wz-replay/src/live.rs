@@ -277,10 +277,10 @@ fn session_init_params(
 
 /// The snapshot of the replay's session. The tool opens that session from a
 /// configuration of its own, so it is the session's creator, and this is where
-/// it resolves the snapshot: the build defaults until it reads a run-time
-/// document.
+/// it resolves the snapshot: zenoh's own values, the replay being a zenoh peer
+/// on this runtime's zenoh API, until it reads a run-time document.
 fn resolve_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+    SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh)
 }
 
 #[cfg(test)]

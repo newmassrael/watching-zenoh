@@ -122,7 +122,7 @@ typedef struct zext_session_step_report_t {
  * Requires: session-step, Z_FEATURE_MULTI_THREAD, whose read task it stands
  * in for. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
+    defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
                   zext_session_step_report_t *report);
@@ -210,7 +210,7 @@ zext_session_step(const z_loaned_session_t *session, uint32_t timeout_ms,
  * second call replaces the first.
  * Requires: config-drive, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_CONFIG_DRIVE) && WZ_FEATURE_CONFIG_DRIVE == 1
+    defined(ZEXT_FEATURE_CONFIG_DRIVE) && ZEXT_FEATURE_CONFIG_DRIVE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
                                                     zext_drive_t drive);
 #endif
@@ -230,7 +230,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_drive(z_loaned_config_t *config,
  * ZEXT_ERR_UNSUPPORTED on the tokio engine.
  * Requires (each door): session-step, Z_FEATURE_MULTI_THREAD. Stable. */
 #if defined(Z_FEATURE_MULTI_THREAD) && Z_FEATURE_MULTI_THREAD == 1 && \
-    defined(WZ_FEATURE_SESSION_STEP) && WZ_FEATURE_SESSION_STEP == 1
+    defined(ZEXT_FEATURE_SESSION_STEP) && ZEXT_FEATURE_SESSION_STEP == 1
 
 /* How many tasks session runs, in out: 1, or 0 when the application drives
  * it. */
@@ -354,7 +354,7 @@ typedef struct zext_close_options_t {
   size_t count;
 } zext_close_options_t;
 
-#if defined(WZ_FEATURE_OPEN_DECLARED) && WZ_FEATURE_OPEN_DECLARED == 1
+#if defined(ZEXT_FEATURE_OPEN_DECLARED) && ZEXT_FEATURE_OPEN_DECLARED == 1
 /* Fill options with the defaults: no declaration. Written no further than
  * its struct_size, which is kept; nothing for NULL or a struct_size short of
  * the struct.

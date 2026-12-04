@@ -160,10 +160,10 @@ typedef struct zext_declaration_listener_options_t {
                                         NULL for every key */
 } zext_declaration_listener_options_t;
 
-#if (defined(WZ_FEATURE_REMOTE_DECLARATION_WATCH) && \
-    WZ_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
-    (defined(WZ_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
-    WZ_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
+#if (defined(ZEXT_FEATURE_REMOTE_DECLARATION_WATCH) && \
+    ZEXT_FEATURE_REMOTE_DECLARATION_WATCH == 1) || \
+    (defined(ZEXT_FEATURE_DECLARATIONS_SYNCED_EVENT) && \
+    ZEXT_FEATURE_DECLARATIONS_SYNCED_EVENT == 1)
 /* Fill in the default options: every key. */
 ZEXT_API void ZEXT_CALL zext_declaration_listener_options_default(
     zext_declaration_listener_options_t *options);
@@ -351,9 +351,9 @@ typedef struct zext_keyexpr_options_t {
  * Requires: Z_FEATURE_QUERY and any of get-options, get-to-peer,
  * switch-doors. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
-    ((defined(WZ_FEATURE_GET_OPTIONS) && WZ_FEATURE_GET_OPTIONS == 1) || \
-     (defined(WZ_FEATURE_GET_TO_PEER) && WZ_FEATURE_GET_TO_PEER == 1) || \
-     (defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1))
+    ((defined(ZEXT_FEATURE_GET_OPTIONS) && ZEXT_FEATURE_GET_OPTIONS == 1) || \
+     (defined(ZEXT_FEATURE_GET_TO_PEER) && ZEXT_FEATURE_GET_TO_PEER == 1) || \
+     (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1))
 ZEXT_API void ZEXT_CALL zext_get_options_default(zext_get_options_t *options);
 ZEXT_API z_result_t ZEXT_CALL
 zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
@@ -365,7 +365,7 @@ zext_get(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
  * Requires: get-options, Z_FEATURE_QUERY, Z_FEATURE_LIVELINESS. */
 #if defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1 && \
-    defined(WZ_FEATURE_GET_OPTIONS) && WZ_FEATURE_GET_OPTIONS == 1
+    defined(ZEXT_FEATURE_GET_OPTIONS) && ZEXT_FEATURE_GET_OPTIONS == 1
 ZEXT_API void ZEXT_CALL
 zext_liveliness_get_options_default(zext_liveliness_get_options_t *options);
 ZEXT_API z_result_t ZEXT_CALL zext_liveliness_get(
@@ -377,7 +377,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_liveliness_get(
 /* The declaring doors with ext.
  * Requires: switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE,
  * Z_FEATURE_LIVELINESS. */
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1 && \
+#if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1 && \
     defined(Z_FEATURE_QUERY) && Z_FEATURE_QUERY == 1 && \
     defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1 && \
     defined(Z_FEATURE_LIVELINESS) && Z_FEATURE_LIVELINESS == 1
@@ -418,7 +418,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_liveliness_declare_subscriber(
 
 /* z_declare_keyexpr with ext; declared is written on Z_OK alone.
  * Requires: keyexpr-on-links. */
-#if defined(WZ_FEATURE_KEYEXPR_ON_LINKS) && WZ_FEATURE_KEYEXPR_ON_LINKS == 1
+#if defined(ZEXT_FEATURE_KEYEXPR_ON_LINKS) && ZEXT_FEATURE_KEYEXPR_ON_LINKS == 1
 ZEXT_API void ZEXT_CALL
 zext_keyexpr_options_default(zext_keyexpr_options_t *options);
 ZEXT_API z_result_t ZEXT_CALL zext_declare_keyexpr(
@@ -461,7 +461,7 @@ typedef struct zext_key_set_t {
   size_t entity_count;
 } zext_key_set_t;
 
-#if defined(WZ_FEATURE_KEY_SET_CLOSED) && WZ_FEATURE_KEY_SET_CLOSED == 1
+#if defined(ZEXT_FEATURE_KEY_SET_CLOSED) && ZEXT_FEATURE_KEY_SET_CLOSED == 1
 /* Hand config the closed key set set lays out, judged whole at the call. The
  * arrays are borrowed, not copied: they stay readable and unchanged while the
  * config or a session opened from it stands (static const arrays). A NULL set
@@ -475,7 +475,7 @@ typedef struct zext_key_set_t {
  * ZEXT_ERR_UNSUPPORTED a session the tokio engine opens with a set. */
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_set(
     z_loaned_config_t *config, const zext_key_set_t *set);
-#endif /* WZ_FEATURE_KEY_SET_CLOSED */
+#endif /* ZEXT_FEATURE_KEY_SET_CLOSED */
 
 /* ---- A token's state (token-state) ------------------------------------- */
 
@@ -505,14 +505,14 @@ typedef struct zext_liveliness_token_state_t {
   uint8_t reserved_tail[6];
 } zext_liveliness_token_state_t;
 
-#if defined(WZ_FEATURE_TOKEN_STATE) && WZ_FEATURE_TOKEN_STATE == 1
+#if defined(ZEXT_FEATURE_TOKEN_STATE) && ZEXT_FEATURE_TOKEN_STATE == 1
 /* Z_OK and the state (CLOSED included); ZEXT_ERR_NULL for a NULL token or out;
  * Z_EINVAL for a struct_size short of the struct; ZEXT_ERR_UNSUPPORTED for an
  * engine that keeps no such record. A refusal writes nothing. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
                                 zext_liveliness_token_state_t *out);
-#endif /* WZ_FEATURE_TOKEN_STATE */
+#endif /* ZEXT_FEATURE_TOKEN_STATE */
 
 /* ---- Declarations told again ------------------------------------------- */
 
@@ -526,7 +526,7 @@ zext_liveliness_token_get_state(const z_loaned_liveliness_token_t *token,
  * The number of links told (0 when none is up), ZEXT_ERR_SESSION_CLOSED for a
  * closed session, ZEXT_ERR_UNSUPPORTED when the session's engine keeps no
  * record of what it declared, ZEXT_ERR_NULL for a null session. */
-#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
+#if defined(ZEXT_FEATURE_REDECLARE) && ZEXT_FEATURE_REDECLARE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_session_redeclare(const z_loaned_session_t *session);
 #endif
@@ -541,7 +541,7 @@ zext_session_redeclare(const z_loaned_session_t *session);
  * an entity whose declaration no longer stands, ZEXT_ERR_SESSION_CLOSED for an
  * entity of a closed session, ZEXT_ERR_UNSUPPORTED when the session's engine
  * keeps no record of what it declared, ZEXT_ERR_NULL for a NULL entity. */
-#if defined(WZ_FEATURE_REDECLARE) && WZ_FEATURE_REDECLARE == 1
+#if defined(ZEXT_FEATURE_REDECLARE) && ZEXT_FEATURE_REDECLARE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_subscriber_redeclare(const z_loaned_subscriber_t *subscriber);
 #if defined(Z_FEATURE_QUERYABLE) && Z_FEATURE_QUERYABLE == 1
@@ -583,7 +583,7 @@ zext_liveliness_token_redeclare(const z_loaned_liveliness_token_t *token);
  * states no dictionary, and with ZEXT_ERR_OVERFLOW a dictionary of more entries
  * than the session's MAX_SHARED_KEY_IDS: the build's, or the value the
  * config's document states under zext/limits. */
-#if defined(WZ_FEATURE_SHARED_KEY_IDS) && WZ_FEATURE_SHARED_KEY_IDS == 1
+#if defined(ZEXT_FEATURE_SHARED_KEY_IDS) && ZEXT_FEATURE_SHARED_KEY_IDS == 1
 ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
     z_loaned_config_t *config, const uint16_t *ids, const char *const *keys,
     size_t count);
@@ -604,7 +604,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_config_set_key_ids(
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_key_wire_form(z_loaned_config_t *config, const char *locator,
                               const char *form);
-#endif /* WZ_FEATURE_SHARED_KEY_IDS */
+#endif /* ZEXT_FEATURE_SHARED_KEY_IDS */
 
 /* ================================================ pointer types of the doors (rule D1) */
 

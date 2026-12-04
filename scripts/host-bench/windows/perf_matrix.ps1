@@ -461,7 +461,7 @@ function Read-Text([string]$path) {
 # (pico_windows_package.py dll_file), the split form's keep their link's name.
 function Get-PackageDll($manifest, [string]$library) {
     if ($manifest.form -ne 'single') { return "$library.dll" }
-    $major = $manifest.wz.abi_major
+    $major = $manifest.core.abi_major
     if (($major -isnot [long] -and $major -isnot [int]) -or $major -lt 1) {
         Fail "the package's manifest states no ABI major its library is named with"
     }
