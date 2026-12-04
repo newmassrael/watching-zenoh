@@ -1,0 +1,4 @@
+{
+  "about": "Lanes found flaky (a pass and a fail at one digest) that run as observations while the debt that owns the fix is paid: RFC 0001, 8.3. Each entry cites its flake record in the receipt store and lapses on its date. Held by scripts/lib/quarantine_gate.py --check (Layer C0); read by scripts/lib/postsubmit.py from each tip's tree.",
+  "entries": []
+}

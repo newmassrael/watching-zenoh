@@ -3224,6 +3224,11 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # The quarantine list of flaky lanes (deploy/quarantine.json, RFC 0001, 8.3) against the lane
+    # declaration and the calendar: an entry with no expiry is refused, and one past its date turns
+    # this leg red on its own. A text read.
+    _runci_leg quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --selftest
+    _runci_leg quarantine_gate --after quarantine_gate.selftest -- python3 scripts/lib/quarantine_gate.py --check
     # R3190 (open-debt item 791) — pre-push gate 0b2: a commit that adds a
     # home-path line and a later commit that removes it leave the tip clean
     # (gate 0b reads the checkout) while the blob is published. The selftest
