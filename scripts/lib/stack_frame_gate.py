@@ -244,7 +244,9 @@ IMAGES = (
     # `open_timeout` alone, which the dial path is. The kit's reading was not taken again.
     #
     # 13,512 bytes over 15 frames on hosted run 44740160167 (`581714684`): the same head to the
-    # dialer's `dial_expecting` 4,840, then the slot claim 464, `LwipUdpDriver::new` 280,
+    # dialer's `dial_expecting` 4,840, then the slot claim 464, `LwipUdpDriver::new` 280 (the
+    # lwIP driver U3's step L6b removed; the slot's link is the engine's `LinkBody` since, written
+    # where it is kept by `IpStack::datagram_link_in`),
     # `note_endpoints` 416 and the end's locator text (`Locator::text` 128, `push_ipv4` 40,
     # `push_u64` 64 and the u64 division 88). 3dd108842 names a link's ends by the engine's locator
     # rule instead of `write!` into fixed text: `core::fmt` writes through a register, which the
