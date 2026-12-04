@@ -1696,21 +1696,21 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
 /// engine noted, as `GetOutcome as usize + 1` (`0` for none), whether that came before the
 /// callback's drop, and the drops.
 #[derive(Default)]
-struct Told {
+pub(super) struct Told {
     end: AtomicUsize,
-    after_drop: AtomicUsize,
+    pub(super) after_drop: AtomicUsize,
     dropped: AtomicUsize,
 }
 
 impl Told {
-    fn end(&self) -> Option<wz_capi_port::GetOutcome> {
+    pub(super) fn end(&self) -> Option<wz_capi_port::GetOutcome> {
         use wz_capi_port::GetOutcome::{Answered, Cancelled, Closed, Refused, TimedOut};
         [Answered, TimedOut, Cancelled, Closed, Refused]
             .into_iter()
             .find(|end| *end as usize + 1 == self.end.load(Ordering::SeqCst))
     }
 
-    fn dropped(&self) -> bool {
+    pub(super) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst) == 1
     }
 }
@@ -1733,7 +1733,7 @@ unsafe fn told_drop(context: *mut core::ffi::c_void) {
 }
 
 /// Ask a get on `keyexpr` with `opts` whose callback is told its end, under `token`.
-fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+pub(super) fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &CoopEngine<L, C>,
     keyexpr: &str,
     opts: &QueryOptions,

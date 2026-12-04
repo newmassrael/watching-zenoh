@@ -15049,11 +15049,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     LegHeld::Held { rid, get, .. } => {
                         match query::OwnFinalHold::take(&self.plane, rid) {
                             Some(hold) => own = Some(hold),
+                            // Refused whole, as zenoh-pico refuses a get its own queryables
+                            // could not be handed: told so, not cancelled.
                             None => {
                                 *ask.get = None;
                                 if let Some((Removal::Taken(row), _)) =
                                     cancel_get_in(Dispatch::over(&mut core.session), get, false)
                                 {
+                                    row.refuse();
                                     unbegun = Some(row);
                                 }
                                 refused = true;
