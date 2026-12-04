@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The static gates of watching-zenoh that read the Rust corpus, in Rust. A standalone
+# `[workspace]` like xtask/, so the crates/ workspace never builds it and it never builds
+# crates/: it reads the tree as text and as syntax, and links nothing of wz.
+#
+# wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of
+# each file per process); wz-verify is the gates over it and their command line. README.md
+# gives the structure and how parity with the Python gates is shown.
+
+[workspace]
+members = ["wz-corpus", "wz-verify"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
+authors = ["newmassrael"]
+publish = false
+
+[workspace.dependencies]
+wz-corpus = { path = "wz-corpus" }
+# The language's own lexer, as rustc ships it. Pinned exactly: what counts as a comment or a
+# literal is the lexer's answer, so a lexer that moves is a gate whose input moved.
+ra-ap-rustc_lexer = "=0.186.0"
+# Items, attributes and module declarations, read by the grammar. span-locations gives every
+# token its byte range in the file, the coordinate the lexer's blanked text shares.
+syn = { version = "2.0.118", features = ["full", "visit"] }
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
+regex = "1.12.4"
+sha1_smol = "1.0.1"
+toml = "0.9.12"
