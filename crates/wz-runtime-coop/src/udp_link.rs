@@ -108,6 +108,16 @@ pub trait DatagramSocket: Sized {
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
 
+    /// The address and port this socket's end is named by toward `peer`: [`Self::local`], the
+    /// provided answer, unless the socket is bound on every address of a node of several, where a
+    /// stack that routes can name the address it reaches `peer` from. Asked for the link of each
+    /// peer that reads a socket a listener holds (`crate::udp_lanes::LaneSocket`), whose ends are
+    /// that peer's and the address the node answers it from.
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
+        let _ = peer;
+        self.local()
+    }
+
     /// Send one datagram to `to`, an address of the socket's family. A short or refused send is
     /// an error: UDP either takes the whole datagram or none of it.
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), Self::Error>;

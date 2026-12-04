@@ -161,9 +161,9 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
     }
 
     /// Bind a session socket on `port` (0 asks lwIP for a free one) and hand it over
-    /// bare: what a listener takes (`SessionListener::listen`), which reads and sends
-    /// for every session it accepts through the one socket, and what
-    /// [`Self::bind_driver`] wraps for a session that owns its own.
+    /// bare: what a listener's socket is made of (`Self::bind_listener`), which reads
+    /// and sends for every session it accepts, and what [`Self::bind_driver`] wraps for a
+    /// session that owns its own.
     pub fn bind_socket(&self, port: u16) -> Result<SessionRxSocket, LinkOpenError> {
         // A full pool is the same `Exhausted` a port lwIP refuses is.
         self.bind_rx(port).map_err(|_| LinkOpenError::Exhausted)

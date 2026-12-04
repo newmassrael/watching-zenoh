@@ -19,7 +19,7 @@
 use core::net::SocketAddr;
 use core::ops::Deref;
 
-use wz_link_lwip::{ipv4_octets, LwipLink};
+use wz_link_lwip::LwipLink;
 use wz_runtime_coop::session_drive::{Locator, PumpSlots, SessionDriveConfig};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
@@ -140,7 +140,7 @@ where
     /// when the session's task ends or the open is refused.
     pub fn admit<F>(
         &self,
-        admission: Admission,
+        admission: Admission<L>,
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
@@ -150,9 +150,8 @@ where
         F: EventSink + 'static,
     {
         let stack = self.host.stack();
-        let (addr, port) = admission.peer();
-        let peer = SocketAddr::from((ipv4_octets(addr), port));
-        let (socket, lane) = admission.into_link(stack.net().link().clone());
+        let peer = admission.peer();
+        let (socket, lane) = admission.into_link();
         self.host.open_over(
             |out| stack.datagram_link_in(socket, peer, out),
             Some(lane),

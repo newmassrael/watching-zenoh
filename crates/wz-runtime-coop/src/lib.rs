@@ -216,6 +216,11 @@ macro_rules! with_heap_link_seams {
 #[cfg(feature = "session-unicast")]
 pub mod udp_link;
 
+// The one socket a listener of the slot profile is bound to, read by the link of each peer it
+// admitted through that peer's lane. Documented in its own `//!`.
+#[cfg(feature = "session-slot")]
+pub mod udp_lanes;
+
 // The memory a link lends its session to encode outbound frames into, and the book of which of it
 // is out: one for both links of this crate, the datagram link above and the stream link below.
 #[cfg(feature = "session-unicast")]

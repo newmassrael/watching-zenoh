@@ -240,7 +240,7 @@ where
 
     // ── The acceptor: one socket, listened on. The session is built when the peer's
     //    InitSyn asks for it.
-    let Ok(socket) = host.stack().net().bind_socket(SESSION_PORT) else {
+    let Ok(socket) = host.stack().net().bind_listener(SESSION_PORT) else {
         return never_established(statics);
     };
     if statics.listener.listen(socket).is_err() {
@@ -277,7 +277,7 @@ where
         local.run_until_idle();
         statics
             .listener
-            .accept_pass(link, &mut |admission| -> Result<(), DialRefused> {
+            .accept_pass(&mut |admission| -> Result<(), DialRefused> {
                 // One session is admitted: the entropy source, the parameters and the
                 // hook go into it, and a second InitSyn finds them gone and is refused
                 // as the session table having no slot for it.

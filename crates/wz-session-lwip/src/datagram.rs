@@ -16,12 +16,14 @@
 //! ## One socket, read by every session a listener admitted
 //!
 //! lwIP binds one socket to a port, so the sessions a listener admitted read the listener's
-//! (`crate::listener::Admission::into_link`): each is lent only the datagrams its own peer sent,
-//! and the others' stay at the head of the queue for theirs. The lane that names the peer is the
-//! session's pump's ([`LwipPump`]) and not its link's: it is given back when the session's task
-//! ends, so a peer whose session has ended is read by the listener again (its datagrams dropped
-//! as strays, or a new `InitSyn` admitted) and never holds the queue's head for a reader that is
-//! gone, while a handle to the session may keep its slot, and the link in it, for longer.
+//! (`crate::listener`), each through its peer's lane of the engine's port
+//! (`wz_runtime_coop::udp_lanes`): each is lent only the datagrams its own peer sent, and the
+//! others' stay at the head of the queue for theirs. A link's socket is therefore [`LwipSocket`],
+//! a socket of its own or a lane. The lane's hold is the session's pump's ([`LwipPump`]) and not
+//! its link's: it is given back when the session's task ends, so a peer whose session has ended
+//! is read by the listener again (its datagrams dropped as strays, or a new `InitSyn` admitted)
+//! and never holds the queue's head for a reader that is gone, while a handle to the session may
+//! keep its slot, and the link in it, for longer.
 //!
 //! ## Waiting on a stack with no threads
 //!
@@ -39,36 +41,54 @@ use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
 use wz_runtime_coop::session_drive::DriverPump;
+#[cfg(feature = "session-unicast-accept")]
+use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::NoDial;
+#[cfg(feature = "session-unicast-accept")]
+use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
 use crate::links::{LwipLinks, StackHandle};
 
-/// What a session the listener admitted holds while it runs: the lane that names its peer. A
-/// build that admits none holds nothing.
+/// The socket of a session's `udp/` link on [`LwipIpStack`]: a socket of the link's own (a
+/// dial's), or the listener's read through the lane of the peer it admitted.
 #[cfg(feature = "session-unicast-accept")]
-pub type AdmittedLane = crate::listener::LaneGuard;
-/// What a session the listener admitted holds while it runs: a build that admits none holds
-/// nothing.
+pub type LwipSocket<L = StackHandle> = LaneSocket<LwipDatagram<L>>;
+/// The socket of a session's `udp/` link on [`LwipIpStack`]: a build that admits no session
+/// dials each over a socket of its own.
 #[cfg(not(feature = "session-unicast-accept"))]
-pub type AdmittedLane = core::convert::Infallible;
+pub type LwipSocket<L = StackHandle> = LwipDatagram<L>;
+
+/// What a session the listener admitted holds while it runs: its peer's lane of the listener's
+/// socket, given back when the session's task ends.
+#[cfg(feature = "session-unicast-accept")]
+pub type AdmittedLane<L = StackHandle> = LaneHold<LwipDatagram<L>>;
 
 /// The slot profile's stack over lwIP: the engine's own `IpStack`, whose `udp/` links are over
-/// [`LwipDatagram`] sockets bound in the [`LwipLinks`] it holds, whose `tcp/` links run over
-/// the streams `D` opens (none by default; `crate::stream::LwipTcpDial` under `tcp`), and whose
-/// admitted sessions hold their listener's lane.
+/// [`LwipSocket`]s bound in the [`LwipLinks`] it holds, whose `tcp/` links run over the streams
+/// `D` opens (none by default; `crate::stream::LwipTcpDial` under `tcp`), and whose admitted
+/// sessions hold their listener's lane.
+#[cfg(feature = "session-unicast-accept")]
 pub type LwipIpStack<L = StackHandle, D = NoDial> =
-    IpStack<LwipDatagram<L>, D, NoDial, AdmittedLane>;
+    IpStack<LwipSocket<L>, D, NoDial, AdmittedLane<L>>;
+/// The slot profile's stack over lwIP: see the form with `session-unicast-accept`; a build that
+/// admits no session holds nothing for one.
+#[cfg(not(feature = "session-unicast-accept"))]
+pub type LwipIpStack<L = StackHandle, D = NoDial> = IpStack<LwipSocket<L>, D>;
 
 /// The link of a session on [`LwipIpStack`]: the one link body every slot stack opens, holding its
 /// socket in the place of the stack's sockets, the type an image names its session table, its
 /// runtime and its sessions' handles by.
-pub type LwipBody<L = StackHandle, D = NoDial> = IpDriverOf<LwipDatagram<L>, D>;
+pub type LwipBody<L = StackHandle, D = NoDial> = IpDriverOf<LwipSocket<L>, D>;
 
 /// The pump of a session on [`LwipIpStack`], the type an image names its pump table and its task
 /// cells by.
-pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>, AdmittedLane>;
+#[cfg(feature = "session-unicast-accept")]
+pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>, AdmittedLane<L>>;
+/// The pump of a session on [`LwipIpStack`]: see the form with `session-unicast-accept`.
+#[cfg(not(feature = "session-unicast-accept"))]
+pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>>;
 
 /// The receive table of every [`LwipIpStack`]: its links read each datagram where lwIP queued it
 /// ([`DatagramSocket::LENT_CAPACITY`]) and claim no receive buffer.
@@ -96,87 +116,62 @@ pub enum LwipDatagramError {
     Link(LinkError),
 }
 
-/// Where a socket's receive queue is.
-enum Held {
-    /// The link's own socket, a dial's.
-    Owned(RefCell<SessionRxSocket>),
-    /// The socket of the listener that admitted the link's peer, and that peer.
-    #[cfg(feature = "session-unicast-accept")]
-    Listened {
-        socket: &'static RefCell<SessionRxSocket>,
-        peer: (u32, u16),
-    },
-}
-
-impl Held {
-    fn queue(&self) -> &RefCell<SessionRxSocket> {
-        match self {
-            Self::Owned(socket) => socket,
-            #[cfg(feature = "session-unicast-accept")]
-            Self::Listened { socket, .. } => socket,
-        }
-    }
-
-    /// The one source whose datagrams the link is lent, on a socket other links read too.
-    fn lane_peer(&self) -> Option<(u32, u16)> {
-        match self {
-            Self::Owned(_) => None,
-            #[cfg(feature = "session-unicast-accept")]
-            Self::Listened { peer, .. } => Some(*peer),
-        }
-    }
-}
-
-/// One session's UDP socket on lwIP, as the engine's datagram link reads and sends through it:
-/// a socket of its own, or a listener's read through the lane of the peer it admitted. `L` is
-/// the handle lwIP is polled through.
+/// One UDP socket on lwIP, as the engine's datagram link reads and sends through it: a dial's, or
+/// the one a listener holds, which the sessions it admitted read each through their peer's lane
+/// ([`LwipSocket`]). `L` is the handle lwIP is polled through.
 pub struct LwipDatagram<L: Deref<Target = LwipLink> + Clone = StackHandle> {
-    socket: Held,
+    socket: RefCell<SessionRxSocket>,
     link: L,
-    /// The address this end of the link is named by, as lwIP holds it: the node's own address a
-    /// dial binds, or the address lwIP routes the peer from; `0` until a socket bound on every
-    /// address of a node of several first sends to its peer.
+    /// The address this end is named by, as lwIP holds it: the node's own address a dial binds,
+    /// or the address lwIP routes the peer from; `0` until a socket bound on every address of a
+    /// node of several first sends to its peer.
     local: Cell<u32>,
     /// The port the socket is bound to.
     port: u16,
+    /// Whether the socket is bound on every address of the node, so that its end toward a peer is
+    /// the address lwIP routes that peer from ([`DatagramSocket::local_toward`]).
+    any_address: bool,
 }
 
 impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
-    /// A socket of the link's own, bound already, whose end is named `local` on the port it is
-    /// bound to, polled through `link`.
+    /// A socket bound already, whose end is named `local` on the port it is bound to, polled
+    /// through `link`. A socket bound on every address names `Ipv4Addr::UNSPECIFIED`.
     pub fn over(link: L, socket: SessionRxSocket, local: Ipv4Addr) -> Self {
         let port = socket.local_port();
-        Self::made(
-            Held::Owned(RefCell::new(socket)),
-            link,
-            ipv4_addr_from_octets(local.octets()),
-            port,
-        )
-    }
-
-    /// The listener's `socket`, read for `peer` alone: lent only that peer's datagrams, from the
-    /// address lwIP routes that peer from.
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn listened(
-        link: L,
-        socket: &'static RefCell<SessionRxSocket>,
-        peer: (u32, u16),
-    ) -> Self {
-        let local = route_source(peer.0).unwrap_or(0);
-        let port = socket.borrow().local_port();
-        Self::made(Held::Listened { socket, peer }, link, local, port)
-    }
-
-    fn made(socket: Held, link: L, local: u32, port: u16) -> Self {
+        let socket = RefCell::new(socket);
         // A frame a MAC lent stays where the controller wrote it, and the link reads it there.
         #[cfg(feature = "rx-hold")]
-        socket.queue().borrow_mut().hold_lent_rx(true);
+        socket.borrow_mut().hold_lent_rx(true);
         Self {
             socket,
             link,
-            local: Cell::new(local),
+            local: Cell::new(ipv4_addr_from_octets(local.octets())),
             port,
+            any_address: local.is_unspecified(),
         }
+    }
+
+    /// How many datagrams the socket dropped because its queue was full: a listener's, every
+    /// admitted session's that its peer's datagrams were crowded out of.
+    pub fn rx_drop_count(&self) -> u32 {
+        self.socket.borrow().rx_drop_count()
+    }
+}
+
+/// A socket bound for a listener (`crate::listener::SessionListener::listen`): on `port`, on every
+/// address of the node, so each session it admits names its end by the address lwIP routes its
+/// peer from.
+#[cfg(feature = "session-unicast-accept")]
+impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
+    /// A socket of the pool bound on `port` on every address, for the node's listener. A full
+    /// pool, like a port lwIP refuses, is [`LinkOpenError::Exhausted`].
+    pub fn bind_listener(&self, port: u16) -> Result<LwipDatagram<L>, LinkOpenError> {
+        let socket = self.bind_socket(port)?;
+        Ok(LwipDatagram::over(
+            self.link().clone(),
+            socket,
+            Ipv4Addr::UNSPECIFIED,
+        ))
     }
 }
 
@@ -212,6 +207,21 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         socket_addr(self.local.get(), self.port)
     }
 
+    // A socket bound on every address answers each peer from the address lwIP routes it from,
+    // which is what a listener's lane names its end by; one bound on an address keeps it.
+    fn local_toward(&self, peer: SocketAddr) -> SocketAddr {
+        let SocketAddr::V4(peer) = peer else {
+            return self.local();
+        };
+        if !self.any_address {
+            return self.local();
+        }
+        match route_source(ipv4_addr_from_octets(peer.ip().octets())) {
+            Some(source) => socket_addr(source, self.port),
+            None => self.local(),
+        }
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), LwipDatagramError> {
         let SocketAddr::V4(to) = to else {
             return Err(LwipDatagramError::Ipv6);
@@ -224,7 +234,6 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         }
         // A shared borrow: a send is made while a datagram of the same queue is lent.
         self.socket
-            .queue()
             .borrow()
             .send_to(addr, to.port(), bytes)
             .map_err(LwipDatagramError::Link)
@@ -261,23 +270,16 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
         &self,
         f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
     ) -> Result<bool, LwipDatagramError> {
-        let queue = self.socket.queue();
         let done = {
-            let socket = queue.borrow();
+            let socket = self.socket.borrow();
             let Some(head) = socket.peek_recv() else {
                 return Ok(false);
             };
-            let from = (head.src_addr, head.src_port);
-            // On a listener's socket, another session's datagram stays where it is, for that
-            // session: nothing is queued for this one until it is read.
-            if self.socket.lane_peer().is_some_and(|peer| peer != from) {
-                return Ok(false);
-            }
-            f(head.data, socket_addr(from.0, from.1))
+            f(head.data, socket_addr(head.src_addr, head.src_port))
         };
         // Taking it off the queue gives a frame a MAC lent back to the MAC.
         if done {
-            queue.borrow_mut().consume_recv();
+            self.socket.borrow_mut().consume_recv();
         }
         Ok(true)
     }
@@ -321,7 +323,9 @@ mod tests {
     }
 
     /// Everything `socket` is lent now, each taken off its queue.
-    fn drain(socket: &LwipDatagram<Link>) -> Vec<(Vec<u8>, SocketAddr)> {
+    fn drain<S: DatagramSocket<Error = LwipDatagramError>>(
+        socket: &S,
+    ) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut got = Vec::new();
         while socket
             .lend_recv(&mut |bytes, from| {
@@ -416,7 +420,8 @@ mod tests {
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    static LISTENER: crate::listener::SessionListener<2> = crate::listener::SessionListener::new();
+    static LISTENER: crate::listener::SessionListener<2, Link> =
+        crate::listener::SessionListener::new();
 
     /// The sessions a listener admitted read its one socket, each lent only its own peer's
     /// datagrams: one peer's at the head is not lent to the other's session, which finds nothing
@@ -431,7 +436,7 @@ mod tests {
         let link: Link = Box::leak(Box::new(link));
         let net = net(link);
         assert!(LISTENER
-            .listen(net.bind_socket(7495).expect("bind the listener"))
+            .listen(net.bind_listener(7495).expect("bind the listener"))
             .is_ok());
         let a = LwipDatagram::bind(&net, at(7496)).expect("peer a");
         let b = LwipDatagram::bind(&net, at(7497)).expect("peer b");
@@ -439,11 +444,11 @@ mod tests {
         a.send_to(at(7495), &[0x01]).expect("sent");
         b.send_to(at(7495), &[0x01]).expect("sent");
 
-        type Admitted = (LwipDatagram<Link>, AdmittedLane);
+        type Admitted = (LwipSocket<Link>, AdmittedLane<Link>);
         let mut admitted: Vec<Admitted> = Vec::new();
         let admit = |admitted: &mut Vec<Admitted>| {
-            LISTENER.accept_pass(link, &mut |admission| {
-                admitted.push(admission.into_link(link));
+            LISTENER.accept_pass(&mut |admission| {
+                admitted.push(admission.into_link());
                 Ok(())
             })
         };
