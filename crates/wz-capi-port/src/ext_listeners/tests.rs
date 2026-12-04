@@ -555,3 +555,241 @@ fn the_table_drops_the_rows_left_in_it() {
     assert_eq!(a_counts.drops.load(Ordering::SeqCst), 1);
     assert_eq!(b_counts.drops.load(Ordering::SeqCst), 1);
 }
+
+/// A table grown by blocks of one row, its own rows held, and `count` rows of `owner` declared
+/// past them, each in a block of its own: their names, in the order declared.
+fn grown_by(rows: &ExtListenerRows, owner: usize, count: usize) -> Vec<ExtRow> {
+    rows.book.lock().block = 1;
+    for held in 0..EXT_LISTENER_ROWS {
+        let (listener, _) = counted();
+        assert!(rows.insert(held, listener, 1).is_ok());
+    }
+    (0..count)
+        .map(|_| {
+            let (listener, _) = counted();
+            let Ok(row) = rows.insert(owner, listener, count) else {
+                panic!("a row of a new block");
+            };
+            row
+        })
+        .collect()
+}
+
+/// The walk a scan makes hands back every row the table holds once, each with the index its name
+/// says it lies at: the blocks, chained the last added first, are numbered from the first added.
+///
+/// # Control
+///
+/// A walk that numbers the blocks in the order it reaches them (the last added as the first past
+/// the table's own) hands back the last block's row at the first block's index.
+#[test]
+fn the_walk_hands_back_each_row_where_its_name_finds_it() {
+    let rows = table(true);
+    let names = grown_by(&rows, EXT_LISTENER_ROWS, 3);
+    let book = rows.book.lock();
+    let mut walked: Vec<(usize, *const Row)> = rows
+        .walk(&book)
+        .map(|(index, row)| (index, core::ptr::from_ref(row)))
+        .collect();
+    walked.sort_by_key(|(index, _)| *index);
+    assert_eq!(walked.len(), rows.len(&book), "every row once");
+    for (at, (index, row)) in walked.iter().enumerate() {
+        assert_eq!(*index, at, "no index twice, none left out");
+        assert_eq!(
+            Some(*row),
+            rows.row_at(&book, at),
+            "the row lies at its index"
+        );
+    }
+    for name in names {
+        assert_eq!(
+            rows.named(&book, name),
+            walked.get(name.index()).map(|(_, row)| *row),
+            "a block's row is named where the walk reached it"
+        );
+    }
+}
+
+/// A declaration takes the free row that lies first, though the walk reaches the blocks the last
+/// added first.
+///
+/// # Control
+///
+/// An `insert` that takes the first free row the walk reaches takes the last block's.
+#[test]
+fn a_declaration_takes_the_free_row_that_lies_first() {
+    let rows = table(true);
+    let owner = EXT_LISTENER_ROWS;
+    let names = grown_by(&rows, owner, 3);
+    let (Some(first), Some(last)) = (names.first().copied(), names.last().copied()) else {
+        panic!("three rows past the table's own");
+    };
+    retract(&rows, last);
+    retract(&rows, first);
+    let (listener, _) = counted();
+    let Ok(again) = rows.insert(owner, listener, 3) else {
+        panic!("a free row of a block");
+    };
+    assert_eq!(again.index(), first.index(), "the first block's row");
+    assert_eq!(
+        rows.book.lock().added,
+        3,
+        "no block added while one is free"
+    );
+}
+
+/// A retracted row is not found by its name, whether it lies in the table's own rows or in a
+/// block, and no walk calls it.
+///
+/// # Control
+///
+/// A `named` that compares the name alone and not whether the row is held finds the retracted
+/// rows, whose state keeps how many times they were taken.
+#[test]
+fn a_retracted_row_is_not_found() {
+    let rows = table(true);
+    rows.book.lock().block = 1;
+    let owner = EXT_LISTENER_ROWS;
+    let (own, _) = counted();
+    let Ok(own_row) = rows.insert(owner, own, 2) else {
+        panic!("a free row");
+    };
+    for held in 1..EXT_LISTENER_ROWS {
+        let (listener, _) = counted();
+        assert!(rows.insert(held, listener, 1).is_ok());
+    }
+    let (past, _) = counted();
+    let Ok(block_row) = rows.insert(owner, past, 2) else {
+        panic!("a row of a new block");
+    };
+    assert_eq!(
+        block_row.index(),
+        EXT_LISTENER_ROWS,
+        "CONTROL: past the table's own"
+    );
+    {
+        let book = rows.book.lock();
+        assert!(
+            rows.named(&book, own_row).is_some() && rows.named(&book, block_row).is_some(),
+            "CONTROL: both found while held"
+        );
+    }
+    retract(&rows, own_row);
+    retract(&rows, block_row);
+    let book = rows.book.lock();
+    assert_eq!(rows.named(&book, own_row), None, "the table's own row");
+    assert_eq!(rows.named(&book, block_row), None, "a block's row");
+    drop(book);
+    assert_eq!(rows.declared(owner), 0);
+    let mut calls = 0usize;
+    rows.each(owner, &mut |_| calls = calls.saturating_add(1));
+    assert_eq!(calls, 0, "no walk calls a retracted row");
+}
+
+/// An owner retracted from inside a call of one of its rows, not waiting, leaves that row to its
+/// call and returns: the walk passes over a row already leaving, and the call lets it go.
+///
+/// # Control
+///
+/// A `retract_owner` that finds a leaving row again when it does not wait finds the same row on
+/// every pass and never returns.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn an_owner_retracted_inside_a_call_leaves_the_running_row_to_it() {
+    let rows = table(false);
+    let (first, first_counts) = counted();
+    let (second, second_counts) = counted();
+    assert!(rows.insert(8, first, 4).is_ok());
+    assert!(rows.insert(8, second, 4).is_ok());
+    let mut calls = 0usize;
+    rows.each(8, &mut |_| {
+        calls = calls.saturating_add(1);
+        rows.retract_owner(8, false);
+        assert_eq!(
+            (
+                first_counts.drops.load(Ordering::SeqCst),
+                second_counts.drops.load(Ordering::SeqCst)
+            ),
+            (0, 1),
+            "the running row stays to its call, the other goes at once"
+        );
+    });
+    assert_eq!(
+        calls, 1,
+        "the other row was retracted before the walk reached it"
+    );
+    assert_eq!(
+        first_counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go as its call left"
+    );
+    assert_eq!(rows.declared(8), 0);
+}
+
+/// A callback whose drop, run as its row's last call leaves and the lock is let go of, retracts
+/// the row again by its name and declares another of `owner` in the row that frees: what a
+/// retraction and a declaration on other threads may do in that moment.
+#[cfg(feature = "ext-listeners-reentrant")]
+struct Reenter {
+    rows: *const ExtListenerRows,
+    owner: usize,
+    name: AtomicUsize,
+    again: AtomicUsize,
+}
+
+#[cfg(feature = "ext-listeners-reentrant")]
+unsafe extern "C" fn reenter_drop(context: *mut c_void) {
+    // SAFETY: the context is a leaked `Reenter`, whose table outlives the callback's drop.
+    let reenter = unsafe { &*context.cast::<Reenter>() };
+    // SAFETY: as above.
+    let rows = unsafe { &*reenter.rows };
+    rows.retract(
+        ExtRow::from_word(reenter.name.load(Ordering::SeqCst)),
+        false,
+    );
+    let (listener, _) = counted();
+    if let Ok(row) = rows.insert(reenter.owner, listener, 4) {
+        reenter.again.store(row.word(), Ordering::SeqCst);
+    }
+}
+
+/// A row freed again and taken by another declaration while its last call lets its callback go
+/// stays that declaration's: the call frees the row only while it still holds the declaration
+/// that left.
+///
+/// # Control
+///
+/// A `vacate` that frees the row whatever declaration holds it now frees the one taken in the
+/// callback's drop, so its owner holds no row and its name names nothing.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_row_taken_again_as_its_last_call_leaves_stays_taken() {
+    let rows = table(false);
+    let reenter: &'static Reenter = Box::leak(Box::new(Reenter {
+        rows: core::ptr::from_ref(&*rows),
+        owner: 8,
+        name: AtomicUsize::new(0),
+        again: AtomicUsize::new(0),
+    }));
+    let context = core::ptr::from_ref(reenter).cast_mut().cast::<c_void>();
+    // SAFETY: the context is leaked, and the drop runs while the table stands.
+    let listener = unsafe { ExtListener::raw(count_call, context, Some(reenter_drop)) };
+    let Ok(row) = rows.insert(8, listener, 4) else {
+        panic!("a free row");
+    };
+    reenter.name.store(row.word(), Ordering::SeqCst);
+    rows.each(8, &mut |_| rows.retract(row, false));
+    let again = ExtRow::from_word(reenter.again.load(Ordering::SeqCst));
+    assert_eq!(
+        again.index(),
+        row.index(),
+        "CONTROL: the row freed was taken again"
+    );
+    assert_ne!(again, row, "CONTROL: by another declaration");
+    assert_eq!(
+        rows.declared(8),
+        1,
+        "the declaration taken in the drop stays"
+    );
+    assert!(rows.named(&rows.book.lock(), again).is_some());
+}

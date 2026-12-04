@@ -184,6 +184,7 @@ fn config() -> CoopConfig {
             .expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,
+        node_clock: None,
         limits: SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),

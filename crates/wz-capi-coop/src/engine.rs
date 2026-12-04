@@ -142,7 +142,7 @@ use wz_runtime_coop::session_drive::HoldsLink;
 #[cfg(any(feature = "time-base", feature = "threads"))]
 use wz_runtime_coop::session_drive::LinkWait;
 #[cfg(any(feature = "time-base", feature = "threads"))]
-use wz_runtime_coop::session_drive::StackWake;
+use wz_runtime_coop::session_drive::SessionWake;
 use wz_runtime_coop::session_drive::{
     DynLink, DynSink, OpenedLink, SessionDatagramLink, SessionLinks, SessionRole, SharedPump,
 };
@@ -629,6 +629,12 @@ pub struct CoopConfig<E = Vec<String>> {
     /// wait. `None` for a clock that moves by itself, whose waits the wall bounds. Always `None`
     /// in a build without `time-base`, whose [`ClockMovesWord`] has no value.
     pub clock_moves: Option<ClockMovesWord>,
+    /// Which roles of the node stamp with its node clock, and the runtime limits the clock runs
+    /// under: the open builds the clock from the session's zid and policy and keeps it in the
+    /// engine's place, where whatever stamps for the session borrows it ([`CoopEngine::node_clock`]).
+    /// `None` for a session whose ABI stamps nothing. Always `None` in a build without
+    /// `node-clock`, whose [`NodeClockAsk`] has no value.
+    pub node_clock: Option<NodeClockAsk>,
     /// The session limits the ABI resolved for the session, which its tables are held to:
     /// `SessionLimits::defaults()` for an ABI that states none.
     pub limits: SessionLimits,
@@ -674,6 +680,7 @@ impl CoopConfig {
             max_faces,
             groups,
             clock_moves,
+            node_clock,
             limits,
             initial_interest,
             reply_keys,
@@ -700,6 +707,7 @@ impl CoopConfig {
             max_faces,
             groups,
             clock_moves,
+            node_clock,
             limits,
             initial_interest,
             reply_keys,
@@ -808,6 +816,29 @@ pub type ClockMovesWord = Arc<dyn ClockMoves>;
 #[cfg(not(feature = "time-base"))]
 pub enum ClockMovesWord {}
 
+/// What [`CoopConfig::node_clock`] holds: which roles of the node stamp, and the runtime limits
+/// its clock runs under (`node-clock`).
+#[cfg(feature = "node-clock")]
+#[derive(Debug, Clone, Copy)]
+pub struct NodeClockAsk {
+    /// Which roles of the node stamp.
+    pub enabled: wz_node_time::node_clock::TimestampingEnabled,
+    /// The runtime limits the clock runs under.
+    pub limits: &'static wz_session_core::limits::RuntimeLimits,
+    /// The bound of the clock the session's configuration states, in milliseconds, held to the
+    /// build's domain of `CLOCK_MAX_FORWARD_STEP_MS`: `None` states none, and the bound is then
+    /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
+    /// (`PlacedNodeHlc::for_node_configured_by`).
+    pub max_delta_ms: Option<usize>,
+}
+
+/// What [`CoopConfig::node_clock`] holds in a build without `node-clock`: the session has no node
+/// clock, so the type has no value and the field is `None`, as [`ClockMovesWord`] is without
+/// `time-base`.
+#[cfg(not(feature = "node-clock"))]
+#[derive(Debug, Clone, Copy)]
+pub enum NodeClockAsk {}
+
 /// What a read of a session waits on beside its links, and the longest it then waits of `most`:
 /// the session's wake (`wake`, `Core::wake`), which the program's word that the clock moved on
 /// and a get that lowered the bookkeeping's due wake, for as long as the links' wait. Where the
@@ -815,9 +846,9 @@ pub enum ClockMovesWord {}
 /// which the step reads the clock again; a clock that moves by itself and no wake leave the wait
 /// as it was.
 #[cfg(any(feature = "time-base", feature = "threads"))]
-fn wake_beside(most: u32, moves: bool, wake: Option<&StackWake>) -> (u32, Option<LinkWait>) {
+fn wake_beside(most: u32, moves: bool, wake: Option<WaitOn>) -> (u32, Option<LinkWait>) {
     match wake {
-        Some(wake) => (most, Some(LinkWait::input(wake.on))),
+        Some(wake) => (most, Some(LinkWait::input(wake))),
         None if moves => (most.min(1), None),
         None => (most, None),
     }
@@ -935,6 +966,11 @@ pub enum OpenError {
     NoEngineRow,
     /// The heap had no room for a link's shared handle. Nothing of the link stays.
     HeapRefused,
+    /// The session's node clock could not be built: the bound its configuration or the
+    /// environment states is one it does not honour (`CoopConfig::node_clock`). Nothing was
+    /// bound, joined or dialled.
+    #[cfg(feature = "node-clock")]
+    ClockRefused(wz_node_time::node_clock::MaxDeltaRefused),
     /// What a link states apart from the session cannot open under the session's width: an
     /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
     /// was reserved, bound, joined or dialled.
@@ -1744,6 +1780,33 @@ fn session_zid(
     }
 }
 
+/// The node clock of the session opened with `config`, whose zid is `zid`, under `policy`: the one
+/// its config asks for, over the zid as the session's ABI reads it (`SessionEngine::zid`), or a
+/// disabled one where it asks for none. Refused where the clock's bound is one it does not honour,
+/// as the tokio engine refuses its open.
+#[cfg(feature = "node-clock")]
+fn node_clock_of(
+    config: &CoopConfig<Counted>,
+    zid: &SessionZid,
+    policy: &SessionPolicy,
+) -> Result<wz_node_time::node_clock::PlacedNodeHlc, OpenError> {
+    let Some(ask) = config.node_clock else {
+        return Ok(wz_node_time::node_clock::PlacedNodeHlc::disabled());
+    };
+    let clock = wz_node_time::node_clock::PlacedNodeHlc::for_node_configured_by(
+        &zid.to_padded(),
+        config.whatami,
+        ask.enabled,
+        policy,
+        ask.limits,
+        ask.max_delta_ms,
+    );
+    match clock.clock_refused() {
+        Some(refused) => Err(OpenError::ClockRefused(refused.clone())),
+        None => Ok(clock),
+    }
+}
+
 /// The zid `zid` spells, up to its last non-zero byte as zenoh writes an id, refused as
 /// [`SessionZid::new`] refuses the bytes as given: when they are not one to sixteen or are all
 /// zero. Out of line: the configured zid ([`wire_form`]), a drawn one and a derived one are each
@@ -1888,6 +1951,13 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// it not once; written before the step reads which faces are up, under that lock, so a link
     /// either is among them or is brought up after the write and reads it.
     batching: AtomicBool,
+    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
+    /// off the session's lock: a thread that causes the session work off that lock (a group's send
+    /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
+    /// does the stop of the read task. Declared before `core`, which owns the wake's handles, so
+    /// this clone of its waker is let go of first (`SessionWake::waker`).
+    #[cfg(feature = "threads")]
+    reader_wake: Option<core::task::Waker>,
     core: CoreLock<L, C>,
     /// The waits for room of the faces that are up, asked by a publish that may be dropped while
     /// another holds the session ([`Self::live_to_publish`]), how long it waits
@@ -1944,12 +2014,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// ([`plan::PlanRoom`]), reserved at the open by the session's `PLAN_SLOTS`.
     #[cfg(wz_plans)]
     plans: plan::PlanRoom,
-    /// The session's one wake (`EngineHalf::wake`), the one its reader's seat waits on, held here
-    /// off the session's lock: a thread that causes the session work off that lock (a group's send
-    /// that left the group due, `CoopEngine::group_sent`) rings it once it wrote the due, and so
-    /// does the stop of the read task.
-    #[cfg(feature = "threads")]
-    reader_wake: Option<core::task::Waker>,
     /// How many handed legs of each priority are held at most: as many as the session's queue
     /// holds batches of that priority (`TxQueueConf::sizes`), which is as many as a face whose
     /// queue were its own would take before a droppable message found no room on it.
@@ -2002,6 +2066,12 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     ))]
     decl_watches: DeclWatches,
     zid: SessionZid,
+    /// The session's node clock, built by the open from [`CoopConfig::node_clock`], a disabled one
+    /// for a session that asked for none: in the engine's place, so the session's block counts it,
+    /// and borrowed by whatever stamps for the session through its hold ([`Self::node_clock`]),
+    /// which counts no holder of the clock.
+    #[cfg(feature = "node-clock")]
+    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
     /// The longest key a row of the session holds, its `MAX_KEYEXPR_BYTES` as the open resolved
     /// it, kept apart from the state so a declaration refuses a longer key without the lock.
     longest_key: wz_session_core::limit_binding::Quota,
@@ -5060,9 +5130,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static> {
     /// (`Ledger::owe_leg_due`, in a build with `threads` and `query`), and so does the program's
     /// word that the clock moved on (`CoopConfig::clock_moves`). None on a stack that makes no
     /// wake, and in a build with neither where the clock moves by itself. Held for the session: a
-    /// wait names it by value.
+    /// wait names it by value. It owns the stack's handles, which its waker names by number with
+    /// no count, so it is declared after `ledger` and `config`, which hold clones of that waker,
+    /// and closes the handles after both let go of them (`SessionWake::waker`).
     #[cfg(any(feature = "time-base", feature = "threads"))]
-    wake: Option<StackWake>,
+    wake: Option<<L::Waits as LinkWaits>::Wake>,
     /// The session's tasks, and the runtime their cells and timers lie in, which the set holds.
     local: CoopLocalSet<C>,
     /// The session's table of groups, a row for each group the config states (`group`): what a
@@ -8808,7 +8880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
             self.engine
                 .wake
                 .as_ref()
-                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on))
+                .map(|wake| wz_runtime_coop::session_drive::LinkWait::input(wake.on()))
         }
         #[cfg(not(any(feature = "time-base", all(feature = "threads", feature = "query"))))]
         {
@@ -8866,7 +8938,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
         #[cfg(all(not(feature = "time-base"), feature = "threads"))]
         let moves = false;
         #[cfg(any(feature = "time-base", feature = "threads"))]
-        let (most, beside) = wake_beside(most, moves, self.engine.wake.as_ref());
+        let (most, beside) =
+            wake_beside(most, moves, self.engine.wake.as_ref().map(SessionWake::on));
         #[cfg(not(any(feature = "time-base", feature = "threads")))]
         let beside = None;
         #[cfg(feature = "group")]
@@ -9671,6 +9744,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let rooms_at = OwnPlaced::<LinkRooms<L::Waits>>::vacant()?;
             Ok((wire, entropy, rooms_at))
         })?;
+        #[cfg(feature = "node-clock")]
+        let node_clock = node_clock_of(&config, &wire, &policy)?;
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
         #[cfg(all(any(feature = "listen", feature = "group"), not(wz_on_use)))]
@@ -9720,12 +9795,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let wake = waits.wake();
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
         let wake = config.clock_moves.as_ref().and_then(|_| waits.wake());
-        #[cfg(feature = "time-base")]
-        if let (Some(moves), Some(wake)) = (config.clock_moves.as_ref(), wake.as_ref()) {
-            moves.watch(wake.waker.clone());
-        }
         #[cfg(all(feature = "threads", feature = "query"))]
-        let ledger = Ledger::watching(wake.as_ref().map(|wake| wake.waker.clone()));
+        // SAFETY: the ledger is a field of the session's state declared before its wake
+        // (`EngineHalf::wake`), and a local declared after it until it is written there.
+        let ledger = Ledger::watching(wake.as_ref().map(|wake| unsafe { wake.waker() }));
         #[cfg(not(all(feature = "threads", feature = "query")))]
         let ledger = Ledger::new();
         // No watcher yet: the plane holds its watchers itself and each face's place its changes,
@@ -10235,6 +10308,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             claim,
             core_at,
             apart,
+            #[cfg(feature = "node-clock")]
+            node_clock,
             #[cfg(any(feature = "listen", feature = "group"))]
             taken,
             #[cfg(any(feature = "engine-rows", test))]
@@ -10254,6 +10329,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         claim: SharedClaim<Self>,
         core: NonNull<Core<L, C>>,
         apart: LentApart,
+        #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
     ) -> EngineHold<Self> {
@@ -10321,8 +10397,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             .plan_slots()
             .most()
             .unwrap_or(usize::MAX);
+        // The program's word that its clock moved on wakes the session's wake through the time
+        // base's watch, armed once the session's state stands whole: no refusal of the open after
+        // it lets the wake go while the time base holds a clone of its waker.
+        #[cfg(feature = "time-base")]
+        if let (Some(moves), Some(wake)) = (
+            core.engine.config.clock_moves.as_ref(),
+            core.engine.wake.as_ref(),
+        ) {
+            // SAFETY: the word lies in the config, a field of the state declared before its wake,
+            // and the watch it keeps returns from its drop once the time base holds no clone of
+            // the waker (`wz_node_time::time_base::MoveWatch`).
+            moves.watch(unsafe { wake.waker() });
+        }
+        // SAFETY: `CoopEngine::reader_wake` is declared before the engine's state, which holds
+        // the wake, so it is let go of first.
         #[cfg(feature = "threads")]
-        let reader_wake = core.engine.wake.as_ref().map(|wake| wake.waker.clone());
+        let reader_wake = core
+            .engine
+            .wake
+            .as_ref()
+            .map(|wake| unsafe { wake.waker() });
         let reader_own = direct::ReaderOwn::new(room);
         // Under `every-face` a publish that finds the session held is dropped on every face and
         // kept for none, whatever places the arena laid out for kept ones.
@@ -10430,6 +10525,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             ))]
             addr_of_mut!((*at).decl_watches).write(decl_watches);
             addr_of_mut!((*at).zid).write(wire);
+            #[cfg(feature = "node-clock")]
+            addr_of_mut!((*at).node_clock).write(node_clock);
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
             addr_of_mut!((*at).closing).write(AtomicBool::new(false));
@@ -10538,6 +10635,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 ))]
                     decl_watches: _,
                 zid: _,
+                #[cfg(feature = "node-clock")]
+                    node_clock: _,
                 longest_key: _,
                 closed: _,
                 closing: _,
@@ -10650,6 +10749,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             0
         }
+    }
+
+    /// The session's node clock (`CoopConfig::node_clock`), borrowed for as long as the engine is:
+    /// a holder of the engine reaches it through its hold for the length of one use.
+    #[cfg(feature = "node-clock")]
+    pub fn node_clock(&self) -> &wz_node_time::node_clock::PlacedNodeHlc {
+        &self.node_clock
     }
 
     /// How many declarations the replay of each face a change is walked to counts in its sequence,
@@ -18036,11 +18142,14 @@ mod clock_moves_tests {
     /// wake.
     #[test]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
+        // Made before the word, so the word's clone of its waker goes first.
+        let wake = PosixWaits.wake().expect("the host makes a wake");
         let word = Arc::new(Word::default());
         let moves: ClockMovesWord = word.clone();
-        let wake = PosixWaits.wake().expect("the host makes a wake");
-        moves.watch(wake.waker.clone());
-        let (most, beside) = wake_beside(5_000, true, Some(&wake));
+        // SAFETY: `moves` and `word` are declared after `wake`, so they let go of the clone
+        // first, and the thread that tells the word is joined before the test ends.
+        moves.watch(unsafe { wake.waker() });
+        let (most, beside) = wake_beside(5_000, true, Some(wake.on()));
         let mut wait = IdleWait::on(beside.into_iter().collect(), most);
         let telling = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
@@ -18064,13 +18173,13 @@ mod clock_moves_tests {
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
         let wake = PosixWaits.wake().expect("the host makes a wake");
         assert_eq!(
-            wake_beside(9, true, Some(&wake)),
-            (9, Some(LinkWait::input(wake.on)))
+            wake_beside(9, true, Some(wake.on())),
+            (9, Some(LinkWait::input(wake.on())))
         );
         assert_eq!(wake_beside(9, true, None), (1, None), "no wake");
         assert_eq!(
-            wake_beside(7, false, Some(&wake)),
-            (7, Some(LinkWait::input(wake.on))),
+            wake_beside(7, false, Some(wake.on())),
+            (7, Some(LinkWait::input(wake.on()))),
             "a clock that moves by itself, the wake a get's"
         );
         assert_eq!(

@@ -3955,6 +3955,7 @@ dependencies = [
  "wz-codecs",
  "wz-ext-pubsub",
  "wz-host-sync",
+ "wz-node-time",
  "wz-platform",
  "wz-runtime-coop",
  "wz-runtime-posix",

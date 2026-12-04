@@ -1012,6 +1012,8 @@ fn run_beside_withheld_room() {
 }
 
 impl LinkWaits for SimWaits {
+    type Wake = StackWake;
+
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {

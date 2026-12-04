@@ -717,7 +717,7 @@ pub(crate) unsafe fn declare_advanced_publisher(
             declared,
             &block_options,
             crate::advanced_block::SessionClocks {
-                hlc: handle.ext.hlc.clone(),
+                clock: handle.ext.clock.clone(),
                 time: handle.ext.time.clone(),
             },
             storage,
