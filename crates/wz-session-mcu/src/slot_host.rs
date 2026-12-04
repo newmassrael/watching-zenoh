@@ -309,7 +309,7 @@ where
     where
         F: EventSink + 'static,
     {
-        let opened = self.open_over(bind, entropy, params, config, on_event)?;
+        let opened = self.open_over(bind, None, entropy, params, config, on_event)?;
         if let Some(zid) = expected_zid {
             opened.actions.expect_peer_zid(zid);
         }
@@ -320,11 +320,12 @@ where
     /// a dial's ([`Self::dial`]), or a link over a socket the caller holds already, a listener's
     /// for the peer it admitted. The link is made only once the session table has a slot free and
     /// goes with the slot when a later table refuses; a link `bind` refuses is
-    /// [`DialRefused::Link`]. The session takes no lane: a stack whose sessions share a socket
-    /// keeps what tells them apart in the socket of each link.
+    /// [`DialRefused::Link`]. `lane` is what an admitted session holds while it runs, as for
+    /// [`Self::open`]; it is given back with everything else on a refusal.
     pub fn open_over<F>(
         &self,
         bind: impl FnOnce(&mut core::mem::MaybeUninit<T::Driver>) -> Result<(), LinkOpenError>,
+        lane: Option<T::Lane>,
         entropy: E,
         params: impl FnOnce() -> SessionInitParams,
         config: SessionDriveConfig,
@@ -340,7 +341,7 @@ where
             Err(ClaimRefused::Link(why)) => return Err(DialRefused::Link(why)),
             Err(ClaimRefused::Full) => return Err(DialRefused::Open(OpenRefused::SessionSlot)),
         };
-        self.open_claimed(claim, None, params, config, on_event)
+        self.open_claimed(claim, lane, params, config, on_event)
             .map_err(DialRefused::Open)
     }
 }

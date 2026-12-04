@@ -41,9 +41,9 @@
 //! ## The shared queue
 //!
 //! The sessions of one listener read from one receive queue, each taking only the
-//! datagrams its own peer sent: its link's socket is the listener's read through its
-//! [`LaneGuard`] ([`Admission::into_socket`]), which holds the lane and leaves the
-//! others' datagrams where they are. That keeps the
+//! datagrams its own peer sent: its link's socket is the listener's read for that peer
+//! alone ([`Admission::into_link`]), which leaves the others' datagrams where they are, and
+//! its pump holds the [`LaneGuard`] that reserves the peer. That keeps the
 //! in-place receive (a datagram is read where the socket's queue holds it, and a
 //! frame a MAC lent is read where the controller wrote it) for accepted sessions
 //! too, at one cost the image should know: the queue is one session's size, not N
@@ -121,9 +121,9 @@ pub struct AcceptPass {
 
 /// What the image is given for an `InitSyn` it may admit: the listener's socket the
 /// new session reads and sends through, and the lane that keeps the session's peer
-/// apart from the others'. Both go into the session's link, as one socket
-/// ([`Self::into_socket`], `SessionHost::admit`); dropping the admission, which is
-/// what a refusal does, gives the lane back.
+/// apart from the others'. The socket goes into the session's link and the lane into
+/// its pump ([`Self::into_link`], `SessionHost::admit`); dropping the admission, which
+/// is what a refusal does, gives the lane back.
 pub struct Admission {
     /// The listener's socket the session reads and sends through.
     socket: &'static RefCell<SessionRxSocket>,
@@ -132,11 +132,17 @@ pub struct Admission {
 }
 
 impl Admission {
-    /// The socket the admitted session's link reads and sends through: the listener's,
-    /// lent to the session only its own peer's datagrams, holding the lane for as long
-    /// as the link holds the socket. `link` is the handle lwIP is polled through.
-    pub fn into_socket<L: Deref<Target = LwipLink> + Clone>(self, link: L) -> LwipDatagram<L> {
-        LwipDatagram::listened(link, self.socket, self.lane)
+    /// The socket the admitted session's link reads and sends through, the listener's,
+    /// lent to the session only its own peer's datagrams, and the lane the session holds
+    /// for as long as it runs. `link` is the handle lwIP is polled through.
+    pub fn into_link<L: Deref<Target = LwipLink> + Clone>(
+        self,
+        link: L,
+    ) -> (LwipDatagram<L>, LaneGuard) {
+        (
+            LwipDatagram::listened(link, self.socket, self.lane.peer),
+            self.lane,
+        )
     }
 
     /// The peer that sent the `InitSyn`, as lwIP names it (the address word in
@@ -157,7 +163,7 @@ trait LaneTable {
 /// session picks its datagrams out of the one queue (its socket lends it only a
 /// datagram whose source is [`peer`](Self::peer) and leaves the others').
 /// Dropping it frees the lane, so the table is free again exactly when the
-/// session's link is.
+/// session's task ends: its pump holds it.
 pub struct LaneGuard {
     table: &'static dyn LaneTable,
     index: usize,

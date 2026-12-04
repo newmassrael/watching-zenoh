@@ -201,7 +201,7 @@ where
     type Lane = ();
 
     fn pump(&self, driver: SlotDriver<LinkBody>, _lane: Option<()>) -> Self::Pump {
-        DriverPump(driver)
+        DriverPump(driver, None)
     }
 }
 

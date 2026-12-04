@@ -39,16 +39,14 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::RefCell;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 
 use wz_admin::adminspace::SessionAdminRow;
 use wz_link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
-use wz_runtime_coop::ip_stack::IpStack;
 use wz_runtime_coop::link_body::LinkBody;
-use wz_runtime_coop::session_drive::{pump_task_cell_bytes, DriverPump, PumpSlots};
+use wz_runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz_runtime_coop::session_runtime::SessionHandle;
-use wz_runtime_coop::stream_link::NoDial;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
@@ -57,6 +55,7 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::slot_observer::{ObserverCell, Requesters};
 use wz_session_core::WhatAmI;
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipPump};
 use wz_session_lwip::listener::SessionListener;
 use wz_session_lwip::session_host::SessionHost;
 use wz_session_lwip::slot_node::{EventsOf, SessionFactory, SlotAdminNode};
@@ -112,7 +111,7 @@ const TASKS: usize = N;
 const fn task_bytes<const S: usize>() -> usize {
     pump_task_cell_bytes::<
         Frozen,
-        DriverPump<LinkBody>,
+        LwipPump,
         LinkBody,
         EventsOf<<Factory<S> as SessionFactory<Frozen, LinkBody>>::Events>,
     >()
@@ -125,10 +124,7 @@ const _: () = assert!(task_bytes::<2>() <= TASK_BYTES);
 type Rt = CoopRuntime<Frozen, LinkBody>;
 type LinkRef = &'static LwipLink;
 type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LinkBody, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, DriverPump<LinkBody>, P, LinkBody>;
-/// The receive table of the nodes' stacks: their links read each datagram where lwIP queued it
-/// and claim none.
-static NO_RX: ByteCells<0, 0> = ByteCells::new();
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump, P, LinkBody>;
 type Host<const S: usize> = SessionHost<Frozen, LinkRef, Counting, S, S>;
 type Node<const S: usize> = SlotAdminNode<'static, Frozen, LinkRef, Factory<S>, S, S, LANES>;
 
@@ -273,12 +269,10 @@ fn rig<const S: usize>(s: &'static Statics<S>, link: LinkRef, zid: u8, port: u16
         CoopLocalSet::try_new(&runtime).expect("the heap has room"),
         &s.sessions,
         &s.pumps,
-        IpStack::in_net(
+        lwip_ip_stack(
             LwipLinks::new(link, &s.sockets),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            &NO_RX,
+            Ipv4Addr::LOCALHOST,
             &s.frames,
-            NoDial,
         ),
     )));
     let factory: &'static RefCell<Factory<S>> =

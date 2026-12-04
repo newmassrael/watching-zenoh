@@ -24,17 +24,16 @@
 //! enforces by not linking `alloc`.
 
 use core::cell::RefCell;
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::Ipv4Addr;
 
 use wz::link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz::link_lwip::{ipv4_addr_loopback, LwipLink, LwipUdpSocket, UdpSocketPool};
-use wz::runtime_coop::ip_stack::IpStack;
 use wz::runtime_coop::link_body::LinkBody;
 use wz::runtime_coop::session_drive::{
-    pump_task_cell_bytes, DriverPump, PumpSlots, SessionDriveConfig, SessionRole,
+    pump_task_cell_bytes, PumpSlots, SessionDriveConfig, SessionRole,
 };
-use wz::runtime_coop::stream_link::NoDial;
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::{DialRefused, OpenRefused, OpenedSession, SessionHost};
 use wz::session_lwip::LwipLinks;
@@ -77,12 +76,9 @@ impl EventSink for AcceptorSink {
 /// the run and the fragment hook), and not a figure written beside it. An image declares its
 /// statics with it: `AcceptorStatics<C, E, { acceptor_task_cell_bytes::<C>() }>`.
 pub const fn acceptor_task_cell_bytes<C: ClockSource + 'static>() -> usize {
-    pump_task_cell_bytes::<C, DriverPump<LinkBody>, LinkBody, AcceptorSink>()
+    pump_task_cell_bytes::<C, LwipPump, LinkBody, AcceptorSink>()
 }
 
-/// The receive table of the acceptor's stack: its link reads each datagram where lwIP queued it and
-/// claims none.
-static NO_RX: ByteCells<0, 0> = ByteCells::new();
 /// Timers the runtime holds: the handshake and the lease deadlines of one session.
 const TIMERS: usize = 4;
 
@@ -132,7 +128,7 @@ pub struct AcceptorStatics<
 > {
     runtime: RuntimeCell<C, TASKS, TASK_BYTES, TIMERS>,
     sessions: SessionSlots<CoopRuntime<C, LinkBody>, CoopTime<C>, LinkBody, E, 1>,
-    pumps: PumpSlots<C, DriverPump<LinkBody>, 1, LinkBody>,
+    pumps: PumpSlots<C, LwipPump, 1, LinkBody>,
     listener: SessionListener<1>,
     /// The listener's socket.
     sockets: SessionRxPool<1>,
@@ -226,12 +222,10 @@ where
         CoopLocalSet::new(&runtime),
         &statics.sessions,
         &statics.pumps,
-        IpStack::in_net(
+        lwip_ip_stack(
             LwipLinks::new(link, &statics.sockets),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            &NO_RX,
+            Ipv4Addr::LOCALHOST,
             &statics.frames,
-            NoDial,
         ),
     );
 

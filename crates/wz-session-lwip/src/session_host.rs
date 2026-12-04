@@ -21,7 +21,7 @@ use core::ops::Deref;
 
 use wz_link_lwip::{ipv4_octets, LwipLink};
 use wz_runtime_coop::link_body::LinkBody;
-use wz_runtime_coop::session_drive::{DriverPump, Locator, PumpSlots, SessionDriveConfig};
+use wz_runtime_coop::session_drive::{Locator, PumpSlots, SessionDriveConfig};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -33,7 +33,7 @@ use wz_session_mcu::slot_host::SessionHost as StackHost;
 
 pub use wz_session_mcu::slot_host::{DialRefused, OpenRefused, OpenedSession};
 
-use crate::datagram::LwipIpStack;
+use crate::datagram::{LwipIpStack, LwipPump};
 use crate::listener::Admission;
 
 /// Where a dial goes and the node it is made for: the peer's address, and the zid of the node the
@@ -119,7 +119,7 @@ where
     pub fn new(
         local: CoopLocalSet<C>,
         sessions: &'static SessionSlots<CoopRuntime<C, LinkBody>, CoopTime<C>, LinkBody, E, S>,
-        pumps: &'static PumpSlots<C, DriverPump<LinkBody>, P, LinkBody>,
+        pumps: &'static PumpSlots<C, LwipPump, P, LinkBody>,
         stack: LwipIpStack<L>,
     ) -> Self {
         Self {
@@ -131,7 +131,8 @@ where
     /// `accept_pass` closure calls. The session's link reads the listener's socket for the
     /// admitted peer alone, and takes a frame buffer from the stack's table, whose having none
     /// free is [`DialRefused::Link`]; every other refusal is the table's that said no
-    /// ([`DialRefused::Open`]).
+    /// ([`DialRefused::Open`]). The session's pump holds the peer's lane, which is free again
+    /// when the session's task ends or the open is refused.
     pub fn admit<F>(
         &self,
         admission: Admission,
@@ -146,9 +147,10 @@ where
         let stack = self.host.stack();
         let (addr, port) = admission.peer();
         let peer = SocketAddr::from((ipv4_octets(addr), port));
-        let socket = admission.into_socket(stack.net().link().clone());
+        let (socket, lane) = admission.into_link(stack.net().link().clone());
         self.host.open_over(
             |out| stack.datagram_link_in(socket, peer, out),
+            Some(lane),
             entropy,
             params,
             config,

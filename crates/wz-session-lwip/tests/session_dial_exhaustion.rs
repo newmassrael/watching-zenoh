@@ -37,18 +37,14 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::Cell;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::rc::Rc;
 
 use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::executor::SpawnRefusal;
-use wz_runtime_coop::ip_stack::IpStack;
 use wz_runtime_coop::link_body::LinkBody;
-use wz_runtime_coop::session_drive::{
-    DriverPump, LinkOpenError, PumpSlots, SessionDriveConfig, SessionRole,
-};
-use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::session_drive::{LinkOpenError, PumpSlots, SessionDriveConfig, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::datagram_peer::is_init_syn;
@@ -57,7 +53,7 @@ use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::datagram::LwipIpStack;
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipIpStack, LwipPump};
 use wz_session_lwip::session_host::{
     DialRefused, DialTarget, OpenRefused, OpenedSession, SessionHost,
 };
@@ -101,12 +97,8 @@ impl wz_session_core::entropy::EntropySource for Counting {
 type Rt = CoopRuntime<Frozen, LinkBody>;
 type LinkRc = Rc<LwipLink>;
 type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LinkBody, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, DriverPump<LinkBody>, P, LinkBody>;
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump, P, LinkBody>;
 type Opened = OpenedSession<Frozen, LinkBody>;
-
-/// The receive table of the stack: its links read each datagram where lwIP queued it and claim
-/// none.
-static NO_RX: ByteCells<0, 0> = ByteCells::new();
 
 /// The stack of a node over `link`, whose dials bind out of `sockets` and take their frame
 /// buffers from a table of a cell more than the node dials at most, so the table is never the full
@@ -117,13 +109,7 @@ fn stack<const POOL: usize>(
 ) -> LwipIpStack<LinkRc> {
     let tx: &'static ByteCells<SESSION_RX_SLOT_SIZE, { N + 2 }> =
         Box::leak(Box::new(ByteCells::new()));
-    IpStack::in_net(
-        LwipLinks::new(link, sockets),
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        &NO_RX,
-        tx,
-        NoDial,
-    )
+    lwip_ip_stack(LwipLinks::new(link, sockets), Ipv4Addr::LOCALHOST, tx)
 }
 
 fn params(zid: u8) -> SessionInitParams {

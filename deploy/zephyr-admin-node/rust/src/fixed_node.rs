@@ -35,15 +35,13 @@
 //! holds is `glue::LOG_LINE_BYTES`; a longer one is cut.
 
 use core::cell::RefCell;
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::Ipv4Addr;
 
 use wz::link_lwip::rx_sockets::SESSION_RX_SLOT_SIZE;
 use wz::link_lwip::LwipLink;
-use wz::runtime_coop::ip_stack::IpStack;
 use wz::runtime_coop::link_body::LinkBody;
-use wz::runtime_coop::session_drive::{pump_task_cell_bytes, DriverPump, PumpSlots};
+use wz::runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz::runtime_coop::session_runtime::SessionHandle;
-use wz::runtime_coop::stream_link::NoDial;
 use wz::runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz::runtime_zephyr::glue::{log, log_args, stack_usage, yield_us};
 use wz::runtime_zephyr::stack::StackWatch;
@@ -58,6 +56,7 @@ use wz::session_lwip::app_layer::{NoReplies, SlotApp, SlotDispatch};
 #[cfg(not(feature = "lifecycle-declared"))]
 use wz::session_lwip::connect_manager::ControlledOpener;
 use wz::session_lwip::connect_manager::PeerStore;
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::SessionHost;
 use wz::session_lwip::slot_node::{SessionFactory, SlotAdminNode};
@@ -99,7 +98,7 @@ const TASKS: usize = SESSIONS;
 /// while the task was an `async fn`, which holds a by-value argument twice.)
 const TASK_BYTES: usize = pump_task_cell_bytes::<
     Clock,
-    DriverPump<LinkBody>,
+    LwipPump,
     LinkBody,
     EventsOf<<Factory as SessionFactory<Clock, LinkBody>>::Events>,
 >();
@@ -188,7 +187,7 @@ type Node<'a> = SlotAdminNode<'a, Clock, &'static LwipLink, Factory, SESSIONS, S
 struct Statics {
     runtime: RuntimeCell<Clock, TASKS, TASK_BYTES, TIMERS>,
     sessions: Slots,
-    pumps: PumpSlots<Clock, DriverPump<LinkBody>, SESSIONS, LinkBody>,
+    pumps: PumpSlots<Clock, LwipPump, SESSIONS, LinkBody>,
     /// A frame buffer for each session the node holds, dialled or accepted.
     frames: ByteCells<SESSION_RX_SLOT_SIZE, SESSIONS>,
     listener: SessionListener<LANES>,
@@ -252,9 +251,6 @@ impl Control {
 
 static NODE: Statics = Statics::new();
 static CONTROL: Control = Control::new();
-/// The receive table of the node's stack: its links read each datagram where lwIP queued it and
-/// claim none.
-static NO_RX: ByteCells<0, 0> = ByteCells::new();
 /// What answers `GET @/<zid>/peer/session/open/<peer-zid>`: the node's opener of the nodes it holds
 /// by their zid, under the node's write permit. A `static` of its own, because it holds
 /// references and so does not start as zero bytes, which is what keeps [`Statics`] in `.bss`.
@@ -438,12 +434,10 @@ pub fn run(mut net: LwipMacNet) -> i32 {
         &NODE.pumps,
         // The node has an address on each of its ports: a dial names its end by the one lwIP
         // routes the peer from.
-        IpStack::in_net(
+        lwip_ip_stack(
             LwipLinks::new(link, &SOCKET_POOL),
-            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            &NO_RX,
+            Ipv4Addr::UNSPECIFIED,
             &NODE.frames,
-            NoDial,
         ),
     );
     let factory = RefCell::new(Factory {

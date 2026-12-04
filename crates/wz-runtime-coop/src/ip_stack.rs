@@ -1245,8 +1245,10 @@ where
 /// pumps each link through the link itself ([`DriverPump`]). The sockets are the platform's
 /// descriptors, so no pool of them is declared here; a descriptor the platform cannot give is the
 /// dial's [`LinkOpenError::Exhausted`], and the session host's tables bound how many are open.
+/// `H` is what a session the host admitted holds while it runs ([`IpStack::with_lane`]); a stack
+/// whose sessions read no socket in common holds nothing, and its pump carries no byte for it.
 #[cfg(feature = "session-slot")]
-pub struct IpStack<U: DatagramSocket, D, L = NoDial> {
+pub struct IpStack<U: DatagramSocket, D, L = NoDial, H = core::convert::Infallible> {
     /// The network every datagram socket of this stack is bound in ([`DatagramSocket::Net`]).
     net: U::Net,
     local: IpAddr,
@@ -1258,19 +1260,21 @@ pub struct IpStack<U: DatagramSocket, D, L = NoDial> {
     /// has nothing due sooner ([`DatagramFlow::with_idle_wait_ms`]).
     idle_wait_ms: u32,
     datagrams: core::marker::PhantomData<fn() -> U>,
+    /// What each session the stack's host admitted holds while it runs ([`SlotStack::Lane`]).
+    lanes: core::marker::PhantomData<fn() -> H>,
 }
 
 // Not derived: a derive would ask `U: Clone`, and the stack holds no socket, only the network
 // its sockets are bound in.
 #[cfg(feature = "session-slot")]
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy> Clone for IpStack<U, D, L> {
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, H> Clone for IpStack<U, D, L, H> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
 #[cfg(feature = "session-slot")]
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy> Copy for IpStack<U, D, L> {}
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, H> Copy for IpStack<U, D, L, H> {}
 
 #[cfg(feature = "session-slot")]
 impl<U, D> IpStack<U, D>
@@ -1319,12 +1323,13 @@ where
             tls: NoDial,
             idle_wait_ms: SERVICE_WAIT_MS as u32,
             datagrams: core::marker::PhantomData,
+            lanes: core::marker::PhantomData,
         }
     }
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D, L> IpStack<U, D, L>
+impl<U, D, L, H> IpStack<U, D, L, H>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1339,7 +1344,7 @@ where
     }
 
     /// The same stack, whose `tls/` links run over the secure channels `tls` opens.
-    pub fn with_tls<S: StreamDial>(self, tls: S) -> IpStack<U, D, S> {
+    pub fn with_tls<S: StreamDial>(self, tls: S) -> IpStack<U, D, S, H> {
         IpStack {
             net: self.net,
             local: self.local,
@@ -1349,6 +1354,24 @@ where
             tls,
             idle_wait_ms: self.idle_wait_ms,
             datagrams: self.datagrams,
+            lanes: self.lanes,
+        }
+    }
+
+    /// The same stack, each of whose admitted sessions holds a `B` while it runs, given back
+    /// when the session ends: the lane of a listener whose sessions read one socket, which must
+    /// be free again when the session's task is and not when the last handle to it goes.
+    pub fn with_lane<B>(self) -> IpStack<U, D, L, B> {
+        IpStack {
+            net: self.net,
+            local: self.local,
+            rx: self.rx,
+            tx: self.tx,
+            dial: self.dial,
+            tls: self.tls,
+            idle_wait_ms: self.idle_wait_ms,
+            datagrams: self.datagrams,
+            lanes: core::marker::PhantomData,
         }
     }
 
@@ -1470,7 +1493,7 @@ pub(crate) fn named<S: StreamSocket>(stream: S) -> Result<S, LinkOpenError> {
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D, L> Bind<LinkBody> for IpStack<U, D, L>
+impl<U, D, L, H> Bind<LinkBody> for IpStack<U, D, L, H>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1603,7 +1626,7 @@ where
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D, L> IpStack<U, D, L>
+impl<U, D, L, H> IpStack<U, D, L, H>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -1646,22 +1669,29 @@ where
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D, L> SlotStack for IpStack<U, D, L>
+impl<U, D, L, H> SlotStack for IpStack<U, D, L, H>
 where
     U: DatagramSocket + 'static,
     D: StreamDial + 'static,
     D::Stream: 'static,
     L: StreamDial + 'static,
     L::Stream: 'static,
+    H: 'static,
 {
     type Driver = LinkBody;
-    type Pump = DriverPump<LinkBody>;
-    type Lane = ();
+    type Pump = DriverPump<LinkBody, H>;
+    type Lane = H;
 
-    fn pump(&self, driver: SlotDriver<LinkBody>, _lane: Option<()>) -> Self::Pump {
-        DriverPump(driver)
+    fn pump(&self, driver: SlotDriver<LinkBody>, lane: Option<H>) -> Self::Pump {
+        DriverPump(driver, lane)
     }
 }
+
+// A stack whose sessions hold no lane pays no byte for one in each pump cell.
+#[cfg(feature = "session-slot")]
+const _: () = assert!(
+    core::mem::size_of::<DriverPump<LinkBody>>() == core::mem::size_of::<SlotDriver<LinkBody>>()
+);
 
 #[cfg(test)]
 mod tests {

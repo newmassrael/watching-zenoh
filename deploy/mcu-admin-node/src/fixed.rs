@@ -21,16 +21,14 @@
 //! says which crates carry it.
 
 use core::cell::RefCell;
-use core::net::{IpAddr, Ipv4Addr};
+use core::net::Ipv4Addr;
 
 use wz::link_lwip::ethernet::{EthernetIf, EthernetPool, Ipv4Config};
 use wz::link_lwip::rx_sockets::{SessionRxPool, SESSION_RX_SLOT_SIZE};
 use wz::link_lwip::LwipLink;
-use wz::runtime_coop::ip_stack::IpStack;
 use wz::runtime_coop::link_body::LinkBody;
-use wz::runtime_coop::session_drive::{pump_task_cell_bytes, DriverPump, PumpSlots};
+use wz::runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz::runtime_coop::session_runtime::SessionHandle;
-use wz::runtime_coop::stream_link::NoDial;
 use wz::runtime_coop::{CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
 use wz::session_lwip::admin_fixed::{
     host_admin_queryable_fixed_with_open, AdminHost, AdminSinks, FixedNodeIdentity, FixedNodeStatus,
@@ -38,6 +36,7 @@ use wz::session_lwip::admin_fixed::{
 use wz::session_lwip::admin_host::{host_connect_writes_fixed, ConnectControl};
 use wz::session_lwip::app_layer::{NoReplies, SlotApp, SlotDispatch};
 use wz::session_lwip::connect_manager::{ControlledOpener, PeerStore};
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::SessionHost;
 use wz::session_lwip::slot_node::{EventsOf, SessionFactory, SlotAdminNode};
@@ -79,7 +78,7 @@ const TASKS: usize = SESSIONS;
 /// while the task was an `async fn`, which holds a by-value argument twice.)
 const TASK_BYTES: usize = pump_task_cell_bytes::<
     SystickClockRef,
-    DriverPump<LinkBody>,
+    LwipPump,
     LinkBody,
     EventsOf<<Factory as SessionFactory<SystickClockRef, LinkBody>>::Events>,
 >();
@@ -163,7 +162,7 @@ type Node<'a> =
 struct Statics {
     runtime: RuntimeCell<SystickClockRef, TASKS, TASK_BYTES, TIMERS>,
     sessions: Slots,
-    pumps: PumpSlots<SystickClockRef, DriverPump<LinkBody>, SESSIONS, LinkBody>,
+    pumps: PumpSlots<SystickClockRef, LwipPump, SESSIONS, LinkBody>,
     /// A cell for each session the node dials, and one for the listener's socket.
     sockets: SessionRxPool<{ SESSIONS + 1 }>,
     /// A frame buffer for each session the node holds, dialled or accepted.
@@ -209,9 +208,6 @@ impl Statics {
 
 static NODE: Statics = Statics::new();
 
-/// The receive table of the node's stack: its links read each datagram where lwIP queued it and
-/// claim none.
-static NO_RX: ByteCells<0, 0> = ByteCells::new();
 /// What answers `GET @/<zid>/peer/session/open/<peer-zid>`: the node's opener of the nodes it holds
 /// by their zid, under the node's write permit. A `static` of its own, because it holds
 /// references and so does not start as zero bytes, which is what keeps [`Statics`] in `.bss`.
@@ -362,12 +358,10 @@ pub fn run() -> ! {
         CoopLocalSet::new(&runtime),
         &NODE.sessions,
         &NODE.pumps,
-        IpStack::in_net(
+        lwip_ip_stack(
             LwipLinks::new(link, &NODE.sockets),
-            IpAddr::V4(Ipv4Addr::from(ADDRESS)),
-            &NO_RX,
+            Ipv4Addr::from(ADDRESS),
             &NODE.frames,
-            NoDial,
         ),
     );
     let factory = RefCell::new(Factory {
