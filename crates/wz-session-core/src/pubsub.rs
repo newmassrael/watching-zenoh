@@ -4065,6 +4065,12 @@ impl<P: Storage> SubscriberPeer<P> {
     /// The counted refusals are kept: they say what the peer asked for and was
     /// told no to over the life of the table, not what it holds now.
     pub(crate) fn forget_peer(&mut self, keys: &P::Keys) {
+        // A build that keeps neither the aliases nor the interests reads no keys.
+        #[cfg(not(any(
+            feature = "storage-profile",
+            all(feature = "declare-subscriber", feature = "interest-answer")
+        )))]
+        let _ = keys;
         #[cfg(feature = "storage-profile")]
         self.naming.aliases_mut(keys).reset();
         #[cfg(all(feature = "declare-subscriber", feature = "interest-answer"))]
