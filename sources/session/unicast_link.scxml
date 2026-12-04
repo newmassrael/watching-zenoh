@@ -15,16 +15,27 @@
   The I/O (the dial, the handshake's task, the pump of an established link) is its owner's,
   which performs each duty and reports what came of it as the next input.
 
+  Where the life walks the endpoints itself (`link-dial-walk`), it dials them endpoint by
+  endpoint and runs each handshake in Dialing and Handshaking. Without it the host opens the link
+  in a line of its own, as zenoh-pico's `_z_open` and `_z_reopen` do, and tells the life only what
+  that line came to: the link up (`link.up`), every endpoint tried with the session dialling again
+  later (`dial.exhausted`), or none dialled again (`dial.ended`). A lost link, a backoff that is
+  over and a departure told then go back to Idle, where the host opens the link again.
+
   The states:
-    Idle        - not opened yet.
+    Idle        - not opened yet, or, without `link-dial-walk`, waiting for the host to open
+                  the link again.
     Dialing     - an endpoint is being dialled; the dial is given up at a deadline the host
-                  holds, and a dial that made a link has its handshake begun here.
+                  holds, and a dial that made a link has its handshake begun here. Present only
+                  with `link-dial-walk`.
     Handshaking - the link's handshake runs, given up at the deadline its dial was given.
+                  Present only with `link-dial-walk`.
     Up          - established: the session's sends go through the link.
     Backoff     - no endpoint answered after the link had been up once; every endpoint is
                   dialled again when the wait the host armed is over.
     Held        - the dial role's handshake reached a node another face holds: it stands by,
-                  and dials again once no other face holds the node.
+                  and dials again once no other face holds the node. Present only with
+                  `link-dial-walk`.
     Departing   - the dial role's established link ended and the session dials again, once the
                   face's departure is told to the session's watchers of its faces: its place
                   holds one departure untold at most, and the next arrival comes after it.
@@ -52,12 +63,17 @@
 
   Events raised by the host:
     link.open           - the session opens, or a face is attached: dial the first endpoint.
-    link.taken          - a face takes a link accepted on a port: its handshake runs.
+                          Present only with `link-dial-walk`.
+    link.taken          - a face takes a link accepted on a port: its handshake runs. Present
+                          only with `link-dial-walk`.
+    link.up             - the host's own open brought the link up. Raised only without
+                          `link-dial-walk`.
     dial.made           - the dial made a link.
     handshake.begun     - the link's handshake is under way.
     dial.next           - the dial, or the handshake it should have begun, failed for its
                           endpoint: dial the next one.
-    dial.exhausted      - no endpoint is left, and the session dials again later.
+    dial.exhausted      - no endpoint is left, and the session dials again later; without
+                          `link-dial-walk`, raised in Idle by the host's own open.
     dial.ended          - no endpoint is left, and the session dials none again.
     handshake.done      - the handshake completed.
     handshake.next      - the handshake ended or ran out of time: dial the next endpoint.
@@ -93,8 +109,12 @@
   <sce:import kind="feature-model" src="../features/wz-session-core.scxml" as="features"/>
 
   <state id="Idle">
-    <transition event="link.open" target="Dialing"/>
-    <transition event="link.taken" target="Handshaking"/>
+    <transition event="link.open" target="Dialing" sce:requires="link-dial-walk"/>
+    <transition event="link.taken" target="Handshaking" sce:requires="link-dial-walk"/>
+    <!-- The host's own open, without `link-dial-walk`: a life that walks its endpoints is never
+         told these in Idle. -->
+    <transition event="link.up" target="Up"/>
+    <transition event="dial.exhausted" target="Backoff"/>
     <!-- A session with no endpoint to dial is refused at its open. -->
     <transition event="dial.ended" target="Closed">
       <sce:action name="end_session" effect="duty"/>
@@ -102,7 +122,7 @@
     <transition event="link.close" target="Closed"/>
   </state>
 
-  <state id="Dialing">
+  <state id="Dialing" sce:requires="link-dial-walk">
     <onentry>
       <sce:action name="dial_endpoint" effect="duty"/>
     </onentry>
@@ -123,7 +143,7 @@
     </transition>
   </state>
 
-  <state id="Handshaking">
+  <state id="Handshaking" sce:requires="link-dial-walk">
     <transition event="handshake.done" target="Up"/>
     <transition event="handshake.next" target="Dialing">
       <sce:action name="end_handshake" effect="duty"/>
@@ -156,7 +176,11 @@
     <transition event="link.lost" target="Departing" sce:requires="face-departures">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
-    <transition event="link.lost" target="Dialing">
+    <transition event="link.lost" target="Dialing" sce:requires="link-dial-walk">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <!-- Without `link-dial-walk`, the host opens the link again from Idle. -->
+    <transition event="link.lost" target="Idle">
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.ended" target="Closed">
@@ -175,11 +199,12 @@
     <onentry>
       <sce:action name="arm_backoff" effect="duty"/>
     </onentry>
-    <transition event="backoff.over" target="Dialing"/>
+    <transition event="backoff.over" target="Dialing" sce:requires="link-dial-walk"/>
+    <transition event="backoff.over" target="Idle"/>
     <transition event="link.close" target="Closed"/>
   </state>
 
-  <state id="Held">
+  <state id="Held" sce:requires="link-dial-walk">
     <transition event="held.over" target="Dialing"/>
     <transition event="link.close" target="Closed"/>
   </state>
@@ -187,7 +212,8 @@
   <!-- Nothing is held here: the lost link was let go of on the way in, so a close lets go of
        nothing more. -->
   <state id="Departing" sce:requires="face-departures">
-    <transition event="departure.told" target="Dialing"/>
+    <transition event="departure.told" target="Dialing" sce:requires="link-dial-walk"/>
+    <transition event="departure.told" target="Idle"/>
     <transition event="link.close" target="Closed"/>
   </state>
 

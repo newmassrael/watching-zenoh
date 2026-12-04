@@ -13,15 +13,14 @@
 //! read reaches the session.
 
 use crate::drive::LentDatagram;
-use crate::driver_loop::{EventSink, InPlaceFragment, InPlaceRecord, IterationEvent};
+use crate::driver_loop::EventSink;
 
 /// What a walk of a face's read is handed.
 #[derive(Clone, Copy)]
 pub enum ReadInput<'b> {
     /// A datagram the face's link lent, walked by the face's receive where it lies.
     Batch(LentDatagram<'b>),
-    /// Go on in what the face's link holds: the datagram a walk stopped in after the calls owed
-    /// were made, then each unit the link already took from its stack behind it.
+    /// Go on in what the face's link holds: each unit the link already took from its stack.
     Resume,
     /// The face's own time came (its lease, its keep-alive, what was asked of its session from
     /// outside): the first unit of what the link holds, then the session's bookkeeping, then the
@@ -35,107 +34,20 @@ pub enum ReadInput<'b> {
 pub enum Walked {
     /// What the input held is walked.
     Done,
-    /// A record handed pinned rows whose calls are owed ([`RecordHand::owes`]): they are made
-    /// with no lock held, then the walk goes on with [`ReadInput::Resume`].
-    Owed,
     /// The face's link session ended: the next look at the face's life tells it.
     Ended,
 }
 
 /// Where the records a walk reads reach the session: the one way the read half of a face reaches
-/// the session half. Each method is called with no session lock held; a hand takes the lock for
-/// a record and lets it go before it calls what the record reached.
-pub trait RecordHand {
-    /// One record of a frame, lent where the frame lies, handed before the next is read.
-    fn record(&mut self, record: InPlaceRecord<'_, '_>);
-
-    /// What the walk read that is no record lent of a frame: a frame copied whole, a verdict of
-    /// the link's timers, the link's loss, the session's own wake.
-    fn event(&mut self, event: IterationEvent<'_, '_>);
-
-    /// One inbound fragment, staged where its unit lies. Defaults to the event that carries it; a
-    /// hand none of whose planes reads a fragment answers nothing, the chain it completes reaching
-    /// the hand as records all the same.
-    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
-        self.event(IterationEvent::InPlaceFragment(fragment));
-    }
-
-    /// The records of the frame just walked are handed: a hand that put off what follows each
-    /// record of a run does it now. Defaults to nothing.
-    fn end_records(&mut self) {}
-
-    /// Whether the walk hands another record of the frame now. Defaults to `true`.
-    fn takes_another(&mut self) -> bool {
-        true
-    }
-
+/// the session half. The hand is the sink the face's receive hands what it reads to
+/// ([`EventSink`]), each record lent before the next is read, and answers what only a walk asks.
+/// Each method is called with no session lock held; a hand takes the lock for a record and lets it
+/// go before it calls what the record reached.
+pub trait RecordHand: EventSink {
     /// Whether the walk reads another unit of the link's input: a hand whose session closed
     /// reads none past the unit it was handed. Defaults to `true`.
     fn reads_on(&self) -> bool {
         true
-    }
-
-    /// Whether a record handed pinned rows whose calls are owed before the next record is read:
-    /// the walk stops after it ([`Walked::Owed`]). Defaults to `false`.
-    fn owes(&self) -> bool {
-        false
-    }
-
-    /// Whether this hand judges the records it is handed ([`Self::admit`]), as a host's sink
-    /// does ([`EventSink::judges`]): a hand that states an ingress answers `true`. Defaults to
-    /// `false`, so a hand with no policy has no record's facts read.
-    #[cfg(feature = "alloc")]
-    fn judges(&self) -> bool {
-        false
-    }
-
-    /// Whether the record whose facts are `facts` is handed at all, asked once for each record
-    /// before it is handed and only of a hand that judges ([`EventSink::admit`]). Defaults to
-    /// handing it as it was read.
-    #[cfg(feature = "alloc")]
-    fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
-        crate::driver_loop::Admission::Deliver
-    }
-}
-
-/// A hand lent as a reference, or as an object a host hands its read, is the hand it lends.
-impl<H: RecordHand + ?Sized> RecordHand for &mut H {
-    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-        (**self).record(record);
-    }
-
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        (**self).event(event);
-    }
-
-    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
-        (**self).fragment(fragment);
-    }
-
-    fn end_records(&mut self) {
-        (**self).end_records();
-    }
-
-    fn takes_another(&mut self) -> bool {
-        (**self).takes_another()
-    }
-
-    fn reads_on(&self) -> bool {
-        (**self).reads_on()
-    }
-
-    fn owes(&self) -> bool {
-        (**self).owes()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn judges(&self) -> bool {
-        (**self).judges()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
-        (**self).admit(facts)
     }
 }
 
@@ -284,16 +196,11 @@ fn walk_rx<R: FaceRx, H: RecordHand>(
     // Read before the walk: a link the walk establishes is brought up by the next look at its
     // life, before which nothing behind its handshake is read.
     let settled = rx.established();
-    let mut sink = HandSink::new(hand);
     let due = match input {
         ReadInput::Batch(datagram) => {
-            rx.walk_datagram(datagram, now_ms, &mut sink);
+            rx.walk_datagram(datagram, now_ms, hand);
             *taken = taken.wrapping_add(1);
-            return if sink.hand.owes() {
-                Walked::Owed
-            } else {
-                Walked::Done
-            };
+            return Walked::Done;
         }
         ReadInput::Due => true,
         ReadInput::Resume => false,
@@ -316,33 +223,25 @@ fn walk_rx<R: FaceRx, H: RecordHand>(
     let mut now_ms = now_ms;
     let mut took = false;
     let mut served = false;
-    while rx.take_held(now_ms, &mut sink) {
+    while rx.take_held(now_ms, hand) {
         took = true;
         *taken = taken.wrapping_add(1);
-        // A record that owes calls is the last the walk hands: they are made before anything
-        // else, and bookkeeping still due is served by the face's next walk.
-        if sink.hand.owes() {
-            return Walked::Owed;
-        }
         if due && !served {
             served = true;
-            if rx.serve(now_ms, &mut sink) {
+            if rx.serve(now_ms, hand) {
                 return Walked::Ended;
             }
         }
-        if sink.hand.owes() || !settled || !rx.holds_whole_unit() || !sink.hand.reads_on() {
+        if !settled || !rx.holds_whole_unit() || !hand.reads_on() {
             break;
         }
         let (at, due_now) = rx.time_now();
         now_ms = at;
-        if due_now && rx.serve(now_ms, &mut sink) {
+        if due_now && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
     }
-    if sink.hand.owes() {
-        return Walked::Owed;
-    }
-    if !took && rx.serve(now_ms, &mut sink) {
+    if !took && rx.serve(now_ms, hand) {
         return Walked::Ended;
     }
     Walked::Done
@@ -385,56 +284,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
     }
 }
 
-/// A walk's hand as the face's receive takes it ([`EventSink`]): a receive that hands what it
-/// reads to a sink it holds as an object (a group's) hands it to a hand through this.
-pub struct HandSink<'h, H: ?Sized> {
-    hand: &'h mut H,
-}
-
-impl<'h, H: RecordHand + ?Sized> HandSink<'h, H> {
-    /// The sink of `hand`.
-    pub fn new(hand: &'h mut H) -> Self {
-        Self { hand }
-    }
-}
-
-impl<H: RecordHand + ?Sized> EventSink for HandSink<'_, H> {
-    fn event(&mut self, event: IterationEvent<'_, '_>) {
-        self.hand.event(event);
-    }
-
-    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
-        self.hand.record(record);
-    }
-
-    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
-        self.hand.fragment(fragment);
-    }
-
-    // A record that owes calls ends the frame's walk before the next: the walk goes on from there
-    // once they are made.
-    fn takes_another(&mut self) -> bool {
-        !self.hand.owes() && self.hand.takes_another()
-    }
-
-    fn end_records(&mut self) {
-        self.hand.end_records();
-    }
-
-    #[cfg(feature = "alloc")]
-    fn judges(&self) -> bool {
-        self.hand.judges()
-    }
-
-    #[cfg(feature = "alloc")]
-    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
-        self.hand.admit(facts)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver_loop::{InPlaceRecord, IterationEvent};
 
     /// A face's receive that hands one event a unit: `held` units in its link, a session that
     /// ends at a serve where `ends`, established or not.
@@ -496,16 +349,14 @@ mod tests {
         }
     }
 
-    /// A hand that counts what it is handed, owes calls once it was handed `owes_at` of them, and
-    /// reads no further unit once `closed`.
+    /// A hand that counts what it is handed and reads no further unit once `closed`.
     #[derive(Default)]
     struct Hand {
         handed: usize,
-        owes_at: Option<usize>,
         closed: bool,
     }
 
-    impl RecordHand for Hand {
+    impl EventSink for Hand {
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
         }
@@ -513,13 +364,11 @@ mod tests {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {
             self.handed += 1;
         }
+    }
 
+    impl RecordHand for Hand {
         fn reads_on(&self) -> bool {
             !self.closed
-        }
-
-        fn owes(&self) -> bool {
-            self.owes_at.is_some_and(|at| self.handed >= at)
         }
     }
 
@@ -851,25 +700,6 @@ mod tests {
         assert_eq!(hand.handed, 6, "each unit handed once");
     }
 
-    /// A record that owes calls stops the walk after it, and the resume hands the rest. Turned
-    /// red by a walk that reads the next unit before the calls owed are made, or that serves the
-    /// session in their place.
-    #[test]
-    fn a_record_that_owes_stops_the_walk_after_it() {
-        let mut rx = Rx::holding(3, true);
-        let mut hand = Hand {
-            owes_at: Some(1),
-            ..Hand::default()
-        };
-        let mut read = FaceRead::over(&mut rx);
-        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Owed);
-        assert_eq!(read.taken(), 1);
-        hand.owes_at = None;
-        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
-        assert_eq!(read.taken(), 3, "the resume reads on from the unit after");
-        assert_eq!(rx.served, 0);
-    }
-
     /// Turned red by a run that reads on past a unit whose hand closed its session.
     #[test]
     fn a_closed_hand_reads_no_further_unit() {
@@ -898,7 +728,7 @@ mod tests {
     /// A hand that counts what it is handed in a count it borrows.
     struct Tally<'a>(&'a mut usize);
 
-    impl RecordHand for Tally<'_> {
+    impl EventSink for Tally<'_> {
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             *self.0 += 1;
         }
@@ -907,6 +737,8 @@ mod tests {
             *self.0 += 1;
         }
     }
+
+    impl RecordHand for Tally<'_> {}
 
     /// A read that owns its receive and makes each walk's hand of what it owns beside it walks
     /// as a borrowed one does, counts across its walks, and walks nothing where no hand is made.
@@ -1020,7 +852,7 @@ mod tests {
         feature = "codec-declare",
         feature = "rx-control"
     ))]
-    impl RecordHand for Judges {
+    impl EventSink for Judges {
         fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
             self.handed += 1;
         }
@@ -1044,12 +876,19 @@ mod tests {
         }
     }
 
-    /// A hand's judgement is asked through the walk, the hand lent as an object as a host lends
-    /// its read: a hand that refuses every record is handed none of a batch, one that admits it is
-    /// handed it after it was asked, and one that judges nothing is handed it unasked (CONTROL).
-    /// Turned red by a walk's sink that does not hand the hand's `judges` or `admit` on
-    /// (`HandSink`), which hands the refused record too, or a lent hand that answers its own
-    /// defaults rather than the hand's (`RecordHand for &mut H`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl RecordHand for Judges {}
+
+    /// A hand's judgement is asked through the walk, the hand itself the sink the face's receive
+    /// hands what it reads to: a hand that refuses every record is handed none of a batch, one
+    /// that admits it is handed it after it was asked, and one that judges nothing is handed it
+    /// unasked (CONTROL). Turned red by a walk that hands the receive a sink other than the hand,
+    /// which answers its own defaults rather than the hand's `judges` and `admit`.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-frame",
@@ -1069,14 +908,9 @@ mod tests {
                 asked: 0,
                 handed: 0,
             };
-            let lent: &mut dyn RecordHand = &mut hand;
             let mut rx = Declares;
             let mut read = FaceRead::over(&mut rx);
-            let walked = read.walk(
-                ReadInput::Batch(LentDatagram::bytes(&[0])),
-                0,
-                &mut &mut *lent,
-            );
+            let walked = read.walk(ReadInput::Batch(LentDatagram::bytes(&[0])), 0, &mut hand);
             assert_eq!(walked, Walked::Done);
             assert_eq!(
                 (hand.asked, hand.handed),
@@ -1084,17 +918,5 @@ mod tests {
                 "judges: {judges}, refuses: {refuses}"
             );
         }
-    }
-
-    /// Turned red by a sink that hands the receive another record of a frame after one that owes.
-    #[test]
-    fn a_hand_that_owes_takes_no_other_record_of_the_frame() {
-        let mut hand = Hand::default();
-        assert!(
-            HandSink::new(&mut hand).takes_another(),
-            "CONTROL: nothing owed"
-        );
-        hand.owes_at = Some(0);
-        assert!(!HandSink::new(&mut hand).takes_another());
     }
 }

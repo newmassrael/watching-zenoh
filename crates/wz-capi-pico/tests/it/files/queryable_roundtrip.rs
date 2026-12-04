@@ -410,8 +410,12 @@ fn c_query_closure_drop_runs_exactly_once() {
         );
 
         // A defensive second undeclare on the now-nulled handle is a safe
-        // no-op (pico's consume-and-null contract), and must not re-drop.
-        assert_eq!(z_undeclare_queryable(z_queryable_move(&mut qbl)), Z_OK);
+        // no-op (pico's consume-and-null contract), and must not re-drop. It
+        // answers the entity unknown, as pico's does for a null queryable.
+        assert_eq!(
+            z_undeclare_queryable(z_queryable_move(&mut qbl)),
+            wz_capi_pico::result::Z_ERR_ENTITY_UNKNOWN
+        );
         assert_eq!(
             drops.load(Ordering::SeqCst),
             1,

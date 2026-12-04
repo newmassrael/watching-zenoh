@@ -1971,6 +1971,20 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.live_handle_at(place).map(|(handle, _)| handle)
     }
 
+    /// Give back the pin a row was retired under, the row found by an address inside it (as
+    /// [`Self::handle_over`] finds a live one): the row when that was its last pin. What the end
+    /// of a call that kept only where its row lies gives back, as [`Self::release`] gives back by
+    /// a handle. `None` for an address no retired row covers, the table left as it was.
+    pub fn release_over(&mut self, at: *const u8) -> Option<T> {
+        let place = self.rows.place_over(at)?;
+        let slot = self.meta.get(place)?;
+        if slot.state != State::Retired {
+            return None;
+        }
+        let handle = Handle::at(place, slot.generation)?;
+        self.release(handle)
+    }
+
     /// The live row at `place`, whatever its generation, with its handle, to read:
     /// [`Self::live_handle_at_mut`] for a reader that must not change the row.
     pub(crate) fn live_handle_at(&self, place: usize) -> Option<(Handle<K>, &T)> {

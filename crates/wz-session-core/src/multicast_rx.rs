@@ -126,7 +126,7 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
 /// the extent and the refusals of the owned decode: a build that has that reader compiles no
 /// second read of a transport message for its groups. `0`, an extent that reader cannot know, is
 /// the owned decode's `0` too.
-#[cfg(all(feature = "alloc", feature = "session-unicast"))]
+#[cfg(feature = "session-unicast")]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
     // Only the extent is asked; the verdict on the message's chain is not read.
     crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg)
@@ -137,7 +137,7 @@ fn control_message_len(msg: &[u8]) -> Option<usize> {
 /// `control_message_len` of a build without the session's reader of a control message: a Close,
 /// a KeepAlive and an OAM by their views (`inbound::control_extent`), so that no owned decode
 /// copies an OAM's body to learn its length, and any other message by the owned decode.
-#[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+#[cfg(not(feature = "session-unicast"))]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
     match crate::inbound::control_extent(msg) {
         Some(read) => read.ok(),
@@ -3026,7 +3026,7 @@ mod held_table_tests {
 #[cfg(test)]
 mod control_extent_tests {
     use super::multicast_message_len;
-    #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+    #[cfg(not(feature = "session-unicast"))]
     use crate::inbound::control_extent;
     use crate::inbound::parse_inbound_consuming;
     #[cfg(any(feature = "codec-keep-alive", feature = "alloc"))]
@@ -3048,7 +3048,7 @@ mod control_extent_tests {
     fn steps_as_decoded(unit: &[u8]) {
         let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
         assert!(owned.is_some(), "{unit:02x?}: the fixture decodes");
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert_eq!(
             control_extent(unit).expect("a control message").ok(),
             owned,
@@ -3077,7 +3077,7 @@ mod control_extent_tests {
         steps_as_decoded(&[T_MID_CLOSE | FLAG_T_Z, 0x00, 0x42, 0x02, 0xAB, 0xCD, NEXT]);
         let cut = [T_MID_CLOSE | FLAG_T_Z, 0x00, 0x42, 0x05, 0xAB];
         assert!(parse_inbound_consuming(&cut).is_err());
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(matches!(control_extent(&cut), Some(Err(_))));
         assert_eq!(multicast_message_len(&cut), None);
     }
@@ -3108,7 +3108,7 @@ mod control_extent_tests {
         steps_as_decoded(&[T_MID_OAM | FLAG_T_Z, 0x01, 0x42, 0x02, 0xAB, 0xCD, NEXT]);
         let reserved = [T_MID_OAM | 0x60, 0x01, NEXT];
         assert!(parse_inbound_consuming(&reserved).is_err());
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(matches!(control_extent(&reserved), Some(Err(_))));
         assert_eq!(multicast_message_len(&reserved), None);
     }
@@ -3116,7 +3116,7 @@ mod control_extent_tests {
     #[test]
     fn a_frame_is_left_to_the_walk_and_ends_it() {
         let unit = [T_MID_FRAME, 0x01, NEXT];
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(control_extent(&unit).is_none());
         assert_eq!(multicast_message_len(&unit), None);
     }
@@ -3127,7 +3127,7 @@ mod control_extent_tests {
     fn handshake_steps_as_decoded(unit: &[u8]) {
         let owned = parse_inbound_consuming(unit).ok().map(|(_, used)| used);
         assert!(owned.is_some(), "{unit:02x?}: the fixture decodes");
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(control_extent(unit).is_none(), "{unit:02x?}");
         assert_eq!(multicast_message_len(unit), owned, "{unit:02x?}");
     }
@@ -3154,7 +3154,7 @@ mod control_extent_tests {
         ]);
         let unnamed = [T_MID_INIT, 0x09, 0x01, 0x00, NEXT];
         assert!(parse_inbound_consuming(&unnamed).is_err());
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(control_extent(&unnamed).is_none());
         assert_eq!(multicast_message_len(&unnamed), None);
     }
@@ -3177,7 +3177,7 @@ mod control_extent_tests {
     #[test]
     fn a_message_of_an_id_no_reader_takes_ends_the_walk() {
         let unit = [0x1F, NEXT];
-        #[cfg(not(all(feature = "alloc", feature = "session-unicast")))]
+        #[cfg(not(feature = "session-unicast"))]
         assert!(control_extent(&unit).is_none());
         assert_eq!(multicast_message_len(&unit), None);
     }

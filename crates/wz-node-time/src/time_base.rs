@@ -64,7 +64,7 @@ use core::task::{Context, Poll, Waker};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use wz_host_sync::{Mutex, MutexGuard, RwLock};
+use wz_host_sync::{Condvar, Mutex, MutexGuard, RwLock};
 
 // A time base over the calls a C program hands a door of either C ABI.
 mod program_calls;
@@ -204,6 +204,79 @@ impl WakeBatch {
 impl Drop for WakeBatch {
     fn drop(&mut self) {
         self.take_kept().for_each(drop);
+    }
+}
+
+/// The section a time base wakes its wakers in, one thread at a time, which that thread may enter
+/// again from inside a wake. A watch's drop passes through it after taking its waker out of the
+/// table ([`MoveWatch`]): a batch taken before then is woken and let go of inside the section, so
+/// the drop returns only once no other thread holds or wakes a clone of that waker. The thread that
+/// drops a watch from inside one of its own wakes is not waited for, which would be forever: the
+/// clone it holds is the one it is waking, and its batch lets go of it before the word returns.
+struct WakeSection {
+    state: Mutex<Waking>,
+    left: Condvar,
+}
+
+/// Who is in a [`WakeSection`]: the thread (0 for none, which no thread's number is), how deep, and
+/// how many threads wait to enter.
+struct Waking {
+    thread: usize,
+    depth: usize,
+    waiting: usize,
+}
+
+impl WakeSection {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(Waking {
+                thread: 0,
+                depth: 0,
+                waiting: 0,
+            }),
+            left: Condvar::new(),
+        }
+    }
+
+    /// Enter the section, waiting while another thread is in it; the guard leaves it, also when a
+    /// waker unwinds.
+    fn enter(&self) -> InWake<'_> {
+        let me = wz_host_sync::current_thread();
+        let mut state = locked(&self.state);
+        if state.depth != 0 && state.thread != me {
+            state.waiting += 1;
+            while state.depth != 0 {
+                state = self.left.wait(state);
+            }
+            state.waiting -= 1;
+        }
+        state.thread = me;
+        state.depth += 1;
+        InWake { section: self }
+    }
+
+    /// Wait until no other thread is in the section: what a batch it is waking holds is let go of.
+    fn pass(&self) {
+        drop(self.enter());
+    }
+}
+
+/// A thread's level in a [`WakeSection`], left when this is dropped.
+struct InWake<'a> {
+    section: &'a WakeSection,
+}
+
+impl Drop for InWake<'_> {
+    fn drop(&mut self) {
+        let mut state = locked(&self.section.state);
+        state.depth -= 1;
+        if state.depth == 0 {
+            state.thread = 0;
+            if state.waiting != 0 {
+                drop(state);
+                self.section.left.notify_all();
+            }
+        }
     }
 }
 
@@ -391,6 +464,9 @@ struct TimeBase {
     last_ns: AtomicU64,
     holders: AtomicUsize,
     sleepers: Mutex<Sleepers>,
+    /// Where its batches are woken (see [`WakeSection`]). Entered before a batch is taken, so a
+    /// batch is never held outside it.
+    waking: WakeSection,
     /// The next time base of the pool's list while this one is in it, null at the list's end;
     /// read and written under the pool's lock alone ([`Pool`]).
     next_free: AtomicPtr<TimeBase>,
@@ -437,6 +513,7 @@ impl TimeBase {
             last_ns: AtomicU64::new(0),
             holders: AtomicUsize::new(0),
             sleepers: Mutex::new(Sleepers::new()),
+            waking: WakeSection::new(),
             next_free: AtomicPtr::new(core::ptr::null_mut()),
         }
     }
@@ -490,8 +567,9 @@ impl TimeBase {
     }
 
     /// Wake every watch, and every wait whose time has come by the reading under `lease`, earliest
-    /// first. The wakers run with no lock of the time base held: a woken task may poll at once on
-    /// another thread.
+    /// first. The wakers run with no lock of the time base's tables held, so a woken task may poll at
+    /// once on another thread; they run in its wake section, so a waker must not wait for a thread
+    /// that tells or unwatches the same time base.
     fn wake_due(&self, lease: u64) {
         self.wake(self.now_ns(lease));
     }
@@ -502,10 +580,13 @@ impl TimeBase {
     #[inline(never)]
     fn wake(&self, now: u64) {
         let mut after = None;
-        let mut batch = WakeBatch::new();
         loop {
+            // After the section's guard, so a batch a panicking waker leaves goes inside it.
+            let waking = self.waking.enter();
+            let mut batch = WakeBatch::new();
             let more = locked(&self.sleepers).take_due(now, &mut after, &mut batch);
             batch.wake_all();
+            drop(waking);
             if !more {
                 return;
             }
@@ -553,10 +634,12 @@ impl TimeBase {
     }
 
     /// Remove the watch `id` names, if the time base still holds it; its waker goes after the
-    /// lock.
+    /// lock. Returns once no batch another thread took before the removal holds a clone of the
+    /// waker ([`WakeSection`]).
     fn unwatch(&self, id: u64) {
         let removed = locked(&self.sleepers).remove_watch(id);
         drop(removed);
+        self.waking.pass();
     }
 
     /// End the lease: the program's read goes, with no lock of the time base held while its own
@@ -705,7 +788,9 @@ impl fmt::Debug for TimeBaseRoom {
 }
 
 /// A waker the time base wakes at each word of the program's ([`TimeBaseHold::watch`]), kept
-/// until this is dropped.
+/// until this is dropped. Once its drop returns, no thread holds or wakes a clone of the waker, so
+/// a waker whose wake writes to a handle its owner closes after the drop never writes to it closed.
+/// A drop made from inside a wake of the same time base, on the thread that wakes, returns at once.
 pub struct MoveWatch {
     base: &'static TimeBase,
     id: u64,
@@ -1364,6 +1449,115 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(base.now_ns(second), 40);
         assert_eq!(base.now_ns(first), u64::MAX);
+    }
+
+    /// A waker that tells the test it is being woken, waits there until the test lets it go, and
+    /// then logs that its wake ended.
+    struct Parks {
+        entered: StdMutex<std::sync::mpsc::Sender<()>>,
+        go: StdMutex<std::sync::mpsc::Receiver<()>>,
+        log: Arc<StdMutex<Vec<&'static str>>>,
+    }
+
+    impl Wake for Parks {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.entered.lock().unwrap().send(()).unwrap();
+            self.go.lock().unwrap().recv().unwrap();
+            self.log.lock().unwrap().push("wake ended");
+        }
+    }
+
+    /// A watch dropped on one thread while another thread's word holds a clone of its waker, taken
+    /// before the drop and not yet woken, returns only after that wake ended: no clone outlives the
+    /// drop. The order is forced: the waker parks inside its wake, and is let go only once the drop
+    /// has returned or waits in the wake section. Turned red by a drop that only takes the waker out
+    /// of the table (`TimeBase::unwatch` without its `pass`), or a batch taken before the section is
+    /// entered.
+    #[test]
+    fn an_unwatch_returns_after_another_threads_wake_of_its_waker_ended() {
+        let (_now, hold) = time_at(0);
+        let (entered, entered_rx) = std::sync::mpsc::channel();
+        let (go, go_rx) = std::sync::mpsc::channel();
+        let log = Arc::new(StdMutex::new(Vec::new()));
+        let watch = hold.watch(Waker::from(Arc::new(Parks {
+            entered: StdMutex::new(entered),
+            go: StdMutex::new(go_rx),
+            log: log.clone(),
+        })));
+        let base = hold.base;
+        let teller = hold.clone();
+        let waking = std::thread::spawn(move || teller.advanced());
+        entered_rx.recv().unwrap();
+        let returned = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let unwatching = {
+            let log = log.clone();
+            let returned = returned.clone();
+            std::thread::spawn(move || {
+                drop(watch);
+                log.lock().unwrap().push("unwatch returned");
+                returned.store(true, Ordering::SeqCst);
+            })
+        };
+        while !returned.load(Ordering::SeqCst) && locked(&base.waking.state).waiting == 0 {
+            std::thread::yield_now();
+        }
+        go.send(()).unwrap();
+        unwatching.join().unwrap();
+        waking.join().unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            vec!["wake ended", "unwatch returned"],
+            "the drop returned while another thread still woke its waker"
+        );
+    }
+
+    /// A waker that drops its own watch when it is woken, and counts its wakes.
+    struct DropsItsWatch {
+        watch: StdMutex<Option<MoveWatch>>,
+        woken: AtomicUsize,
+    }
+
+    impl Wake for DropsItsWatch {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.woken.fetch_add(1, Ordering::SeqCst);
+            let watch = self.watch.lock().unwrap().take();
+            drop(watch);
+        }
+    }
+
+    /// A watch dropped from inside its own wake, on the thread that wakes it, returns at once: the
+    /// drop does not wait for its own thread's batch, which it would wait for forever. The watch is
+    /// woken no more after. Turned red (the word never returns) by a wake section the thread in it
+    /// cannot enter again.
+    #[test]
+    fn a_watch_dropped_from_inside_its_own_wake_returns_at_once() {
+        let (_now, hold) = time_at(0);
+        let watcher = Arc::new(DropsItsWatch {
+            watch: StdMutex::new(None),
+            woken: AtomicUsize::new(0),
+        });
+        let watch = hold.watch(Waker::from(watcher.clone()));
+        *watcher.watch.lock().unwrap() = Some(watch);
+        hold.advanced();
+        assert_eq!(watcher.woken.load(Ordering::SeqCst), 1);
+        assert!(
+            watcher.watch.lock().unwrap().is_none(),
+            "the wake dropped its watch"
+        );
+        hold.advanced();
+        assert_eq!(
+            watcher.woken.load(Ordering::SeqCst),
+            1,
+            "a watch dropped in its wake is woken no more"
+        );
     }
 
     /// Whole milliseconds, truncated, wrapping at 2^32 of them.
