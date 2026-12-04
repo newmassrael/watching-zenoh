@@ -297,8 +297,7 @@ UPSTREAM_UNCARRIED = frozenset(
         "Z_CONFIG_MULTICAST_IPV4_ADDRESS_KEY",
         "Z_CONFIG_SCOUTING_TIMEOUT_DEFAULT",
         "Z_CONFIG_SCOUTING_WHAT_DEFAULT",
-        # `Z_CONGESTION_CONTROL_DEFAULT` left this set when the wz-verify port of the dissect
-        # label census (be27154b52) spelled pico's enum in its fixture header.
+        "Z_CONGESTION_CONTROL_DEFAULT",
         # R3406 — seven `Z_FEATURE_*` switches left this set: BATCHING, ENCODING_VALUES,
         # FRAGMENTATION, MATCHING, MULTICAST_DECLARATIONS, PUBLICATION, SUBSCRIPTION.
         # `scripts/lib/upstream_switch_map.py` now carries every pico switch as a judged
