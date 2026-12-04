@@ -1,0 +1,8 @@
+seq = 495
+id = "a6af79006172"
+
+[submit]
+commit = "7e15fa97c900807c8306c4085c061ecaf059b6e3"
+base = "2ea6503241c2bd953ab1896251bf690610ee3716"
+machine = "mf977c53d872e"
+at = 1796356980
