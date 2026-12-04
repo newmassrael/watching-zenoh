@@ -370,7 +370,7 @@ fn digest_command(root: &Path, given: &Given) -> Result<i32, Usage> {
     let mut dg = Digester::new(&root);
     let got = (|| -> Result<(), Error> {
         if has(given, "--lanes") {
-            for u in dg.lanes(&rev, &Tables::default(), None)? {
+            for u in dg.lanes(&rev, &Tables::default(), None, true)? {
                 out(&dumps(&u, Dump::SORTED_COMPACT));
             }
         } else if let Some(id) = digest_id {

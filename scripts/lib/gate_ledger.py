@@ -191,8 +191,9 @@ class LaneDigest:
                 self.module.GitError) as exc:
             raise LedgerError(str(exc)) from exc
 
-    def lanes(self, rev: str, *, decls_from: str | None = None) -> list[dict]:
-        return list(self._read(lambda: self.module.lanes(self.root, rev, decls_from=decls_from)))
+    def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
+        return list(self._read(
+            lambda: self.module.lanes(self.root, rev, decls_from=decls_from, judged=judged)))
 
     def digest(self, rev: str, lane_id: str, *, decls_from: str | None = None) -> str:
         return str(self._read(
@@ -205,11 +206,13 @@ class LaneDigest:
         return str(self._read(lambda: explain(self.root, base, head, lane_id)))
 
 
-def lane_table(provider, rev: str, decls_from: str | None = None) -> dict[str, dict]:
+def lane_table(provider, rev: str, decls_from: str | None = None, judged: bool = True) -> dict[str, dict]:
     """G(rev) by lane id, each entry checked for the fields this module reads; with
-    `decls_from`, read with that tree's entry for a lane `rev` does not declare."""
+    `decls_from`, read with that tree's entry for a lane `rev` does not declare. `judged` is
+    False for a tree only compared with the one judged (a base): it is planned by the parting its
+    own dispatch script supports (`lane_digest.lanes`)."""
     out: dict[str, dict] = {}
-    for lane in provider.lanes(rev, decls_from=decls_from):
+    for lane in provider.lanes(rev, decls_from=decls_from, judged=judged):
         lane_id = lane.get("id") if isinstance(lane, dict) else None
         if not isinstance(lane_id, str) or not lane_id:
             raise LedgerError(f"the lane set at {rev[:12]} holds an entry with no id: {lane!r}")
@@ -364,7 +367,7 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
     head_sha = resolve(root, head)
     lanes = lane_table(provider, head_sha)
     base_sha = merge_base(root, base, head_sha) if mode == "changed" else ""
-    base_lanes = lane_table(provider, base_sha, decls_from=head_sha) if base_sha else {}
+    base_lanes = lane_table(provider, base_sha, decls_from=head_sha, judged=False) if base_sha else {}
     rows: list[Row] = []
     for lane_id in sorted(lanes):
         lane = lanes[lane_id]
@@ -538,9 +541,13 @@ class FakeDigest:
         # (rev, decls_from) of every read: the fake's lanes have no declaration to
         # borrow, so the selftest asks which tree each read was told to borrow from.
         self.reads: list[tuple[str, str | None]] = []
+        # The revs whose lane set was read as a tree only compared with the judged one.
+        self.compared: list[str] = []
 
-    def lanes(self, rev: str, *, decls_from: str | None = None) -> list[dict]:
+    def lanes(self, rev: str, *, decls_from: str | None = None, judged: bool = True) -> list[dict]:
         self.reads.append((rev, decls_from))
+        if not judged:
+            self.compared.append(rev)
         return [{"id": i, "class": c, "unit": {"name": i, "argv": ["run", i]}}
                 for i, (c, _) in self.spec.items()]
 
@@ -611,6 +618,7 @@ def selftest() -> int:
         put("a.txt", "1\n")
         c1 = commit("a moves")
         lanes.reads.clear()
+        lanes.compared.clear()
         got = states(make_plan(root, lanes, "changed", base, c1))
         expect("a change owes the lanes whose digest it moved, and no other",
                got == {"A": "run", "B": "unchanged", "C1:p": "unchanged", "M": "deferred"}, str(got))
@@ -620,6 +628,10 @@ def selftest() -> int:
                (base, c1) in lanes.reads and (c1, None) in lanes.reads
                and all(d in (None, c1) for _, d in lanes.reads)
                and all(r != c1 or d is None for r, d in lanes.reads), str(lanes.reads))
+        # Red when the base's lane set is planned as the judged tree's: a lane the tip parts and
+        # the base does not would refuse the plan (lane_digest.lanes, `judged`).
+        expect("the base's lane set is read as a compared tree, the tip's as the judged one",
+               lanes.compared == [base], str(lanes.compared))
 
         # Red when an S lane is planned to run, or a D lane's pass is not reused.
         expect("a pass is recorded", judge("changed", c1, [("A", 0)]) == 0)

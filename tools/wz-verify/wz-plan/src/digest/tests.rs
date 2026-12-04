@@ -263,7 +263,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         d(dg, &pair.0, lane) != d(dg, &pair.1, lane)
     };
 
-    let got = dg.lanes(&first, &tables, None).expect("the lane set");
+    let got = dg.lanes(&first, &tables, None, true).expect("the lane set");
     let shape: Vec<(String, String, String)> = got
         .iter()
         .map(|u| {
@@ -772,7 +772,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     );
     assert!(
         matches!(
-            dg.lanes(&redeclared.0, &tables, None),
+            dg.lanes(&redeclared.0, &tables, None, true),
             Err(Error::Digest(_))
         ),
         "a tree with no declaration is not planned on its own"
@@ -792,10 +792,10 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         "a lane the base does not declare is read with the head's entry"
     );
     let got_base = dg
-        .lanes(&redeclared.0, &tables, Some(&redeclared.1))
+        .lanes(&redeclared.0, &tables, Some(&redeclared.1), true)
         .expect("the lane set");
     let got_head = dg
-        .lanes(&redeclared.1, &tables, None)
+        .lanes(&redeclared.1, &tables, None, true)
         .expect("the lane set");
     assert_eq!(
         ids(&got_base),
@@ -847,7 +847,7 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
     );
     assert!(
         matches!(
-            dg.lanes(&undeclared.1, &tables, None),
+            dg.lanes(&undeclared.1, &tables, None, true),
             Err(Error::Digest(_))
         ),
         "a lane with no declaration is not planned"
@@ -859,6 +859,68 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         ),
         "a lane with no declaration is not digested"
     );
+    // A lane parted at the head whose function at the base never reads the part key: the base is
+    // planned whole, and every head part differs from it.
+    let mut split_parted = Parted::new();
+    split_parted.insert(
+        "B".to_string(),
+        (
+            "FIXTURE_B_PART".to_string(),
+            vec!["printf".to_string(), "one\ntwo\n".to_string()],
+        ),
+    );
+    let split_tables = Tables {
+        commands: Some(Table::new()),
+        packages: Some(Table::new()),
+        parted: Some(split_parted),
+    };
+    let parted_text = RUNCI_FIXTURE.replace(
+        "layer_b_build() {\n",
+        "layer_b_build() {\n    local part=\"${FIXTURE_B_PART:-}\"\n",
+    );
+    h.step(
+        &[(RUNCI, Some(RUNCI_FIXTURE)), (WORKFLOW, Some(CI_FIXTURE))],
+        &[],
+    );
+    let split = h.step(&[(RUNCI, Some(parted_text.as_str()))], &[]);
+    let ids = |got: Vec<J>| -> Vec<String> {
+        got.iter()
+            .map(|u| u.get("id").and_then(J::as_str).unwrap_or("").to_string())
+            .collect()
+    };
+    let head_ids = ids(dg
+        .lanes(&split.1, &split_tables, None, true)
+        .expect("the head's lane set"));
+    let base_ids = ids(dg
+        .lanes(&split.0, &split_tables, Some(&split.1), false)
+        .expect("the base's lane set"));
+    // Red if a compared tree is planned with the judged tree's parting (it refused the base).
+    assert!(
+        parted_text != RUNCI_FIXTURE
+            && head_ids.contains(&"B:one".to_string())
+            && head_ids.contains(&"B:two".to_string())
+            && !head_ids.contains(&"B".to_string())
+            && base_ids.contains(&"B".to_string())
+            && !base_ids.iter().any(|i| i.starts_with("B:")),
+        "the head plans the lane's parts, the base that does not read the key the lane whole: {head_ids:?} {base_ids:?}"
+    );
+    let sel = dg
+        .select(&split.0, &split.1, Some(reader), &split_tables)
+        .expect("a selection");
+    assert!(
+        sel.contains(&"B:one".to_string()) && sel.contains(&"B:two".to_string()),
+        "every head part of a lane the base planned whole is selected: {sel:?}"
+    );
+    // Red if the judged tree's deaf lane is planned instead of refused.
+    match dg.lanes(&split.0, &split_tables, None, true) {
+        Err(Error::Digest(said)) => assert!(
+            said.contains("never reads its part key"),
+            "a judged tree whose lane function never reads its part key is refused: {said}"
+        ),
+        other => panic!(
+            "a judged tree whose lane function never reads its part key was planned: {other:?}"
+        ),
+    }
 }
 
 #[test]
