@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land a batch of the Rust port of the static gates: 13 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. capi_unknown_value_policy, loop_milestone and git_tree drive a compiler, a shell oracle or a scratch repository and are not ported; close_reason_gate, cookie_carrier_gate and prose_named_identifier_gate wait for the external-tree view and the tokenize/ast fidelity of the corpus.
+'''
+changes = '''
+- wz-verify: 13 gates ported, analysis_surface_parity, artifact_root, denied_term_lane_gate, doc_feature_sets, expired_blocker_lint, facade_forward_gate and others
+'''
+verification = '''
+wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 13 of them new; each port's named cargo tests pass. Every lane runs once after the landing.
+'''
+carry = '''
+The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver.
+'''
