@@ -201,12 +201,13 @@ with `prvIdleTask` by address, though only with `configNUMBER_OF_CORES > 1`, whi
 `mcu-noheap-probe` and `mcu-link-noalloc-probe` have no size reading of their own, so no gain was
 measured on them. Each takes the fold when its own reading is asked for (A7).
 
-**Not read.** The `thumbv8m.main-none-eabi` build of `mcu-qemu-demo` (Layer Q builds and gates it,
-`run-ci.sh:21682`) was not read; its baseline stays and the fold is expected to stay inside the
-band. The multicast readings above are 23,728 (v7m) and 23,712 (v7em) bytes under the gate's
-baselines (`check-footprint.sh:1198-1199`, 85,116 and 85,152), which a band of 256 does not hold:
-either the baselines are stale or the reading's build differs from Layer Q's. The baselines move by
-the fold's difference alone here, and that question is open.
+**Read after the merge.** Layer Q of this tree merged onto main (rustc 1.97.0, gcc 13.2.1) reads
+`mcu-qemu-demo` at 19,904 / 23,848 / 23,896 on the three targets above, +0 against the moved
+baselines, and the `thumbv8m.main-none-eabi` build it also gates at 24,840, 24 under its old
+baseline, which moves to it. It reads `mcu-multicast-e2e` at 60,976 (v7m) and 60,948 (v7em). The
+gate's multicast baselines (85,116 and 85,152) were stale, not the reading: they date from the
+2026-11-22 reading, and main's image shrank by about 23.6 KB after it with no baseline following.
+They move to the folded readings, so the fold's 540 and 552 bytes are inside them.
 
 ## 11. What the fold took, asked of the main session
 

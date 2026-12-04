@@ -158,12 +158,13 @@ declare -A BASELINE_TEXT=(
     # on each; the mps2 bss reads 270120 (INFO). Was: 20064 / 24876 / 24924 / 25808.
     # 2026-12-03 -- the image links with rust-lld's identical code folding (its build.rs,
     # docs/design/icf-link-folding.md section 10): read by the main session at 027519cb22 with and
-    # without it, -24 / -24 / -28 on thumbv6m / thumbv7m / thumbv7em-hf; thumbv8m.main was not
-    # read and stays, the fold expected inside its band. Was: 19928 / 23872 / 23924.
+    # without it, -24 / -24 / -28 on thumbv6m / thumbv7m / thumbv7em-hf. Layer Q of the folding
+    # tree merged onto main (rustc 1.97.0, gcc 13.2.1) reads those three +0 against these rows and
+    # thumbv8m.main 24840, -24, which is held as read. Was: 19928 / 23872 / 23924 / 24864.
     ["thumbv6m-none-eabi"]=19904
     ["thumbv7m-none-eabi"]=23848
     ["thumbv7em-none-eabihf"]=23896
-    ["thumbv8m.main-none-eabi"]=24864
+    ["thumbv8m.main-none-eabi"]=24840
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck
@@ -1200,12 +1201,19 @@ declare -A BASELINE_MC_TEXT=(
     # reading, and the reading host's offset over hosted is not established: a hosted reading that
     # differs moves this again. data and bss were not read out of their bands. Old: 84480/84300.
     #
-    # 2026-12-03 -- thumbv7m -540, thumbv7em-hf -552: the image links with rust-lld's identical
-    # code folding (its build.rs, docs/design/icf-link-folding.md section 10), the difference the
-    # main session read at 027519cb22 with and without it. That reading's own figures (61388 and
-    # 61440 unfolded) are far under these rows, which this move does not settle. Old: 85116/85152.
-    ["thumbv7m-none-eabi"]=84576
-    ["thumbv7em-none-eabihf"]=84600
+    # 2026-12-04 -- thumbv7m 85116 -> 60976, thumbv7em-hf 85152 -> 60948, read by Layer Q of the
+    # tree that links the image with rust-lld's identical code folding (its build.rs,
+    # docs/design/icf-link-folding.md section 10), merged onto main (rustc 1.97.0, gcc 13.2.1).
+    # Two terms. The fold takes 540 / 552, the difference the main session read at 027519cb22
+    # with and without it (61388 / 61440 unfolded). The rest, about 23.6 KB, is main's shrinkage
+    # after the 2026-11-22 reading: no row followed it, so Q.5 read main out of its band from
+    # then on. It is not split by commit; the changes to the paths this image links in that span
+    # include the standalone multicast emit deleted (afb27937ca), a frame's outcome holding no
+    # owned records (917a285666), a group's owned replies queued as sends (9091698cb3) and the
+    # no-heap tables keeping one body per operation. data reads 4; bss reads 270120, +8 (INFO).
+    # Old: 85116/85152.
+    ["thumbv7m-none-eabi"]=60976
+    ["thumbv7em-none-eabihf"]=60948
 )
 # shellcheck disable=SC2034  # resolved through the `declare -n _bt/_bd/_bb`
                             # namerefs in the `case "$artifact"` dispatch below; shellcheck
