@@ -46,10 +46,14 @@
 # It refuses a dirty or untracked tree: bx ships the working state, and a receipt binds
 # to committed bytes.
 #
-# Exit codes: 0 every lane the branch moved has a pass at its digest; 1 a lane failed,
-# was not measured or is flaky (it passed and failed at the same digest, which no run
-# there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty tree, no bx, or a plan that could not
-# be made; 3 --all refused because the store already judged these inputs.
+# A lane deploy/quarantine.json holds at its digest still runs and blocks nothing: its
+# failure is printed with the entry that holds it (scripts/lib/gate_ledger.py, "Quarantine").
+#
+# Exit codes: 0 every lane the branch moved has a pass at its digest or is quarantined;
+# 1 a lane failed, was not measured or is flaky (it passed and failed at the same digest,
+# which no run there clears), or (--plan, --check) a lane is still to run; 2 usage, a dirty
+# tree, no bx, or a plan that could not be made; 3 --all refused because the store already
+# judged these inputs.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -169,7 +173,8 @@ plan_rc=0
 python3 -I "$ledger" "${plan_args[@]}" || plan_rc=$?
 case "$plan_rc" in
 0)
-    echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest"
+    echo "verify-once: nothing to run; every lane the branch moved has a pass at its digest" \
+        "or is quarantined (above)"
     exit 0
     ;;
 1) ;;
@@ -261,4 +266,4 @@ if [[ -s "$work/flaky" ]]; then
     echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
     exit 1
 fi
-echo "verify-once: every lane the branch moved has a pass at its digest"
+echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"

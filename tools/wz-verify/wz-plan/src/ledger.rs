@@ -474,6 +474,10 @@ pub struct Row {
     pub state: &'static str,
     pub digest: String,
     pub last: Option<J>,
+    /// the entry of `deploy/quarantine.json` that holds the lane at this digest, if any
+    pub quarantine: Option<J>,
+    /// what the receipts at the digest say together (`standing`)
+    pub stands: Option<&'static str>,
 }
 
 impl Row {
@@ -485,6 +489,8 @@ impl Row {
             state,
             digest: digest.to_string(),
             last,
+            quarantine: None,
+            stands: None,
         }
     }
 }
@@ -558,6 +564,132 @@ pub fn make_plan(
     make_tier_plan(root, provider, mode, base, head, reason, None)
 }
 
+/// `quarantine_gate.QUARANTINE`: the quarantine list, read from the judged tree.
+pub const QUARANTINE: &str = "deploy/quarantine.json";
+/// `quarantine_gate.SCOPES`.
+const QUARANTINE_SCOPES: [&str; 2] = ["digest", "lane"];
+
+/// `today_utc`: the day of a plan or a record, as `YYYY-MM-DD`.
+pub fn today_utc() -> String {
+    now()[..10].to_string()
+}
+
+/// `quarantine_gate._date`: a value that is a real calendar day written `YYYY-MM-DD`.
+fn iso_date(value: Option<&J>) -> Option<String> {
+    let s = value?.as_str()?;
+    let b = s.as_bytes();
+    let shaped = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    if !shaped {
+        return None;
+    }
+    let (y, m, d): (i64, u32, u32) = (
+        s[..4].parse().ok()?,
+        s[5..7].parse().ok()?,
+        s[8..].parse().ok()?,
+    );
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (y >= 1 && (1..=days).contains(&d)).then(|| s.to_string())
+}
+
+/// `quarantine_gate.expiry_of`: the day an entry lapses on, its last renewal's `until` else its
+/// own `expires`.
+pub fn expiry_of(entry: &J) -> Option<String> {
+    if let Some(J::List(renewals)) = entry.get("renewals") {
+        if let Some(last @ J::Dict(_)) = renewals.last() {
+            return iso_date(last.get("until"));
+        }
+    }
+    iso_date(entry.get("expires"))
+}
+
+/// `quarantine_gate.active`: the entry that holds lane `lane_id` (or the lane its part belongs
+/// to) at `digest` on `today`, at that digest or at every one, and not lapsed.
+pub fn active(entries: &[J], lane_id: &str, digest: &str, today: &str) -> Option<J> {
+    let lane = lane_id.split(':').next().unwrap_or(lane_id);
+    entries
+        .iter()
+        .find(|entry| {
+            let Some(named) = entry.get("lane").and_then(J::as_str) else {
+                return false;
+            };
+            if named != lane_id && named != lane {
+                return false;
+            }
+            let scope = entry.get("scope").and_then(J::as_str);
+            if scope == Some("digest") && entry.get("digest").and_then(J::as_str) != Some(digest) {
+                return false;
+            }
+            if !scope.is_some_and(|s| QUARANTINE_SCOPES.contains(&s)) {
+                return false;
+            }
+            expiry_of(entry).is_some_and(|lapse| today <= lapse.as_str())
+        })
+        .cloned()
+}
+
+/// `quarantine_at`: the entries of the quarantine list as the tree of `rev` holds it; none when
+/// it holds no list, or one `quarantine_gate.load` cannot read (said on `err`).
+pub fn quarantine_at(root: &Path, rev: &str, err: &mut dyn FnMut(&str)) -> Result<Vec<J>, Error> {
+    let text = git(root, &["show", &format!("{rev}:{QUARANTINE}")], false)?;
+    if text.is_empty() {
+        return Ok(vec![]);
+    }
+    let shape = format!("FIELD {QUARANTINE}: an object with an `entries` list");
+    let problem = match py::json_loads(text.as_bytes()) {
+        Err(e) => format!("FIELD {QUARANTINE}: not JSON ({e})"),
+        Ok(value) => match J::from_serde(&value) {
+            doc @ J::Dict(_) => match doc.get("entries") {
+                Some(J::List(items)) => {
+                    return Ok(items
+                        .iter()
+                        .filter(|e| matches!(e, J::Dict(_)))
+                        .cloned()
+                        .collect())
+                }
+                _ => shape,
+            },
+            _ => shape,
+        },
+    };
+    err(&format!(
+        "gate-ledger: {problem}; no lane is quarantined at {}",
+        head_chars(rev, 12)
+    ));
+    Ok(vec![])
+}
+
+/// `held_line`: the quarantine entry a lane is held by, as a plan and a record print it.
+pub fn held_line(entry: &J) -> String {
+    let expiry = expiry_of(entry).unwrap_or_else(|| "?".to_string());
+    let at = if entry.get("scope").and_then(J::as_str) == Some("digest") {
+        format!(
+            "digest {}",
+            head_chars(&py::py_str(entry.get("digest")), 12)
+        )
+    } else {
+        "every digest".to_string()
+    };
+    format!(
+        "quarantined by the entry of {} at {at} (debt {}), expires {expiry}; its verdict does not block",
+        py::py_str(entry.get("lane")),
+        py::py_str(entry.get("debt"))
+    )
+}
+
 /// `make_plan` with its `tier`: a presubmit plan prints a postsubmit lane it would run as
 /// `postsubmit` and does not run it.
 pub fn make_tier_plan(
@@ -568,6 +700,32 @@ pub fn make_tier_plan(
     head: &str,
     reason: Option<&str>,
     tier: Option<&str>,
+) -> Result<Plan, Error> {
+    make_plan_on(
+        root,
+        provider,
+        mode,
+        base,
+        head,
+        reason,
+        tier,
+        None,
+        &mut |line| eprintln!("{line}"),
+    )
+}
+
+/// `make_plan` with its `today` (none: `today_utc`) and the sink of what it says on stderr.
+#[allow(clippy::too_many_arguments)]
+pub fn make_plan_on(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    base: &str,
+    head: &str,
+    reason: Option<&str>,
+    tier: Option<&str>,
+    today: Option<&str>,
+    err: &mut dyn FnMut(&str),
 ) -> Result<Plan, Error> {
     if !MODES.contains(&mode) {
         return Err(ledger(format!(
@@ -595,6 +753,8 @@ pub fn make_tier_plan(
     } else {
         lane_table(provider, &base_sha, Some(&head_sha))?
     };
+    let entries = quarantine_at(root, &head_sha, err)?;
+    let today = today.map_or_else(today_utc, str::to_string);
     let mut ids: Vec<&String> = lanes.keys().collect();
     ids.sort();
     let mut rows = Vec::new();
@@ -638,7 +798,24 @@ pub fn make_tier_plan(
         } else {
             state
         };
-        rows.push(Row::new(lane, state, &digest, last));
+        let entry = if matches!(state, "run" | "flaky") {
+            active(&entries, lane_id, &digest, &today)
+        } else {
+            None
+        };
+        // A quarantined lane still runs, as an observation that never blocks; one that already
+        // failed or flaked at these inputs is printed and not run again by a changed plan.
+        let state = if entry.is_some()
+            && (state == "flaky" || (mode == "changed" && stands == Some("fail")))
+        {
+            "quarantined"
+        } else {
+            state
+        };
+        let mut row = Row::new(lane, state, &digest, last);
+        row.quarantine = entry;
+        row.stands = stands;
+        rows.push(row);
     }
     let mut refused = false;
     if mode == "all" && reason.is_none_or(str::is_empty) {
@@ -677,6 +854,18 @@ fn field(last: &J, key: &str) -> String {
 /// `describe`: one row of the printed plan.
 pub fn describe(row: &Row) -> String {
     let id = &row.id;
+    if let ("quarantined", Some(entry)) = (row.state, &row.quarantine) {
+        let seen = if row.stands == Some("fail") {
+            "failed"
+        } else {
+            "passed and failed"
+        };
+        return format!(
+            "  quarantined {id}  {seen} at digest {}; not run again here\n             {}",
+            head_chars(&row.digest, 12),
+            held_line(entry)
+        );
+    }
     match (row.state, &row.last) {
         ("deferred", _) => {
             return format!(
@@ -728,6 +917,10 @@ pub fn describe(row: &Row) -> String {
             field(last, "ended"),
             field(last, "exit")
         ),
+    };
+    let why = match &row.quarantine {
+        Some(entry) => format!("{why}\n             {}", held_line(entry)),
+        None => why,
     };
     format!("  run        {id}  {why}")
 }
@@ -825,6 +1018,7 @@ fn argv_list(unit: &J) -> Result<J, Error> {
 /// `record`: a receipt per lane the results name; a unit with no exit status is written
 /// unmeasured, which is no verdict. Returns the exit status.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn record(
     root: &Path,
     provider: &mut dyn Provider,
@@ -834,6 +1028,28 @@ pub fn record(
     ids: &[String],
     reason: Option<&str>,
     started: &str,
+    out: &mut dyn FnMut(&str),
+    err: &mut dyn FnMut(&str),
+) -> Result<i32, Error> {
+    record_on(
+        root, provider, mode, head, results, ids, reason, started, None, out, err,
+    )
+}
+
+/// `record` with its `today` (none: `today_utc`). A lane the judged tree's quarantine list
+/// holds at its digest is recorded as any other and blocks nothing: its failure, its flake and
+/// its unmeasured run are printed with the entry.
+#[allow(clippy::too_many_arguments)]
+pub fn record_on(
+    root: &Path,
+    provider: &mut dyn Provider,
+    mode: &str,
+    head: &str,
+    results: &Path,
+    ids: &[String],
+    reason: Option<&str>,
+    started: &str,
+    today: Option<&str>,
     out: &mut dyn FnMut(&str),
     err: &mut dyn FnMut(&str),
 ) -> Result<i32, Error> {
@@ -863,6 +1079,8 @@ pub fn record(
         }
     }
     let lanes = lane_table(provider, &head_sha, None)?;
+    let entries = quarantine_at(root, &head_sha, err)?;
+    let today = today.map_or_else(today_utc, str::to_string);
     let executor = J::Dict(vec![
         ("kind".into(), J::s("author")),
         ("clone".into(), J::s(clone_id(root)?)),
@@ -935,16 +1153,19 @@ pub fn record(
         let said = why.map(|w| format!(" ({w})")).unwrap_or_default();
         out(&format!("  {verdict:<10} {lane_id}{shown}{said}"));
         let digest = py::py_str(receipt.get("digest"));
-        if verdict == "pass"
-            && standing(&verdicts_of(&receipts(root, lane_id, &digest)?)) == Some("flaky")
-        {
+        let flaky = verdict == "pass"
+            && standing(&verdicts_of(&receipts(root, lane_id, &digest)?)) == Some("flaky");
+        if flaky {
             out(&format!(
                 "  flaky      {lane_id}  passed and failed at digest {}; change its inputs to clear it",
                 head_chars(&digest, 12)
             ));
-            failed += 1;
-        } else if verdict != "pass" {
-            failed += 1;
+        }
+        if flaky || verdict != "pass" {
+            match active(&entries, lane_id, &digest, &today) {
+                Some(entry) => out(&format!("  quarantined {lane_id}  {}", held_line(&entry))),
+                None => failed += 1,
+            }
         }
     }
     Ok(if failed > 0 { 1 } else { 0 })
@@ -1021,8 +1242,8 @@ pub fn summary_lines(
                         ))
                     }
                 };
-                let verdict = if r.state == "flaky" {
-                    "flaky".to_string()
+                let verdict = if matches!(r.state, "flaky" | "quarantined") {
+                    r.state.to_string()
                 } else {
                     field(last, "verdict")
                 };

@@ -55,6 +55,13 @@ no landing in a day is likely to break (an upstream suite, a sanitizer, a mutati
 2. the selected lanes: the presubmit lanes whose inputs the branch changed (section 5), minus
    those with a pass at their digest.
 
+A selected lane that `deploy/quarantine.json` holds at its digest (RFC 0001, 8.3, the entry read
+from the branch's own tree by `quarantine_gate.active`) still runs and is still recorded, and its
+failure, flake or unmeasured run blocks nothing: the run prints the lane, the entry's debt and its
+expiry. Once it has failed or flaked at a digest, a later plan prints it `quarantined` and does
+not run it again at the same inputs. On the day after its expiry the entry holds nothing, and the
+lane gates again.
+
 `bash scripts/verify-once.sh` runs this tier by default (`--tier presubmit`; `--tier postsubmit`
 runs both tiers' lanes, and their shapes first only with `--preflight`). Target: 10 minutes
 of wall time. The target is measured (`--plan` prints the expected time, section 6, and a run
