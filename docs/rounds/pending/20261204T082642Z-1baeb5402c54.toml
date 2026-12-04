@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land lane D1's receive step and D4.5. A unicast link's machine takes the received message as its own event; a linked peer's Interest is answered in its own arm straight from the tables, each answer closed by one DeclareFinal, and a client face is told a subscriber only where a FUTURE Interest it keeps asks for it. The staged settle and drain path for Interest answers is deleted from every build, so a build without interest-answer drops a link's Interest unread; an aggregate queryable's answer carries id 0 as the design says.
+'''
+changes = '''
+- session: a link's Interest is read for its answer from the tables
+- capi-coop: a link's Interest is answered in its own arm
+- capi-coop: the staged Interest settle is held out of every build
+'''
+verification = '''
+wz-capi-coop checked clean in four forms (default; interest-answer with listen; remote-declaration-watch; interest-answer with listen, queryable, liveliness and group); session-core's 2 and capi-coop's 14 Interest tests passed by name; the cost gate's edit parses. On the merge with main's lifecycle answers, the link-Interest and closure-drop tests passed by name (23, main's undeclaration-after-close test among them). Clippy, the cost gate, the full suites and the size readings run once after the landing with every other lane.
+'''
+carry = '''
+None.
+'''
