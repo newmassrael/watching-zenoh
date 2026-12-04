@@ -8,7 +8,8 @@
 //! - [`os`]: the mutex held across a step, the condition variable a thread waits on with it, the
 //!   identity of the calling thread, a thread of its own and a sleep: the host's own calls
 //!   (`wz-host-sync`), with `std` or without (`os-sys`), or in an MCU image the kernel's, through
-//!   the `wz_os_*` functions the image links.
+//!   the `wz_os_*` functions the image links; and the set of threads inside a section
+//!   (`os::ThreadSet`), marked without thread-local storage.
 //! - [`tls_material`]: the TLS material an open carries, resolved to PEM bytes, which both engines
 //!   build their channels from.
 //!

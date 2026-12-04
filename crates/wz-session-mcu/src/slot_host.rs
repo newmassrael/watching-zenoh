@@ -67,11 +67,14 @@ pub enum OpenRefused {
     SnResolution(OutsideDomain<SnResolution>),
 }
 
-/// Why a dial did not open a session.
+/// Why a session over a link the stack makes in its slot did not open: a dial's
+/// ([`SessionHost::dial`]), or one over a socket the caller holds already, a listener's for the
+/// peer it admitted ([`SessionHost::open_over`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialRefused {
-    /// The stack has no socket to give (the pool the image declared is empty, or the stack has
-    /// no control block or refuses the port): counted by the pool.
+    /// The stack could not make the link: it has no socket to give (the pool the image declared is
+    /// empty, or the stack has no control block or refuses the port), counted by the pool, or no
+    /// buffer for the link in the image's tables.
     Link(LinkOpenError),
     /// A table the session needs has no room.
     Open(OpenRefused),
@@ -306,6 +309,31 @@ where
     where
         F: EventSink + 'static,
     {
+        let opened = self.open_over(bind, None, entropy, params, config, on_event)?;
+        if let Some(zid) = expected_zid {
+            opened.actions.expect_peer_zid(zid);
+        }
+        Ok(opened)
+    }
+
+    /// Open a session over the link `bind` writes in the place it is handed, the claimed slot's:
+    /// a dial's ([`Self::dial`]), or a link over a socket the caller holds already, a listener's
+    /// for the peer it admitted. The link is made only once the session table has a slot free and
+    /// goes with the slot when a later table refuses; a link `bind` refuses is
+    /// [`DialRefused::Link`]. `lane` is what an admitted session holds while it runs, as for
+    /// [`Self::open`]; it is given back with everything else on a refusal.
+    pub fn open_over<F>(
+        &self,
+        bind: impl FnOnce(&mut core::mem::MaybeUninit<T::Driver>) -> Result<(), LinkOpenError>,
+        lane: Option<T::Lane>,
+        entropy: E,
+        params: impl FnOnce() -> SessionInitParams,
+        config: SessionDriveConfig,
+        on_event: impl FnOnce(&SessionHandle<C, T::Driver>) -> F,
+    ) -> Result<OpenedSession<C, T::Driver>, DialRefused>
+    where
+        F: EventSink + 'static,
+    {
         // The link is made by the claim, into the slot itself: a driver bound here and handed on
         // by value was a copy of it in this frame and in each one it went through.
         let claim = match self.sessions.claim_with(bind, entropy) {
@@ -313,12 +341,7 @@ where
             Err(ClaimRefused::Link(why)) => return Err(DialRefused::Link(why)),
             Err(ClaimRefused::Full) => return Err(DialRefused::Open(OpenRefused::SessionSlot)),
         };
-        let opened = self
-            .open_claimed(claim, None, params, config, on_event)
-            .map_err(DialRefused::Open)?;
-        if let Some(zid) = expected_zid {
-            opened.actions.expect_peer_zid(zid);
-        }
-        Ok(opened)
+        self.open_claimed(claim, lane, params, config, on_event)
+            .map_err(DialRefused::Open)
     }
 }

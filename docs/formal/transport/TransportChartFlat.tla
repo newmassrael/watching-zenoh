@@ -1,0 +1,1651 @@
+---- MODULE TransportChartFlat ----
+\* The document sources/session/proposed/transport.scxml as the tables of AppendixD.tla and Appendix D
+\* evaluated over them ahead of the checker (docs/adr/0156, D17), written by
+\* `sce-codegen model --flat`: regenerate it, never edit it. Row r of
+\* DocTransitions is the transition the generated code numbers r - 1
+\* (sce-build/src/document_tables.rs): the written transitions by state in
+\* document order, then the initial transition of each compound state, the
+\* default transition of each <history>, and the document's own. A block of
+\* executable content is named by where it is written, and a condition by
+\* its expression. An event is a variant whose tag is its name written as an
+\* identifier. Each operator after the tables is AppendixD.tla's of the same
+\* name with what the tables fix computed (a partial evaluation, Jones,
+\* Gomard and Sestoft 1993): the configuration is the record active of one
+\* flag a state, each history's value is one too (recorded), each queue is a
+\* record of as many slots as its capacity, and a selection picks a row or 0
+\* for each atomic state in document order. The
+\* module TransportChart instantiates AppendixD.tla over the same tables and checks
+\* that every step of this one is Appendix D's (Refines).
+EXTENDS DocumentTables, Effects
+
+(*
+  @typeAlias: data = {heard_ms: Int, sent_ms: Int, armed_heard_ms: Int, armed_sent_ms: Int, dial_ms: Int, open_bound_ms: Int, init_ack_step_ms: Int, open_ack_step_ms: Int, accept_bound_ms: Int, init_syn_step_ms: Int, open_syn_step_ms: Int, closing_ms: Int, backoff_ms: Int, lease_ms: Int, keepalive_ms: Int, join_interval_ms: Int, close_reason: Int};
+  @typeAlias: event =
+          Ev_(UNIT)
+        | Ev_accepting_2einactivity__timeout(UNIT)
+        | Ev_backoff_2eover(UNIT)
+        | Ev_closing_2etimeout(UNIT)
+        | Ev_departure_2etold(UNIT)
+        | Ev_dial_2eended(UNIT)
+        | Ev_dial_2eexhausted(UNIT)
+        | Ev_dial_2egone(UNIT)
+        | Ev_dial_2emade(UNIT)
+        | Ev_dial_2enext(UNIT)
+        | Ev_dial_2etimeout(UNIT)
+        | Ev_done_2estate_2eAccepting(UNIT)
+        | Ev_done_2estate_2eAwaitingInitSyn(UNIT)
+        | Ev_done_2estate_2eBackoff(UNIT)
+        | Ev_done_2estate_2eClosed(UNIT)
+        | Ev_done_2estate_2eClosing(UNIT)
+        | Ev_done_2estate_2eDeparting(UNIT)
+        | Ev_done_2estate_2eDialing(UNIT)
+        | Ev_done_2estate_2eEstablished(UNIT)
+        | Ev_done_2estate_2eGotInitAck(UNIT)
+        | Ev_done_2estate_2eGroupOpening(UNIT)
+        | Ev_done_2estate_2eGroupRunning(UNIT)
+        | Ev_done_2estate_2eGroupStopped(UNIT)
+        | Ev_done_2estate_2eHeld(UNIT)
+        | Ev_done_2estate_2eIdle(UNIT)
+        | Ev_done_2estate_2eMemberActive(UNIT)
+        | Ev_done_2estate_2eMemberExpired(UNIT)
+        | Ev_done_2estate_2eOpening(UNIT)
+        | Ev_done_2estate_2eReleased(UNIT)
+        | Ev_done_2estate_2eSentInitAck(UNIT)
+        | Ev_done_2estate_2eSentInitSyn(UNIT)
+        | Ev_error_2eexecution(UNIT)
+        | Ev_establishment_2eext__rejected(UNIT)
+        | Ev_framing_2eerror(UNIT)
+        | Ev_group_2ecreate(UNIT)
+        | Ev_handshake_2eheld(UNIT)
+        | Ev_held_2eover(UNIT)
+        | Ev_init__ack_2ereceived(UNIT)
+        | Ev_init__ack_2etimeout(UNIT)
+        | Ev_init__syn_2ereceived(UNIT)
+        | Ev_join_2etick(UNIT)
+        | Ev_keepalive_2etick(UNIT)
+        | Ev_lease_2echeck(UNIT)
+        | Ev_link_2eclose(UNIT)
+        | Ev_link_2egone(UNIT)
+        | Ev_link_2elost(UNIT)
+        | Ev_link_2eopen(UNIT)
+        | Ev_link_2eready(UNIT)
+        | Ev_link_2etaken(UNIT)
+        | Ev_member_2ediscovered(UNIT)
+        | Ev_member_2elost(UNIT)
+        | Ev_member_2erecycle(UNIT)
+        | Ev_member_2erejoined(UNIT)
+        | Ev_multicast_2estop(UNIT)
+        | Ev_open_2etimeout(UNIT)
+        | Ev_open__ack_2ereceived(UNIT)
+        | Ev_open__ack_2etimeout(UNIT)
+        | Ev_open__syn_2ereceived(UNIT)
+        | Ev_peer_2eclose(UNIT)
+        | Ev_session_2eclose(UNIT)
+        | Ev_tx_2econgestion_2eexhaust(UNIT);
+  @typeAlias: call =
+          Call_bring__up(UNIT)
+        | Call_dial__endpoint(UNIT)
+        | Call_emit__peer__lost(UNIT)
+        | Call_enable__rx__tx__regions(UNIT)
+        | Call_end__session(UNIT)
+        | Call_enter__running(UNIT)
+        | Call_free__pool__slots(UNIT)
+        | Call_give__up__dial(UNIT)
+        | Call_init__rx__seq(UNIT)
+        | Call_leave__established(UNIT)
+        | Call_let__go(UNIT)
+        | Call_lose__link(UNIT)
+        | Call_open__multicast__link(UNIT)
+        | Call_record__established__at(UNIT)
+        | Call_release__link(UNIT)
+        | Call_release__multicast__link(UNIT)
+        | Call_send__close__frame__with__reason({reason: Int})
+        | Call_send__init__ack__with__cookie(UNIT)
+        | Call_send__init__syn(UNIT)
+        | Call_send__join(UNIT)
+        | Call_send__keep__alive(UNIT)
+        | Call_send__open__ack(UNIT)
+        | Call_send__open__syn(UNIT)
+        | Call_take__link(UNIT);
+*)
+DocTypes == TRUE
+
+(*
+  @typeAlias: fconf = {s_Idle: Bool, s_Dialing: Bool, s_Opening: Bool,
+                       s_SentInitSyn: Bool, s_GotInitAck: Bool,
+                       s_Accepting: Bool, s_AwaitingInitSyn: Bool,
+                       s_SentInitAck: Bool, s_Established: Bool,
+                       s_Closing: Bool, s_Released: Bool, s_Departing: Bool,
+                       s_Backoff: Bool, s_Held: Bool, s_GroupOpening: Bool,
+                       s_GroupRunning: Bool, s_GroupStopped: Bool,
+                       s_MemberActive: Bool, s_MemberExpired: Bool,
+                       s_Closed: Bool};
+  @typeAlias: fhist = Str -> $fconf;
+  @typeAlias: fqueue = {len: Int, over: Bool, s1: $event};
+  @typeAlias: fdelayed = {len: Int, over: Bool, s1: $pending, s2: $pending};
+  @typeAlias: fmachine = {conf: $fconf, hist: $fhist, data: $data,
+                          intq: $fqueue, extq: $fqueue, delayed: $fdelayed, armed: $fdelayed,
+                          event: $event, phase: Str, calls: Seq($call), cut: Bool};
+  @typeAlias: ftold = {exited: Seq(Str), fired: Seq(Int), entered: Seq(Str), called: Seq($call)};
+  @typeAlias: fresult = {m: $fmachine, told: $ftold};
+  @typeAlias: fselection = {pick: Seq(Int), raise: Seq($event), cut: Bool};
+*)
+FlatTypes == TRUE
+
+CONSTANTS
+    \* the <scxml> element, which is no state
+    \* @type: Str;
+    Root,
+    \* the events that may come from outside
+    \* @type: Set($event);
+    Outside,
+    \* the most of them that come
+    \* @type: Int;
+    MaxOutside,
+    \* each comes only when the machine is settled
+    \* @type: Bool;
+    ArriveSettled,
+    \* @type: Bool;
+    ExitOrder,
+    \* @type: Bool;
+    EntryOrder,
+    \* @type: Bool;
+    RemoveConflicts,
+    \* @type: Bool;
+    EnterAncestors,
+    \* @type: Bool;
+    FillParallel,
+    \* @type: Bool;
+    RecordHistory,
+    \* @type: Bool;
+    DeepHistory,
+    \* @type: Bool;
+    DoneCompound,
+    \* @type: Bool;
+    DoneParallel,
+    \* @type: Bool;
+    RunToCompletion,
+    \* @type: Bool;
+    ExitOneByOne
+
+VARIABLES
+    \* the active states, a flag of each state of FlatStates
+    \* @type: $fconf;
+    active,
+    \* the states each history holds, a record of such flags a history
+    \* @type: $fhist;
+    recorded,
+    \* @type: $data;
+    datamodel,
+    \* @type: $fqueue;
+    internalQueue,
+    \* @type: $fqueue;
+    externalQueue,
+    \* @type: $fdelayed;
+    delayed,
+    \* @type: $event;
+    currentEvent,
+    \* @type: Str;
+    phase,
+    \* @type: $ftold;
+    told,
+    \* @type: Int;
+    arrived,
+    \* @type: Str;
+    outcome
+
+vars == <<active, recorded, datamodel, internalQueue, externalQueue, delayed,
+          currentEvent, phase, told, arrived, outcome>>
+
+\* The states a configuration may hold, and the histories.
+\* @type: Set(Str);
+FlatStates == {"Idle", "Dialing", "Opening", "SentInitSyn", "GotInitAck", "Accepting", "AwaitingInitSyn", "SentInitAck", "Established", "Closing", "Released", "Departing", "Backoff", "Held", "GroupOpening", "GroupRunning", "GroupStopped", "MemberActive", "MemberExpired", "Closed"}
+
+\* @type: Set(Str);
+FlatHistories == {}
+
+\* The configuration no state of which is active.
+\* @type: $fconf;
+Inactive == [s_Idle |-> FALSE, s_Dialing |-> FALSE, s_Opening |-> FALSE,
+             s_SentInitSyn |-> FALSE, s_GotInitAck |-> FALSE,
+             s_Accepting |-> FALSE, s_AwaitingInitSyn |-> FALSE,
+             s_SentInitAck |-> FALSE, s_Established |-> FALSE,
+             s_Closing |-> FALSE, s_Released |-> FALSE, s_Departing |-> FALSE,
+             s_Backoff |-> FALSE, s_Held |-> FALSE, s_GroupOpening |-> FALSE,
+             s_GroupRunning |-> FALSE, s_GroupStopped |-> FALSE,
+             s_MemberActive |-> FALSE, s_MemberExpired |-> FALSE,
+             s_Closed |-> FALSE]
+
+\* The history values of no history that has recorded.
+\* @type: $fhist;
+UnrecordedHistories == [h \in FlatHistories |-> Inactive]
+
+\* The set of the states the configuration c holds.
+\* @type: $fconf => Set(Str);
+ConfSet(c) ==
+    (IF c.s_Idle THEN {"Idle"} ELSE {})
+    \cup (IF c.s_Dialing THEN {"Dialing"} ELSE {})
+    \cup (IF c.s_Opening THEN {"Opening"} ELSE {})
+    \cup (IF c.s_SentInitSyn THEN {"SentInitSyn"} ELSE {})
+    \cup (IF c.s_GotInitAck THEN {"GotInitAck"} ELSE {})
+    \cup (IF c.s_Accepting THEN {"Accepting"} ELSE {})
+    \cup (IF c.s_AwaitingInitSyn THEN {"AwaitingInitSyn"} ELSE {})
+    \cup (IF c.s_SentInitAck THEN {"SentInitAck"} ELSE {})
+    \cup (IF c.s_Established THEN {"Established"} ELSE {})
+    \cup (IF c.s_Closing THEN {"Closing"} ELSE {})
+    \cup (IF c.s_Released THEN {"Released"} ELSE {})
+    \cup (IF c.s_Departing THEN {"Departing"} ELSE {})
+    \cup (IF c.s_Backoff THEN {"Backoff"} ELSE {})
+    \cup (IF c.s_Held THEN {"Held"} ELSE {})
+    \cup (IF c.s_GroupOpening THEN {"GroupOpening"} ELSE {})
+    \cup (IF c.s_GroupRunning THEN {"GroupRunning"} ELSE {})
+    \cup (IF c.s_GroupStopped THEN {"GroupStopped"} ELSE {})
+    \cup (IF c.s_MemberActive THEN {"MemberActive"} ELSE {})
+    \cup (IF c.s_MemberExpired THEN {"MemberExpired"} ELSE {})
+    \cup (IF c.s_Closed THEN {"Closed"} ELSE {})
+
+\* The configuration that holds the states of the set states, as
+\* the document's conditions and blocks read it.
+\* @type: Set(Str) => $fconf;
+ConfRecord(states) == [s_Idle |-> "Idle" \in states,
+                       s_Dialing |-> "Dialing" \in states,
+                       s_Opening |-> "Opening" \in states,
+                       s_SentInitSyn |-> "SentInitSyn" \in states,
+                       s_GotInitAck |-> "GotInitAck" \in states,
+                       s_Accepting |-> "Accepting" \in states,
+                       s_AwaitingInitSyn |-> "AwaitingInitSyn" \in states,
+                       s_SentInitAck |-> "SentInitAck" \in states,
+                       s_Established |-> "Established" \in states,
+                       s_Closing |-> "Closing" \in states,
+                       s_Released |-> "Released" \in states,
+                       s_Departing |-> "Departing" \in states,
+                       s_Backoff |-> "Backoff" \in states,
+                       s_Held |-> "Held" \in states,
+                       s_GroupOpening |-> "GroupOpening" \in states,
+                       s_GroupRunning |-> "GroupRunning" \in states,
+                       s_GroupStopped |-> "GroupStopped" \in states,
+                       s_MemberActive |-> "MemberActive" \in states,
+                       s_MemberExpired |-> "MemberExpired" \in states,
+                       s_Closed |-> "Closed" \in states]
+
+\* The history values h as the function of each history to the set
+\* it holds.
+\* @type: $fhist => (Str -> Set(Str));
+HistSets(h) == [x \in FlatHistories |-> {}]
+
+\* The refinement mapping to AppendixD.tla's variables: the
+\* configuration and the history values as the sets their records
+\* stand for. Each queue is mapped where the document's module
+\* instantiates AppendixD.tla, by the sequence its slots hold.
+\* @type: Set(Str);
+configuration == ConfSet(active)
+
+\* @type: Str -> Set(Str);
+historyValue == HistSets(recorded)
+
+\* @type: Set(Str);
+DocStates == {"Idle", "Dialing", "Opening", "SentInitSyn", "GotInitAck",
+              "Accepting", "AwaitingInitSyn", "SentInitAck", "Established",
+              "Closing", "Released", "Departing", "Backoff", "Held",
+              "GroupOpening", "GroupRunning", "GroupStopped", "MemberActive",
+              "MemberExpired", "Closed"}
+
+\* @type: Seq(Str);
+DocOrder == <<"Idle", "Dialing", "Opening", "SentInitSyn", "GotInitAck",
+              "Accepting", "AwaitingInitSyn", "SentInitAck", "Established",
+              "Closing", "Released", "Departing", "Backoff", "Held",
+              "GroupOpening", "GroupRunning", "GroupStopped", "MemberActive",
+              "MemberExpired", "Closed">>
+
+\* @type: Str -> Str;
+DocKind == [s \in DocStates |->
+    CASE s = "Closed" -> "final"
+      [] OTHER -> "state"]
+
+\* @type: Str -> Str;
+DocParent == [s \in DocStates |->
+    CASE s \in {"SentInitSyn", "GotInitAck"} -> "Opening"
+      [] s \in {"AwaitingInitSyn", "SentInitAck"} -> "Accepting"
+      [] OTHER -> Root]
+
+\* @type: Str -> Str;
+DocHistoryType == [h \in {} |-> "shallow"]
+
+\* @type: Seq($row);
+DocTransitions == <<
+    Transition("Idle", {<<"link", "open">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Idle", {<<"link", "taken">>}, NoCond, <<"Accepting">>, NoContent),
+    Transition("Idle", {<<"group", "create">>}, NoCond, <<"GroupOpening">>, NoContent),
+    Transition("Idle", {<<"member", "discovered">>}, NoCond, <<"MemberActive">>, NoContent),
+    Transition("Idle", {<<"dial", "ended">>}, NoCond, <<"Closed">>, "states.Idle.transitions[4]"),
+    Transition("Idle", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Dialing", {<<"dial", "made">>}, NoCond, <<"Opening">>, NoContent),
+    Transition("Dialing", {<<"dial", "timeout">>}, NoCond, <<>>, "states.Dialing.transitions[1]"),
+    Transition("Dialing", {<<"dial", "next">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Dialing", {<<"dial", "exhausted">>}, NoCond, <<"Backoff">>, NoContent),
+    Transition("Dialing", {<<"dial", "ended">>}, NoCond, <<"Closed">>, "states.Dialing.transitions[4]"),
+    Transition("Dialing", {<<"dial", "gone">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Dialing", {<<"link", "close">>}, NoCond, <<"Closed">>, "states.Dialing.transitions[6]"),
+    Transition("Opening", {<<"open", "timeout">>}, NoCond, <<"Closing">>, "states.Opening.transitions[0]"),
+    Transition("Opening", {<<"framing", "error">>}, NoCond, <<"Closing">>, "states.Opening.transitions[1]"),
+    Transition("Opening", {<<"establishment", "ext_rejected">>}, NoCond, <<"Closing">>, "states.Opening.transitions[2]"),
+    Transition("Opening", {<<"handshake", "held">>}, NoCond, <<"Held">>, "states.Opening.transitions[3]"),
+    Transition("Opening", {<<"peer", "close">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Opening", {<<"link", "lost">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Opening", {<<"link", "close">>}, NoCond, <<"Closed">>, "states.Opening.transitions[6]"),
+    Transition("SentInitSyn", {<<"init_ack", "received">>}, NoCond, <<"GotInitAck">>, NoContent),
+    Transition("SentInitSyn", {<<"init_ack", "timeout">>}, NoCond, <<"Closing">>, "states.SentInitSyn.transitions[1]"),
+    Transition("GotInitAck", {<<"open_ack", "received">>}, NoCond, <<"Established">>, NoContent),
+    Transition("GotInitAck", {<<"open_ack", "timeout">>}, NoCond, <<"Closing">>, "states.GotInitAck.transitions[1]"),
+    Transition("Accepting", {<<"accepting", "inactivity_timeout">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Accepting", {<<"framing", "error">>}, NoCond, <<"Closing">>, "states.Accepting.transitions[1]"),
+    Transition("Accepting", {<<"establishment", "ext_rejected">>}, NoCond, <<"Closing">>, "states.Accepting.transitions[2]"),
+    Transition("Accepting", {<<"peer", "close">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Accepting", {<<"link", "lost">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Accepting", {<<"link", "close">>}, NoCond, <<"Closed">>, "states.Accepting.transitions[5]"),
+    Transition("AwaitingInitSyn", {<<"init_syn", "received">>}, NoCond, <<"SentInitAck">>, NoContent),
+    Transition("SentInitAck", {<<"open_syn", "received">>}, NoCond, <<"Established">>, "states.SentInitAck.transitions[0]"),
+    InternalTransition("Established", {<<"lease", "check">>}, "heard_ms !== armed_heard_ms", <<>>, "states.Established.transitions[0]"),
+    Transition("Established", {<<"lease", "check">>}, NoCond, <<"Closing">>, "states.Established.transitions[1]"),
+    InternalTransition("Established", {<<"keepalive", "tick">>}, "sent_ms !== armed_sent_ms", <<>>, "states.Established.transitions[2]"),
+    InternalTransition("Established", {<<"keepalive", "tick">>}, NoCond, <<>>, "states.Established.transitions[3]"),
+    Transition("Established", {<<"session", "close">>}, NoCond, <<"Closing">>, "states.Established.transitions[4]"),
+    Transition("Established", {<<"framing", "error">>}, NoCond, <<"Closing">>, "states.Established.transitions[5]"),
+    Transition("Established", {<<"tx", "congestion", "exhaust">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Established", {<<"peer", "close">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Established", {<<"link", "lost">>}, NoCond, <<"Departing">>, "states.Established.transitions[8]"),
+    Transition("Established", {<<"link", "lost">>}, NoCond, <<"Released">>, "states.Established.transitions[9]"),
+    Transition("Established", {<<"link", "close">>}, NoCond, <<"Closing">>, "states.Established.transitions[10]"),
+    Transition("Closing", {<<"closing", "timeout">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Closing", {<<"link", "lost">>}, NoCond, <<"Released">>, NoContent),
+    Transition("Released", {<<"dial", "next">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Released", {<<"dial", "exhausted">>}, NoCond, <<"Backoff">>, NoContent),
+    Transition("Released", {<<"dial", "ended">>}, NoCond, <<"Closed">>, "states.Released.transitions[2]"),
+    Transition("Released", {<<"link", "gone">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Released", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Departing", {<<"departure", "told">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Departing", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Backoff", {<<"backoff", "over">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Backoff", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("Held", {<<"held", "over">>}, NoCond, <<"Dialing">>, NoContent),
+    Transition("Held", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    Transition("GroupOpening", {<<"link", "ready">>}, NoCond, <<"GroupRunning">>, NoContent),
+    Transition("GroupOpening", {<<"link", "lost">>}, NoCond, <<"GroupStopped">>, NoContent),
+    InternalTransition("GroupRunning", {<<"join", "tick">>}, NoCond, <<>>, "states.GroupRunning.transitions[0]"),
+    Transition("GroupRunning", {<<"multicast", "stop">>}, NoCond, <<"GroupStopped">>, NoContent),
+    Transition("GroupRunning", {<<"link", "lost">>}, NoCond, <<"GroupStopped">>, NoContent),
+    Transition("GroupStopped", {<<"link", "close">>}, NoCond, <<"Closed">>, NoContent),
+    InternalTransition("MemberActive", {<<"lease", "check">>}, "heard_ms !== armed_heard_ms", <<>>, "states.MemberActive.transitions[0]"),
+    Transition("MemberActive", {<<"lease", "check">>}, NoCond, <<"MemberExpired">>, NoContent),
+    Transition("MemberActive", {<<"member", "rejoined">>}, NoCond, <<"MemberActive">>, NoContent),
+    Transition("MemberActive", {<<"member", "lost">>}, NoCond, <<"MemberExpired">>, NoContent),
+    Transition("MemberExpired", {<<"member", "recycle">>}, NoCond, <<"Idle">>, NoContent),
+    Initial("Opening", <<"SentInitSyn">>, NoContent),
+    Initial("Accepting", <<"AwaitingInitSyn">>, NoContent),
+    Initial(Root, <<"Idle">>, NoContent)
+>>
+
+\* @type: Str -> Seq(Str);
+DocOnEntry == [s \in DocStates |->
+    CASE s = "Dialing" -> <<"onentry Dialing">>
+      [] s = "Opening" -> <<"onentry Opening">>
+      [] s = "SentInitSyn" -> <<"onentry SentInitSyn">>
+      [] s = "GotInitAck" -> <<"onentry GotInitAck">>
+      [] s = "Accepting" -> <<"onentry Accepting">>
+      [] s = "AwaitingInitSyn" -> <<"onentry AwaitingInitSyn">>
+      [] s = "SentInitAck" -> <<"onentry SentInitAck">>
+      [] s = "Established" -> <<"onentry Established">>
+      [] s = "Closing" -> <<"onentry Closing">>
+      [] s = "Released" -> <<"onentry Released">>
+      [] s = "Departing" -> <<"onentry Departing">>
+      [] s = "Backoff" -> <<"onentry Backoff">>
+      [] s = "GroupOpening" -> <<"onentry GroupOpening">>
+      [] s = "GroupRunning" -> <<"onentry GroupRunning">>
+      [] s = "GroupStopped" -> <<"onentry GroupStopped">>
+      [] s = "MemberActive" -> <<"onentry MemberActive">>
+      [] s = "MemberExpired" -> <<"onentry MemberExpired">>
+      [] OTHER -> <<>>]
+
+\* @type: Str -> Seq(Str);
+DocOnExit == [s \in DocStates |->
+    CASE s = "Dialing" -> <<"onexit Dialing">>
+      [] s = "Opening" -> <<"onexit Opening">>
+      [] s = "SentInitSyn" -> <<"onexit SentInitSyn">>
+      [] s = "GotInitAck" -> <<"onexit GotInitAck">>
+      [] s = "Accepting" -> <<"onexit Accepting">>
+      [] s = "AwaitingInitSyn" -> <<"onexit AwaitingInitSyn">>
+      [] s = "SentInitAck" -> <<"onexit SentInitAck">>
+      [] s = "Established" -> <<"onexit Established">>
+      [] s = "Closing" -> <<"onexit Closing">>
+      [] s = "Backoff" -> <<"onexit Backoff">>
+      [] s = "GroupRunning" -> <<"onexit GroupRunning">>
+      [] s = "MemberActive" -> <<"onexit MemberActive">>
+      [] OTHER -> <<>>]
+
+\* @type: $data;
+DocData0 == [heard_ms |-> 0, sent_ms |-> 0, armed_heard_ms |-> 0, armed_sent_ms |-> 0, dial_ms |-> 0, open_bound_ms |-> 0, init_ack_step_ms |-> 0, open_ack_step_ms |-> 0, accept_bound_ms |-> 0, init_syn_step_ms |-> 0, open_syn_step_ms |-> 0, closing_ms |-> 0, backoff_ms |-> 0, lease_ms |-> 0, keepalive_ms |-> 0, join_interval_ms |-> 0, close_reason |-> 0]
+
+\* @type: Str;
+DocBindData == "datamodel"
+
+\* @type: $data => Bool;
+DocDataOK(d) == InWidth("uint64", d.heard_ms) /\ InWidth("uint64", d.sent_ms) /\ InWidth("uint64", d.armed_heard_ms) /\ InWidth("uint64", d.armed_sent_ms) /\ InWidth("uint64", d.dial_ms) /\ InWidth("uint64", d.open_bound_ms) /\ InWidth("uint64", d.init_ack_step_ms) /\ InWidth("uint64", d.open_ack_step_ms) /\ InWidth("uint64", d.accept_bound_ms) /\ InWidth("uint64", d.init_syn_step_ms) /\ InWidth("uint64", d.open_syn_step_ms) /\ InWidth("uint64", d.closing_ms) /\ InWidth("uint64", d.backoff_ms) /\ InWidth("uint64", d.lease_ms) /\ InWidth("uint64", d.keepalive_ms) /\ InWidth("uint64", d.join_interval_ms) /\ InWidth("uint8", d.close_reason)
+
+\* @type: Set(Str);
+DocEventTags == {"Ev_", "Ev_accepting_2einactivity__timeout",
+                 "Ev_backoff_2eover", "Ev_closing_2etimeout",
+                 "Ev_departure_2etold", "Ev_dial_2eended",
+                 "Ev_dial_2eexhausted", "Ev_dial_2egone", "Ev_dial_2emade",
+                 "Ev_dial_2enext", "Ev_dial_2etimeout",
+                 "Ev_done_2estate_2eAccepting",
+                 "Ev_done_2estate_2eAwaitingInitSyn",
+                 "Ev_done_2estate_2eBackoff", "Ev_done_2estate_2eClosed",
+                 "Ev_done_2estate_2eClosing", "Ev_done_2estate_2eDeparting",
+                 "Ev_done_2estate_2eDialing", "Ev_done_2estate_2eEstablished",
+                 "Ev_done_2estate_2eGotInitAck",
+                 "Ev_done_2estate_2eGroupOpening",
+                 "Ev_done_2estate_2eGroupRunning",
+                 "Ev_done_2estate_2eGroupStopped", "Ev_done_2estate_2eHeld",
+                 "Ev_done_2estate_2eIdle", "Ev_done_2estate_2eMemberActive",
+                 "Ev_done_2estate_2eMemberExpired",
+                 "Ev_done_2estate_2eOpening", "Ev_done_2estate_2eReleased",
+                 "Ev_done_2estate_2eSentInitAck",
+                 "Ev_done_2estate_2eSentInitSyn", "Ev_error_2eexecution",
+                 "Ev_establishment_2eext__rejected", "Ev_framing_2eerror",
+                 "Ev_group_2ecreate", "Ev_handshake_2eheld", "Ev_held_2eover",
+                 "Ev_init__ack_2ereceived", "Ev_init__ack_2etimeout",
+                 "Ev_init__syn_2ereceived", "Ev_join_2etick",
+                 "Ev_keepalive_2etick", "Ev_lease_2echeck", "Ev_link_2eclose",
+                 "Ev_link_2egone", "Ev_link_2elost", "Ev_link_2eopen",
+                 "Ev_link_2eready", "Ev_link_2etaken",
+                 "Ev_member_2ediscovered", "Ev_member_2elost",
+                 "Ev_member_2erecycle", "Ev_member_2erejoined",
+                 "Ev_multicast_2estop", "Ev_open_2etimeout",
+                 "Ev_open__ack_2ereceived", "Ev_open__ack_2etimeout",
+                 "Ev_open__syn_2ereceived", "Ev_peer_2eclose",
+                 "Ev_session_2eclose", "Ev_tx_2econgestion_2eexhaust"}
+
+\* @type: Str -> Seq(Str);
+DocEventName == [t \in DocEventTags |->
+    CASE t = "Ev_accepting_2einactivity__timeout" -> <<"accepting", "inactivity_timeout">>
+      [] t = "Ev_backoff_2eover" -> <<"backoff", "over">>
+      [] t = "Ev_closing_2etimeout" -> <<"closing", "timeout">>
+      [] t = "Ev_departure_2etold" -> <<"departure", "told">>
+      [] t = "Ev_dial_2eended" -> <<"dial", "ended">>
+      [] t = "Ev_dial_2eexhausted" -> <<"dial", "exhausted">>
+      [] t = "Ev_dial_2egone" -> <<"dial", "gone">>
+      [] t = "Ev_dial_2emade" -> <<"dial", "made">>
+      [] t = "Ev_dial_2enext" -> <<"dial", "next">>
+      [] t = "Ev_dial_2etimeout" -> <<"dial", "timeout">>
+      [] t = "Ev_done_2estate_2eAccepting" -> <<"done", "state", "Accepting">>
+      [] t = "Ev_done_2estate_2eAwaitingInitSyn" -> <<"done", "state", "AwaitingInitSyn">>
+      [] t = "Ev_done_2estate_2eBackoff" -> <<"done", "state", "Backoff">>
+      [] t = "Ev_done_2estate_2eClosed" -> <<"done", "state", "Closed">>
+      [] t = "Ev_done_2estate_2eClosing" -> <<"done", "state", "Closing">>
+      [] t = "Ev_done_2estate_2eDeparting" -> <<"done", "state", "Departing">>
+      [] t = "Ev_done_2estate_2eDialing" -> <<"done", "state", "Dialing">>
+      [] t = "Ev_done_2estate_2eEstablished" -> <<"done", "state", "Established">>
+      [] t = "Ev_done_2estate_2eGotInitAck" -> <<"done", "state", "GotInitAck">>
+      [] t = "Ev_done_2estate_2eGroupOpening" -> <<"done", "state", "GroupOpening">>
+      [] t = "Ev_done_2estate_2eGroupRunning" -> <<"done", "state", "GroupRunning">>
+      [] t = "Ev_done_2estate_2eGroupStopped" -> <<"done", "state", "GroupStopped">>
+      [] t = "Ev_done_2estate_2eHeld" -> <<"done", "state", "Held">>
+      [] t = "Ev_done_2estate_2eIdle" -> <<"done", "state", "Idle">>
+      [] t = "Ev_done_2estate_2eMemberActive" -> <<"done", "state", "MemberActive">>
+      [] t = "Ev_done_2estate_2eMemberExpired" -> <<"done", "state", "MemberExpired">>
+      [] t = "Ev_done_2estate_2eOpening" -> <<"done", "state", "Opening">>
+      [] t = "Ev_done_2estate_2eReleased" -> <<"done", "state", "Released">>
+      [] t = "Ev_done_2estate_2eSentInitAck" -> <<"done", "state", "SentInitAck">>
+      [] t = "Ev_done_2estate_2eSentInitSyn" -> <<"done", "state", "SentInitSyn">>
+      [] t = "Ev_error_2eexecution" -> <<"error", "execution">>
+      [] t = "Ev_establishment_2eext__rejected" -> <<"establishment", "ext_rejected">>
+      [] t = "Ev_framing_2eerror" -> <<"framing", "error">>
+      [] t = "Ev_group_2ecreate" -> <<"group", "create">>
+      [] t = "Ev_handshake_2eheld" -> <<"handshake", "held">>
+      [] t = "Ev_held_2eover" -> <<"held", "over">>
+      [] t = "Ev_init__ack_2ereceived" -> <<"init_ack", "received">>
+      [] t = "Ev_init__ack_2etimeout" -> <<"init_ack", "timeout">>
+      [] t = "Ev_init__syn_2ereceived" -> <<"init_syn", "received">>
+      [] t = "Ev_join_2etick" -> <<"join", "tick">>
+      [] t = "Ev_keepalive_2etick" -> <<"keepalive", "tick">>
+      [] t = "Ev_lease_2echeck" -> <<"lease", "check">>
+      [] t = "Ev_link_2eclose" -> <<"link", "close">>
+      [] t = "Ev_link_2egone" -> <<"link", "gone">>
+      [] t = "Ev_link_2elost" -> <<"link", "lost">>
+      [] t = "Ev_link_2eopen" -> <<"link", "open">>
+      [] t = "Ev_link_2eready" -> <<"link", "ready">>
+      [] t = "Ev_link_2etaken" -> <<"link", "taken">>
+      [] t = "Ev_member_2ediscovered" -> <<"member", "discovered">>
+      [] t = "Ev_member_2elost" -> <<"member", "lost">>
+      [] t = "Ev_member_2erecycle" -> <<"member", "recycle">>
+      [] t = "Ev_member_2erejoined" -> <<"member", "rejoined">>
+      [] t = "Ev_multicast_2estop" -> <<"multicast", "stop">>
+      [] t = "Ev_open_2etimeout" -> <<"open", "timeout">>
+      [] t = "Ev_open__ack_2ereceived" -> <<"open_ack", "received">>
+      [] t = "Ev_open__ack_2etimeout" -> <<"open_ack", "timeout">>
+      [] t = "Ev_open__syn_2ereceived" -> <<"open_syn", "received">>
+      [] t = "Ev_peer_2eclose" -> <<"peer", "close">>
+      [] t = "Ev_session_2eclose" -> <<"session", "close">>
+      [] t = "Ev_tx_2econgestion_2eexhaust" -> <<"tx", "congestion", "exhaust">>
+      [] OTHER -> <<>>]
+
+\* @type: $event;
+DocNoEvent == Variant("Ev_", UNIT)
+
+\* @type: Str -> $event;
+DocDone == [s \in DocStates |->
+    CASE s = "Idle" -> Variant("Ev_done_2estate_2eIdle", UNIT)
+      [] s = "Dialing" -> Variant("Ev_done_2estate_2eDialing", UNIT)
+      [] s = "Opening" -> Variant("Ev_done_2estate_2eOpening", UNIT)
+      [] s = "SentInitSyn" -> Variant("Ev_done_2estate_2eSentInitSyn", UNIT)
+      [] s = "GotInitAck" -> Variant("Ev_done_2estate_2eGotInitAck", UNIT)
+      [] s = "Accepting" -> Variant("Ev_done_2estate_2eAccepting", UNIT)
+      [] s = "AwaitingInitSyn" -> Variant("Ev_done_2estate_2eAwaitingInitSyn", UNIT)
+      [] s = "SentInitAck" -> Variant("Ev_done_2estate_2eSentInitAck", UNIT)
+      [] s = "Established" -> Variant("Ev_done_2estate_2eEstablished", UNIT)
+      [] s = "Closing" -> Variant("Ev_done_2estate_2eClosing", UNIT)
+      [] s = "Released" -> Variant("Ev_done_2estate_2eReleased", UNIT)
+      [] s = "Departing" -> Variant("Ev_done_2estate_2eDeparting", UNIT)
+      [] s = "Backoff" -> Variant("Ev_done_2estate_2eBackoff", UNIT)
+      [] s = "Held" -> Variant("Ev_done_2estate_2eHeld", UNIT)
+      [] s = "GroupOpening" -> Variant("Ev_done_2estate_2eGroupOpening", UNIT)
+      [] s = "GroupRunning" -> Variant("Ev_done_2estate_2eGroupRunning", UNIT)
+      [] s = "GroupStopped" -> Variant("Ev_done_2estate_2eGroupStopped", UNIT)
+      [] s = "MemberActive" -> Variant("Ev_done_2estate_2eMemberActive", UNIT)
+      [] s = "MemberExpired" -> Variant("Ev_done_2estate_2eMemberExpired", UNIT)
+      [] s = "Closed" -> Variant("Ev_done_2estate_2eClosed", UNIT)
+      [] OTHER -> DocNoEvent]
+
+\* @type: (Str, $data, $event, $fconf) => {holds: Bool, raise: Seq($event), cut: Bool};
+DocGuard(cond, data, event, conf) ==
+    CASE cond = "heard_ms !== armed_heard_ms" -> Holds((data.heard_ms # data.armed_heard_ms))
+      [] cond = "sent_ms !== armed_sent_ms" -> Holds((data.sent_ms # data.armed_sent_ms))
+      [] OTHER -> Holds(FALSE)
+
+\* @type: (Str, $data, $event, $fconf, Seq($pending)) => {data: $data, raise: Seq($event), send: Seq($event), timers: Seq($timer), call: Seq($call), ended: Bool, cut: Bool};
+DocExecute(block, data, event, conf, pending) ==
+    CASE block = "datamodel" -> Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Then([Unchanged([data EXCEPT !.heard_ms = 0]) EXCEPT !.ended = FALSE], LAMBDA DocThen1: Unchanged([DocThen1 EXCEPT !.sent_ms = 0])) EXCEPT !.ended = FALSE], LAMBDA DocThen2: Unchanged([DocThen2 EXCEPT !.armed_heard_ms = 0])) EXCEPT !.ended = FALSE], LAMBDA DocThen3: Unchanged([DocThen3 EXCEPT !.armed_sent_ms = 0])) EXCEPT !.ended = FALSE], LAMBDA DocThen4: Unchanged([DocThen4 EXCEPT !.dial_ms = 5000])) EXCEPT !.ended = FALSE], LAMBDA DocThen5: Unchanged([DocThen5 EXCEPT !.open_bound_ms = 10000])) EXCEPT !.ended = FALSE], LAMBDA DocThen6: Unchanged([DocThen6 EXCEPT !.init_ack_step_ms = 10000])) EXCEPT !.ended = FALSE], LAMBDA DocThen7: Unchanged([DocThen7 EXCEPT !.open_ack_step_ms = 10000])) EXCEPT !.ended = FALSE], LAMBDA DocThen8: Unchanged([DocThen8 EXCEPT !.accept_bound_ms = 1000])) EXCEPT !.ended = FALSE], LAMBDA DocThen9: Unchanged([DocThen9 EXCEPT !.init_syn_step_ms = 1000])) EXCEPT !.ended = FALSE], LAMBDA DocThen10: Unchanged([DocThen10 EXCEPT !.open_syn_step_ms = 1000])) EXCEPT !.ended = FALSE], LAMBDA DocThen11: Unchanged([DocThen11 EXCEPT !.closing_ms = 100])) EXCEPT !.ended = FALSE], LAMBDA DocThen12: Unchanged([DocThen12 EXCEPT !.backoff_ms = 1000])) EXCEPT !.ended = FALSE], LAMBDA DocThen13: Unchanged([DocThen13 EXCEPT !.lease_ms = 10000])) EXCEPT !.ended = FALSE], LAMBDA DocThen14: Unchanged([DocThen14 EXCEPT !.keepalive_ms = 2500])) EXCEPT !.ended = FALSE], LAMBDA DocThen15: Unchanged([DocThen15 EXCEPT !.join_interval_ms = 2500])) EXCEPT !.ended = FALSE], LAMBDA DocThen16: Unchanged([DocThen16 EXCEPT !.close_reason = 0]))
+      [] block = "states.Idle.transitions[4]" -> Called(data, Variant("Call_end__session", UNIT))
+      [] block = "states.Dialing.transitions[1]" -> Called(data, Variant("Call_give__up__dial", UNIT))
+      [] block = "states.Dialing.transitions[4]" -> Called(data, Variant("Call_end__session", UNIT))
+      [] block = "states.Dialing.transitions[6]" -> Called(data, Variant("Call_let__go", UNIT))
+      [] block = "states.Opening.transitions[0]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Opening.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 2])
+      [] block = "states.Opening.transitions[2]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Opening.transitions[3]" -> Called(data, Variant("Call_release__link", UNIT))
+      [] block = "states.Opening.transitions[6]" -> Called(data, Variant("Call_let__go", UNIT))
+      [] block = "states.SentInitSyn.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.GotInitAck.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Accepting.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 2])
+      [] block = "states.Accepting.transitions[2]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Accepting.transitions[5]" -> Called(data, Variant("Call_let__go", UNIT))
+      [] block = "states.SentInitAck.transitions[0]" -> Called(data, Variant("Call_send__open__ack", UNIT))
+      [] block = "states.Established.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot17: (IF CountIsTime(DocGot17, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen18: Unchanged([DocThen18 EXCEPT !.armed_heard_ms = DocThen18.heard_ms]))
+      [] block = "states.Established.transitions[1]" -> Unchanged([data EXCEPT !.close_reason = 5])
+      [] block = "states.Established.transitions[2]" -> Then(Computed(data, Sub("uint64", data.sent_ms, data.armed_sent_ms), LAMBDA DocGot19: (IF CountIsTime(DocGot19, <<109, 115>>) THEN SentLater(data, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen20: Unchanged([DocThen20 EXCEPT !.armed_sent_ms = DocThen20.sent_ms]))
+      [] block = "states.Established.transitions[3]" -> Then(Called(data, Variant("Call_send__keep__alive", UNIT)), LAMBDA DocThen21: (IF CountIsTime(DocThen21.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen21, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(DocThen21, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "states.Established.transitions[4]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Established.transitions[5]" -> Unchanged([data EXCEPT !.close_reason = 2])
+      [] block = "states.Established.transitions[8]" -> Called(data, Variant("Call_lose__link", UNIT))
+      [] block = "states.Established.transitions[9]" -> Called(data, Variant("Call_lose__link", UNIT))
+      [] block = "states.Established.transitions[10]" -> Unchanged([data EXCEPT !.close_reason = 0])
+      [] block = "states.Released.transitions[2]" -> Called(data, Variant("Call_end__session", UNIT))
+      [] block = "states.GroupRunning.transitions[0]" -> Then(Called(data, Variant("Call_send__join", UNIT)), LAMBDA DocThen22: (IF CountIsTime(DocThen22.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen22, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>)) ELSE Failed(DocThen22, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "states.MemberActive.transitions[0]" -> Then(Computed(data, Sub("uint64", data.heard_ms, data.armed_heard_ms), LAMBDA DocGot23: (IF CountIsTime(DocGot23, <<109, 115>>) THEN SentLater(data, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>), LAMBDA DocThen24: Unchanged([DocThen24 EXCEPT !.armed_heard_ms = DocThen24.heard_ms]))
+      [] block = "onentry Dialing" -> Then(Called(data, Variant("Call_dial__endpoint", UNIT)), LAMBDA DocThen25: (IF CountIsTime(DocThen25.dial_ms, <<109, 115>>) THEN SentLater(DocThen25, Variant("Ev_dial_2etimeout", UNIT), Present(<<100, 105, 97, 108>>)) ELSE Failed(DocThen25, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Opening" -> (IF CountIsTime(data.open_bound_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_open_2etimeout", UNIT), Present(<<111, 112, 101, 110, 95, 98, 111, 117, 110, 100>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry SentInitSyn" -> Then(Called(data, Variant("Call_send__init__syn", UNIT)), LAMBDA DocThen26: (IF CountIsTime(DocThen26.init_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen26, Variant("Ev_init__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen26, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry GotInitAck" -> Then(Called(data, Variant("Call_send__open__syn", UNIT)), LAMBDA DocThen27: (IF CountIsTime(DocThen27.open_ack_step_ms, <<109, 115>>) THEN SentLater(DocThen27, Variant("Ev_open__ack_2etimeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen27, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Accepting" -> Then(Called(data, Variant("Call_take__link", UNIT)), LAMBDA DocThen28: (IF CountIsTime(DocThen28.accept_bound_ms, <<109, 115>>) THEN SentLater(DocThen28, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<97, 99, 99, 101, 112, 116, 95, 98, 111, 117, 110, 100>>)) ELSE Failed(DocThen28, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry AwaitingInitSyn" -> (IF CountIsTime(data.init_syn_step_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry SentInitAck" -> Then(Called(data, Variant("Call_send__init__ack__with__cookie", UNIT)), LAMBDA DocThen29: (IF CountIsTime(DocThen29.open_syn_step_ms, <<109, 115>>) THEN SentLater(DocThen29, Variant("Ev_accepting_2einactivity__timeout", UNIT), Present(<<115, 116, 101, 112>>)) ELSE Failed(DocThen29, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Established" -> Then(Then(Then(Then(Then(Then(Called(data, Variant("Call_enable__rx__tx__regions", UNIT)), LAMBDA DocThen30: Called(DocThen30, Variant("Call_record__established__at", UNIT))), LAMBDA DocThen31: Called(DocThen31, Variant("Call_bring__up", UNIT))), LAMBDA DocThen32: Unchanged([DocThen32 EXCEPT !.armed_heard_ms = DocThen32.heard_ms])), LAMBDA DocThen33: Computed(DocThen33, Add("uint64", DocThen33.lease_ms, 1), LAMBDA DocGot34: (IF CountIsTime(DocGot34, <<109, 115>>) THEN SentLater(DocThen33, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(DocThen33, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>)), LAMBDA DocThen35: Unchanged([DocThen35 EXCEPT !.armed_sent_ms = DocThen35.sent_ms])), LAMBDA DocThen36: (IF CountIsTime(DocThen36.keepalive_ms, <<109, 115>>) THEN SentLater(DocThen36, Variant("Ev_keepalive_2etick", UNIT), Present(<<107, 101, 101, 112, 97, 108, 105, 118, 101>>)) ELSE Failed(DocThen36, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Closing" -> Then(Called(data, Variant("Call_send__close__frame__with__reason", [reason |-> data.close_reason])), LAMBDA DocThen37: (IF CountIsTime(DocThen37.closing_ms, <<109, 115>>) THEN SentLater(DocThen37, Variant("Ev_closing_2etimeout", UNIT), Present(<<99, 108, 111, 115, 105, 110, 103>>)) ELSE Failed(DocThen37, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry Released" -> Then(Called(data, Variant("Call_release__link", UNIT)), LAMBDA DocThen38: Called(DocThen38, Variant("Call_free__pool__slots", UNIT)))
+      [] block = "onentry Departing" -> Called(data, Variant("Call_release__link", UNIT))
+      [] block = "onentry Backoff" -> (IF CountIsTime(data.backoff_ms, <<109, 115>>) THEN SentLater(data, Variant("Ev_backoff_2eover", UNIT), Present(<<98, 97, 99, 107, 111, 102, 102>>)) ELSE Failed(data, <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry GroupOpening" -> Called(data, Variant("Call_open__multicast__link", UNIT))
+      [] block = "onentry GroupRunning" -> Then(Then(Called(data, Variant("Call_enter__running", UNIT)), LAMBDA DocThen39: Called(DocThen39, Variant("Call_send__join", UNIT))), LAMBDA DocThen40: (IF CountIsTime(DocThen40.join_interval_ms, <<109, 115>>) THEN SentLater(DocThen40, Variant("Ev_join_2etick", UNIT), Present(<<98, 101, 97, 99, 111, 110>>)) ELSE Failed(DocThen40, <<Variant("Ev_error_2eexecution", UNIT)>>)))
+      [] block = "onentry GroupStopped" -> Called(data, Variant("Call_release__multicast__link", UNIT))
+      [] block = "onentry MemberActive" -> Then(Then(Called(data, Variant("Call_init__rx__seq", UNIT)), LAMBDA DocThen41: Unchanged([DocThen41 EXCEPT !.armed_heard_ms = DocThen41.heard_ms])), LAMBDA DocThen42: Computed(DocThen42, Add("uint64", DocThen42.lease_ms, 1), LAMBDA DocGot43: (IF CountIsTime(DocGot43, <<109, 115>>) THEN SentLater(DocThen42, Variant("Ev_lease_2echeck", UNIT), Present(<<108, 101, 97, 115, 101>>)) ELSE Failed(DocThen42, <<Variant("Ev_error_2eexecution", UNIT)>>)), <<Variant("Ev_error_2eexecution", UNIT)>>))
+      [] block = "onentry MemberExpired" -> Called(data, Variant("Call_emit__peer__lost", UNIT))
+      [] block = "onexit Dialing" -> Cancelled(data, <<100, 105, 97, 108>>)
+      [] block = "onexit Opening" -> Cancelled(data, <<111, 112, 101, 110, 95, 98, 111, 117, 110, 100>>)
+      [] block = "onexit SentInitSyn" -> Cancelled(data, <<115, 116, 101, 112>>)
+      [] block = "onexit GotInitAck" -> Cancelled(data, <<115, 116, 101, 112>>)
+      [] block = "onexit Accepting" -> Cancelled(data, <<97, 99, 99, 101, 112, 116, 95, 98, 111, 117, 110, 100>>)
+      [] block = "onexit AwaitingInitSyn" -> Cancelled(data, <<115, 116, 101, 112>>)
+      [] block = "onexit SentInitAck" -> Cancelled(data, <<115, 116, 101, 112>>)
+      [] block = "onexit Established" -> Then(Then(Called(data, Variant("Call_leave__established", UNIT)), LAMBDA DocThen44: Cancelled(DocThen44, <<108, 101, 97, 115, 101>>)), LAMBDA DocThen45: Cancelled(DocThen45, <<107, 101, 101, 112, 97, 108, 105, 118, 101>>))
+      [] block = "onexit Closing" -> Cancelled(data, <<99, 108, 111, 115, 105, 110, 103>>)
+      [] block = "onexit Backoff" -> Cancelled(data, <<98, 97, 99, 107, 111, 102, 102>>)
+      [] block = "onexit GroupRunning" -> Cancelled(data, <<98, 101, 97, 99, 111, 110>>)
+      [] block = "onexit MemberActive" -> Cancelled(data, <<108, 101, 97, 115, 101>>)
+      [] OTHER -> Unchanged(data)
+
+\* The capacity of the external queue, which the internal queue takes too
+\* (docs/adr/0076): 2, declared by sce:capacity; held in the slots s1..s1.
+\* The capacity of the delayed sends waiting: 32, the runtime's MAX_SCHEDULED_EVENTS: the document declares no sce:scheduler-capacity; held in the slots s1..s2.
+\* A run chooses each capacity, at most the slots its queue is held in. A
+\* run that reaches every state at a capacity with NoOverflow holding
+\* has the behaviours of every larger capacity, the document's among them,
+\* since no step it takes passes the smaller (docs/adr/0156, D17).
+CONSTANTS
+    \* @type: Int;
+    QueueCapacity,
+    \* @type: Int;
+    DelayedCapacity
+
+ASSUME QueueCapacity \in 0..1 /\ DelayedCapacity \in 0..2
+
+\* The queue of no event.
+\* @type: $fqueue;
+QueueEmpty ==
+    [len |-> 0,
+     over |-> FALSE,
+     s1 |-> DocNoEvent]
+
+\* The events of q, then those of s (AppendixD.tla's \o), with over where
+\* they are more than the capacity.
+\* @type: ($fqueue, Seq($event)) => $fqueue;
+QueueCat(q, s) ==
+    [len |-> q.len + Len(s),
+     over |-> q.over \/ q.len + Len(s) > QueueCapacity,
+     s1 |-> IF 1 <= q.len THEN q.s1 ELSE IF 1 - q.len <= Len(s) THEN s[1 - q.len] ELSE DocNoEvent]
+
+\* The events of q but its first (AppendixD.tla's Tail).
+\* @type: $fqueue => $fqueue;
+QueueTail(q) ==
+    [len |-> q.len - 1,
+     over |-> q.over,
+     s1 |-> DocNoEvent]
+
+\* The events q holds, as the sequence AppendixD.tla holds.
+\* @type: $fqueue => Seq($event);
+QueueSeq(q) == SubSeq(<<q.s1>>, 1, IF q.len > QueueCapacity THEN QueueCapacity ELSE q.len)
+
+\* The queue of no event.
+\* @type: $fdelayed;
+DelayedEmpty ==
+    [len |-> 0,
+     over |-> FALSE,
+     s1 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0],
+     s2 |-> [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+
+\* The sends s in the slots of q, with over where q was or where the most
+\* held at once while they were made, peak, are more than the capacity
+\* (Effects.tla's Timed and TimedPeak).
+\* @type: ($fdelayed, Seq($pending), Int) => $fdelayed;
+DelayedOf(q, s, peak) ==
+    [len |-> Len(s),
+     over |-> q.over \/ peak > DelayedCapacity,
+     s1 |-> IF 1 <= Len(s) THEN s[1] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0],
+     s2 |-> IF 2 <= Len(s) THEN s[2] ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+
+\* The event at the place i of q.
+\* @type: ($fdelayed, Int) => $pending;
+DelayedAt(q, i) ==
+    CASE i = 1 -> q.s1
+      [] i = 2 -> q.s2
+      [] OTHER -> [event |-> DocNoEvent, id |-> Absent, mark |-> 0]
+
+\* The events of q but the one at the place i.
+\* @type: ($fdelayed, Int) => $fdelayed;
+DelayedRemove(q, i) ==
+    [len |-> q.len - 1,
+     over |-> q.over,
+     s1 |-> IF 1 < i THEN q.s1 ELSE q.s2,
+     s2 |-> IF 2 < i THEN q.s2 ELSE [event |-> DocNoEvent, id |-> Absent, mark |-> 0]]
+
+\* The events q holds, as the sequence AppendixD.tla holds.
+\* @type: $fdelayed => Seq($pending);
+DelayedSeq(q) == SubSeq(<<q.s1,
+                          q.s2>>, 1, IF q.len > DelayedCapacity THEN DelayedCapacity ELSE q.len)
+
+\* No queue was ever given more events than its capacity: past it a queue
+\* is no longer AppendixD.tla's, so a run that reaches it is a violation,
+\* never an event dropped.
+\* @type: Bool;
+NoOverflow == ~internalQueue.over /\ ~externalQueue.over /\ ~delayed.over
+
+\* The rows written in each state, in document order (AppendixD.tla's
+\* TransitionsOf), which a trace names a row by.
+\* @type: Str => Seq(Int);
+TransitionsOf(s) ==
+    CASE s = "Idle" -> <<1, 2, 3, 4, 5, 6>>
+      [] s = "Dialing" -> <<7, 8, 9, 10, 11, 12, 13>>
+      [] s = "Opening" -> <<14, 15, 16, 17, 18, 19, 20>>
+      [] s = "SentInitSyn" -> <<21, 22>>
+      [] s = "GotInitAck" -> <<23, 24>>
+      [] s = "Accepting" -> <<25, 26, 27, 28, 29, 30>>
+      [] s = "AwaitingInitSyn" -> <<31>>
+      [] s = "SentInitAck" -> <<32>>
+      [] s = "Established" -> <<33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43>>
+      [] s = "Closing" -> <<44, 45>>
+      [] s = "Released" -> <<46, 47, 48, 49, 50>>
+      [] s = "Departing" -> <<51, 52>>
+      [] s = "Backoff" -> <<53, 54>>
+      [] s = "Held" -> <<55, 56>>
+      [] s = "GroupOpening" -> <<57, 58>>
+      [] s = "GroupRunning" -> <<59, 60, 61>>
+      [] s = "GroupStopped" -> <<62>>
+      [] s = "MemberActive" -> <<63, 64, 65, 66>>
+      [] s = "MemberExpired" -> <<67>>
+      [] OTHER -> <<>>
+
+\* Each state and a proper ancestor of it (AppendixD.tla's IsDescendant).
+\* @type: Set(<<Str, Str>>);
+DescendantPairs == {<<"SentInitSyn", "Opening">>,
+                    <<"GotInitAck", "Opening">>,
+                    <<"AwaitingInitSyn", "Accepting">>,
+                    <<"SentInitAck", "Accepting">>}
+
+\* AppendixD.tla's Machine.
+\* @type: $fmachine;
+Machine == [conf |-> active, hist |-> recorded, data |-> datamodel,
+            intq |-> internalQueue, extq |-> externalQueue, delayed |-> delayed,
+            armed |-> delayed, event |-> currentEvent, phase |-> phase, calls |-> <<>>,
+            cut |-> FALSE]
+
+\* @type: $ftold;
+NoTold == [exited |-> <<>>, fired |-> <<>>, entered |-> <<>>, called |-> <<>>]
+
+\* AppendixD.tla's Unstarted.
+\* @type: $fmachine;
+Unstarted == [conf |-> Inactive, hist |-> UnrecordedHistories,
+              data |-> DocData0, intq |-> QueueEmpty, extq |-> QueueEmpty,
+              delayed |-> DelayedEmpty, armed |-> DelayedEmpty,
+              event |-> DocNoEvent, phase |-> "start", calls |-> <<>>, cut |-> FALSE]
+
+\* @type: $fmachine => $fmachine;
+Kept(m) == [m EXCEPT !.calls = <<>>, !.cut = FALSE]
+
+\* AppendixD.tla's RunBlock, of a block the document writes: the block's
+\* timers run on the sends pending as it begins (Effects.tla's Timed), and
+\* the most held at once while they ran is held to the capacity.
+\* @type: (Str, $fmachine) => $fmachine;
+RunBlock(b, m) ==
+    LET blockPending == DelayedSeq(m.delayed)
+        blockArmed == DelayedSeq(m.armed)
+        blockEffect == DocExecute(b, m.data, m.event, m.conf, blockPending)
+    IN  [m EXCEPT !.data = blockEffect.data, !.intq = QueueCat(@, blockEffect.raise),
+                  !.extq = QueueCat(@, blockEffect.send),
+                  !.delayed = DelayedOf(@, Timed(blockPending, blockEffect.timers, blockArmed),
+                                        TimedPeak(blockPending, blockEffect.timers, blockArmed)),
+                  !.calls = @ \o blockEffect.call, !.cut = @ \/ blockEffect.cut]
+
+\* AppendixD.tla's SelectEventlessTransitions.
+\* @type: $fmachine => $fselection;
+SelectEventlessTransitions(m) ==
+    [pick |-> <<0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>>, raise |-> <<>>, cut |-> FALSE]
+
+\* AppendixD.tla's SelectTransitions.
+\* @type: ($event, $fmachine) => $fselection;
+SelectTransitions(e, m) ==
+    LET ev_c33 == DocGuard("heard_ms !== armed_heard_ms", m.data, m.event, m.conf)
+        ev_c35 == DocGuard("sent_ms !== armed_sent_ms", m.data, m.event, m.conf)
+        ev_c63 == DocGuard("heard_ms !== armed_heard_ms", m.data, m.event, m.conf)
+        ev_f1 == IF m.conf.s_Idle THEN (IF (VariantTag(e) \in {"Ev_link_2eopen"}) THEN 1 ELSE (IF (VariantTag(e) \in {"Ev_link_2etaken"}) THEN 2 ELSE (IF (VariantTag(e) \in {"Ev_group_2ecreate"}) THEN 3 ELSE (IF (VariantTag(e) \in {"Ev_member_2ediscovered"}) THEN 4 ELSE (IF (VariantTag(e) \in {"Ev_dial_2eended"}) THEN 5 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 6 ELSE 0)))))) ELSE 0
+        ev_f2 == IF m.conf.s_Dialing THEN (IF (VariantTag(e) \in {"Ev_dial_2emade"}) THEN 7 ELSE (IF (VariantTag(e) \in {"Ev_dial_2etimeout"}) THEN 8 ELSE (IF (VariantTag(e) \in {"Ev_dial_2enext"}) THEN 9 ELSE (IF (VariantTag(e) \in {"Ev_dial_2eexhausted"}) THEN 10 ELSE (IF (VariantTag(e) \in {"Ev_dial_2eended"}) THEN 11 ELSE (IF (VariantTag(e) \in {"Ev_dial_2egone"}) THEN 12 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 13 ELSE 0))))))) ELSE 0
+        ev_f3 == IF m.conf.s_SentInitSyn THEN (IF (VariantTag(e) \in {"Ev_init__ack_2ereceived"}) THEN 21 ELSE (IF (VariantTag(e) \in {"Ev_init__ack_2etimeout"}) THEN 22 ELSE (IF (VariantTag(e) \in {"Ev_open_2etimeout"}) THEN 14 ELSE (IF (VariantTag(e) \in {"Ev_framing_2eerror"}) THEN 15 ELSE (IF (VariantTag(e) \in {"Ev_establishment_2eext__rejected"}) THEN 16 ELSE (IF (VariantTag(e) \in {"Ev_handshake_2eheld"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_peer_2eclose"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 20 ELSE 0))))))))) ELSE 0
+        ev_f4 == IF m.conf.s_GotInitAck THEN (IF (VariantTag(e) \in {"Ev_open__ack_2ereceived"}) THEN 23 ELSE (IF (VariantTag(e) \in {"Ev_open__ack_2etimeout"}) THEN 24 ELSE (IF (VariantTag(e) \in {"Ev_open_2etimeout"}) THEN 14 ELSE (IF (VariantTag(e) \in {"Ev_framing_2eerror"}) THEN 15 ELSE (IF (VariantTag(e) \in {"Ev_establishment_2eext__rejected"}) THEN 16 ELSE (IF (VariantTag(e) \in {"Ev_handshake_2eheld"}) THEN 17 ELSE (IF (VariantTag(e) \in {"Ev_peer_2eclose"}) THEN 18 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 19 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 20 ELSE 0))))))))) ELSE 0
+        ev_f5 == IF m.conf.s_AwaitingInitSyn THEN (IF (VariantTag(e) \in {"Ev_init__syn_2ereceived"}) THEN 31 ELSE (IF (VariantTag(e) \in {"Ev_accepting_2einactivity__timeout"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_framing_2eerror"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_establishment_2eext__rejected"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_peer_2eclose"}) THEN 28 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 29 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 30 ELSE 0))))))) ELSE 0
+        ev_f6 == IF m.conf.s_SentInitAck THEN (IF (VariantTag(e) \in {"Ev_open__syn_2ereceived"}) THEN 32 ELSE (IF (VariantTag(e) \in {"Ev_accepting_2einactivity__timeout"}) THEN 25 ELSE (IF (VariantTag(e) \in {"Ev_framing_2eerror"}) THEN 26 ELSE (IF (VariantTag(e) \in {"Ev_establishment_2eext__rejected"}) THEN 27 ELSE (IF (VariantTag(e) \in {"Ev_peer_2eclose"}) THEN 28 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 29 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 30 ELSE 0))))))) ELSE 0
+        ev_f7 == IF m.conf.s_Established THEN (IF ((VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c33.holds) THEN 33 ELSE (IF (VariantTag(e) \in {"Ev_lease_2echeck"}) THEN 34 ELSE (IF ((VariantTag(e) \in {"Ev_keepalive_2etick"}) /\ ev_c35.holds) THEN 35 ELSE (IF (VariantTag(e) \in {"Ev_keepalive_2etick"}) THEN 36 ELSE (IF (VariantTag(e) \in {"Ev_session_2eclose"}) THEN 37 ELSE (IF (VariantTag(e) \in {"Ev_framing_2eerror"}) THEN 38 ELSE (IF (VariantTag(e) \in {"Ev_tx_2econgestion_2eexhaust"}) THEN 39 ELSE (IF (VariantTag(e) \in {"Ev_peer_2eclose"}) THEN 40 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 41 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 42 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 43 ELSE 0))))))))))) ELSE 0
+        ev_f8 == IF m.conf.s_Closing THEN (IF (VariantTag(e) \in {"Ev_closing_2etimeout"}) THEN 44 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 45 ELSE 0)) ELSE 0
+        ev_f9 == IF m.conf.s_Released THEN (IF (VariantTag(e) \in {"Ev_dial_2enext"}) THEN 46 ELSE (IF (VariantTag(e) \in {"Ev_dial_2eexhausted"}) THEN 47 ELSE (IF (VariantTag(e) \in {"Ev_dial_2eended"}) THEN 48 ELSE (IF (VariantTag(e) \in {"Ev_link_2egone"}) THEN 49 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 50 ELSE 0))))) ELSE 0
+        ev_f10 == IF m.conf.s_Departing THEN (IF (VariantTag(e) \in {"Ev_departure_2etold"}) THEN 51 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 52 ELSE 0)) ELSE 0
+        ev_f11 == IF m.conf.s_Backoff THEN (IF (VariantTag(e) \in {"Ev_backoff_2eover"}) THEN 53 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 54 ELSE 0)) ELSE 0
+        ev_f12 == IF m.conf.s_Held THEN (IF (VariantTag(e) \in {"Ev_held_2eover"}) THEN 55 ELSE (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 56 ELSE 0)) ELSE 0
+        ev_f13 == IF m.conf.s_GroupOpening THEN (IF (VariantTag(e) \in {"Ev_link_2eready"}) THEN 57 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 58 ELSE 0)) ELSE 0
+        ev_f14 == IF m.conf.s_GroupRunning THEN (IF (VariantTag(e) \in {"Ev_join_2etick"}) THEN 59 ELSE (IF (VariantTag(e) \in {"Ev_multicast_2estop"}) THEN 60 ELSE (IF (VariantTag(e) \in {"Ev_link_2elost"}) THEN 61 ELSE 0))) ELSE 0
+        ev_f15 == IF m.conf.s_GroupStopped THEN (IF (VariantTag(e) \in {"Ev_link_2eclose"}) THEN 62 ELSE 0) ELSE 0
+        ev_f16 == IF m.conf.s_MemberActive THEN (IF ((VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c63.holds) THEN 63 ELSE (IF (VariantTag(e) \in {"Ev_lease_2echeck"}) THEN 64 ELSE (IF (VariantTag(e) \in {"Ev_member_2erejoined"}) THEN 65 ELSE (IF (VariantTag(e) \in {"Ev_member_2elost"}) THEN 66 ELSE 0)))) ELSE 0
+        ev_f17 == IF m.conf.s_MemberExpired THEN (IF (VariantTag(e) \in {"Ev_member_2erecycle"}) THEN 67 ELSE 0) ELSE 0
+        ev_d1_r == ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))
+        ev_d2_r == ((ev_f2 = 7) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))
+        ev_d3_r == ((ev_f3 = 22) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))
+        ev_d4_r == ((ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))
+        ev_d5_r == ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))
+        ev_d6_r == ((ev_f6 = 32) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))
+        ev_d7_r == ((ev_f7 = 34) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))
+        ev_d8_r == ((ev_f8 = 44) \/ (ev_f8 = 45))
+        ev_d9_r == ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))
+        ev_d10_r == ((ev_f10 = 51) \/ (ev_f10 = 52))
+        ev_d11_r == ((ev_f11 = 53) \/ (ev_f11 = 54))
+        ev_d12_r == ((ev_f12 = 55) \/ (ev_f12 = 56))
+        ev_d13_r == ((ev_f13 = 57) \/ (ev_f13 = 58))
+        ev_d14_r == ((ev_f14 = 60) \/ (ev_f14 = 61))
+        ev_d16_r == ((ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66))
+        ev_k1_1 == ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))
+        ev_br == (m.conf.s_Idle \/ m.conf.s_Dialing \/ m.conf.s_Opening \/ m.conf.s_SentInitSyn \/ m.conf.s_GotInitAck \/ m.conf.s_Accepting \/ m.conf.s_AwaitingInitSyn \/ m.conf.s_SentInitAck \/ m.conf.s_Established \/ m.conf.s_Closing \/ m.conf.s_Released \/ m.conf.s_Departing \/ m.conf.s_Backoff \/ m.conf.s_Held \/ m.conf.s_GroupOpening \/ m.conf.s_GroupRunning \/ m.conf.s_GroupStopped \/ m.conf.s_MemberActive \/ m.conf.s_MemberExpired \/ m.conf.s_Closed)
+        ev_x2_1 == (ev_d2_r /\ ev_d1_r /\ ev_br)
+        ev_k2_2 == (((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13)) /\ ~(RemoveConflicts /\ ev_k1_1 /\ ev_x2_1 /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))))
+        ev_k2_1 == (ev_k1_1 /\ ~(RemoveConflicts /\ ev_k2_2 /\ ev_x2_1))
+        ev_b2 == (m.conf.s_SentInitSyn \/ m.conf.s_GotInitAck)
+        ev_x3_1 == (((ev_f3 = 21) /\ ev_d1_r /\ ev_b2) \/ (ev_d3_r /\ ev_d1_r /\ ev_br))
+        ev_x3_2 == (((ev_f3 = 21) /\ ev_d2_r /\ ev_b2) \/ (ev_d3_r /\ ev_d2_r /\ ev_br))
+        ev_k3_3 == (((ev_f3 = 21) \/ (ev_f3 = 22) \/ (ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20)) /\ ~(RemoveConflicts /\ ((ev_k2_1 /\ ev_x3_1 /\ ((((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (((ev_f3 = 21) \/ (ev_f3 = 22)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))))) \/ (ev_k2_2 /\ ev_x3_2 /\ ((((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (((ev_f3 = 21) \/ (ev_f3 = 22)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))))))))
+        ev_k3_1 == (ev_k2_1 /\ ~(RemoveConflicts /\ ev_k3_3 /\ ev_x3_1))
+        ev_k3_2 == (ev_k2_2 /\ ~(RemoveConflicts /\ ev_k3_3 /\ ev_x3_2))
+        ev_x4_1 == (ev_d4_r /\ ev_d1_r /\ ev_br)
+        ev_x4_2 == (ev_d4_r /\ ev_d2_r /\ ev_br)
+        ev_x4_3 == ((ev_d4_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d4_r /\ ev_d3_r /\ ev_br))
+        ev_k4_4 == (((ev_f4 = 23) \/ (ev_f4 = 24) \/ (ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20)) /\ ~(((ev_f3 = 14) /\ (ev_f4 = 14)) \/ ((ev_f3 = 15) /\ (ev_f4 = 15)) \/ ((ev_f3 = 16) /\ (ev_f4 = 16)) \/ ((ev_f3 = 17) /\ (ev_f4 = 17)) \/ ((ev_f3 = 18) /\ (ev_f4 = 18)) \/ ((ev_f3 = 19) /\ (ev_f4 = 19)) \/ ((ev_f3 = 20) /\ (ev_f4 = 20))) /\ ~(RemoveConflicts /\ ((ev_k3_1 /\ ev_x4_1 /\ ((((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (((ev_f4 = 23) \/ (ev_f4 = 24)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))))) \/ (ev_k3_2 /\ ev_x4_2 /\ ((((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (((ev_f4 = 23) \/ (ev_f4 = 24)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))))) \/ (ev_k3_3 /\ ev_x4_3 /\ ((((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))) \/ (((ev_f4 = 23) \/ (ev_f4 = 24)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))))))
+        ev_k4_1 == (ev_k3_1 /\ ~(RemoveConflicts /\ ev_k4_4 /\ ev_x4_1))
+        ev_k4_2 == (ev_k3_2 /\ ~(RemoveConflicts /\ ev_k4_4 /\ ev_x4_2))
+        ev_k4_3 == (ev_k3_3 /\ ~(RemoveConflicts /\ ev_k4_4 /\ ev_x4_3))
+        ev_b5 == (m.conf.s_AwaitingInitSyn \/ m.conf.s_SentInitAck)
+        ev_x5_1 == (((ev_f5 = 31) /\ ev_d1_r /\ ev_b5) \/ (ev_d5_r /\ ev_d1_r /\ ev_br))
+        ev_x5_2 == (((ev_f5 = 31) /\ ev_d2_r /\ ev_b5) \/ (ev_d5_r /\ ev_d2_r /\ ev_br))
+        ev_x5_3 == (((ev_f5 = 31) /\ ev_d3_r /\ ev_b5) \/ (ev_d5_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d5_r /\ ev_d3_r /\ ev_br))
+        ev_x5_4 == (((ev_f5 = 31) /\ ev_d4_r /\ ev_b5) \/ (ev_d5_r /\ ev_d4_r /\ ev_br))
+        ev_k5_5 == (((ev_f5 = 31) \/ (ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ~(RemoveConflicts /\ ((ev_k4_1 /\ ev_x5_1 /\ ((((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ ((ev_f5 = 31) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))))) \/ (ev_k4_2 /\ ev_x5_2 /\ ((((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ ((ev_f5 = 31) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))))) \/ (ev_k4_3 /\ ev_x5_3 /\ ((((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))) \/ ((ev_f5 = 31) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ ((ev_f5 = 31) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k4_4 /\ ev_x5_4 /\ ((((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))) \/ ((ev_f5 = 31) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ ((ev_f5 = 31) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))))))
+        ev_k5_1 == (ev_k4_1 /\ ~(RemoveConflicts /\ ev_k5_5 /\ ev_x5_1))
+        ev_k5_2 == (ev_k4_2 /\ ~(RemoveConflicts /\ ev_k5_5 /\ ev_x5_2))
+        ev_k5_3 == (ev_k4_3 /\ ~(RemoveConflicts /\ ev_k5_5 /\ ev_x5_3))
+        ev_k5_4 == (ev_k4_4 /\ ~(RemoveConflicts /\ ev_k5_5 /\ ev_x5_4))
+        ev_x6_1 == (ev_d6_r /\ ev_d1_r /\ ev_br)
+        ev_x6_2 == (ev_d6_r /\ ev_d2_r /\ ev_br)
+        ev_x6_3 == ((ev_d6_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d6_r /\ ev_d3_r /\ ev_br))
+        ev_x6_4 == (ev_d6_r /\ ev_d4_r /\ ev_br)
+        ev_x6_5 == ((ev_d6_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d6_r /\ ev_d5_r /\ ev_br))
+        ev_k6_6 == (((ev_f6 = 32) \/ (ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ~(((ev_f5 = 25) /\ (ev_f6 = 25)) \/ ((ev_f5 = 26) /\ (ev_f6 = 26)) \/ ((ev_f5 = 27) /\ (ev_f6 = 27)) \/ ((ev_f5 = 28) /\ (ev_f6 = 28)) \/ ((ev_f5 = 29) /\ (ev_f6 = 29)) \/ ((ev_f5 = 30) /\ (ev_f6 = 30))) /\ ~(RemoveConflicts /\ ((ev_k5_1 /\ ev_x6_1 /\ ((((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ ((ev_f6 = 32) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))))) \/ (ev_k5_2 /\ ev_x6_2 /\ ((((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ ((ev_f6 = 32) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))))) \/ (ev_k5_3 /\ ev_x6_3 /\ ((((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))) \/ ((ev_f6 = 32) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ ((ev_f6 = 32) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k5_4 /\ ev_x6_4 /\ ((((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))) \/ ((ev_f6 = 32) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ ((ev_f6 = 32) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k5_5 /\ ev_x6_5 /\ ((((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30)) /\ (ev_f5 = 31)) \/ ((ev_f6 = 32) /\ (ev_f5 = 31)))))))
+        ev_k6_1 == (ev_k5_1 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_1))
+        ev_k6_2 == (ev_k5_2 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_2))
+        ev_k6_3 == (ev_k5_3 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_3))
+        ev_k6_4 == (ev_k5_4 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_4))
+        ev_k6_5 == (ev_k5_5 /\ ~(RemoveConflicts /\ ev_k6_6 /\ ev_x6_5))
+        ev_x7_1 == (ev_d7_r /\ ev_d1_r /\ ev_br)
+        ev_x7_2 == (ev_d7_r /\ ev_d2_r /\ ev_br)
+        ev_x7_3 == ((ev_d7_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d7_r /\ ev_d3_r /\ ev_br))
+        ev_x7_4 == (ev_d7_r /\ ev_d4_r /\ ev_br)
+        ev_x7_5 == ((ev_d7_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d7_r /\ ev_d5_r /\ ev_br))
+        ev_x7_6 == (ev_d7_r /\ ev_d6_r /\ ev_br)
+        ev_k7_7 == (((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ~(RemoveConflicts /\ ((ev_k6_1 /\ ev_x7_1 /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k6_2 /\ ev_x7_2 /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k6_3 /\ ev_x7_3 /\ ((((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k6_4 /\ ev_x7_4 /\ ((((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k6_5 /\ ev_x7_5 /\ ((((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ (ev_f5 = 31)))) \/ (ev_k6_6 /\ ev_x7_6 /\ ((((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43)) /\ (ev_f6 = 32)))))))
+        ev_k7_1 == (ev_k6_1 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_1))
+        ev_k7_2 == (ev_k6_2 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_2))
+        ev_k7_3 == (ev_k6_3 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_3))
+        ev_k7_4 == (ev_k6_4 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_4))
+        ev_k7_5 == (ev_k6_5 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_5))
+        ev_k7_6 == (ev_k6_6 /\ ~(RemoveConflicts /\ ev_k7_7 /\ ev_x7_6))
+        ev_x8_1 == (ev_d8_r /\ ev_d1_r /\ ev_br)
+        ev_x8_2 == (ev_d8_r /\ ev_d2_r /\ ev_br)
+        ev_x8_3 == ((ev_d8_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d8_r /\ ev_d3_r /\ ev_br))
+        ev_x8_4 == (ev_d8_r /\ ev_d4_r /\ ev_br)
+        ev_x8_5 == ((ev_d8_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d8_r /\ ev_d5_r /\ ev_br))
+        ev_x8_6 == (ev_d8_r /\ ev_d6_r /\ ev_br)
+        ev_x8_7 == (ev_d8_r /\ ev_d7_r /\ ev_br)
+        ev_k8_8 == (((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ~(RemoveConflicts /\ ((ev_k7_1 /\ ev_x8_1 /\ ((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k7_2 /\ ev_x8_2 /\ ((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k7_3 /\ ev_x8_3 /\ ((((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k7_4 /\ ev_x8_4 /\ ((((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k7_5 /\ ev_x8_5 /\ ((((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f8 = 44) \/ (ev_f8 = 45)) /\ (ev_f5 = 31)))) \/ (ev_k7_6 /\ ev_x8_6 /\ ((((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f8 = 44) \/ (ev_f8 = 45)) /\ (ev_f6 = 32)))) \/ (ev_k7_7 /\ ev_x8_7 /\ ((ev_f8 = 44) \/ (ev_f8 = 45)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))))))
+        ev_k8_1 == (ev_k7_1 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_1))
+        ev_k8_2 == (ev_k7_2 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_2))
+        ev_k8_3 == (ev_k7_3 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_3))
+        ev_k8_4 == (ev_k7_4 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_4))
+        ev_k8_5 == (ev_k7_5 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_5))
+        ev_k8_6 == (ev_k7_6 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_6))
+        ev_k8_7 == (ev_k7_7 /\ ~(RemoveConflicts /\ ev_k8_8 /\ ev_x8_7))
+        ev_x9_1 == (ev_d9_r /\ ev_d1_r /\ ev_br)
+        ev_x9_2 == (ev_d9_r /\ ev_d2_r /\ ev_br)
+        ev_x9_3 == ((ev_d9_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d9_r /\ ev_d3_r /\ ev_br))
+        ev_x9_4 == (ev_d9_r /\ ev_d4_r /\ ev_br)
+        ev_x9_5 == ((ev_d9_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d9_r /\ ev_d5_r /\ ev_br))
+        ev_x9_6 == (ev_d9_r /\ ev_d6_r /\ ev_br)
+        ev_x9_7 == (ev_d9_r /\ ev_d7_r /\ ev_br)
+        ev_x9_8 == (ev_d9_r /\ ev_d8_r /\ ev_br)
+        ev_k9_9 == (((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ~(RemoveConflicts /\ ((ev_k8_1 /\ ev_x9_1 /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k8_2 /\ ev_x9_2 /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k8_3 /\ ev_x9_3 /\ ((((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k8_4 /\ ev_x9_4 /\ ((((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k8_5 /\ ev_x9_5 /\ ((((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ (ev_f5 = 31)))) \/ (ev_k8_6 /\ ev_x9_6 /\ ((((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ (ev_f6 = 32)))) \/ (ev_k8_7 /\ ev_x9_7 /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k8_8 /\ ev_x9_8 /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))))))
+        ev_k9_1 == (ev_k8_1 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_1))
+        ev_k9_2 == (ev_k8_2 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_2))
+        ev_k9_3 == (ev_k8_3 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_3))
+        ev_k9_4 == (ev_k8_4 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_4))
+        ev_k9_5 == (ev_k8_5 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_5))
+        ev_k9_6 == (ev_k8_6 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_6))
+        ev_k9_7 == (ev_k8_7 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_7))
+        ev_k9_8 == (ev_k8_8 /\ ~(RemoveConflicts /\ ev_k9_9 /\ ev_x9_8))
+        ev_x10_1 == (ev_d10_r /\ ev_d1_r /\ ev_br)
+        ev_x10_2 == (ev_d10_r /\ ev_d2_r /\ ev_br)
+        ev_x10_3 == ((ev_d10_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d10_r /\ ev_d3_r /\ ev_br))
+        ev_x10_4 == (ev_d10_r /\ ev_d4_r /\ ev_br)
+        ev_x10_5 == ((ev_d10_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d10_r /\ ev_d5_r /\ ev_br))
+        ev_x10_6 == (ev_d10_r /\ ev_d6_r /\ ev_br)
+        ev_x10_7 == (ev_d10_r /\ ev_d7_r /\ ev_br)
+        ev_x10_8 == (ev_d10_r /\ ev_d8_r /\ ev_br)
+        ev_x10_9 == (ev_d10_r /\ ev_d9_r /\ ev_br)
+        ev_k10_10 == (((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ~(RemoveConflicts /\ ((ev_k9_1 /\ ev_x10_1 /\ ((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k9_2 /\ ev_x10_2 /\ ((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k9_3 /\ ev_x10_3 /\ ((((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k9_4 /\ ev_x10_4 /\ ((((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k9_5 /\ ev_x10_5 /\ ((((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f10 = 51) \/ (ev_f10 = 52)) /\ (ev_f5 = 31)))) \/ (ev_k9_6 /\ ev_x10_6 /\ ((((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f10 = 51) \/ (ev_f10 = 52)) /\ (ev_f6 = 32)))) \/ (ev_k9_7 /\ ev_x10_7 /\ ((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k9_8 /\ ev_x10_8 /\ ((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k9_9 /\ ev_x10_9 /\ ((ev_f10 = 51) \/ (ev_f10 = 52)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))))))
+        ev_k10_1 == (ev_k9_1 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_1))
+        ev_k10_2 == (ev_k9_2 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_2))
+        ev_k10_3 == (ev_k9_3 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_3))
+        ev_k10_4 == (ev_k9_4 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_4))
+        ev_k10_5 == (ev_k9_5 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_5))
+        ev_k10_6 == (ev_k9_6 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_6))
+        ev_k10_7 == (ev_k9_7 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_7))
+        ev_k10_8 == (ev_k9_8 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_8))
+        ev_k10_9 == (ev_k9_9 /\ ~(RemoveConflicts /\ ev_k10_10 /\ ev_x10_9))
+        ev_x11_1 == (ev_d11_r /\ ev_d1_r /\ ev_br)
+        ev_x11_2 == (ev_d11_r /\ ev_d2_r /\ ev_br)
+        ev_x11_3 == ((ev_d11_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d11_r /\ ev_d3_r /\ ev_br))
+        ev_x11_4 == (ev_d11_r /\ ev_d4_r /\ ev_br)
+        ev_x11_5 == ((ev_d11_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d11_r /\ ev_d5_r /\ ev_br))
+        ev_x11_6 == (ev_d11_r /\ ev_d6_r /\ ev_br)
+        ev_x11_7 == (ev_d11_r /\ ev_d7_r /\ ev_br)
+        ev_x11_8 == (ev_d11_r /\ ev_d8_r /\ ev_br)
+        ev_x11_9 == (ev_d11_r /\ ev_d9_r /\ ev_br)
+        ev_x11_10 == (ev_d11_r /\ ev_d10_r /\ ev_br)
+        ev_k11_11 == (((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ~(RemoveConflicts /\ ((ev_k10_1 /\ ev_x11_1 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k10_2 /\ ev_x11_2 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k10_3 /\ ev_x11_3 /\ ((((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k10_4 /\ ev_x11_4 /\ ((((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k10_5 /\ ev_x11_5 /\ ((((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f11 = 53) \/ (ev_f11 = 54)) /\ (ev_f5 = 31)))) \/ (ev_k10_6 /\ ev_x11_6 /\ ((((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f11 = 53) \/ (ev_f11 = 54)) /\ (ev_f6 = 32)))) \/ (ev_k10_7 /\ ev_x11_7 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k10_8 /\ ev_x11_8 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k10_9 /\ ev_x11_9 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k10_10 /\ ev_x11_10 /\ ((ev_f11 = 53) \/ (ev_f11 = 54)) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))))))
+        ev_k11_1 == (ev_k10_1 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_1))
+        ev_k11_2 == (ev_k10_2 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_2))
+        ev_k11_3 == (ev_k10_3 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_3))
+        ev_k11_4 == (ev_k10_4 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_4))
+        ev_k11_5 == (ev_k10_5 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_5))
+        ev_k11_6 == (ev_k10_6 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_6))
+        ev_k11_7 == (ev_k10_7 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_7))
+        ev_k11_8 == (ev_k10_8 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_8))
+        ev_k11_9 == (ev_k10_9 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_9))
+        ev_k11_10 == (ev_k10_10 /\ ~(RemoveConflicts /\ ev_k11_11 /\ ev_x11_10))
+        ev_x12_1 == (ev_d12_r /\ ev_d1_r /\ ev_br)
+        ev_x12_2 == (ev_d12_r /\ ev_d2_r /\ ev_br)
+        ev_x12_3 == ((ev_d12_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d12_r /\ ev_d3_r /\ ev_br))
+        ev_x12_4 == (ev_d12_r /\ ev_d4_r /\ ev_br)
+        ev_x12_5 == ((ev_d12_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d12_r /\ ev_d5_r /\ ev_br))
+        ev_x12_6 == (ev_d12_r /\ ev_d6_r /\ ev_br)
+        ev_x12_7 == (ev_d12_r /\ ev_d7_r /\ ev_br)
+        ev_x12_8 == (ev_d12_r /\ ev_d8_r /\ ev_br)
+        ev_x12_9 == (ev_d12_r /\ ev_d9_r /\ ev_br)
+        ev_x12_10 == (ev_d12_r /\ ev_d10_r /\ ev_br)
+        ev_x12_11 == (ev_d12_r /\ ev_d11_r /\ ev_br)
+        ev_k12_12 == (((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ~(RemoveConflicts /\ ((ev_k11_1 /\ ev_x12_1 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k11_2 /\ ev_x12_2 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k11_3 /\ ev_x12_3 /\ ((((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k11_4 /\ ev_x12_4 /\ ((((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k11_5 /\ ev_x12_5 /\ ((((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f12 = 55) \/ (ev_f12 = 56)) /\ (ev_f5 = 31)))) \/ (ev_k11_6 /\ ev_x12_6 /\ ((((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f12 = 55) \/ (ev_f12 = 56)) /\ (ev_f6 = 32)))) \/ (ev_k11_7 /\ ev_x12_7 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k11_8 /\ ev_x12_8 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k11_9 /\ ev_x12_9 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k11_10 /\ ev_x12_10 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k11_11 /\ ev_x12_11 /\ ((ev_f12 = 55) \/ (ev_f12 = 56)) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))))))
+        ev_k12_1 == (ev_k11_1 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_1))
+        ev_k12_2 == (ev_k11_2 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_2))
+        ev_k12_3 == (ev_k11_3 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_3))
+        ev_k12_4 == (ev_k11_4 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_4))
+        ev_k12_5 == (ev_k11_5 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_5))
+        ev_k12_6 == (ev_k11_6 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_6))
+        ev_k12_7 == (ev_k11_7 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_7))
+        ev_k12_8 == (ev_k11_8 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_8))
+        ev_k12_9 == (ev_k11_9 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_9))
+        ev_k12_10 == (ev_k11_10 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_10))
+        ev_k12_11 == (ev_k11_11 /\ ~(RemoveConflicts /\ ev_k12_12 /\ ev_x12_11))
+        ev_x13_1 == (ev_d13_r /\ ev_d1_r /\ ev_br)
+        ev_x13_2 == (ev_d13_r /\ ev_d2_r /\ ev_br)
+        ev_x13_3 == ((ev_d13_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d13_r /\ ev_d3_r /\ ev_br))
+        ev_x13_4 == (ev_d13_r /\ ev_d4_r /\ ev_br)
+        ev_x13_5 == ((ev_d13_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d13_r /\ ev_d5_r /\ ev_br))
+        ev_x13_6 == (ev_d13_r /\ ev_d6_r /\ ev_br)
+        ev_x13_7 == (ev_d13_r /\ ev_d7_r /\ ev_br)
+        ev_x13_8 == (ev_d13_r /\ ev_d8_r /\ ev_br)
+        ev_x13_9 == (ev_d13_r /\ ev_d9_r /\ ev_br)
+        ev_x13_10 == (ev_d13_r /\ ev_d10_r /\ ev_br)
+        ev_x13_11 == (ev_d13_r /\ ev_d11_r /\ ev_br)
+        ev_x13_12 == (ev_d13_r /\ ev_d12_r /\ ev_br)
+        ev_k13_13 == (((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ~(RemoveConflicts /\ ((ev_k12_1 /\ ev_x13_1 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k12_2 /\ ev_x13_2 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k12_3 /\ ev_x13_3 /\ ((((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k12_4 /\ ev_x13_4 /\ ((((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k12_5 /\ ev_x13_5 /\ ((((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f13 = 57) \/ (ev_f13 = 58)) /\ (ev_f5 = 31)))) \/ (ev_k12_6 /\ ev_x13_6 /\ ((((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f13 = 57) \/ (ev_f13 = 58)) /\ (ev_f6 = 32)))) \/ (ev_k12_7 /\ ev_x13_7 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k12_8 /\ ev_x13_8 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k12_9 /\ ev_x13_9 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k12_10 /\ ev_x13_10 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k12_11 /\ ev_x13_11 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))) \/ (ev_k12_12 /\ ev_x13_12 /\ ((ev_f13 = 57) \/ (ev_f13 = 58)) /\ ((ev_f12 = 55) \/ (ev_f12 = 56))))))
+        ev_k13_1 == (ev_k12_1 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_1))
+        ev_k13_2 == (ev_k12_2 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_2))
+        ev_k13_3 == (ev_k12_3 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_3))
+        ev_k13_4 == (ev_k12_4 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_4))
+        ev_k13_5 == (ev_k12_5 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_5))
+        ev_k13_6 == (ev_k12_6 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_6))
+        ev_k13_7 == (ev_k12_7 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_7))
+        ev_k13_8 == (ev_k12_8 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_8))
+        ev_k13_9 == (ev_k12_9 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_9))
+        ev_k13_10 == (ev_k12_10 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_10))
+        ev_k13_11 == (ev_k12_11 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_11))
+        ev_k13_12 == (ev_k12_12 /\ ~(RemoveConflicts /\ ev_k13_13 /\ ev_x13_12))
+        ev_x14_1 == (ev_d14_r /\ ev_d1_r /\ ev_br)
+        ev_x14_2 == (ev_d14_r /\ ev_d2_r /\ ev_br)
+        ev_x14_3 == ((ev_d14_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d14_r /\ ev_d3_r /\ ev_br))
+        ev_x14_4 == (ev_d14_r /\ ev_d4_r /\ ev_br)
+        ev_x14_5 == ((ev_d14_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d14_r /\ ev_d5_r /\ ev_br))
+        ev_x14_6 == (ev_d14_r /\ ev_d6_r /\ ev_br)
+        ev_x14_7 == (ev_d14_r /\ ev_d7_r /\ ev_br)
+        ev_x14_8 == (ev_d14_r /\ ev_d8_r /\ ev_br)
+        ev_x14_9 == (ev_d14_r /\ ev_d9_r /\ ev_br)
+        ev_x14_10 == (ev_d14_r /\ ev_d10_r /\ ev_br)
+        ev_x14_11 == (ev_d14_r /\ ev_d11_r /\ ev_br)
+        ev_x14_12 == (ev_d14_r /\ ev_d12_r /\ ev_br)
+        ev_x14_13 == (ev_d14_r /\ ev_d13_r /\ ev_br)
+        ev_k14_14 == (((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ~(RemoveConflicts /\ ((ev_k13_1 /\ ev_x14_1 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k13_2 /\ ev_x14_2 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k13_3 /\ ev_x14_3 /\ ((((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k13_4 /\ ev_x14_4 /\ ((((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k13_5 /\ ev_x14_5 /\ ((((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ (ev_f5 = 31)))) \/ (ev_k13_6 /\ ev_x14_6 /\ ((((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ (ev_f6 = 32)))) \/ (ev_k13_7 /\ ev_x14_7 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k13_8 /\ ev_x14_8 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k13_9 /\ ev_x14_9 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k13_10 /\ ev_x14_10 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k13_11 /\ ev_x14_11 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))) \/ (ev_k13_12 /\ ev_x14_12 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f12 = 55) \/ (ev_f12 = 56))) \/ (ev_k13_13 /\ ev_x14_13 /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61)) /\ ((ev_f13 = 57) \/ (ev_f13 = 58))))))
+        ev_k14_1 == (ev_k13_1 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_1))
+        ev_k14_2 == (ev_k13_2 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_2))
+        ev_k14_3 == (ev_k13_3 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_3))
+        ev_k14_4 == (ev_k13_4 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_4))
+        ev_k14_5 == (ev_k13_5 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_5))
+        ev_k14_6 == (ev_k13_6 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_6))
+        ev_k14_7 == (ev_k13_7 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_7))
+        ev_k14_8 == (ev_k13_8 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_8))
+        ev_k14_9 == (ev_k13_9 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_9))
+        ev_k14_10 == (ev_k13_10 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_10))
+        ev_k14_11 == (ev_k13_11 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_11))
+        ev_k14_12 == (ev_k13_12 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_12))
+        ev_k14_13 == (ev_k13_13 /\ ~(RemoveConflicts /\ ev_k14_14 /\ ev_x14_13))
+        ev_x15_1 == ((ev_f15 = 62) /\ ev_d1_r /\ ev_br)
+        ev_x15_2 == ((ev_f15 = 62) /\ ev_d2_r /\ ev_br)
+        ev_x15_3 == (((ev_f15 = 62) /\ (ev_f3 = 21) /\ ev_b2) \/ ((ev_f15 = 62) /\ ev_d3_r /\ ev_br))
+        ev_x15_4 == ((ev_f15 = 62) /\ ev_d4_r /\ ev_br)
+        ev_x15_5 == (((ev_f15 = 62) /\ (ev_f5 = 31) /\ ev_b5) \/ ((ev_f15 = 62) /\ ev_d5_r /\ ev_br))
+        ev_x15_6 == ((ev_f15 = 62) /\ ev_d6_r /\ ev_br)
+        ev_x15_7 == ((ev_f15 = 62) /\ ev_d7_r /\ ev_br)
+        ev_x15_8 == ((ev_f15 = 62) /\ ev_d8_r /\ ev_br)
+        ev_x15_9 == ((ev_f15 = 62) /\ ev_d9_r /\ ev_br)
+        ev_x15_10 == ((ev_f15 = 62) /\ ev_d10_r /\ ev_br)
+        ev_x15_11 == ((ev_f15 = 62) /\ ev_d11_r /\ ev_br)
+        ev_x15_12 == ((ev_f15 = 62) /\ ev_d12_r /\ ev_br)
+        ev_x15_13 == ((ev_f15 = 62) /\ ev_d13_r /\ ev_br)
+        ev_x15_14 == ((ev_f15 = 62) /\ ev_d14_r /\ ev_br)
+        ev_k15_15 == ((ev_f15 = 62) /\ ~(RemoveConflicts /\ ((ev_k14_1 /\ ev_x15_1 /\ (ev_f15 = 62) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k14_2 /\ ev_x15_2 /\ (ev_f15 = 62) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k14_3 /\ ev_x15_3 /\ (((ev_f15 = 62) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ ((ev_f15 = 62) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k14_4 /\ ev_x15_4 /\ (((ev_f15 = 62) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ ((ev_f15 = 62) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k14_5 /\ ev_x15_5 /\ (((ev_f15 = 62) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ ((ev_f15 = 62) /\ (ev_f5 = 31)))) \/ (ev_k14_6 /\ ev_x15_6 /\ (((ev_f15 = 62) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ ((ev_f15 = 62) /\ (ev_f6 = 32)))) \/ (ev_k14_7 /\ ev_x15_7 /\ (ev_f15 = 62) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k14_8 /\ ev_x15_8 /\ (ev_f15 = 62) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k14_9 /\ ev_x15_9 /\ (ev_f15 = 62) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k14_10 /\ ev_x15_10 /\ (ev_f15 = 62) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k14_11 /\ ev_x15_11 /\ (ev_f15 = 62) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))) \/ (ev_k14_12 /\ ev_x15_12 /\ (ev_f15 = 62) /\ ((ev_f12 = 55) \/ (ev_f12 = 56))) \/ (ev_k14_13 /\ ev_x15_13 /\ (ev_f15 = 62) /\ ((ev_f13 = 57) \/ (ev_f13 = 58))) \/ (ev_k14_14 /\ ev_x15_14 /\ (ev_f15 = 62) /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61))))))
+        ev_k15_1 == (ev_k14_1 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_1))
+        ev_k15_2 == (ev_k14_2 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_2))
+        ev_k15_3 == (ev_k14_3 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_3))
+        ev_k15_4 == (ev_k14_4 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_4))
+        ev_k15_5 == (ev_k14_5 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_5))
+        ev_k15_6 == (ev_k14_6 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_6))
+        ev_k15_7 == (ev_k14_7 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_7))
+        ev_k15_8 == (ev_k14_8 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_8))
+        ev_k15_9 == (ev_k14_9 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_9))
+        ev_k15_10 == (ev_k14_10 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_10))
+        ev_k15_11 == (ev_k14_11 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_11))
+        ev_k15_12 == (ev_k14_12 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_12))
+        ev_k15_13 == (ev_k14_13 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_13))
+        ev_k15_14 == (ev_k14_14 /\ ~(RemoveConflicts /\ ev_k15_15 /\ ev_x15_14))
+        ev_x16_1 == (ev_d16_r /\ ev_d1_r /\ ev_br)
+        ev_x16_2 == (ev_d16_r /\ ev_d2_r /\ ev_br)
+        ev_x16_3 == ((ev_d16_r /\ (ev_f3 = 21) /\ ev_b2) \/ (ev_d16_r /\ ev_d3_r /\ ev_br))
+        ev_x16_4 == (ev_d16_r /\ ev_d4_r /\ ev_br)
+        ev_x16_5 == ((ev_d16_r /\ (ev_f5 = 31) /\ ev_b5) \/ (ev_d16_r /\ ev_d5_r /\ ev_br))
+        ev_x16_6 == (ev_d16_r /\ ev_d6_r /\ ev_br)
+        ev_x16_7 == (ev_d16_r /\ ev_d7_r /\ ev_br)
+        ev_x16_8 == (ev_d16_r /\ ev_d8_r /\ ev_br)
+        ev_x16_9 == (ev_d16_r /\ ev_d9_r /\ ev_br)
+        ev_x16_10 == (ev_d16_r /\ ev_d10_r /\ ev_br)
+        ev_x16_11 == (ev_d16_r /\ ev_d11_r /\ ev_br)
+        ev_x16_12 == (ev_d16_r /\ ev_d12_r /\ ev_br)
+        ev_x16_13 == (ev_d16_r /\ ev_d13_r /\ ev_br)
+        ev_x16_14 == (ev_d16_r /\ ev_d14_r /\ ev_br)
+        ev_x16_15 == (ev_d16_r /\ (ev_f15 = 62) /\ ev_br)
+        ev_k16_16 == (((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ~(RemoveConflicts /\ ((ev_k15_1 /\ ev_x16_1 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k15_2 /\ ev_x16_2 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k15_3 /\ ev_x16_3 /\ ((((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ (((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k15_4 /\ ev_x16_4 /\ ((((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ (((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k15_5 /\ ev_x16_5 /\ ((((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ (((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ (ev_f5 = 31)))) \/ (ev_k15_6 /\ ev_x16_6 /\ ((((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ (((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ (ev_f6 = 32)))) \/ (ev_k15_7 /\ ev_x16_7 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k15_8 /\ ev_x16_8 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k15_9 /\ ev_x16_9 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k15_10 /\ ev_x16_10 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k15_11 /\ ev_x16_11 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))) \/ (ev_k15_12 /\ ev_x16_12 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f12 = 55) \/ (ev_f12 = 56))) \/ (ev_k15_13 /\ ev_x16_13 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f13 = 57) \/ (ev_f13 = 58))) \/ (ev_k15_14 /\ ev_x16_14 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61))) \/ (ev_k15_15 /\ ev_x16_15 /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66)) /\ (ev_f15 = 62)))))
+        ev_k16_1 == (ev_k15_1 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_1))
+        ev_k16_2 == (ev_k15_2 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_2))
+        ev_k16_3 == (ev_k15_3 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_3))
+        ev_k16_4 == (ev_k15_4 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_4))
+        ev_k16_5 == (ev_k15_5 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_5))
+        ev_k16_6 == (ev_k15_6 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_6))
+        ev_k16_7 == (ev_k15_7 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_7))
+        ev_k16_8 == (ev_k15_8 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_8))
+        ev_k16_9 == (ev_k15_9 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_9))
+        ev_k16_10 == (ev_k15_10 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_10))
+        ev_k16_11 == (ev_k15_11 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_11))
+        ev_k16_12 == (ev_k15_12 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_12))
+        ev_k16_13 == (ev_k15_13 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_13))
+        ev_k16_14 == (ev_k15_14 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_14))
+        ev_k16_15 == (ev_k15_15 /\ ~(RemoveConflicts /\ ev_k16_16 /\ ev_x16_15))
+        ev_x17_1 == ((ev_f17 = 67) /\ ev_d1_r /\ ev_br)
+        ev_x17_2 == ((ev_f17 = 67) /\ ev_d2_r /\ ev_br)
+        ev_x17_3 == (((ev_f17 = 67) /\ (ev_f3 = 21) /\ ev_b2) \/ ((ev_f17 = 67) /\ ev_d3_r /\ ev_br))
+        ev_x17_4 == ((ev_f17 = 67) /\ ev_d4_r /\ ev_br)
+        ev_x17_5 == (((ev_f17 = 67) /\ (ev_f5 = 31) /\ ev_b5) \/ ((ev_f17 = 67) /\ ev_d5_r /\ ev_br))
+        ev_x17_6 == ((ev_f17 = 67) /\ ev_d6_r /\ ev_br)
+        ev_x17_7 == ((ev_f17 = 67) /\ ev_d7_r /\ ev_br)
+        ev_x17_8 == ((ev_f17 = 67) /\ ev_d8_r /\ ev_br)
+        ev_x17_9 == ((ev_f17 = 67) /\ ev_d9_r /\ ev_br)
+        ev_x17_10 == ((ev_f17 = 67) /\ ev_d10_r /\ ev_br)
+        ev_x17_11 == ((ev_f17 = 67) /\ ev_d11_r /\ ev_br)
+        ev_x17_12 == ((ev_f17 = 67) /\ ev_d12_r /\ ev_br)
+        ev_x17_13 == ((ev_f17 = 67) /\ ev_d13_r /\ ev_br)
+        ev_x17_14 == ((ev_f17 = 67) /\ ev_d14_r /\ ev_br)
+        ev_x17_15 == ((ev_f17 = 67) /\ (ev_f15 = 62) /\ ev_br)
+        ev_x17_16 == ((ev_f17 = 67) /\ ev_d16_r /\ ev_br)
+        ev_k17_17 == ((ev_f17 = 67) /\ ~(RemoveConflicts /\ ((ev_k16_1 /\ ev_x17_1 /\ (ev_f17 = 67) /\ ((ev_f1 = 1) \/ (ev_f1 = 2) \/ (ev_f1 = 3) \/ (ev_f1 = 4) \/ (ev_f1 = 5) \/ (ev_f1 = 6))) \/ (ev_k16_2 /\ ev_x17_2 /\ (ev_f17 = 67) /\ ((ev_f2 = 7) \/ (ev_f2 = 8) \/ (ev_f2 = 9) \/ (ev_f2 = 10) \/ (ev_f2 = 11) \/ (ev_f2 = 12) \/ (ev_f2 = 13))) \/ (ev_k16_3 /\ ev_x17_3 /\ (((ev_f17 = 67) /\ ((ev_f3 = 14) \/ (ev_f3 = 15) \/ (ev_f3 = 16) \/ (ev_f3 = 17) \/ (ev_f3 = 18) \/ (ev_f3 = 19) \/ (ev_f3 = 20))) \/ ((ev_f17 = 67) /\ ((ev_f3 = 21) \/ (ev_f3 = 22))))) \/ (ev_k16_4 /\ ev_x17_4 /\ (((ev_f17 = 67) /\ ((ev_f4 = 14) \/ (ev_f4 = 15) \/ (ev_f4 = 16) \/ (ev_f4 = 17) \/ (ev_f4 = 18) \/ (ev_f4 = 19) \/ (ev_f4 = 20))) \/ ((ev_f17 = 67) /\ ((ev_f4 = 23) \/ (ev_f4 = 24))))) \/ (ev_k16_5 /\ ev_x17_5 /\ (((ev_f17 = 67) /\ ((ev_f5 = 25) \/ (ev_f5 = 26) \/ (ev_f5 = 27) \/ (ev_f5 = 28) \/ (ev_f5 = 29) \/ (ev_f5 = 30))) \/ ((ev_f17 = 67) /\ (ev_f5 = 31)))) \/ (ev_k16_6 /\ ev_x17_6 /\ (((ev_f17 = 67) /\ ((ev_f6 = 25) \/ (ev_f6 = 26) \/ (ev_f6 = 27) \/ (ev_f6 = 28) \/ (ev_f6 = 29) \/ (ev_f6 = 30))) \/ ((ev_f17 = 67) /\ (ev_f6 = 32)))) \/ (ev_k16_7 /\ ev_x17_7 /\ (ev_f17 = 67) /\ ((ev_f7 = 33) \/ (ev_f7 = 34) \/ (ev_f7 = 35) \/ (ev_f7 = 36) \/ (ev_f7 = 37) \/ (ev_f7 = 38) \/ (ev_f7 = 39) \/ (ev_f7 = 40) \/ (ev_f7 = 41) \/ (ev_f7 = 42) \/ (ev_f7 = 43))) \/ (ev_k16_8 /\ ev_x17_8 /\ (ev_f17 = 67) /\ ((ev_f8 = 44) \/ (ev_f8 = 45))) \/ (ev_k16_9 /\ ev_x17_9 /\ (ev_f17 = 67) /\ ((ev_f9 = 46) \/ (ev_f9 = 47) \/ (ev_f9 = 48) \/ (ev_f9 = 49) \/ (ev_f9 = 50))) \/ (ev_k16_10 /\ ev_x17_10 /\ (ev_f17 = 67) /\ ((ev_f10 = 51) \/ (ev_f10 = 52))) \/ (ev_k16_11 /\ ev_x17_11 /\ (ev_f17 = 67) /\ ((ev_f11 = 53) \/ (ev_f11 = 54))) \/ (ev_k16_12 /\ ev_x17_12 /\ (ev_f17 = 67) /\ ((ev_f12 = 55) \/ (ev_f12 = 56))) \/ (ev_k16_13 /\ ev_x17_13 /\ (ev_f17 = 67) /\ ((ev_f13 = 57) \/ (ev_f13 = 58))) \/ (ev_k16_14 /\ ev_x17_14 /\ (ev_f17 = 67) /\ ((ev_f14 = 59) \/ (ev_f14 = 60) \/ (ev_f14 = 61))) \/ (ev_k16_15 /\ ev_x17_15 /\ (ev_f17 = 67) /\ (ev_f15 = 62)) \/ (ev_k16_16 /\ ev_x17_16 /\ (ev_f17 = 67) /\ ((ev_f16 = 63) \/ (ev_f16 = 64) \/ (ev_f16 = 65) \/ (ev_f16 = 66))))))
+        ev_k17_1 == (ev_k16_1 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_1))
+        ev_k17_2 == (ev_k16_2 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_2))
+        ev_k17_3 == (ev_k16_3 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_3))
+        ev_k17_4 == (ev_k16_4 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_4))
+        ev_k17_5 == (ev_k16_5 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_5))
+        ev_k17_6 == (ev_k16_6 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_6))
+        ev_k17_7 == (ev_k16_7 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_7))
+        ev_k17_8 == (ev_k16_8 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_8))
+        ev_k17_9 == (ev_k16_9 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_9))
+        ev_k17_10 == (ev_k16_10 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_10))
+        ev_k17_11 == (ev_k16_11 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_11))
+        ev_k17_12 == (ev_k16_12 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_12))
+        ev_k17_13 == (ev_k16_13 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_13))
+        ev_k17_14 == (ev_k16_14 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_14))
+        ev_k17_15 == (ev_k16_15 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_15))
+        ev_k17_16 == (ev_k16_16 /\ ~(RemoveConflicts /\ ev_k17_17 /\ ev_x17_16))
+    IN  [pick |-> <<(IF ev_k17_1 THEN ev_f1 ELSE 0), (IF ev_k17_2 THEN ev_f2 ELSE 0), (IF ev_k17_3 THEN ev_f3 ELSE 0), (IF ev_k17_4 THEN ev_f4 ELSE 0), (IF ev_k17_5 THEN ev_f5 ELSE 0), (IF ev_k17_6 THEN ev_f6 ELSE 0), (IF ev_k17_7 THEN ev_f7 ELSE 0), (IF ev_k17_8 THEN ev_f8 ELSE 0), (IF ev_k17_9 THEN ev_f9 ELSE 0), (IF ev_k17_10 THEN ev_f10 ELSE 0), (IF ev_k17_11 THEN ev_f11 ELSE 0), (IF ev_k17_12 THEN ev_f12 ELSE 0), (IF ev_k17_13 THEN ev_f13 ELSE 0), (IF ev_k17_14 THEN ev_f14 ELSE 0), (IF ev_k17_15 THEN ev_f15 ELSE 0), (IF ev_k17_16 THEN ev_f16 ELSE 0), (IF ev_k17_17 THEN ev_f17 ELSE 0), 0>>, raise |-> (IF (m.conf.s_Established /\ (VariantTag(e) \in {"Ev_lease_2echeck"})) THEN ev_c33.raise ELSE <<>>) \o (IF (m.conf.s_Established /\ ~((VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c33.holds) /\ ~(VariantTag(e) \in {"Ev_lease_2echeck"}) /\ (VariantTag(e) \in {"Ev_keepalive_2etick"})) THEN ev_c35.raise ELSE <<>>) \o (IF (m.conf.s_MemberActive /\ (VariantTag(e) \in {"Ev_lease_2echeck"})) THEN ev_c63.raise ELSE <<>>), cut |-> ((m.conf.s_Established /\ (VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c33.cut) \/ (m.conf.s_Established /\ ~((VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c33.holds) /\ ~(VariantTag(e) \in {"Ev_lease_2echeck"}) /\ (VariantTag(e) \in {"Ev_keepalive_2etick"}) /\ ev_c35.cut) \/ (m.conf.s_MemberActive /\ (VariantTag(e) \in {"Ev_lease_2echeck"}) /\ ev_c63.cut))]
+
+\* The selection takes a row.
+\* @type: $fselection => Bool;
+Fires(sel) == sel.pick[1] # 0 \/ sel.pick[2] # 0 \/ sel.pick[3] # 0 \/ sel.pick[4] # 0 \/ sel.pick[5] # 0 \/ sel.pick[6] # 0 \/ sel.pick[7] # 0 \/ sel.pick[8] # 0 \/ sel.pick[9] # 0 \/ sel.pick[10] # 0 \/ sel.pick[11] # 0 \/ sel.pick[12] # 0 \/ sel.pick[13] # 0 \/ sel.pick[14] # 0 \/ sel.pick[15] # 0 \/ sel.pick[16] # 0 \/ sel.pick[17] # 0 \/ sel.pick[18] # 0
+
+\* The rows the selection takes, in the order taken.
+\* @type: $fselection => Seq(Int);
+Fired(sel) == (IF sel.pick[1] # 0 THEN <<sel.pick[1]>> ELSE <<>>) \o (IF sel.pick[2] # 0 THEN <<sel.pick[2]>> ELSE <<>>) \o (IF sel.pick[3] # 0 THEN <<sel.pick[3]>> ELSE <<>>) \o (IF sel.pick[4] # 0 THEN <<sel.pick[4]>> ELSE <<>>) \o (IF sel.pick[5] # 0 THEN <<sel.pick[5]>> ELSE <<>>) \o (IF sel.pick[6] # 0 THEN <<sel.pick[6]>> ELSE <<>>) \o (IF sel.pick[7] # 0 THEN <<sel.pick[7]>> ELSE <<>>) \o (IF sel.pick[8] # 0 THEN <<sel.pick[8]>> ELSE <<>>) \o (IF sel.pick[9] # 0 THEN <<sel.pick[9]>> ELSE <<>>) \o (IF sel.pick[10] # 0 THEN <<sel.pick[10]>> ELSE <<>>) \o (IF sel.pick[11] # 0 THEN <<sel.pick[11]>> ELSE <<>>) \o (IF sel.pick[12] # 0 THEN <<sel.pick[12]>> ELSE <<>>) \o (IF sel.pick[13] # 0 THEN <<sel.pick[13]>> ELSE <<>>) \o (IF sel.pick[14] # 0 THEN <<sel.pick[14]>> ELSE <<>>) \o (IF sel.pick[15] # 0 THEN <<sel.pick[15]>> ELSE <<>>) \o (IF sel.pick[16] # 0 THEN <<sel.pick[16]>> ELSE <<>>) \o (IF sel.pick[17] # 0 THEN <<sel.pick[17]>> ELSE <<>>) \o (IF sel.pick[18] # 0 THEN <<sel.pick[18]>> ELSE <<>>)
+
+\* AppendixD.tla's Microstep.
+\* @type: ($fselection, $fmachine) => $fresult;
+Microstep(sel, m) ==
+    LET ms_d1_r == ((sel.pick[1] = 1) \/ (sel.pick[1] = 2) \/ (sel.pick[1] = 3) \/ (sel.pick[1] = 4) \/ (sel.pick[1] = 5) \/ (sel.pick[1] = 6))
+        ms_d2_r == ((sel.pick[2] = 7) \/ (sel.pick[2] = 9) \/ (sel.pick[2] = 10) \/ (sel.pick[2] = 11) \/ (sel.pick[2] = 12) \/ (sel.pick[2] = 13))
+        ms_d3_r == ((sel.pick[3] = 14) \/ (sel.pick[3] = 15) \/ (sel.pick[3] = 16) \/ (sel.pick[3] = 17) \/ (sel.pick[3] = 18) \/ (sel.pick[3] = 19) \/ (sel.pick[3] = 20) \/ (sel.pick[3] = 22))
+        ms_d4_r == ((sel.pick[4] = 14) \/ (sel.pick[4] = 15) \/ (sel.pick[4] = 16) \/ (sel.pick[4] = 17) \/ (sel.pick[4] = 18) \/ (sel.pick[4] = 19) \/ (sel.pick[4] = 20) \/ (sel.pick[4] = 23) \/ (sel.pick[4] = 24))
+        ms_d5_r == ((sel.pick[5] = 25) \/ (sel.pick[5] = 26) \/ (sel.pick[5] = 27) \/ (sel.pick[5] = 28) \/ (sel.pick[5] = 29) \/ (sel.pick[5] = 30))
+        ms_d6_r == ((sel.pick[6] = 25) \/ (sel.pick[6] = 26) \/ (sel.pick[6] = 27) \/ (sel.pick[6] = 28) \/ (sel.pick[6] = 29) \/ (sel.pick[6] = 30) \/ (sel.pick[6] = 32))
+        ms_d7_r == ((sel.pick[7] = 34) \/ (sel.pick[7] = 37) \/ (sel.pick[7] = 38) \/ (sel.pick[7] = 39) \/ (sel.pick[7] = 40) \/ (sel.pick[7] = 41) \/ (sel.pick[7] = 42) \/ (sel.pick[7] = 43))
+        ms_d8_r == ((sel.pick[8] = 44) \/ (sel.pick[8] = 45))
+        ms_d9_r == ((sel.pick[9] = 46) \/ (sel.pick[9] = 47) \/ (sel.pick[9] = 48) \/ (sel.pick[9] = 49) \/ (sel.pick[9] = 50))
+        ms_d10_r == ((sel.pick[10] = 51) \/ (sel.pick[10] = 52))
+        ms_d11_r == ((sel.pick[11] = 53) \/ (sel.pick[11] = 54))
+        ms_d12_r == ((sel.pick[12] = 55) \/ (sel.pick[12] = 56))
+        ms_d13_r == ((sel.pick[13] = 57) \/ (sel.pick[13] = 58))
+        ms_d14_r == ((sel.pick[14] = 60) \/ (sel.pick[14] = 61))
+        ms_d16_r == ((sel.pick[16] = 64) \/ (sel.pick[16] = 65) \/ (sel.pick[16] = 66))
+        ms_ex0 == (m.conf.s_Idle /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex1 == (m.conf.s_Dialing /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex2 == (m.conf.s_Opening /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex3 == (m.conf.s_SentInitSyn /\ (ms_d1_r \/ ms_d2_r \/ (sel.pick[3] = 21) \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex4 == (m.conf.s_GotInitAck /\ (ms_d1_r \/ ms_d2_r \/ (sel.pick[3] = 21) \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex5 == (m.conf.s_Accepting /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex6 == (m.conf.s_AwaitingInitSyn /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ (sel.pick[5] = 31) \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex7 == (m.conf.s_SentInitAck /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ (sel.pick[5] = 31) \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex8 == (m.conf.s_Established /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex9 == (m.conf.s_Closing /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex10 == (m.conf.s_Released /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex11 == (m.conf.s_Departing /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex12 == (m.conf.s_Backoff /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex13 == (m.conf.s_Held /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex14 == (m.conf.s_GroupOpening /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex15 == (m.conf.s_GroupRunning /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex16 == (m.conf.s_GroupStopped /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex17 == (m.conf.s_MemberActive /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex18 == (m.conf.s_MemberExpired /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_ex19 == (m.conf.s_Closed /\ (ms_d1_r \/ ms_d2_r \/ ms_d3_r \/ ms_d4_r \/ ms_d5_r \/ ms_d6_r \/ ms_d7_r \/ ms_d8_r \/ ms_d9_r \/ ms_d10_r \/ ms_d11_r \/ ms_d12_r \/ ms_d13_r \/ ms_d14_r \/ (sel.pick[15] = 62) \/ ms_d16_r \/ (sel.pick[17] = 67)))
+        ms_xr1 == IF ms_ex19 THEN [m EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
+        ms_xr2 == IF ms_ex18 THEN [ms_xr1 EXCEPT !.conf.s_MemberExpired = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr1
+        ms_xr3 == IF ms_ex17 THEN [RunBlock("onexit MemberActive", ms_xr2) EXCEPT !.conf.s_MemberActive = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr2
+        ms_xr4 == IF ms_ex16 THEN [ms_xr3 EXCEPT !.conf.s_GroupStopped = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr3
+        ms_xr5 == IF ms_ex15 THEN [RunBlock("onexit GroupRunning", ms_xr4) EXCEPT !.conf.s_GroupRunning = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr4
+        ms_xr6 == IF ms_ex14 THEN [ms_xr5 EXCEPT !.conf.s_GroupOpening = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr5
+        ms_xr7 == IF ms_ex13 THEN [ms_xr6 EXCEPT !.conf.s_Held = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr6
+        ms_xr8 == IF ms_ex12 THEN [RunBlock("onexit Backoff", ms_xr7) EXCEPT !.conf.s_Backoff = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr7
+        ms_xr9 == IF ms_ex11 THEN [ms_xr8 EXCEPT !.conf.s_Departing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr8
+        ms_xr10 == IF ms_ex10 THEN [ms_xr9 EXCEPT !.conf.s_Released = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr9
+        ms_xr11 == IF ms_ex9 THEN [RunBlock("onexit Closing", ms_xr10) EXCEPT !.conf.s_Closing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr10
+        ms_xr12 == IF ms_ex8 THEN [RunBlock("onexit Established", ms_xr11) EXCEPT !.conf.s_Established = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr11
+        ms_xr13 == IF ms_ex7 THEN [RunBlock("onexit SentInitAck", ms_xr12) EXCEPT !.conf.s_SentInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr12
+        ms_xr14 == IF ms_ex6 THEN [RunBlock("onexit AwaitingInitSyn", ms_xr13) EXCEPT !.conf.s_AwaitingInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr13
+        ms_xr15 == IF ms_ex5 THEN [RunBlock("onexit Accepting", ms_xr14) EXCEPT !.conf.s_Accepting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr14
+        ms_xr16 == IF ms_ex4 THEN [RunBlock("onexit GotInitAck", ms_xr15) EXCEPT !.conf.s_GotInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr15
+        ms_xr17 == IF ms_ex3 THEN [RunBlock("onexit SentInitSyn", ms_xr16) EXCEPT !.conf.s_SentInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr16
+        ms_xr18 == IF ms_ex2 THEN [RunBlock("onexit Opening", ms_xr17) EXCEPT !.conf.s_Opening = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr17
+        ms_xr19 == IF ms_ex1 THEN [RunBlock("onexit Dialing", ms_xr18) EXCEPT !.conf.s_Dialing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr18
+        ms_xr20 == IF ms_ex0 THEN [ms_xr19 EXCEPT !.conf.s_Idle = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xr19
+        ms_xo1 == IF ms_ex0 THEN [m EXCEPT !.conf.s_Idle = IF ExitOneByOne THEN FALSE ELSE @] ELSE m
+        ms_xo2 == IF ms_ex1 THEN [RunBlock("onexit Dialing", ms_xo1) EXCEPT !.conf.s_Dialing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo1
+        ms_xo3 == IF ms_ex2 THEN [RunBlock("onexit Opening", ms_xo2) EXCEPT !.conf.s_Opening = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo2
+        ms_xo4 == IF ms_ex3 THEN [RunBlock("onexit SentInitSyn", ms_xo3) EXCEPT !.conf.s_SentInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo3
+        ms_xo5 == IF ms_ex4 THEN [RunBlock("onexit GotInitAck", ms_xo4) EXCEPT !.conf.s_GotInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo4
+        ms_xo6 == IF ms_ex5 THEN [RunBlock("onexit Accepting", ms_xo5) EXCEPT !.conf.s_Accepting = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo5
+        ms_xo7 == IF ms_ex6 THEN [RunBlock("onexit AwaitingInitSyn", ms_xo6) EXCEPT !.conf.s_AwaitingInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo6
+        ms_xo8 == IF ms_ex7 THEN [RunBlock("onexit SentInitAck", ms_xo7) EXCEPT !.conf.s_SentInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo7
+        ms_xo9 == IF ms_ex8 THEN [RunBlock("onexit Established", ms_xo8) EXCEPT !.conf.s_Established = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo8
+        ms_xo10 == IF ms_ex9 THEN [RunBlock("onexit Closing", ms_xo9) EXCEPT !.conf.s_Closing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo9
+        ms_xo11 == IF ms_ex10 THEN [ms_xo10 EXCEPT !.conf.s_Released = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo10
+        ms_xo12 == IF ms_ex11 THEN [ms_xo11 EXCEPT !.conf.s_Departing = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo11
+        ms_xo13 == IF ms_ex12 THEN [RunBlock("onexit Backoff", ms_xo12) EXCEPT !.conf.s_Backoff = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo12
+        ms_xo14 == IF ms_ex13 THEN [ms_xo13 EXCEPT !.conf.s_Held = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo13
+        ms_xo15 == IF ms_ex14 THEN [ms_xo14 EXCEPT !.conf.s_GroupOpening = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo14
+        ms_xo16 == IF ms_ex15 THEN [RunBlock("onexit GroupRunning", ms_xo15) EXCEPT !.conf.s_GroupRunning = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo15
+        ms_xo17 == IF ms_ex16 THEN [ms_xo16 EXCEPT !.conf.s_GroupStopped = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo16
+        ms_xo18 == IF ms_ex17 THEN [RunBlock("onexit MemberActive", ms_xo17) EXCEPT !.conf.s_MemberActive = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo17
+        ms_xo19 == IF ms_ex18 THEN [ms_xo18 EXCEPT !.conf.s_MemberExpired = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo18
+        ms_xo20 == IF ms_ex19 THEN [ms_xo19 EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE ms_xo19
+        ms_exited == IF ExitOrder THEN ms_xr20 ELSE ms_xo20
+        ms_left == [ms_exited EXCEPT !.conf.s_Idle = @ /\ ~ms_ex0, !.conf.s_Dialing = @ /\ ~ms_ex1, !.conf.s_Opening = @ /\ ~ms_ex2, !.conf.s_SentInitSyn = @ /\ ~ms_ex3, !.conf.s_GotInitAck = @ /\ ~ms_ex4, !.conf.s_Accepting = @ /\ ~ms_ex5, !.conf.s_AwaitingInitSyn = @ /\ ~ms_ex6, !.conf.s_SentInitAck = @ /\ ~ms_ex7, !.conf.s_Established = @ /\ ~ms_ex8, !.conf.s_Closing = @ /\ ~ms_ex9, !.conf.s_Released = @ /\ ~ms_ex10, !.conf.s_Departing = @ /\ ~ms_ex11, !.conf.s_Backoff = @ /\ ~ms_ex12, !.conf.s_Held = @ /\ ~ms_ex13, !.conf.s_GroupOpening = @ /\ ~ms_ex14, !.conf.s_GroupRunning = @ /\ ~ms_ex15, !.conf.s_GroupStopped = @ /\ ~ms_ex16, !.conf.s_MemberActive = @ /\ ~ms_ex17, !.conf.s_MemberExpired = @ /\ ~ms_ex18, !.conf.s_Closed = @ /\ ~ms_ex19]
+        ms_exitSeq == IF ExitOrder THEN (IF ms_ex19 THEN <<"Closed">> ELSE <<>>) \o (IF ms_ex18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_ex17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_ex16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_ex15 THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_ex14 THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_ex13 THEN <<"Held">> ELSE <<>>) \o (IF ms_ex12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_ex11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_ex10 THEN <<"Released">> ELSE <<>>) \o (IF ms_ex9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Established">> ELSE <<>>) \o (IF ms_ex7 THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_ex6 THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF ms_ex5 THEN <<"Accepting">> ELSE <<>>) \o (IF ms_ex4 THEN <<"GotInitAck">> ELSE <<>>) \o (IF ms_ex3 THEN <<"SentInitSyn">> ELSE <<>>) \o (IF ms_ex2 THEN <<"Opening">> ELSE <<>>) \o (IF ms_ex1 THEN <<"Dialing">> ELSE <<>>) \o (IF ms_ex0 THEN <<"Idle">> ELSE <<>>) ELSE (IF ms_ex0 THEN <<"Idle">> ELSE <<>>) \o (IF ms_ex1 THEN <<"Dialing">> ELSE <<>>) \o (IF ms_ex2 THEN <<"Opening">> ELSE <<>>) \o (IF ms_ex3 THEN <<"SentInitSyn">> ELSE <<>>) \o (IF ms_ex4 THEN <<"GotInitAck">> ELSE <<>>) \o (IF ms_ex5 THEN <<"Accepting">> ELSE <<>>) \o (IF ms_ex6 THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF ms_ex7 THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_ex8 THEN <<"Established">> ELSE <<>>) \o (IF ms_ex9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_ex10 THEN <<"Released">> ELSE <<>>) \o (IF ms_ex11 THEN <<"Departing">> ELSE <<>>) \o (IF ms_ex12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_ex13 THEN <<"Held">> ELSE <<>>) \o (IF ms_ex14 THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_ex15 THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_ex16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_ex17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_ex18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_ex19 THEN <<"Closed">> ELSE <<>>)
+        ms_c1 == IF sel.pick[1] = 5 THEN RunBlock("states.Idle.transitions[4]", ms_left) ELSE ms_left
+        ms_c2 == IF sel.pick[2] = 8 THEN RunBlock("states.Dialing.transitions[1]", ms_c1) ELSE (IF sel.pick[2] = 11 THEN RunBlock("states.Dialing.transitions[4]", ms_c1) ELSE (IF sel.pick[2] = 13 THEN RunBlock("states.Dialing.transitions[6]", ms_c1) ELSE ms_c1))
+        ms_c3 == IF sel.pick[3] = 14 THEN RunBlock("states.Opening.transitions[0]", ms_c2) ELSE (IF sel.pick[3] = 15 THEN RunBlock("states.Opening.transitions[1]", ms_c2) ELSE (IF sel.pick[3] = 16 THEN RunBlock("states.Opening.transitions[2]", ms_c2) ELSE (IF sel.pick[3] = 17 THEN RunBlock("states.Opening.transitions[3]", ms_c2) ELSE (IF sel.pick[3] = 20 THEN RunBlock("states.Opening.transitions[6]", ms_c2) ELSE (IF sel.pick[3] = 22 THEN RunBlock("states.SentInitSyn.transitions[1]", ms_c2) ELSE ms_c2)))))
+        ms_c4 == IF sel.pick[4] = 14 THEN RunBlock("states.Opening.transitions[0]", ms_c3) ELSE (IF sel.pick[4] = 15 THEN RunBlock("states.Opening.transitions[1]", ms_c3) ELSE (IF sel.pick[4] = 16 THEN RunBlock("states.Opening.transitions[2]", ms_c3) ELSE (IF sel.pick[4] = 17 THEN RunBlock("states.Opening.transitions[3]", ms_c3) ELSE (IF sel.pick[4] = 20 THEN RunBlock("states.Opening.transitions[6]", ms_c3) ELSE (IF sel.pick[4] = 24 THEN RunBlock("states.GotInitAck.transitions[1]", ms_c3) ELSE ms_c3)))))
+        ms_c5 == IF sel.pick[5] = 26 THEN RunBlock("states.Accepting.transitions[1]", ms_c4) ELSE (IF sel.pick[5] = 27 THEN RunBlock("states.Accepting.transitions[2]", ms_c4) ELSE (IF sel.pick[5] = 30 THEN RunBlock("states.Accepting.transitions[5]", ms_c4) ELSE ms_c4))
+        ms_c6 == IF sel.pick[6] = 26 THEN RunBlock("states.Accepting.transitions[1]", ms_c5) ELSE (IF sel.pick[6] = 27 THEN RunBlock("states.Accepting.transitions[2]", ms_c5) ELSE (IF sel.pick[6] = 30 THEN RunBlock("states.Accepting.transitions[5]", ms_c5) ELSE (IF sel.pick[6] = 32 THEN RunBlock("states.SentInitAck.transitions[0]", ms_c5) ELSE ms_c5)))
+        ms_c7 == IF sel.pick[7] = 33 THEN RunBlock("states.Established.transitions[0]", ms_c6) ELSE (IF sel.pick[7] = 34 THEN RunBlock("states.Established.transitions[1]", ms_c6) ELSE (IF sel.pick[7] = 35 THEN RunBlock("states.Established.transitions[2]", ms_c6) ELSE (IF sel.pick[7] = 36 THEN RunBlock("states.Established.transitions[3]", ms_c6) ELSE (IF sel.pick[7] = 37 THEN RunBlock("states.Established.transitions[4]", ms_c6) ELSE (IF sel.pick[7] = 38 THEN RunBlock("states.Established.transitions[5]", ms_c6) ELSE (IF sel.pick[7] = 41 THEN RunBlock("states.Established.transitions[8]", ms_c6) ELSE (IF sel.pick[7] = 42 THEN RunBlock("states.Established.transitions[9]", ms_c6) ELSE (IF sel.pick[7] = 43 THEN RunBlock("states.Established.transitions[10]", ms_c6) ELSE ms_c6))))))))
+        ms_c9 == IF sel.pick[9] = 48 THEN RunBlock("states.Released.transitions[2]", ms_c7) ELSE ms_c7
+        ms_c14 == IF sel.pick[14] = 59 THEN RunBlock("states.GroupRunning.transitions[0]", ms_c9) ELSE ms_c9
+        ms_c16 == IF sel.pick[16] = 63 THEN RunBlock("states.MemberActive.transitions[0]", ms_c14) ELSE ms_c14
+        ms_fired == ms_c16
+        ms_fr1 == ((sel.pick[1] = 1) \/ (sel.pick[2] = 9) \/ (sel.pick[9] = 46) \/ (sel.pick[10] = 51) \/ (sel.pick[11] = 53) \/ (sel.pick[12] = 55))
+        ms_fr8 == ((sel.pick[4] = 23) \/ (sel.pick[6] = 32))
+        ms_fr9 == ((sel.pick[3] = 14) \/ (sel.pick[3] = 15) \/ (sel.pick[3] = 16) \/ (sel.pick[3] = 22) \/ (sel.pick[4] = 14) \/ (sel.pick[4] = 15) \/ (sel.pick[4] = 16) \/ (sel.pick[4] = 24) \/ (sel.pick[5] = 26) \/ (sel.pick[5] = 27) \/ (sel.pick[6] = 26) \/ (sel.pick[6] = 27) \/ (sel.pick[7] = 34) \/ (sel.pick[7] = 37) \/ (sel.pick[7] = 38) \/ (sel.pick[7] = 43))
+        ms_fr10 == ((sel.pick[3] = 18) \/ (sel.pick[3] = 19) \/ (sel.pick[4] = 18) \/ (sel.pick[4] = 19) \/ (sel.pick[5] = 25) \/ (sel.pick[5] = 28) \/ (sel.pick[5] = 29) \/ (sel.pick[6] = 25) \/ (sel.pick[6] = 28) \/ (sel.pick[6] = 29) \/ (sel.pick[7] = 39) \/ (sel.pick[7] = 40) \/ (sel.pick[7] = 42) \/ (sel.pick[8] = 44) \/ (sel.pick[8] = 45))
+        ms_fr12 == ((sel.pick[2] = 10) \/ (sel.pick[9] = 47))
+        ms_fr13 == ((sel.pick[3] = 17) \/ (sel.pick[4] = 17))
+        ms_fr16 == ((sel.pick[13] = 58) \/ (sel.pick[14] = 60) \/ (sel.pick[14] = 61))
+        ms_fr17 == ((sel.pick[1] = 4) \/ (sel.pick[16] = 65))
+        ms_fr18 == ((sel.pick[16] = 64) \/ (sel.pick[16] = 66))
+        ms_fr19 == ((sel.pick[1] = 5) \/ (sel.pick[1] = 6) \/ (sel.pick[2] = 11) \/ (sel.pick[2] = 12) \/ (sel.pick[2] = 13) \/ (sel.pick[3] = 20) \/ (sel.pick[4] = 20) \/ (sel.pick[5] = 30) \/ (sel.pick[6] = 30) \/ (sel.pick[9] = 48) \/ (sel.pick[9] = 49) \/ (sel.pick[9] = 50) \/ (sel.pick[10] = 52) \/ (sel.pick[11] = 54) \/ (sel.pick[12] = 56) \/ (sel.pick[15] = 62))
+        ms_nd1a == [ms_fired EXCEPT !.conf.s_Idle = TRUE]
+        ms_nd1 == IF (sel.pick[17] = 67) THEN ms_nd1a ELSE ms_fired
+        ms_nd2a == [ms_nd1 EXCEPT !.conf.s_Dialing = TRUE]
+        ms_nd2b == RunBlock("onentry Dialing", ms_nd2a)
+        ms_nd2 == IF ms_fr1 THEN ms_nd2b ELSE ms_nd1
+        ms_nd3a == [ms_nd2 EXCEPT !.conf.s_Opening = TRUE]
+        ms_nd3b == RunBlock("onentry Opening", ms_nd3a)
+        ms_nd3 == IF (sel.pick[2] = 7) THEN ms_nd3b ELSE ms_nd2
+        ms_nd4a == [ms_nd3 EXCEPT !.conf.s_SentInitSyn = TRUE]
+        ms_nd4b == RunBlock("onentry SentInitSyn", ms_nd4a)
+        ms_nd4 == IF (sel.pick[2] = 7) THEN ms_nd4b ELSE ms_nd3
+        ms_nd5a == [ms_nd4 EXCEPT !.conf.s_GotInitAck = TRUE]
+        ms_nd5b == RunBlock("onentry GotInitAck", ms_nd5a)
+        ms_nd5 == IF (sel.pick[3] = 21) THEN ms_nd5b ELSE ms_nd4
+        ms_nd6a == [ms_nd5 EXCEPT !.conf.s_Accepting = TRUE]
+        ms_nd6b == RunBlock("onentry Accepting", ms_nd6a)
+        ms_nd6 == IF (sel.pick[1] = 2) THEN ms_nd6b ELSE ms_nd5
+        ms_nd7a == [ms_nd6 EXCEPT !.conf.s_AwaitingInitSyn = TRUE]
+        ms_nd7b == RunBlock("onentry AwaitingInitSyn", ms_nd7a)
+        ms_nd7 == IF (sel.pick[1] = 2) THEN ms_nd7b ELSE ms_nd6
+        ms_nd8a == [ms_nd7 EXCEPT !.conf.s_SentInitAck = TRUE]
+        ms_nd8b == RunBlock("onentry SentInitAck", ms_nd8a)
+        ms_nd8 == IF (sel.pick[5] = 31) THEN ms_nd8b ELSE ms_nd7
+        ms_nd9a == [ms_nd8 EXCEPT !.conf.s_Established = TRUE]
+        ms_nd9b == RunBlock("onentry Established", ms_nd9a)
+        ms_nd9 == IF ms_fr8 THEN ms_nd9b ELSE ms_nd8
+        ms_nd10a == [ms_nd9 EXCEPT !.conf.s_Closing = TRUE]
+        ms_nd10b == RunBlock("onentry Closing", ms_nd10a)
+        ms_nd10 == IF ms_fr9 THEN ms_nd10b ELSE ms_nd9
+        ms_nd11a == [ms_nd10 EXCEPT !.conf.s_Released = TRUE]
+        ms_nd11b == RunBlock("onentry Released", ms_nd11a)
+        ms_nd11 == IF ms_fr10 THEN ms_nd11b ELSE ms_nd10
+        ms_nd12a == [ms_nd11 EXCEPT !.conf.s_Departing = TRUE]
+        ms_nd12b == RunBlock("onentry Departing", ms_nd12a)
+        ms_nd12 == IF (sel.pick[7] = 41) THEN ms_nd12b ELSE ms_nd11
+        ms_nd13a == [ms_nd12 EXCEPT !.conf.s_Backoff = TRUE]
+        ms_nd13b == RunBlock("onentry Backoff", ms_nd13a)
+        ms_nd13 == IF ms_fr12 THEN ms_nd13b ELSE ms_nd12
+        ms_nd14a == [ms_nd13 EXCEPT !.conf.s_Held = TRUE]
+        ms_nd14 == IF ms_fr13 THEN ms_nd14a ELSE ms_nd13
+        ms_nd15a == [ms_nd14 EXCEPT !.conf.s_GroupOpening = TRUE]
+        ms_nd15b == RunBlock("onentry GroupOpening", ms_nd15a)
+        ms_nd15 == IF (sel.pick[1] = 3) THEN ms_nd15b ELSE ms_nd14
+        ms_nd16a == [ms_nd15 EXCEPT !.conf.s_GroupRunning = TRUE]
+        ms_nd16b == RunBlock("onentry GroupRunning", ms_nd16a)
+        ms_nd16 == IF (sel.pick[13] = 57) THEN ms_nd16b ELSE ms_nd15
+        ms_nd17a == [ms_nd16 EXCEPT !.conf.s_GroupStopped = TRUE]
+        ms_nd17b == RunBlock("onentry GroupStopped", ms_nd17a)
+        ms_nd17 == IF ms_fr16 THEN ms_nd17b ELSE ms_nd16
+        ms_nd18a == [ms_nd17 EXCEPT !.conf.s_MemberActive = TRUE]
+        ms_nd18b == RunBlock("onentry MemberActive", ms_nd18a)
+        ms_nd18 == IF ms_fr17 THEN ms_nd18b ELSE ms_nd17
+        ms_nd19a == [ms_nd18 EXCEPT !.conf.s_MemberExpired = TRUE]
+        ms_nd19b == RunBlock("onentry MemberExpired", ms_nd19a)
+        ms_nd19 == IF ms_fr18 THEN ms_nd19b ELSE ms_nd18
+        ms_nd20a == [ms_nd19 EXCEPT !.conf.s_Closed = TRUE]
+        ms_nd20e == [ms_nd20a EXCEPT !.phase = "exit"]
+        ms_nd20 == IF ms_fr19 THEN ms_nd20e ELSE ms_nd19
+        ms_nr1a == [ms_fired EXCEPT !.conf.s_Closed = TRUE]
+        ms_nr1e == [ms_nr1a EXCEPT !.phase = "exit"]
+        ms_nr1 == IF ms_fr19 THEN ms_nr1e ELSE ms_fired
+        ms_nr2a == [ms_nr1 EXCEPT !.conf.s_MemberExpired = TRUE]
+        ms_nr2b == RunBlock("onentry MemberExpired", ms_nr2a)
+        ms_nr2 == IF ms_fr18 THEN ms_nr2b ELSE ms_nr1
+        ms_nr3a == [ms_nr2 EXCEPT !.conf.s_MemberActive = TRUE]
+        ms_nr3b == RunBlock("onentry MemberActive", ms_nr3a)
+        ms_nr3 == IF ms_fr17 THEN ms_nr3b ELSE ms_nr2
+        ms_nr4a == [ms_nr3 EXCEPT !.conf.s_GroupStopped = TRUE]
+        ms_nr4b == RunBlock("onentry GroupStopped", ms_nr4a)
+        ms_nr4 == IF ms_fr16 THEN ms_nr4b ELSE ms_nr3
+        ms_nr5a == [ms_nr4 EXCEPT !.conf.s_GroupRunning = TRUE]
+        ms_nr5b == RunBlock("onentry GroupRunning", ms_nr5a)
+        ms_nr5 == IF (sel.pick[13] = 57) THEN ms_nr5b ELSE ms_nr4
+        ms_nr6a == [ms_nr5 EXCEPT !.conf.s_GroupOpening = TRUE]
+        ms_nr6b == RunBlock("onentry GroupOpening", ms_nr6a)
+        ms_nr6 == IF (sel.pick[1] = 3) THEN ms_nr6b ELSE ms_nr5
+        ms_nr7a == [ms_nr6 EXCEPT !.conf.s_Held = TRUE]
+        ms_nr7 == IF ms_fr13 THEN ms_nr7a ELSE ms_nr6
+        ms_nr8a == [ms_nr7 EXCEPT !.conf.s_Backoff = TRUE]
+        ms_nr8b == RunBlock("onentry Backoff", ms_nr8a)
+        ms_nr8 == IF ms_fr12 THEN ms_nr8b ELSE ms_nr7
+        ms_nr9a == [ms_nr8 EXCEPT !.conf.s_Departing = TRUE]
+        ms_nr9b == RunBlock("onentry Departing", ms_nr9a)
+        ms_nr9 == IF (sel.pick[7] = 41) THEN ms_nr9b ELSE ms_nr8
+        ms_nr10a == [ms_nr9 EXCEPT !.conf.s_Released = TRUE]
+        ms_nr10b == RunBlock("onentry Released", ms_nr10a)
+        ms_nr10 == IF ms_fr10 THEN ms_nr10b ELSE ms_nr9
+        ms_nr11a == [ms_nr10 EXCEPT !.conf.s_Closing = TRUE]
+        ms_nr11b == RunBlock("onentry Closing", ms_nr11a)
+        ms_nr11 == IF ms_fr9 THEN ms_nr11b ELSE ms_nr10
+        ms_nr12a == [ms_nr11 EXCEPT !.conf.s_Established = TRUE]
+        ms_nr12b == RunBlock("onentry Established", ms_nr12a)
+        ms_nr12 == IF ms_fr8 THEN ms_nr12b ELSE ms_nr11
+        ms_nr13a == [ms_nr12 EXCEPT !.conf.s_SentInitAck = TRUE]
+        ms_nr13b == RunBlock("onentry SentInitAck", ms_nr13a)
+        ms_nr13 == IF (sel.pick[5] = 31) THEN ms_nr13b ELSE ms_nr12
+        ms_nr14a == [ms_nr13 EXCEPT !.conf.s_AwaitingInitSyn = TRUE]
+        ms_nr14b == RunBlock("onentry AwaitingInitSyn", ms_nr14a)
+        ms_nr14 == IF (sel.pick[1] = 2) THEN ms_nr14b ELSE ms_nr13
+        ms_nr15a == [ms_nr14 EXCEPT !.conf.s_Accepting = TRUE]
+        ms_nr15b == RunBlock("onentry Accepting", ms_nr15a)
+        ms_nr15 == IF (sel.pick[1] = 2) THEN ms_nr15b ELSE ms_nr14
+        ms_nr16a == [ms_nr15 EXCEPT !.conf.s_GotInitAck = TRUE]
+        ms_nr16b == RunBlock("onentry GotInitAck", ms_nr16a)
+        ms_nr16 == IF (sel.pick[3] = 21) THEN ms_nr16b ELSE ms_nr15
+        ms_nr17a == [ms_nr16 EXCEPT !.conf.s_SentInitSyn = TRUE]
+        ms_nr17b == RunBlock("onentry SentInitSyn", ms_nr17a)
+        ms_nr17 == IF (sel.pick[2] = 7) THEN ms_nr17b ELSE ms_nr16
+        ms_nr18a == [ms_nr17 EXCEPT !.conf.s_Opening = TRUE]
+        ms_nr18b == RunBlock("onentry Opening", ms_nr18a)
+        ms_nr18 == IF (sel.pick[2] = 7) THEN ms_nr18b ELSE ms_nr17
+        ms_nr19a == [ms_nr18 EXCEPT !.conf.s_Dialing = TRUE]
+        ms_nr19b == RunBlock("onentry Dialing", ms_nr19a)
+        ms_nr19 == IF ms_fr1 THEN ms_nr19b ELSE ms_nr18
+        ms_nr20a == [ms_nr19 EXCEPT !.conf.s_Idle = TRUE]
+        ms_nr20 == IF (sel.pick[17] = 67) THEN ms_nr20a ELSE ms_nr19
+        ms_entered == IF EntryOrder THEN ms_nd20 ELSE ms_nr20
+        ms_entrySeq == IF EntryOrder THEN (IF (sel.pick[17] = 67) THEN <<"Idle">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"Opening">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF (sel.pick[7] = 41) THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF (sel.pick[13] = 57) THEN <<"GroupRunning">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) ELSE (IF ms_fr19 THEN <<"Closed">> ELSE <<>>) \o (IF ms_fr18 THEN <<"MemberExpired">> ELSE <<>>) \o (IF ms_fr17 THEN <<"MemberActive">> ELSE <<>>) \o (IF ms_fr16 THEN <<"GroupStopped">> ELSE <<>>) \o (IF (sel.pick[13] = 57) THEN <<"GroupRunning">> ELSE <<>>) \o (IF (sel.pick[1] = 3) THEN <<"GroupOpening">> ELSE <<>>) \o (IF ms_fr13 THEN <<"Held">> ELSE <<>>) \o (IF ms_fr12 THEN <<"Backoff">> ELSE <<>>) \o (IF (sel.pick[7] = 41) THEN <<"Departing">> ELSE <<>>) \o (IF ms_fr10 THEN <<"Released">> ELSE <<>>) \o (IF ms_fr9 THEN <<"Closing">> ELSE <<>>) \o (IF ms_fr8 THEN <<"Established">> ELSE <<>>) \o (IF (sel.pick[5] = 31) THEN <<"SentInitAck">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF (sel.pick[1] = 2) THEN <<"Accepting">> ELSE <<>>) \o (IF (sel.pick[3] = 21) THEN <<"GotInitAck">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"SentInitSyn">> ELSE <<>>) \o (IF (sel.pick[2] = 7) THEN <<"Opening">> ELSE <<>>) \o (IF ms_fr1 THEN <<"Dialing">> ELSE <<>>) \o (IF (sel.pick[17] = 67) THEN <<"Idle">> ELSE <<>>)
+    IN  [m |-> ms_entered,
+        told |-> [exited |-> ms_exitSeq, fired |-> Fired(sel), entered |-> ms_entrySeq,
+                  called |-> ms_entered.calls]]
+
+\* AppendixD.tla's TakeEvent.
+\* @type: $fmachine => $fresult;
+TakeEvent(m) ==
+    LET tk_sel == SelectTransitions(m.event, m)
+        tk_raised == [m EXCEPT !.intq = QueueCat(@, tk_sel.raise), !.cut = @ \/ tk_sel.cut]
+    IN  IF Fires(tk_sel) THEN Microstep(tk_sel, tk_raised)
+        ELSE [m |-> tk_raised, told |-> NoTold]
+
+\* AppendixD.tla's NextInMacrostep. Its two branches, a microstep on the
+\* eventless selection and TakeEvent of the event taken off the internal
+\* queue, each end in a microstep; the selection that fires and the machine
+\* it runs on are chosen first, so the microstep is written once and a
+\* symbolic run expands it once (docs/adr/0156, D17, decision 7).
+\* @type: $fmachine => $fresult;
+NextInMacrostep(m) ==
+    LET nm_sel == SelectEventlessTransitions(m)
+        nm_raised == [m EXCEPT !.intq = QueueCat(@, nm_sel.raise), !.cut = @ \/ nm_sel.cut]
+        nm_eventless == Fires(nm_sel)
+        nm_taken == [nm_raised EXCEPT !.intq = QueueTail(@), !.event = nm_raised.intq.s1]
+        nm_evsel == SelectTransitions(nm_taken.event, nm_taken)
+        nm_in == IF nm_eventless THEN nm_raised
+                 ELSE [nm_taken EXCEPT !.intq = QueueCat(@, nm_evsel.raise),
+                                       !.cut = @ \/ nm_evsel.cut]
+        nm_fsel == IF nm_eventless THEN nm_sel ELSE nm_evsel
+    IN  IF ~nm_eventless /\ nm_raised.intq.len = 0 THEN [m |-> nm_raised, told |-> NoTold]
+        ELSE IF Fires(nm_fsel) THEN Microstep(nm_fsel, nm_in)
+        ELSE [m |-> nm_in, told |-> NoTold]
+
+\* AppendixD.tla's MacrostepDone.
+\* @type: $fmachine => Bool;
+MacrostepDone(m) ==
+    LET md_sel == SelectEventlessTransitions(m)
+    IN  ~Fires(md_sel) /\ m.intq.len + Len(md_sel.raise) = 0
+
+\* AppendixD.tla's Settled.
+\* @type: Bool;
+Settled == phase = "loop" /\ MacrostepDone(Machine) /\ externalQueue.len = 0
+
+\* @type: $fresult => Bool;
+Becomes(r) ==
+    /\ active' = r.m.conf
+    /\ recorded' = r.m.hist
+    /\ datamodel' = r.m.data
+    /\ internalQueue' = r.m.intq
+    /\ externalQueue' = r.m.extq
+    /\ delayed' = r.m.delayed
+    /\ currentEvent' = r.m.event
+    /\ phase' = r.m.phase
+    /\ told' = r.told
+
+\* AppendixD.tla's Init.
+\* @type: Bool;
+Init ==
+    /\ active = Unstarted.conf
+    /\ recorded = Unstarted.hist
+    /\ datamodel = Unstarted.data
+    /\ internalQueue = Unstarted.intq
+    /\ externalQueue = Unstarted.extq
+    /\ delayed = Unstarted.delayed
+    /\ currentEvent = Unstarted.event
+    /\ phase = Unstarted.phase
+    /\ told = NoTold
+    /\ arrived = 0
+    /\ outcome = None
+
+\* AppendixD.tla's StartFrom.
+\* @type: $fmachine => $fresult;
+StartFrom(m) ==
+    LET st_b == [m EXCEPT !.phase = "loop"]
+        st_bound == RunBlock("datamodel", st_b)
+        st_nd1a == [st_bound EXCEPT !.conf.s_Idle = TRUE]
+        st_nd1 == st_nd1a
+        st_nr20a == [st_bound EXCEPT !.conf.s_Idle = TRUE]
+        st_nr20 == st_nr20a
+        st_entered == IF EntryOrder THEN st_nd1 ELSE st_nr20
+        st_entrySeq == <<"Idle">>
+    IN  [m |-> st_entered,
+        told |-> [NoTold EXCEPT !.fired = <<70>>, !.entered = st_entrySeq,
+                                !.called = st_entered.calls]]
+
+\* @type: Bool;
+CanStart == phase = "start"
+\* @type: $fresult;
+StartResult == StartFrom(Machine)
+
+\* @type: $fselection;
+EventlessSelection == SelectEventlessTransitions(Machine)
+
+\* @type: Bool;
+CanEventless == phase = "loop" /\ Fires(EventlessSelection)
+\* @type: $fresult;
+EventlessResult == NextInMacrostep(Machine)
+
+\* @type: Bool;
+CanInternal ==
+    /\ phase = "loop"
+    /\ ~Fires(EventlessSelection)
+    /\ internalQueue.len + Len(EventlessSelection.raise) # 0
+\* @type: $fresult;
+InternalResult == NextInMacrostep(Machine)
+
+\* @type: Bool;
+CanExternal ==
+    /\ phase = "loop"
+    /\ externalQueue.len # 0
+    /\ RunToCompletion => MacrostepDone(Machine)
+\* @type: $fresult;
+ExternalResult == TakeEvent([Machine EXCEPT !.extq = QueueTail(@), !.event = externalQueue.s1])
+
+\* @type: Bool;
+CanStop == phase = "exit"
+
+\* AppendixD.tla's StopResult.
+\* @type: $fresult;
+StopResult ==
+    LET sp_xr1 == IF active.s_Closed THEN [Machine EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
+        sp_xr2 == IF active.s_MemberExpired THEN [sp_xr1 EXCEPT !.conf.s_MemberExpired = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr1
+        sp_xr3 == IF active.s_MemberActive THEN [RunBlock("onexit MemberActive", sp_xr2) EXCEPT !.conf.s_MemberActive = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr2
+        sp_xr4 == IF active.s_GroupStopped THEN [sp_xr3 EXCEPT !.conf.s_GroupStopped = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr3
+        sp_xr5 == IF active.s_GroupRunning THEN [RunBlock("onexit GroupRunning", sp_xr4) EXCEPT !.conf.s_GroupRunning = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr4
+        sp_xr6 == IF active.s_GroupOpening THEN [sp_xr5 EXCEPT !.conf.s_GroupOpening = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr5
+        sp_xr7 == IF active.s_Held THEN [sp_xr6 EXCEPT !.conf.s_Held = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr6
+        sp_xr8 == IF active.s_Backoff THEN [RunBlock("onexit Backoff", sp_xr7) EXCEPT !.conf.s_Backoff = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr7
+        sp_xr9 == IF active.s_Departing THEN [sp_xr8 EXCEPT !.conf.s_Departing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr8
+        sp_xr10 == IF active.s_Released THEN [sp_xr9 EXCEPT !.conf.s_Released = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr9
+        sp_xr11 == IF active.s_Closing THEN [RunBlock("onexit Closing", sp_xr10) EXCEPT !.conf.s_Closing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr10
+        sp_xr12 == IF active.s_Established THEN [RunBlock("onexit Established", sp_xr11) EXCEPT !.conf.s_Established = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr11
+        sp_xr13 == IF active.s_SentInitAck THEN [RunBlock("onexit SentInitAck", sp_xr12) EXCEPT !.conf.s_SentInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr12
+        sp_xr14 == IF active.s_AwaitingInitSyn THEN [RunBlock("onexit AwaitingInitSyn", sp_xr13) EXCEPT !.conf.s_AwaitingInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr13
+        sp_xr15 == IF active.s_Accepting THEN [RunBlock("onexit Accepting", sp_xr14) EXCEPT !.conf.s_Accepting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr14
+        sp_xr16 == IF active.s_GotInitAck THEN [RunBlock("onexit GotInitAck", sp_xr15) EXCEPT !.conf.s_GotInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr15
+        sp_xr17 == IF active.s_SentInitSyn THEN [RunBlock("onexit SentInitSyn", sp_xr16) EXCEPT !.conf.s_SentInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr16
+        sp_xr18 == IF active.s_Opening THEN [RunBlock("onexit Opening", sp_xr17) EXCEPT !.conf.s_Opening = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr17
+        sp_xr19 == IF active.s_Dialing THEN [RunBlock("onexit Dialing", sp_xr18) EXCEPT !.conf.s_Dialing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr18
+        sp_xr20 == IF active.s_Idle THEN [sp_xr19 EXCEPT !.conf.s_Idle = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xr19
+        sp_xo1 == IF active.s_Idle THEN [Machine EXCEPT !.conf.s_Idle = IF ExitOneByOne THEN FALSE ELSE @] ELSE Machine
+        sp_xo2 == IF active.s_Dialing THEN [RunBlock("onexit Dialing", sp_xo1) EXCEPT !.conf.s_Dialing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo1
+        sp_xo3 == IF active.s_Opening THEN [RunBlock("onexit Opening", sp_xo2) EXCEPT !.conf.s_Opening = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo2
+        sp_xo4 == IF active.s_SentInitSyn THEN [RunBlock("onexit SentInitSyn", sp_xo3) EXCEPT !.conf.s_SentInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo3
+        sp_xo5 == IF active.s_GotInitAck THEN [RunBlock("onexit GotInitAck", sp_xo4) EXCEPT !.conf.s_GotInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo4
+        sp_xo6 == IF active.s_Accepting THEN [RunBlock("onexit Accepting", sp_xo5) EXCEPT !.conf.s_Accepting = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo5
+        sp_xo7 == IF active.s_AwaitingInitSyn THEN [RunBlock("onexit AwaitingInitSyn", sp_xo6) EXCEPT !.conf.s_AwaitingInitSyn = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo6
+        sp_xo8 == IF active.s_SentInitAck THEN [RunBlock("onexit SentInitAck", sp_xo7) EXCEPT !.conf.s_SentInitAck = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo7
+        sp_xo9 == IF active.s_Established THEN [RunBlock("onexit Established", sp_xo8) EXCEPT !.conf.s_Established = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo8
+        sp_xo10 == IF active.s_Closing THEN [RunBlock("onexit Closing", sp_xo9) EXCEPT !.conf.s_Closing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo9
+        sp_xo11 == IF active.s_Released THEN [sp_xo10 EXCEPT !.conf.s_Released = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo10
+        sp_xo12 == IF active.s_Departing THEN [sp_xo11 EXCEPT !.conf.s_Departing = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo11
+        sp_xo13 == IF active.s_Backoff THEN [RunBlock("onexit Backoff", sp_xo12) EXCEPT !.conf.s_Backoff = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo12
+        sp_xo14 == IF active.s_Held THEN [sp_xo13 EXCEPT !.conf.s_Held = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo13
+        sp_xo15 == IF active.s_GroupOpening THEN [sp_xo14 EXCEPT !.conf.s_GroupOpening = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo14
+        sp_xo16 == IF active.s_GroupRunning THEN [RunBlock("onexit GroupRunning", sp_xo15) EXCEPT !.conf.s_GroupRunning = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo15
+        sp_xo17 == IF active.s_GroupStopped THEN [sp_xo16 EXCEPT !.conf.s_GroupStopped = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo16
+        sp_xo18 == IF active.s_MemberActive THEN [RunBlock("onexit MemberActive", sp_xo17) EXCEPT !.conf.s_MemberActive = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo17
+        sp_xo19 == IF active.s_MemberExpired THEN [sp_xo18 EXCEPT !.conf.s_MemberExpired = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo18
+        sp_xo20 == IF active.s_Closed THEN [sp_xo19 EXCEPT !.conf.s_Closed = IF ExitOneByOne THEN FALSE ELSE @] ELSE sp_xo19
+        sp_stopped == IF ExitOrder THEN sp_xr20 ELSE sp_xo20
+        sp_seq == IF ExitOrder THEN (IF active.s_Closed THEN <<"Closed">> ELSE <<>>) \o (IF active.s_MemberExpired THEN <<"MemberExpired">> ELSE <<>>) \o (IF active.s_MemberActive THEN <<"MemberActive">> ELSE <<>>) \o (IF active.s_GroupStopped THEN <<"GroupStopped">> ELSE <<>>) \o (IF active.s_GroupRunning THEN <<"GroupRunning">> ELSE <<>>) \o (IF active.s_GroupOpening THEN <<"GroupOpening">> ELSE <<>>) \o (IF active.s_Held THEN <<"Held">> ELSE <<>>) \o (IF active.s_Backoff THEN <<"Backoff">> ELSE <<>>) \o (IF active.s_Departing THEN <<"Departing">> ELSE <<>>) \o (IF active.s_Released THEN <<"Released">> ELSE <<>>) \o (IF active.s_Closing THEN <<"Closing">> ELSE <<>>) \o (IF active.s_Established THEN <<"Established">> ELSE <<>>) \o (IF active.s_SentInitAck THEN <<"SentInitAck">> ELSE <<>>) \o (IF active.s_AwaitingInitSyn THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF active.s_Accepting THEN <<"Accepting">> ELSE <<>>) \o (IF active.s_GotInitAck THEN <<"GotInitAck">> ELSE <<>>) \o (IF active.s_SentInitSyn THEN <<"SentInitSyn">> ELSE <<>>) \o (IF active.s_Opening THEN <<"Opening">> ELSE <<>>) \o (IF active.s_Dialing THEN <<"Dialing">> ELSE <<>>) \o (IF active.s_Idle THEN <<"Idle">> ELSE <<>>) ELSE (IF active.s_Idle THEN <<"Idle">> ELSE <<>>) \o (IF active.s_Dialing THEN <<"Dialing">> ELSE <<>>) \o (IF active.s_Opening THEN <<"Opening">> ELSE <<>>) \o (IF active.s_SentInitSyn THEN <<"SentInitSyn">> ELSE <<>>) \o (IF active.s_GotInitAck THEN <<"GotInitAck">> ELSE <<>>) \o (IF active.s_Accepting THEN <<"Accepting">> ELSE <<>>) \o (IF active.s_AwaitingInitSyn THEN <<"AwaitingInitSyn">> ELSE <<>>) \o (IF active.s_SentInitAck THEN <<"SentInitAck">> ELSE <<>>) \o (IF active.s_Established THEN <<"Established">> ELSE <<>>) \o (IF active.s_Closing THEN <<"Closing">> ELSE <<>>) \o (IF active.s_Released THEN <<"Released">> ELSE <<>>) \o (IF active.s_Departing THEN <<"Departing">> ELSE <<>>) \o (IF active.s_Backoff THEN <<"Backoff">> ELSE <<>>) \o (IF active.s_Held THEN <<"Held">> ELSE <<>>) \o (IF active.s_GroupOpening THEN <<"GroupOpening">> ELSE <<>>) \o (IF active.s_GroupRunning THEN <<"GroupRunning">> ELSE <<>>) \o (IF active.s_GroupStopped THEN <<"GroupStopped">> ELSE <<>>) \o (IF active.s_MemberActive THEN <<"MemberActive">> ELSE <<>>) \o (IF active.s_MemberExpired THEN <<"MemberExpired">> ELSE <<>>) \o (IF active.s_Closed THEN <<"Closed">> ELSE <<>>)
+    IN  [m |-> [sp_stopped EXCEPT !.conf = Inactive, !.phase = "end"],
+        told |-> [NoTold EXCEPT !.exited = sp_seq, !.called = sp_stopped.calls]]
+
+\* AppendixD.tla's StopOutcome: the first top-level final state active.
+\* @type: Str;
+StopOutcome == IF active.s_Closed THEN "Closed" ELSE None
+
+\* AppendixD.tla's CutHere.
+\* @type: Bool;
+CutHere ==
+    \/ CanStart /\ StartResult.m.cut
+    \/ phase = "loop" /\ EventlessSelection.cut
+    \/ CanEventless /\ EventlessResult.m.cut
+    \/ CanInternal /\ InternalResult.m.cut
+    \/ CanExternal /\ ExternalResult.m.cut
+    \/ CanStop /\ StopResult.m.cut
+
+\* The cut a step of the loop can reach. The start, the loop and the exit
+\* are distinct phases, so CutHere under a step's guard is its own phase's
+\* part; the loop's steps share all of the loop's, since an eventless step
+\* and an external one are both enabled where RunToCompletion is taken out.
+\* Each step carries only its phase's cut, so a symbolic run does not
+\* expand the other phases' results in it (docs/adr/0156, D17, decision 7).
+\* @type: Bool;
+CutInLoop ==
+    \/ EventlessSelection.cut
+    \/ (CanEventless \/ CanInternal) /\ EventlessResult.m.cut
+    \/ CanExternal /\ ExternalResult.m.cut
+
+\* @type: Bool;
+Start == CanStart /\ ~StartResult.m.cut /\ Becomes(StartResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* AppendixD.tla's Eventless and Internal, which the trace and properties
+\* modules name; Step takes them as Macrostep.
+\* @type: Bool;
+Eventless == CanEventless /\ ~CutInLoop /\ Becomes(EventlessResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+Internal == CanInternal /\ ~CutInLoop /\ Becomes(InternalResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* Eventless \/ Internal: both results are NextInMacrostep(Machine), so the
+\* step is written with it once.
+\* @type: Bool;
+Macrostep ==
+    /\ CanEventless \/ CanInternal
+    /\ ~CutInLoop
+    /\ Becomes(EventlessResult)
+    /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+External == CanExternal /\ ~CutInLoop /\ Becomes(ExternalResult) /\ UNCHANGED <<arrived, outcome>>
+
+\* @type: Bool;
+Stop ==
+    CanStop /\ ~StopResult.m.cut /\ Becomes(StopResult) /\ outcome' = StopOutcome /\ UNCHANGED arrived
+
+\* AppendixD.tla's Due, of a place i the delayed sends hold.
+\* @type: Int => Bool;
+Due(i) ==
+    /\ phase = "loop"
+    /\ i <= delayed.len
+    /\ ArriveSettled => Settled
+    /\ externalQueue' = QueueCat(externalQueue, <<DelayedAt(delayed, i).event>>)
+    /\ delayed' = DelayedRemove(delayed, i)
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, datamodel, internalQueue, currentEvent,
+                   phase, arrived, outcome>>
+
+\* AppendixD.tla's Arrive.
+\* @type: $event => Bool;
+Arrive(e) ==
+    /\ phase = "loop"
+    /\ IF ArriveSettled THEN Settled ELSE arrived < MaxOutside
+    /\ externalQueue' = QueueCat(externalQueue, <<e>>)
+    /\ arrived' = IF ArriveSettled THEN arrived ELSE arrived + 1
+    /\ told' = NoTold
+    /\ UNCHANGED <<active, recorded, datamodel, internalQueue, delayed,
+                   currentEvent, phase, outcome>>
+
+\* @type: Bool;
+Step == Start \/ Macrostep \/ External \/ Stop
+
+\* @type: Bool;
+Next ==
+    \/ Step
+    \/ \E i \in 1..DelayedCapacity : Due(i)
+    \/ \E e \in Outside : Arrive(e)
+
+\* @type: Bool;
+Spec == Init /\ [][Next]_vars
+
+\* AppendixD.tla's Moves.
+\* @type: $fresult => Bool;
+Moves(r) == Kept(r.m) # Machine \/ r.told # told
+
+\* AppendixD.tla's StepEnabled.
+\* @type: Bool;
+StepEnabled ==
+    \/ CanStart /\ Moves(StartResult)
+    \/ CanEventless /\ Moves(EventlessResult)
+    \/ CanInternal /\ Moves(InternalResult)
+    \/ CanExternal /\ Moves(ExternalResult)
+    \/ CanStop /\ (Moves(StopResult) \/ StopOutcome # outcome)
+
+\* AppendixD.tla's LiveSpec.
+\* @type: Bool;
+LiveSpec == Spec /\ ([]<>(~StepEnabled) \/ []<><<Step>>_vars)
+
+\* AppendixD.tla's LegalConfiguration, of the configuration active holds.
+\* @type: Bool;
+OneChildOfScxml ==
+    (active.s_Idle \/ active.s_Dialing \/ active.s_Opening \/ active.s_SentInitSyn \/ active.s_GotInitAck \/ active.s_Accepting \/ active.s_AwaitingInitSyn \/ active.s_SentInitAck \/ active.s_Established \/ active.s_Closing \/ active.s_Released \/ active.s_Departing \/ active.s_Backoff \/ active.s_Held \/ active.s_GroupOpening \/ active.s_GroupRunning \/ active.s_GroupStopped \/ active.s_MemberActive \/ active.s_MemberExpired \/ active.s_Closed) => (IF active.s_Idle THEN 1 ELSE 0) + (IF active.s_Dialing THEN 1 ELSE 0) + (IF active.s_Opening THEN 1 ELSE 0) + (IF active.s_Accepting THEN 1 ELSE 0) + (IF active.s_Established THEN 1 ELSE 0) + (IF active.s_Closing THEN 1 ELSE 0) + (IF active.s_Released THEN 1 ELSE 0) + (IF active.s_Departing THEN 1 ELSE 0) + (IF active.s_Backoff THEN 1 ELSE 0) + (IF active.s_Held THEN 1 ELSE 0) + (IF active.s_GroupOpening THEN 1 ELSE 0) + (IF active.s_GroupRunning THEN 1 ELSE 0) + (IF active.s_GroupStopped THEN 1 ELSE 0) + (IF active.s_MemberActive THEN 1 ELSE 0) + (IF active.s_MemberExpired THEN 1 ELSE 0) + (IF active.s_Closed THEN 1 ELSE 0) = 1
+\* @type: Bool;
+OneChildOfCompound ==
+    /\ active.s_Opening => (IF active.s_SentInitSyn THEN 1 ELSE 0) + (IF active.s_GotInitAck THEN 1 ELSE 0) = 1
+    /\ active.s_Accepting => (IF active.s_AwaitingInitSyn THEN 1 ELSE 0) + (IF active.s_SentInitAck THEN 1 ELSE 0) = 1
+\* @type: Bool;
+EveryChildOfParallel == TRUE
+\* @type: Bool;
+AncestorsClosed ==
+    /\ active.s_SentInitSyn => active.s_Opening
+    /\ active.s_GotInitAck => active.s_Opening
+    /\ active.s_AwaitingInitSyn => active.s_Accepting
+    /\ active.s_SentInitAck => active.s_Accepting
+\* No history is a state active holds.
+\* @type: Bool;
+NoPseudoState == TRUE
+
+\* @type: Bool;
+LegalConfiguration ==
+    /\ OneChildOfScxml
+    /\ OneChildOfCompound
+    /\ EveryChildOfParallel
+    /\ AncestorsClosed
+    /\ NoPseudoState
+
+\* AppendixD.tla's ChildrenExitFirst.
+\* @type: Bool;
+ChildrenExitFirst ==
+    \A i, j \in DOMAIN told.exited :
+        i < j => <<told.exited[j], told.exited[i]>> \notin DescendantPairs
+
+\* AppendixD.tla's ParentsEnterFirst.
+\* @type: Bool;
+ParentsEnterFirst ==
+    \A i, j \in DOMAIN told.entered :
+        i < j => <<told.entered[i], told.entered[j]>> \notin DescendantPairs
+
+====

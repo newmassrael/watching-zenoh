@@ -46,9 +46,28 @@ pub enum PeerTargetError {
     Empty,
     /// The identity has more than [`MAX_PEER_ID_BYTES`] bytes.
     TooLong(usize),
-    /// The session's policy that admits the call is off (`targeted-query` for a query,
-    /// `targeted-publication` for a put, a delete or a publisher), so it may name no node.
-    PolicyOff,
+    /// The session's policy that admits the call is off, so it may name no node: the policy
+    /// the call is admitted by.
+    PolicyOff(TargetPolicy),
+}
+
+/// The policy a call addressed to one node is admitted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetPolicy {
+    /// `targeted-query`, for a query.
+    Query,
+    /// `targeted-publication`, for a put, a delete or a publisher.
+    Publication,
+}
+
+impl TargetPolicy {
+    /// The policy's id, as a document and a refusal name it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Query => "targeted-query",
+            Self::Publication => "targeted-publication",
+        }
+    }
 }
 
 impl core::fmt::Display for PeerTargetError {
@@ -59,9 +78,11 @@ impl core::fmt::Display for PeerTargetError {
                 f,
                 "a query target of {n} bytes is longer than the {MAX_PEER_ID_BYTES} a node identity has"
             ),
-            Self::PolicyOff => f.write_str(
+            Self::PolicyOff(policy) => write!(
+                f,
                 "this session does not let the call be addressed to one node \
-                 (policy targeted-query or targeted-publication is off)",
+                 (policy {} is off)",
+                policy.id()
             ),
         }
     }
@@ -80,15 +101,19 @@ pub const fn check(zid: &[u8]) -> Result<(), PeerTargetError> {
     }
 }
 
-/// `target` admitted by a policy that is `enabled`, or the reason it is not: no target is always
-/// admitted, and a target is admitted only when the policy is on and its shape is a node
-/// identity's.
-pub const fn admit(target: Option<&[u8]>, enabled: bool) -> Result<(), PeerTargetError> {
+/// `target` admitted by the policy `policy`, which is `enabled`, or the reason it is not: no
+/// target is always admitted, and a target is admitted only when the policy is on and its shape
+/// is a node identity's.
+pub const fn admit(
+    target: Option<&[u8]>,
+    enabled: bool,
+    policy: TargetPolicy,
+) -> Result<(), PeerTargetError> {
     match target {
         None => Ok(()),
         Some(zid) => {
             if !enabled {
-                return Err(PeerTargetError::PolicyOff);
+                return Err(PeerTargetError::PolicyOff(policy));
             }
             check(zid)
         }
@@ -115,7 +140,7 @@ pub const fn admit_by(
     target: Option<&[u8]>,
     policy: &crate::policy::SessionPolicy,
 ) -> Result<(), PeerTargetError> {
-    admit(target, policy.targeted_query())
+    admit(target, policy.targeted_query(), TargetPolicy::Query)
 }
 
 /// [`admit`] by the `targeted-publication` policy of `policy`, the snapshot of the session a put
@@ -124,7 +149,11 @@ pub const fn admit_publication_by(
     target: Option<&[u8]>,
     policy: &crate::policy::SessionPolicy,
 ) -> Result<(), PeerTargetError> {
-    admit(target, policy.targeted_publication())
+    admit(
+        target,
+        policy.targeted_publication(),
+        TargetPolicy::Publication,
+    )
 }
 
 #[cfg(test)]
@@ -133,8 +162,8 @@ mod tests {
 
     #[test]
     fn no_target_is_admitted_whatever_the_policy() {
-        assert_eq!(admit(None, false), Ok(()));
-        assert_eq!(admit(None, true), Ok(()));
+        assert_eq!(admit(None, false, TargetPolicy::Query), Ok(()));
+        assert_eq!(admit(None, true, TargetPolicy::Publication), Ok(()));
         assert_eq!(
             admit_by(None, &crate::policy::SessionPolicy::defaults()),
             Ok(())
@@ -162,8 +191,11 @@ mod tests {
     #[test]
     fn a_target_needs_the_policy_on() {
         let zid = [7u8; 16];
-        assert_eq!(admit(Some(&zid), false), Err(PeerTargetError::PolicyOff));
-        assert_eq!(admit(Some(&zid), true), Ok(()));
+        assert_eq!(
+            admit(Some(&zid), false, TargetPolicy::Query),
+            Err(PeerTargetError::PolicyOff(TargetPolicy::Query))
+        );
+        assert_eq!(admit(Some(&zid), true, TargetPolicy::Query), Ok(()));
         let defaults = crate::policy::SessionPolicy::defaults();
         assert_eq!(
             admit_by(Some(&zid), &defaults).is_ok(),
@@ -190,7 +222,10 @@ mod tests {
         assert_eq!(admit_by(Some(&zid), &on), Ok(()));
         let no_zid: [u8; 0] = [];
         assert_eq!(admit_by(Some(&no_zid), &on), Err(PeerTargetError::Empty));
-        assert_eq!(admit_by(Some(&zid), &off), Err(PeerTargetError::PolicyOff));
+        assert_eq!(
+            admit_by(Some(&zid), &off),
+            Err(PeerTargetError::PolicyOff(TargetPolicy::Query))
+        );
     }
 
     /// A write's target is admitted by `targeted-publication` alone: `targeted-query` on admits
@@ -217,7 +252,7 @@ mod tests {
             .expect("the domain holds both values");
         assert_eq!(
             admit_publication_by(Some(&zid), &queries),
-            Err(PeerTargetError::PolicyOff)
+            Err(PeerTargetError::PolicyOff(TargetPolicy::Publication))
         );
         assert_eq!(admit_by(Some(&zid), &queries), Ok(()));
         let mut writes = queries;
@@ -230,12 +265,55 @@ mod tests {
         assert_eq!(admit_publication_by(Some(&zid), &writes), Ok(()));
         assert_eq!(
             admit_by(Some(&zid), &writes),
-            Err(PeerTargetError::PolicyOff)
+            Err(PeerTargetError::PolicyOff(TargetPolicy::Query))
         );
         let no_zid: [u8; 0] = [];
         assert_eq!(
             admit_publication_by(Some(&no_zid), &writes),
             Err(PeerTargetError::Empty)
+        );
+    }
+
+    /// A refusal names the policy that refused the call, the words a caller matches on. Turned
+    /// red by a refusal that names both policies whichever one refused.
+    #[test]
+    fn a_refusal_names_the_policy_that_refused() {
+        use core::fmt::Write as _;
+
+        struct Text {
+            bytes: [u8; 128],
+            len: usize,
+        }
+        impl core::fmt::Write for Text {
+            fn write_str(&mut self, s: &str) -> core::fmt::Result {
+                let end = self.len + s.len();
+                self.bytes
+                    .get_mut(self.len..end)
+                    .ok_or(core::fmt::Error)?
+                    .copy_from_slice(s.as_bytes());
+                self.len = end;
+                Ok(())
+            }
+        }
+        fn shown(refusal: PeerTargetError, words: &str, not: &str) {
+            let mut text = Text {
+                bytes: [0; 128],
+                len: 0,
+            };
+            write!(text, "{refusal}").expect("the refusal fits");
+            let text = core::str::from_utf8(&text.bytes[..text.len]).expect("text");
+            assert!(text.contains(words), "{text}");
+            assert!(!text.contains(not), "{text}");
+        }
+        shown(
+            PeerTargetError::PolicyOff(TargetPolicy::Query),
+            "policy targeted-query is off",
+            "targeted-publication",
+        );
+        shown(
+            PeerTargetError::PolicyOff(TargetPolicy::Publication),
+            "policy targeted-publication is off",
+            "targeted-query",
         );
     }
 
@@ -249,7 +327,13 @@ mod tests {
             Err(PeerTargetError::TooLong(MAX_PEER_ID_BYTES + 1))
         );
         // The shape is judged after the policy: an off policy says so first.
-        assert_eq!(admit(Some(&[]), false), Err(PeerTargetError::PolicyOff));
-        assert_eq!(admit(Some(&[]), true), Err(PeerTargetError::Empty));
+        assert_eq!(
+            admit(Some(&[]), false, TargetPolicy::Publication),
+            Err(PeerTargetError::PolicyOff(TargetPolicy::Publication))
+        );
+        assert_eq!(
+            admit(Some(&[]), true, TargetPolicy::Publication),
+            Err(PeerTargetError::Empty)
+        );
     }
 }

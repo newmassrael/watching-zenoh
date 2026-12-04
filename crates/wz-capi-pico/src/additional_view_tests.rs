@@ -15,6 +15,14 @@
 
 use core::mem::{align_of, offset_of, size_of};
 
+// The view's blocks of imports name no library here: the core's own exports in the test executable
+// are what they resolve to.
+macro_rules! core_imports {
+    (extern "C" { $($items:tt)* }) => {
+        extern "C" { $($items)* }
+    };
+}
+
 // The view compiled into the core's tests, where only what this module names of it is used.
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico-ext/src/core_view.rs"]

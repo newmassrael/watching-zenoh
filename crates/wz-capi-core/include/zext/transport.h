@@ -227,7 +227,7 @@ typedef struct zext_moved_transport_t {
  * library's table is zero: a call the program sets and the library does not
  * have is refused rather than left uncalled.
  * Requires: app-transport (every door of the program's transport). Experimental. */
-#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
+#if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_new(zext_owned_transport_t *this_,
                    const zext_transport_t *transport);
@@ -260,7 +260,7 @@ zext_transport_received(const zext_loaned_transport_t *transport,
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_event(const zext_loaned_transport_t *transport, zext_link_t link,
                      zext_link_event_t event);
-#endif /* WZ_FEATURE_APP_TRANSPORT */
+#endif /* ZEXT_FEATURE_APP_TRANSPORT */
 
 /* Why a link went: a kind, and the stack's own number for it (errno, a
  * Winsock code, the program's own), 0 for none. Both engines read a socket's
@@ -283,7 +283,7 @@ typedef struct zext_link_cause_t {
  * struct or a kind no ZEXT_LINK_CAUSE_* names; ZEXT_ERR_UNSUPPORTED for a
  * longer struct with a byte set past this library's; ZEXT_ERR_LINK_UNKNOWN,
  * or ZEXT_ERR_LINK_CLOSED for a link already closed, its cause not taken. */
-#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
+#if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_transport_failed(const zext_loaned_transport_t *transport,
                       zext_link_t link, const zext_link_cause_t *cause);
@@ -308,7 +308,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_transport_null(zext_owned_transport_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_transport_check(const zext_owned_transport_t *this_);
-#endif /* WZ_FEATURE_APP_TRANSPORT */
+#endif /* ZEXT_FEATURE_APP_TRANSPORT */
 
 /* The local binding of a group link, read for the program's stack. The
  * program's open of a ZEXT_LINK_GROUP is handed the group's locator, whose
@@ -343,7 +343,7 @@ typedef struct zext_group_binding_t {
  * build does not read (bind= without the multicast-locator-keys capability)
  * and for a group of a kind other than UDP. Nothing is written on a refusal.
  * Requires: app-transport. Experimental. */
-#if defined(WZ_FEATURE_APP_TRANSPORT) && WZ_FEATURE_APP_TRANSPORT == 1
+#if defined(ZEXT_FEATURE_APP_TRANSPORT) && ZEXT_FEATURE_APP_TRANSPORT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_group_binding_from_locator(zext_group_binding_t *out, const char *locator);
 #endif

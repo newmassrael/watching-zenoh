@@ -1,4 +1,4 @@
-# socket2 0.6.3 as patched by wz
+# socket2 0.6.3 as patched here
 
 This directory is `socket2` 0.6.3 from crates.io (MIT OR Apache-2.0, see `LICENSE-MIT` and
 `LICENSE-APACHE`), with one change, selected by `[patch.crates-io]` in `crates/Cargo.toml`.
@@ -20,8 +20,8 @@ keepalives after this period") and no `TCP_KEEPALIVE`, so the option exists ther
 name. The patch does not use it yet: that would define a constant `libc` does not carry, which is
 what the upstream change is for.
 
-wz itself never sets or reads the keep-alive idle time through `socket2` (no call in `crates/`), so
-no wz behaviour depends on it.
+The crates that take this copy never set or read the keep-alive idle time through `socket2` (no
+call in `crates/`), so none of their behaviour depends on it.
 
 ## Removal
 

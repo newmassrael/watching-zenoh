@@ -107,7 +107,7 @@ zext_segment_piece_fn(const uint8_t *piece, size_t len, void *context);
  * (-75) for text that is not UTF-8 or an unknown rollover;
  * ZEXT_ERR_CONFIG_INVALID_VALUE (-89) for a profile or values text that is
  * refused. */
-#if defined(WZ_FEATURE_SEGMENT_SENDER) && WZ_FEATURE_SEGMENT_SENDER == 1
+#if defined(ZEXT_FEATURE_SEGMENT_SENDER) && ZEXT_FEATURE_SEGMENT_SENDER == 1
 ZEXT_API z_result_t ZEXT_CALL zext_segment_sender_new(
     zext_owned_segment_sender_t *this_, const char *profile_json,
     const char *values_json, uint64_t first_transfer,
@@ -166,7 +166,7 @@ ZEXT_API void ZEXT_CALL
 zext_internal_segment_sender_null(zext_owned_segment_sender_t *this_);
 ZEXT_API bool ZEXT_CALL
 zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
-#endif /* WZ_FEATURE_SEGMENT_SENDER */
+#endif /* ZEXT_FEATURE_SEGMENT_SENDER */
 
 /* ================================================ a locality, an encoding
  *
@@ -180,7 +180,7 @@ zext_internal_segment_sender_check(const zext_owned_segment_sender_t *this_);
  * itself: whether locality admits the session's own traffic, and whether it
  * admits the traffic of other sessions. A value zenoh-pico does not name
  * admits both, as its predicates' default arms do. */
-#if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
+#if defined(ZEXT_FEATURE_LOCALITY_CHECK) && ZEXT_FEATURE_LOCALITY_CHECK == 1
 ZEXT_API bool ZEXT_CALL zext_locality_allows_local(z_locality_t locality);
 ZEXT_API bool ZEXT_CALL zext_locality_allows_remote(z_locality_t locality);
 #endif
@@ -207,7 +207,7 @@ typedef struct zext_encoding_parts_t {
 /* The parts of encoding, in out. A NULL encoding reads as the default it is
  * taken for, zenoh/bytes with no schema. Z_OK; ZEXT_ERR_NULL for a NULL out;
  * Z_EINVAL for a struct_size short of the struct, nothing written. */
-#if defined(WZ_FEATURE_ENCODING_PARTS) && WZ_FEATURE_ENCODING_PARTS == 1
+#if defined(ZEXT_FEATURE_ENCODING_PARTS) && ZEXT_FEATURE_ENCODING_PARTS == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_encoding_get_parts(const z_loaned_encoding_t *encoding,
                         zext_encoding_parts_t *out);
@@ -373,10 +373,10 @@ typedef struct zext_publisher_options_t {
  * for a NULL session or publisher; then each policy. The report is written
  * last, on every path that read the struct; a short report is Z_EINVAL.
  * Requires: any of publication-options, publish-retry, switch-doors. */
-#if (defined(WZ_FEATURE_PUBLICATION_OPTIONS) && \
-     WZ_FEATURE_PUBLICATION_OPTIONS == 1) || \
-    (defined(WZ_FEATURE_PUBLISH_RETRY) && WZ_FEATURE_PUBLISH_RETRY == 1) || \
-    (defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1)
+#if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+     ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
+    (defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1) || \
+    (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1)
 /* Nothing stated, written no further than struct_size, which is kept. */
 ZEXT_API void ZEXT_CALL zext_put_options_default(zext_put_options_t *options);
 ZEXT_API z_result_t ZEXT_CALL
@@ -385,9 +385,9 @@ zext_put(const z_loaned_session_t *session, const z_loaned_keyexpr_t *keyexpr,
          const zext_put_options_t *ext);
 #endif
 /* Requires: any of publication-options, publish-retry. */
-#if (defined(WZ_FEATURE_PUBLICATION_OPTIONS) && \
-     WZ_FEATURE_PUBLICATION_OPTIONS == 1) || \
-    (defined(WZ_FEATURE_PUBLISH_RETRY) && WZ_FEATURE_PUBLISH_RETRY == 1)
+#if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+     ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
+    (defined(ZEXT_FEATURE_PUBLISH_RETRY) && ZEXT_FEATURE_PUBLISH_RETRY == 1)
 ZEXT_API void ZEXT_CALL
 zext_delete_options_default(zext_delete_options_t *options);
 ZEXT_API void ZEXT_CALL
@@ -424,9 +424,9 @@ zext_publisher_delete(const z_loaned_publisher_t *publisher,
  * publisher is a valid out-parameter, and a refused declaration leaves
  * publisher null.
  * Requires: any of publication-options, switch-doors. */
-#if (defined(WZ_FEATURE_PUBLICATION_OPTIONS) && \
-     WZ_FEATURE_PUBLICATION_OPTIONS == 1) || \
-    (defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1)
+#if (defined(ZEXT_FEATURE_PUBLICATION_OPTIONS) && \
+     ZEXT_FEATURE_PUBLICATION_OPTIONS == 1) || \
+    (defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1)
 /* Nothing stated, written no further than struct_size, which is kept. */
 ZEXT_API void ZEXT_CALL
 zext_publisher_options_default(zext_publisher_options_t *options);
@@ -462,7 +462,7 @@ typedef struct zext_publisher_settings_t {
   uint8_t reserved[7];
 } zext_publisher_settings_t;
 
-#if defined(WZ_FEATURE_PUBLISHER_SETTINGS) && WZ_FEATURE_PUBLISHER_SETTINGS == 1
+#if defined(ZEXT_FEATURE_PUBLISHER_SETTINGS) && ZEXT_FEATURE_PUBLISHER_SETTINGS == 1
 /* Writes every member, stated naming them all. Z_OK; ZEXT_ERR_NULL for a NULL
  * publisher or out; Z_EINVAL for a struct_size short of the struct. */
 ZEXT_API z_result_t ZEXT_CALL

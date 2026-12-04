@@ -1109,6 +1109,54 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
+/// that implementation's own behaviour ([`SessionPolicy::of_original`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Original {
+    /// `zenoh-pico`.
+    ZenohPico,
+    /// `zenoh-c`.
+    ZenohC,
+    /// `zenoh`.
+    Zenoh,
+}
+
+impl Original {
+    /// The original as the declaration names it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ZenohPico => "zenoh-pico",
+            Self::ZenohC => "zenoh-c",
+            Self::Zenoh => "zenoh",
+        }
+    }
+}
+
+/// Each policy whose value in an original's own build is not its declared default: the
+/// policy, the original and that value.
+pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
+    ("handshake-cookie", Original::ZenohPico, "fixed"),
+    ("local-subscriber", Original::ZenohC, "on"),
+    ("local-subscriber", Original::Zenoh, "on"),
+    ("local-queryable", Original::ZenohC, "on"),
+    ("local-queryable", Original::Zenoh, "on"),
+    ("scout-wildcard-ask", Original::ZenohC, "on"),
+    ("scout-wildcard-ask", Original::Zenoh, "on"),
+    ("interest-future", Original::ZenohC, "on"),
+    ("interest-future", Original::Zenoh, "on"),
+    ("interest-answer", Original::ZenohC, "on"),
+    ("interest-answer", Original::Zenoh, "on"),
+];
+
+/// The value `original`'s own build gives the policy named `policy` where it is not the
+/// policy's declared default; `None` where it is, or where no policy is so named.
+pub fn original_default(policy: &str, original: Original) -> Option<&'static str> {
+    ORIGINAL_DEFAULTS
+        .iter()
+        .find(|(id, of, _)| *id == policy && *of == original)
+        .map(|(_, _, value)| *value)
+}
+
 /// The value of every policy, as one snapshot: what a creator resolved and handed the machines of
 /// its scope. A machine reads a policy only through the accessor of its field, never from the
 /// build. Each value lies inside the build's domain of its policy ([`PolicyValue::DOMAIN`]), and a
@@ -1295,6 +1343,10 @@ pub struct SessionPolicy {
     /// on those alone and fails with none (`vendor/zenoh-pico/src/session/scout.c` @
     /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
     scout_group_socket: ScoutGroupSocketBound,
+    /// `scout-wildcard-ask`. Upstream: zenoh-pico's scout opens a link per interface and
+    /// fails with none (`vendor/zenoh-pico/src/session/scout.c` @
+    /// `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
+    scout_wildcard_ask: ScoutWildcardAskBound,
     /// `scout-rx-verdicts`. Upstream: zenoh-pico's scout answers one error code for a
     /// datagram it does not take as a Hello and logs one line
     /// (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`).
@@ -1413,6 +1465,7 @@ impl SessionPolicy {
             advanced_time_grammar: Bound::build_default(),
             advanced_miss_self_retract: Bound::build_default(),
             scout_group_socket: Bound::build_default(),
+            scout_wildcard_ask: Bound::build_default(),
             scout_rx_verdicts: Bound::build_default(),
             scouting_ext_read_past: Bound::build_default(),
             tx_probe: Bound::build_default(),
@@ -1436,6 +1489,21 @@ impl SessionPolicy {
     /// does not call it; it reads the snapshot its creator handed it.
     pub const fn defaults() -> Self {
         Self::from_build()
+    }
+
+    /// The snapshot an ABI that stands in for `original` opens its sessions from: each policy
+    /// at that original's own value where it has one the build's domain holds and the build's
+    /// environment states none (the policy's `of_original`), else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        Self {
+            handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
+            local_queryable: Bound::inside(LocalQueryable::of_original(original)),
+            scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
+            interest_future: Bound::inside(InterestFuture::of_original(original)),
+            interest_answer: Bound::inside(InterestAnswer::of_original(original)),
+            ..Self::from_build()
+        }
     }
 
     /// `multicast-loopback` as this snapshot holds it.
@@ -2034,6 +2102,20 @@ impl SessionPolicy {
         value: ScoutGroupSocket,
     ) -> Result<(), OutsideDomain<ScoutGroupSocket>> {
         self.scout_group_socket = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `scout-wildcard-ask` as this snapshot holds it: `true` for `on`.
+    pub const fn scout_wildcard_ask(&self) -> bool {
+        self.scout_wildcard_ask.get().is_on()
+    }
+
+    /// Selects `scout-wildcard-ask`, when the build's domain holds `value`.
+    pub fn select_scout_wildcard_ask(
+        &mut self,
+        value: ScoutWildcardAsk,
+    ) -> Result<(), OutsideDomain<ScoutWildcardAsk>> {
+        self.scout_wildcard_ask = Bound::select(value)?;
         Ok(())
     }
 
@@ -4628,6 +4710,27 @@ impl PolicyValue for HandshakeCookie {
     }
 }
 
+impl HandshakeCookie {
+    /// Whether the build's environment states `handshake-cookie` (`WZ_POLICY_HANDSHAKE_COOKIE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HANDSHAKE_COOKIE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Fixed,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     HandshakeCookie::stated().is_some(),
     "a WZ_POLICY_* value is not one of its policy's choices"
@@ -5027,6 +5130,28 @@ impl LocalSubscriber {
     );
 }
 
+impl LocalSubscriber {
+    /// Whether the build's environment states `local-subscriber` (`WZ_POLICY_LOCAL_SUBSCRIBER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_SUBSCRIBER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     LocalSubscriber::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5147,6 +5272,28 @@ impl LocalQueryable {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LocalQueryable {
+    /// Whether the build's environment states `local-queryable` (`WZ_POLICY_LOCAL_QUERYABLE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_QUERYABLE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -5778,6 +5925,150 @@ impl PolicyField for ScoutGroupSocket {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.scout_group_socket.get()
+    }
+}
+
+/// `scout-wildcard-ask` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScoutWildcardAsk {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ScoutWildcardAsk {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ScoutWildcardAsk {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ScoutWildcardAsk> for bool {
+    fn from(value: ScoutWildcardAsk) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ScoutWildcardAsk {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `scout-wildcard-ask` is held: in no byte when its domain is one value.
+type ScoutWildcardAskBound = Bound<ScoutWildcardAsk, { ScoutWildcardAsk::HELD }>;
+
+impl PolicyValue for ScoutWildcardAsk {
+    const POLICY: &'static str = "scout-wildcard-ask";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "scout-wildcard-ask\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-scout-wildcard-ask"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ScoutWildcardAsk {
+    /// The domain the build states of `scout-wildcard-ask`, read as though it carried
+    /// `carries-scout-wildcard-ask`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl ScoutWildcardAsk {
+    /// Whether the build's environment states `scout-wildcard-ask` (`WZ_POLICY_SCOUT_WILDCARD_ASK`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
+const _: () = assert!(
+    ScoutWildcardAsk::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ScoutWildcardAsk>(ScoutWildcardAsk::DEFAULT as usize),
+    "the default of scout-wildcard-ask is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ScoutWildcardAsk {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_scout_wildcard_ask(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.scout_wildcard_ask.get()
     }
 }
 
@@ -6895,6 +7186,28 @@ impl InterestFuture {
     );
 }
 
+impl InterestFuture {
+    /// Whether the build's environment states `interest-future` (`WZ_POLICY_INTEREST_FUTURE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_FUTURE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     InterestFuture::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -7015,6 +7328,28 @@ impl InterestAnswer {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl InterestAnswer {
+    /// Whether the build's environment states `interest-answer` (`WZ_POLICY_INTEREST_ANSWER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_INTEREST_ANSWER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(
@@ -7780,7 +8115,7 @@ impl PolicyField for OutboundKeyCanon {
 
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 59;
+pub const POLICY_COUNT: usize = 60;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -7828,6 +8163,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<AdvancedTimeGrammar>(),
     PolicyEntry::of::<AdvancedMissSelfRetract>(),
     PolicyEntry::of::<ScoutGroupSocket>(),
+    PolicyEntry::of::<ScoutWildcardAsk>(),
     PolicyEntry::of::<ScoutRxVerdicts>(),
     PolicyEntry::of::<ScoutingExtReadPast>(),
     PolicyEntry::of::<TxProbe>(),
@@ -7896,6 +8232,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("advanced-miss-self-retract", "off"),
         Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-probe", "off"),
@@ -7916,7 +8253,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 59);
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 60);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -7971,6 +8308,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("advanced-time-grammar", "off"),
         Statement::new("advanced-miss-self-retract", "off"),
         Statement::new("scout-group-socket", "off"),
+        Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
         Statement::new("tx-probe", "off"),
@@ -7991,7 +8329,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 59);
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 60);
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8042,6 +8380,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("advanced-time-grammar", "on"),
         Statement::new("advanced-miss-self-retract", "on"),
         Statement::new("scout-group-socket", "on"),
+        Statement::new("scout-wildcard-ask", "on"),
         Statement::new("scout-rx-verdicts", "on"),
         Statement::new("scouting-ext-read-past", "on"),
         Statement::new("tx-probe", "on"),
@@ -8062,7 +8401,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 59);
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

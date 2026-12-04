@@ -46,7 +46,7 @@ use wz_runtime_tokio::policy::SessionPolicy;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::scouting_autoconnect::{autoconnect_verdict, AutoconnectVerdict};
 use wz_runtime_tokio::scouting_fanout::{
-    bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
+    asks_on_the_wildcard, bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
 };
 use wz_runtime_tokio::scouting_glue::{
     drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
@@ -332,11 +332,16 @@ impl ScoutLink {
         // Where the Scout leaves from: every interface that can carry multicast when the
         // config names none, and the addresses its text names when it does, as upstream's
         // `get_interfaces` resolves them.
-        let locals = match plan.interface {
-            Some(_) => named,
-            None => scout_interface_addresses().unwrap_or_default(),
+        // A walk that found no interface asks on the wildcard only under the node's
+        // `scout-wildcard-ask` policy, as zenoh's scout takes `[::]` and zenoh-pico's finds nobody.
+        let walked = match plan.interface {
+            Some(_) => Some(named),
+            None => scout_interface_addresses(),
         };
-        let (ask, refused) = bind_scout_sockets(group, plan.port, &locals, plan.ttl, policy).await;
+        let wildcard = asks_on_the_wildcard(walked.as_deref(), policy.scout_wildcard_ask());
+        let locals = walked.unwrap_or_default();
+        let (ask, refused) =
+            bind_scout_sockets(group, plan.port, &locals, plan.ttl, policy, wildcard).await;
         (group_socket, ask, refused)
     }
 

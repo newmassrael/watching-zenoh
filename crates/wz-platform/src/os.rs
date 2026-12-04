@@ -56,6 +56,13 @@
 
 pub use system::*;
 
+// A set of threads in a section, marked without thread-local storage, for a build whose
+// atomics compare and swap: a build of one thread needs none.
+#[cfg(target_has_atomic = "ptr")]
+mod thread_set;
+#[cfg(target_has_atomic = "ptr")]
+pub use thread_set::ThreadSet;
+
 // The host's lock and condition variable, with `std` and without (`os-sys`): the one that takes no
 // memory on any host.
 #[cfg(any(feature = "std", feature = "os-sys"))]

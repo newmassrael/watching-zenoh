@@ -310,8 +310,8 @@ composes the segment sender's core, not its door.
 scripts/lib/wz_config.py --write`). The Cargo features:
 in `wz-capi-core`, `wz-capi-pico` and `wz-capi-pico-ext` each implies its
 protection side (`transfer-receiver = ["e2e-receiver"]`), so a header with
-the receiver's doors declares the judge they take. The header macros are `WZ_FEATURE_TRANSFER_SENDER` and
-`WZ_FEATURE_TRANSFER_RECEIVER`. The doors belong to the additional layer, as
+the receiver's doors declares the judge they take. The header macros are `ZEXT_FEATURE_TRANSFER_SENDER` and
+`ZEXT_FEATURE_TRANSFER_RECEIVER`. The doors belong to the additional layer, as
 the e2e doors they take handles of: in the split form they are
 `wz-capi-pico-ext`'s. The cores are `wz-app-frame`'s; the reassembly needs no
 feature and links no allocator, the sender's composition is behind `alloc`.
@@ -320,8 +320,8 @@ feature and links no allocator, the sender's composition is behind `alloc`.
 
 The header is the statement; this section names its shape. Final-form
 conventions: constants first (H6) as typed families (S3); every type in every
-build (H1); the sender's doors under `WZ_FEATURE_TRANSFER_SENDER`, the
-receiver's under `WZ_FEATURE_TRANSFER_RECEIVER`; `ZEXT_API` and `ZEXT_CALL` on
+build (H1); the sender's doors under `ZEXT_FEATURE_TRANSFER_SENDER`, the
+receiver's under `ZEXT_FEATURE_TRANSFER_RECEIVER`; `ZEXT_API` and `ZEXT_CALL` on
 each (H7); sized structs (V3, V3a) with no implicit padding (S1); the out
 handle first (L6), the refusal last (E5); a const loan for a door that only
 receives, sends or reads, the mutable loan for `set_next` and `reset` (L1);

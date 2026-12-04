@@ -2137,7 +2137,7 @@ mod tests {
             SharedSession::new(
                 wz_runtime_tokio::runtime_impl::TokioTime::new(),
                 [0x11; 16].into(),
-                wz_session_core::policy::SessionPolicy::defaults(),
+                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             )
             .expect("test host entropy"),
         );
@@ -2243,7 +2243,7 @@ mod tests {
     fn the_detection_of_publishers_subscribes_through_the_port() {
         use std::sync::atomic::Ordering;
         let mut resources = wz_capi_core::faces::SessionResources::under(
-            wz_session_core::policy::SessionPolicy::defaults(),
+            wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
         );
         resources.liveliness_to_self = true;
         let shared = Arc::new(

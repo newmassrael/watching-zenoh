@@ -841,6 +841,42 @@ mod tests {
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
     }
 
+    /// A link a stack handed on as its own type is read behind its tables in the same cell, by the
+    /// same owner (`ip_link::opened_behind_tables`): the pump reads it behind the session link's
+    /// table and the sink sends through it and lets it go, once. Turned red by a hand-over that
+    /// lets the link go, or keeps a second owner that lets it go again.
+    #[test]
+    fn a_link_of_its_own_type_is_read_behind_its_tables_by_the_same_owner() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let Ok(opened) = crate::ip_link::owned_link(whole) else {
+            panic!("the one handle on its cell is its owner's");
+        };
+        let at = core::ptr::from_ref::<Dropping>(&**opened.sink()).cast::<u8>();
+        let opened = crate::ip_link::opened_behind_tables(opened);
+        assert_eq!(drops.get(), 0, "the hand-over lets nothing go");
+        assert!(
+            core::ptr::eq(
+                core::ptr::from_ref::<dyn BoxedLinkDriver>(&**opened.sink()).cast::<u8>(),
+                at
+            ),
+            "the link stays where it lies"
+        );
+        // SAFETY: the pump is read while the sink, kept to the test's end, lives.
+        let (sink, pump) = unsafe { opened.into_parts() };
+        assert!(
+            pump.try_recv().is_none(),
+            "the pump reads the link behind its table"
+        );
+        assert!(matches!(
+            sink.send_blocking(&[], Reliability::Reliable),
+            LinkSendOutcome::Sent
+        ));
+        drop(sink);
+        assert_eq!(drops.get(), 1, "the sink lets the link go, once");
+    }
+
     /// Actions over a sink one owner holds reach the link while its hold stands, and the hold lets
     /// the link go once, the actions reaching it no more after: the actions keep no link of their
     /// own. Turned red by actions that keep the link past the hold, or a hold that lets it go twice.

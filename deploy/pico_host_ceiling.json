@@ -457,7 +457,8 @@
       }
     },
     "pico-api-windows-x64-with-config-limits": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.8169,
       "reading": {
         "date": "2026-12-03",
@@ -468,7 +469,8 @@
       }
     },
     "pico-api-windows-x64-with-multicast-locator-keys": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7769,
       "reading": {
         "date": "2026-12-03",
@@ -479,7 +481,8 @@
       }
     },
     "pico-api-windows-x64-with-tx-expiry-run": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7698,
       "reading": {
         "date": "2026-12-03",
@@ -490,7 +493,8 @@
       }
     },
     "pico-api-windows-x64-with-udp-listen": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 1.7937,
       "reading": {
         "date": "2026-12-03",
@@ -727,7 +731,8 @@
       }
     },
     "pico-api-windows-x86-with-config-limits": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2572,
       "reading": {
         "date": "2026-12-03",
@@ -738,7 +743,8 @@
       }
     },
     "pico-api-windows-x86-with-multicast-locator-keys": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2154,
       "reading": {
         "date": "2026-12-03",
@@ -749,7 +755,8 @@
       }
     },
     "pico-api-windows-x86-with-tx-expiry-run": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2082,
       "reading": {
         "date": "2026-12-03",
@@ -760,7 +767,8 @@
       }
     },
     "pico-api-windows-x86-with-udp-listen": {
-      "target": "ratchet",
+      "target": "budget",
+      "budget": null,
       "ratio_at_most": 2.2376,
       "reading": {
         "date": "2026-12-03",

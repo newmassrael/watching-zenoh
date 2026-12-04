@@ -34,7 +34,7 @@ The items of the debt and the section that pays each:
 Each capability is wz's own and off by default (`default = "off"` in `deploy/wz-config.toml`): a
 build that names nothing, the zenoh-pico preset among them, has none of these doors and links none
 of their code. Each implies `unstable-api`, as the other zext doors do; `zext.h` declares each door
-under its `WZ_FEATURE_*` macro. Section 3 adds to the existing `redeclare` capability, whose door
+under its `ZEXT_FEATURE_*` macro. Section 3 adds to the existing `redeclare` capability, whose door
 tells a session's whole set again: one entity's is the same act narrowed to one row.
 
 ## 1. Batching that a later link takes
@@ -512,5 +512,5 @@ profile names it with its size row.
     and the tokio engine refuse it.
   - 9: landed in its own commit on the cooperative engine; the tokio engine refuses it. Its close
     answers the first failed step's code rather than leaving the entities for a later call.
-- The generated configuration (the Kconfig, the `WZ_FEATURE_*` defines) and the ABI baselines are
+- The generated configuration (the Kconfig, the `ZEXT_FEATURE_*` defines) and the ABI baselines are
   written by the integration.

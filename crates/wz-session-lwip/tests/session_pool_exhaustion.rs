@@ -43,12 +43,14 @@
 // free of the heap; boxing it would allocate.
 #![allow(clippy::result_large_err)]
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wz_link_lwip::rx_sockets::SESSION_RX_SLOTS;
-use wz_link_lwip::{ipv4_addr_from_octets, ipv4_addr_loopback, LwipLink};
+use wz_link_lwip::rx_sockets::{SESSION_RX_SLOTS, SESSION_RX_SLOT_SIZE};
+use wz_link_lwip::{ipv4_addr_loopback, LwipLink};
 use wz_runtime_coop::session_drive::{PumpSlots, SessionDriveConfig, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
+use wz_session_core::byte_cells::{ByteCells, ByteSource};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
@@ -56,10 +58,10 @@ use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::driver::{share_socket, LwipUdpDriver};
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipDatagram, LwipIpStack, LwipPump};
 use wz_session_lwip::listener::{AcceptPass, SessionListener};
-use wz_session_lwip::session_host::{OpenRefused, OpenedSession, SessionHost};
-use wz_session_lwip::LwipSessionLink;
+use wz_session_lwip::session_host::{DialRefused, OpenedSession, SessionHost};
+use wz_session_lwip::LwipLinks;
 
 #[path = "support/alloc_count.rs"]
 mod alloc_count;
@@ -96,12 +98,32 @@ impl wz_session_core::entropy::EntropySource for Counting {
     }
 }
 
-type Rt = CoopRuntime<Frozen, LwipUdpDriver>;
+type Rt = CoopRuntime<Frozen, LwipBody<LinkRef>>;
 type LinkRef = &'static LwipLink;
-type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, LwipSessionLink<LinkRef>, P, LwipUdpDriver>;
+type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipBody<LinkRef>, Counting, S>;
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump<LinkRef>, P, LwipBody<LinkRef>>;
 type Host<const S: usize, const P: usize> = SessionHost<Frozen, LinkRef, Counting, S, P>;
-type Opened = OpenedSession<Frozen, LwipUdpDriver>;
+type Opened = OpenedSession<Frozen, LwipBody<LinkRef>>;
+
+/// A table of frame buffers with a cell more than any scenario here holds sessions on one side,
+/// so it is never the full one. Leaked, before any window: a test is host code, and an image
+/// declares its tables as `static`s.
+fn spare_frames() -> &'static ByteCells<SESSION_RX_SLOT_SIZE, { N + 2 }> {
+    Box::leak(Box::new(ByteCells::new()))
+}
+
+/// The stack of a node over `link`, whose links take their frame buffers from `frames`.
+fn stack(link: LinkRef, frames: &'static dyn ByteSource) -> LwipIpStack<LinkRef> {
+    #[cfg(not(feature = "static-link-storage"))]
+    let links = LwipLinks::new(link);
+    // Every socket here is bound by the test and handed to the stack, so its own pool binds none.
+    #[cfg(feature = "static-link-storage")]
+    let links = LwipLinks::new(
+        link,
+        Box::leak(Box::new(wz_link_lwip::rx_sockets::SessionRxPool::<1>::new())),
+    );
+    lwip_ip_stack(links, Ipv4Addr::LOCALHOST, frames)
+}
 
 fn params(zid: u8) -> SessionInitParams {
     SessionInitParams {
@@ -165,6 +187,8 @@ enum Why {
     SessionSlot,
     PumpCell,
     Task,
+    /// The table of frame buffers the node's links take theirs from.
+    Frames,
 }
 
 /// The tables of the node under test (the acceptor) and of the peers that dial it.
@@ -212,6 +236,7 @@ impl<
         pumps: &'static Pumps<PUMPS>,
         dial_sessions: &'static Slots<DIALERS>,
         dial_pumps: &'static Pumps<DIALERS>,
+        frames: &'static dyn ByteSource,
     ) -> Self {
         let runtime = cell.start(Frozen).expect("the runtime starts once");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
@@ -229,13 +254,13 @@ impl<
                 CoopLocalSet::try_new(&runtime).expect("the heap has room"),
                 sessions,
                 pumps,
-                link,
+                stack(link, frames),
             ),
             dialler: SessionHost::new(
                 CoopLocalSet::try_new(&runtime).expect("the heap has room"),
                 dial_sessions,
                 dial_pumps,
-                link,
+                stack(link, spare_frames()),
             ),
             local,
             runtime,
@@ -246,7 +271,7 @@ impl<
             accepted: Vec::with_capacity(SLOTS + 2),
             next_acceptor: 0,
             next_dialler: 0,
-            // The four scenarios are on ports 7801 to 7804, one block each.
+            // The scenarios that fill a node are on ports 7801 to 7806, one block each.
             base: usize::from(port - 7801) * BLOCK,
         }
     }
@@ -277,17 +302,15 @@ impl<
 
     /// A peer dials the node: a session of the dialling side opens over one of the
     /// sockets bound beforehand, and its `InitSyn` leaves when its task first runs.
-    fn dial(&mut self) -> (usize, Result<Opened, OpenRefused>) {
+    fn dial(&mut self) -> (usize, Result<Opened, DialRefused>) {
         let k = usize::from(self.next_dialler);
         self.next_dialler += 1;
         let socket = self.sockets.pop().expect("a socket for every dialler");
-        let driver = LwipUdpDriver::new(
-            share_socket(socket),
-            ipv4_addr_from_octets([127, 0, 0, 1]),
-            self.port,
-        );
-        let opened = self.dialler.open(
-            driver,
+        let socket = LwipDatagram::over(self.link, socket, Ipv4Addr::LOCALHOST);
+        let node = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let stack = self.dialler.stack();
+        let opened = self.dialler.open_over(
+            |out| stack.datagram_link_in(socket, node, out),
             None,
             Counting(0xb0 + k as u8),
             || params(0xb0 + k as u8),
@@ -427,12 +450,14 @@ fn fill_then_refuse<
     assert_eq!(counts.strays, 0);
     assert_eq!(rig.listener.refused(), 1);
     let task_refusals = rig.runtime.task_refusals().no_task_cell;
-    let (lane, slot, pump, task) = match why {
-        Why::Lane => (1, 0, 0, 0),
-        Why::SessionSlot => (0, 1, 0, 0),
-        Why::PumpCell => (0, 0, 1, 0),
-        Why::Task => (0, 0, 0, 1),
+    let (lane, slot, pump, task, frames) = match why {
+        Why::Lane => (1, 0, 0, 0, 0),
+        Why::SessionSlot => (0, 1, 0, 0, 0),
+        Why::PumpCell => (0, 0, 1, 0, 0),
+        Why::Task => (0, 0, 0, 1, 0),
+        Why::Frames => (0, 0, 0, 0, 1),
     };
+    assert_eq!(counts.refused_no_link, frames, "{why:?}: frame buffers");
     assert_eq!(counts.refused_no_lane, lane, "{why:?}: lanes");
     assert_eq!(
         counts.refused_no_session_slot, slot,
@@ -660,6 +685,7 @@ fn n_sessions_fill_the_node_and_the_next_initsyn_is_answered_with_nothing() {
         &PUMPS,
         &DIAL_SESSIONS,
         &DIAL_PUMPS,
+        spare_frames(),
     );
     fill_then_refuse(rig, N, Why::Lane);
 }
@@ -686,6 +712,7 @@ fn a_full_session_table_refuses_the_next_initsyn_and_gives_its_lane_back() {
         &PUMPS,
         &DIAL_SESSIONS,
         &DIAL_PUMPS,
+        spare_frames(),
     );
     fill_then_refuse(rig, N, Why::SessionSlot);
 }
@@ -711,6 +738,7 @@ fn a_full_pump_table_refuses_the_next_initsyn_and_gives_its_session_slot_back() 
         &PUMPS,
         &DIAL_SESSIONS,
         &DIAL_PUMPS,
+        spare_frames(),
     );
     fill_then_refuse(rig, N, Why::PumpCell);
 }
@@ -739,8 +767,37 @@ fn a_full_task_table_refuses_the_next_initsyn_and_gives_everything_back() {
         &PUMPS,
         &DIAL_SESSIONS,
         &DIAL_PUMPS,
+        spare_frames(),
     );
     fill_then_refuse(rig, N, Why::Task);
+}
+
+/// Every other table has a cell to spare and the node's frame buffers are the full one: the
+/// session's link is refused before its slot is taken, counted as a refusal of the link, and the
+/// lane the peer's datagrams were held on is given back with the socket that held it.
+#[test]
+fn a_full_frame_table_refuses_the_next_initsyn_and_gives_its_lane_back() {
+    static RUNTIME: RuntimeCell<Frozen, 16, 256, 4> = RuntimeCell::new();
+    static LISTENER: SessionListener<{ N + 1 }> = SessionListener::new();
+    static SESSIONS: Slots<{ N + 1 }> = SessionSlots::new();
+    static PUMPS: Pumps<{ N + 1 }> = PumpSlots::new();
+    static DIAL_SESSIONS: Slots<{ N + 1 }> = SessionSlots::new();
+    static DIAL_PUMPS: Pumps<{ N + 1 }> = PumpSlots::new();
+    static FRAMES: ByteCells<SESSION_RX_SLOT_SIZE, N> = ByteCells::new();
+    let (_serial, link) = wz_link_lwip::lwip_test_link();
+    let link: LinkRef = Box::leak(Box::new(link));
+    let rig = Rig::new(
+        link,
+        7806,
+        &RUNTIME,
+        &LISTENER,
+        &SESSIONS,
+        &PUMPS,
+        &DIAL_SESSIONS,
+        &DIAL_PUMPS,
+        &FRAMES,
+    );
+    fill_then_refuse(rig, N, Why::Frames);
 }
 
 /// The cheapest thing to throw at a listener is a flood of datagrams that are not an
@@ -773,6 +830,7 @@ fn a_flood_of_strays_fills_the_queue_and_is_dropped_and_counted_and_takes_no_cel
         &PUMPS,
         &DIAL_SESSIONS,
         &DIAL_PUMPS,
+        spare_frames(),
     );
     let flooder = wz_link_lwip::test_bind::session_rx(link, 0).expect("bind the flooder");
     let m = Measurement::new();

@@ -10,6 +10,7 @@
 //! | --- | --- | --- |
 //! | sessions, dialled and accepted | `NODE.sessions`, `pumps`, the runtime's task table | [`SESSIONS`] |
 //! | sockets | `net_lwip::SOCKETS`: one for the listener, one per session | [`SOCKETS`] |
+//! | frame buffers | `NODE.frames`: one per session | [`SESSIONS`] |
 //! | the listener's lanes | `NODE.listener` | [`LANES`] |
 //! | the observer, with the admin queryable and the config subscriber | `NODE.app` | the registries' own capacities |
 //! | the interfaces | the static pools of `net_lwip` | `net_lwip::MAX_PORTS` |
@@ -34,7 +35,9 @@
 //! holds is `glue::LOG_LINE_BYTES`; a longer one is cut.
 
 use core::cell::RefCell;
+use core::net::Ipv4Addr;
 
+use wz::link_lwip::rx_sockets::SESSION_RX_SLOT_SIZE;
 use wz::link_lwip::LwipLink;
 use wz::runtime_coop::session_drive::{pump_task_cell_bytes, PumpSlots};
 use wz::runtime_coop::session_runtime::SessionHandle;
@@ -52,11 +55,12 @@ use wz::session_lwip::app_layer::{NoReplies, SlotApp, SlotDispatch};
 #[cfg(not(feature = "lifecycle-declared"))]
 use wz::session_lwip::connect_manager::ControlledOpener;
 use wz::session_lwip::connect_manager::PeerStore;
-use wz::session_lwip::driver::LwipUdpDriver;
+use wz::session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipPump};
 use wz::session_lwip::listener::SessionListener;
 use wz::session_lwip::session_host::SessionHost;
 use wz::session_lwip::slot_node::{SessionFactory, SlotAdminNode};
-use wz::session_lwip::{LwipLinks, LwipSessionLink};
+use wz::session_lwip::LwipLinks;
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
@@ -93,9 +97,9 @@ const TASKS: usize = SESSIONS;
 /// while the task was an `async fn`, which holds a by-value argument twice.)
 const TASK_BYTES: usize = pump_task_cell_bytes::<
     Clock,
-    LwipSessionLink<&'static LwipLink>,
-    LwipUdpDriver,
-    EventsOf<<Factory as SessionFactory<Clock, LwipUdpDriver>>::Events>,
+    LwipPump<&'static LwipLink>,
+    LwipBody<&'static LwipLink>,
+    EventsOf<<Factory as SessionFactory<Clock, LwipBody<&'static LwipLink>>>::Events>,
 >();
 /// Timers the runtime holds: the handshake and lease deadlines of the sessions.
 const TIMERS: usize = 4;
@@ -103,9 +107,9 @@ const TIMERS: usize = 4;
 /// The table of session slots this image places: one type for the assertion below, the
 /// size constant and the probe.
 type Slots = SessionSlots<
-    CoopRuntime<ZephyrClock<TICK_HZ>, LwipUdpDriver>,
+    CoopRuntime<ZephyrClock<TICK_HZ>, LwipBody<&'static LwipLink>>,
     CoopTime<ZephyrClock<TICK_HZ>>,
-    LwipUdpDriver,
+    LwipBody<&'static LwipLink>,
     ZephyrEntropy,
     SESSIONS,
 >;
@@ -182,7 +186,9 @@ type Node<'a> = SlotAdminNode<'a, Clock, &'static LwipLink, Factory, SESSIONS, S
 struct Statics {
     runtime: RuntimeCell<Clock, TASKS, TASK_BYTES, TIMERS>,
     sessions: Slots,
-    pumps: PumpSlots<Clock, LwipSessionLink<&'static LwipLink>, SESSIONS, LwipUdpDriver>,
+    pumps: PumpSlots<Clock, LwipPump<&'static LwipLink>, SESSIONS, LwipBody<&'static LwipLink>>,
+    /// A frame buffer for each session the node holds, dialled or accepted.
+    frames: ByteCells<SESSION_RX_SLOT_SIZE, SESSIONS>,
     listener: SessionListener<LANES>,
     /// The machines of what the node dials, some 10 KB: here, with the other tables, and not on
     /// the stack of the thread that runs the node.
@@ -224,6 +230,7 @@ impl Statics {
             runtime: RuntimeCell::new(),
             sessions: SessionSlots::new(),
             pumps: PumpSlots::new(),
+            frames: ByteCells::new(),
             listener: SessionListener::new(),
             peers: PeerStore::new(),
             admin: AdminHost::new(),
@@ -267,9 +274,9 @@ struct Factory {
     limits: SessionLimits,
 }
 
-impl SessionFactory<Clock, LwipUdpDriver> for Factory {
+impl SessionFactory<Clock, LwipBody<&'static LwipLink>> for Factory {
     type Entropy = ZephyrEntropy;
-    type Events = SlotDispatch<Clock, NoReplies, NoReplies, Sinks, LwipUdpDriver>;
+    type Events = SlotDispatch<Clock, NoReplies, NoReplies, Sinks, LwipBody<&'static LwipLink>>;
 
     fn entropy(&mut self) -> ZephyrEntropy {
         ZephyrEntropy
@@ -304,7 +311,10 @@ impl SessionFactory<Clock, LwipUdpDriver> for Factory {
         }
     }
 
-    fn events(&mut self, handle: &SessionHandle<Clock, LwipUdpDriver>) -> Self::Events {
+    fn events(
+        &mut self,
+        handle: &SessionHandle<Clock, LwipBody<&'static LwipLink>>,
+    ) -> Self::Events {
         SlotDispatch::new(self.observer, handle.clone(), Requesters::new())
     }
 }
@@ -383,7 +393,7 @@ pub fn run(mut net: LwipMacNet) -> i32 {
     }
 
     let clock = Clock::default();
-    let Some(runtime) = NODE.runtime.start::<LwipUdpDriver>(clock) else {
+    let Some(runtime) = NODE.runtime.start::<LwipBody<&'static LwipLink>>(clock) else {
         log(c"wz: FAIL - the runtime was started twice");
         return 3;
     };
@@ -424,9 +434,14 @@ pub fn run(mut net: LwipMacNet) -> i32 {
         CoopLocalSet::new(&runtime),
         &NODE.sessions,
         &NODE.pumps,
-        link,
+        // The node has an address on each of its ports: a dial names its end by the one lwIP
+        // routes the peer from.
+        lwip_ip_stack(
+            LwipLinks::new(link, &SOCKET_POOL),
+            Ipv4Addr::UNSPECIFIED,
+            &NODE.frames,
+        ),
     );
-    let links = LwipLinks::new(link, &SOCKET_POOL);
     let factory = RefCell::new(Factory {
         zid,
         key,
@@ -436,7 +451,6 @@ pub fn run(mut net: LwipMacNet) -> i32 {
     });
     let node = Node::new(
         &host,
-        &links,
         &factory,
         &NODE.listener,
         &CONTROL.control,

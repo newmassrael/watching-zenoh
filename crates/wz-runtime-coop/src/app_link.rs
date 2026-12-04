@@ -1297,7 +1297,9 @@ impl DatagramSocket for AppDatagramSocket {
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
     type Waits = NoWaits;
 
-    fn bind(_at: SocketAddr) -> Result<Self, AppLinkError> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, AppLinkError> {
         Err(AppLinkError::NotCarried)
     }
 

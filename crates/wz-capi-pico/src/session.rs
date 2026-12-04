@@ -73,7 +73,7 @@ use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{SessionPolicy, SnResolution};
+use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
@@ -400,13 +400,18 @@ pub(crate) fn resolve_snapshots(
     Ok((policy, limits))
 }
 
-/// The policies a session of this ABI opens under before its config states any: the build's, as
-/// no document reaches a build. The base a config's doors compose over ([`compose_snapshots`]) and
-/// the policy every region the build lays out when it is compiled is laid out under
-/// (`preset_shapes`), read in this one place so that a session whose config states no policy is
-/// of its region's shape.
-const fn opening_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+/// The upstream implementation this ABI stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the config state nothing
+/// ([`SessionPolicy::of_original`]), so a plain build runs as zenoh-pico does.
+pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
+
+/// The policies a session of this ABI opens under before its config states any: zenoh-pico's own
+/// where the build states none, as no document reaches a build. The base a config's doors compose
+/// over ([`compose_snapshots`]) and the policy every region the build lays out when it is compiled
+/// is laid out under (`preset_shapes`), read in this one place so that a session whose config
+/// states no policy is of its region's shape.
+pub(crate) const fn opening_policy() -> SessionPolicy {
+    SessionPolicy::of_original(STANDS_IN_FOR)
 }
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
@@ -488,7 +493,7 @@ mod opening_limits_tests {
 pub(crate) fn resolve_policy(
     policies: &PolicyStatements,
 ) -> Result<wz_session_core::policy_document::Resolved, ZResult> {
-    policies.compose(SessionPolicy::defaults())
+    policies.compose(opening_policy())
 }
 
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under
@@ -603,29 +608,44 @@ type SocketLinks = <SecuredLinks as wz_capi_coop::ComposedLinks>::WithGroups<Hos
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "multicast-transport")))]
 type SocketLinks = SecuredLinks;
 
-/// The `ws/` link the build's WebSocket links make beside the host's sockets
-/// (`transport-link-ws`), and no link where it has none.
-#[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-ws"))]
-type WsLink = crate::coop_host::WsLink;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-ws")))]
-type WsLink = wz_capi_coop::NoLink;
+/// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
+/// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
+/// [`HostLinks`]) as its stream variant (a `ws/`, `serial/` or `unixpipe/` link), with no
+/// table between a read and its link ([`open_on_coop`]).
+#[cfg(not(feature = "engine-tokio"))]
+type ReadSocketLinks =
+    <<SocketLinks as wz_capi_coop::ComposedLinks>::Closed as wz_capi_coop::ComposedLinks>::PlacedIn<
+        BuildPlace,
+    >;
 
-/// The `serial/` link the build's serial links make over the host's ttys
-/// (`transport-link-serial`), and no link where it has none.
+/// The place every link of the build holds its socket in ([`wz_capi_coop::OneOf`]): the host's
+/// sockets' and the streams the stacks wrapping them place ([`WrappedPlace`]), and with
+/// `app-transport` the program's transport's beside them, so a stream link and a datagram link
+/// are each one body whichever stack opened it.
+#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
+type BuildPlace = wz_capi_coop::OneOf<WrappedPlace, wz_capi_coop::app_link::AppSockets>;
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
+type BuildPlace = WrappedPlace;
+
+/// The place of the host's sockets ([`SocketLinks`]), and of the line a `serial/` link holds
+/// beside them where the build has serial links. A `ws/` link runs over the host's own TCP
+/// stream, which that place holds already.
 #[cfg(all(not(feature = "engine-tokio"), feature = "transport-link-serial"))]
-type SerialLink = crate::coop_host::SerialLink;
+type TtyPlace = wz_capi_coop::OneOf<
+    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
+    crate::coop_host::SerialStream,
+>;
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "transport-link-serial")))]
-type SerialLink = wz_capi_coop::NoLink;
+type TtyPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
 
-/// The `unixpipe/` link the build's unixpipe links make over the host's named FIFOs
-/// (`transport-link-unixpipe`, on the hosts that open them, as [`HostLinks`] reads it), and no
-/// link elsewhere.
+/// [`TtyPlace`], and the two FIFOs a `unixpipe/` link holds beside it where the build opens
+/// them ([`HostLinks`]): every stream the stacks wrapping the host's sockets place.
 #[cfg(all(
     not(feature = "engine-tokio"),
     feature = "transport-link-unixpipe",
     any(target_os = "linux", target_os = "android")
 ))]
-type PipeLink = crate::coop_host::UnixpipeLink;
+type WrappedPlace = wz_capi_coop::OneOf<TtyPlace, crate::coop_host::PipeStream>;
 #[cfg(all(
     not(feature = "engine-tokio"),
     not(all(
@@ -633,27 +653,7 @@ type PipeLink = crate::coop_host::UnixpipeLink;
         any(target_os = "linux", target_os = "android")
     ))
 ))]
-type PipeLink = wz_capi_coop::NoLink;
-
-/// [`SocketLinks`] as the session reads them: the one type every link of the build is, the
-/// host's sockets' and those the stacks wrapping them add ([`NetLinks`], [`TtyLinks`],
-/// [`HostLinks`]) as variants of it, with no table between a read and its link
-/// ([`open_on_coop`]).
-#[cfg(not(feature = "engine-tokio"))]
-type ReadSocketLinks = <<SocketLinks as wz_capi_coop::ComposedLinks>::ClosedOver<
-    wz_capi_coop::Kinds<WsLink, SerialLink, PipeLink>,
-> as wz_capi_coop::ComposedLinks>::PlacedIn<BuildPlace>;
-
-/// The place every link of the build holds its socket in ([`wz_capi_coop::OneOf`]): the host's
-/// sockets' ([`SocketLinks`]), and with `app-transport` the program's transport's beside them, so a
-/// stream link and a datagram link are each one body whichever stack opened it.
-#[cfg(all(not(feature = "engine-tokio"), feature = "app-transport"))]
-type BuildPlace = wz_capi_coop::OneOf<
-    <SocketLinks as wz_capi_coop::ComposedLinks>::Place,
-    wz_capi_coop::app_link::AppSockets,
->;
-#[cfg(all(not(feature = "engine-tokio"), not(feature = "app-transport")))]
-type BuildPlace = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
+type WrappedPlace = TtyPlace;
 
 /// The links a cooperative session opens over the host's network: its sockets', and WebSocket
 /// links over its TCP beside them where the build has them (`transport-link-ws`).
@@ -7467,7 +7467,8 @@ mod socket_place_tests {
 
     /// The place is the longest and the most aligned of the sockets the build's links hold, and no
     /// more: the host's (its datagram socket, its plain stream and, with a secure channel, the
-    /// channel over that stream) and, with the program's transport, its stream and datagram
+    /// channel over that stream), the line of a `serial/` link and the FIFOs of a `unixpipe/` one
+    /// where the build has them, and, with the program's transport, its stream and datagram
     /// sockets. Turned red by a place stated wider than the sockets need, or by a socket the
     /// place leaves out, which would not compile where the link holds it.
     #[test]
@@ -7477,6 +7478,21 @@ mod socket_place_tests {
         use wz_capi_coop::app_link::{AppDatagramSocket, AppStreamSocket};
         let parts = [
             ("host sockets", size_of::<Host>(), align_of::<Host>()),
+            #[cfg(feature = "transport-link-serial")]
+            (
+                "serial line",
+                size_of::<crate::coop_host::SerialStream>(),
+                align_of::<crate::coop_host::SerialStream>(),
+            ),
+            #[cfg(all(
+                feature = "transport-link-unixpipe",
+                any(target_os = "linux", target_os = "android")
+            ))]
+            (
+                "unixpipe FIFOs",
+                size_of::<crate::coop_host::PipeStream>(),
+                align_of::<crate::coop_host::PipeStream>(),
+            ),
             #[cfg(feature = "app-transport")]
             (
                 "program stream",

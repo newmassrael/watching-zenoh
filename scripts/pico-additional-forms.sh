@@ -14,7 +14,7 @@
 #
 #   single/libwz_capi_pico.so       the one library: the core and the doors
 #   split/libwz_capi_pico.so        the core alone (`--cfg wz_additional_apart`)
-#   split/libwz_capi_pico_ext.so    the doors as a library of their own, which needs the core
+#   split/libzext_pico.so    the doors as a library of their own, which needs the core
 #   include/                        zenoh-pico's headers with the config.h of this feature list's
 #                                   arm, and zext.h: one set for both forms, which share the arm
 #   features                        the feature list, one line
@@ -114,7 +114,7 @@ if [ -n "$ext_features" ]; then
 fi
 (cd crates && WZ_CAPI_PICO_CORE_DIR="$lib_dir" cargo build -p wz-capi-pico-ext \
     ${ext_args[@]+"${ext_args[@]}"} --target-dir "$build") || fail "the doors' library did not build"
-cp "$build/debug/libwz_capi_pico_ext.so" "$out/split/" || fail "the doors' library is not where cargo builds it"
+cp "$build/debug/libzext_pico.so" "$out/split/" || fail "the doors' library is not where cargo builds it"
 
 # One header set for both forms: the installed tree with the config.h of this list's arm.
 cp -R "$inc"/. "$out/include"/ || fail "the pico headers could not be copied"
@@ -129,15 +129,15 @@ exports() { nm -D --defined-only "$1" | awk '{print $NF}'; }
 has() { exports "$1" | grep -qx "$2"; }
 door=zext_e2e_sender_new
 has "$out/single/libwz_capi_pico.so" "$door" || fail "the one library does not export $door"
-has "$out/split/libwz_capi_pico_ext.so" "$door" || fail "the doors' library does not export $door"
-has "$out/split/libwz_capi_pico_ext.so" zext_additional_interface \
+has "$out/split/libzext_pico.so" "$door" || fail "the doors' library does not export $door"
+has "$out/split/libzext_pico.so" zext_additional_interface \
     || fail "the doors' library does not export zext_additional_interface"
 if has "$out/split/libwz_capi_pico.so" "$door"; then
     fail "the core alone exports $door: the doors were not left out"
 fi
 has "$out/split/libwz_capi_pico.so" zext_interface_major_1 \
     || fail "the core alone does not export the extension interface"
-if has "$out/split/libwz_capi_pico_ext.so" z_open; then
+if has "$out/split/libzext_pico.so" z_open; then
     fail "the doors' library exports z_open: it carries the core"
 fi
 # The header states what the library exports. zext.h declares a door only under the macro of its
@@ -181,7 +181,7 @@ same_as_declared() {
 }
 exports "$out/single/libwz_capi_pico.so" > "$build/single.exports"
 exports "$out/split/libwz_capi_pico.so" > "$build/core.exports"
-exports "$out/split/libwz_capi_pico_ext.so" > "$build/ext.exports"
+exports "$out/split/libzext_pico.so" > "$build/ext.exports"
 zext_exports "$build/single.exports" > "$build/single.zext"
 zext_exports "$build/core.exports" "$build/ext.exports" > "$build/split.zext"
 same_as_declared "the one library" "$build/single.zext"

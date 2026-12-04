@@ -169,6 +169,13 @@ config WZ_CAP_SCOUT_RX_VERDICTS
 	  A scouting window classifies each datagram it does not take as a Hello (its own Scout looped back, another node's Scout, a Hello with no locator, an unknown message, bytes that do not decode), counts it by verdict and logs it at the verdict's severity (wz-own). Off, a window counts what it did not take in one count, as zenoh-pico's scout names one error; a datagram not taken is dropped either way.
 	  Exported by: pico.
 
+config WZ_CAP_SCOUT_WILDCARD_ASK
+	bool "scout-wildcard-ask"
+	default y
+	help
+	  A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket.
+	  Exported by: c.
+
 config WZ_CAP_CLOCK_SOURCE
 	bool "clock-source"
 	default n
@@ -306,17 +313,17 @@ config WZ_CAP_LOCAL_SUBSCRIBER
 	bool "local-subscriber"
 	default n
 	help
-	  pico's session-local subscriptions: a session's own put reaches its own subscribers.
+	  Session-local subscriptions: a session's own put reaches its own subscribers, as zenoh's does and zenoh-pico's with its local subscriber switch.
 	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_SUBSCRIBER.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_LOCAL_QUERYABLE
 	bool "local-queryable"
 	default n
 	help
-	  pico's session-local queryables: a session's own get reaches its own queryables.
+	  Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch.
 	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_QUERYABLE.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTI_THREAD
 	bool "multi-thread"
@@ -401,7 +408,7 @@ config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
 	default y
 	help
-	  How many callbacks the library did not run for want of room in its table of threads inside callbacks (zext_callbacks_get_refused, wz-own door).
+	  How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
 
 config WZ_CAP_LOCALITY_CHECK
@@ -861,7 +868,7 @@ config WZ_CAP_INTEREST_FUTURE
 	select WZ_CAP_PEER
 	help
 	  What the answer to a peer's subscriber Interest keeps: a row of it, through which a subscription declared later is announced to that peer as its answer, an aggregate Interest is answered under its own key, and that declaration is retracted when the last subscription it stood for goes (wz-own). Off, a group's member is answered what is declared now, one declaration for each subscription and the DeclareFinal, and nothing of its Interest is kept, as zenoh-pico's multicast answer does; a later declaration reaches the group as every declaration does.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_INTEREST_ANSWER
 	bool "interest-answer"
@@ -870,7 +877,7 @@ config WZ_CAP_INTEREST_ANSWER
 	select WZ_CAP_INTEREST_FUTURE
 	help
 	  The answering end of a peer's Interest on a unicast face: the session's declarations the Interest reaches and its DeclareFinal, and for a future Interest the ones declared later, kept current (wz-own). Off, a peer's Interest on a unicast face is not answered, as zenoh-pico's unicast session does, and a new peer is told the session's declarations once, ended by the DeclareFinal of interest 0.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_TRANSPORT_COMPRESSION
 	bool "transport_compression"

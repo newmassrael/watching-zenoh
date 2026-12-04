@@ -1,21 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The library's SONAME, and the core library it imports from where the link names it.
+//! The library's SONAME, the core library it imports from, and where the link finds that core.
 //!
-//! On Windows the imports name the core's DLL themselves (`raw-dylib`, `src/core_view.rs`), and
-//! nothing is needed here. Elsewhere the core is a cdylib of another crate, which cargo cannot name
-//! as a dependency of this one, so the build that makes the two names the directory of the core it
-//! built: `WZ_CAPI_PICO_CORE_DIR`, the directory holding `libwz_capi_pico.so` (`.dylib` on Apple
-//! targets). This library then records the core as a library it needs, so the system loads the core
-//! with it and refuses it over a core without the functions it imports.
+//! The SONAME is the name the package that ships the library gives it (`WZ_CAPI_PICO_EXT_NAME`),
+//! its target's (`zext_pico`) when it gives none, since a package renames the file it ships and a
+//! program records the SONAME. The core is named by its library name (`WZ_CAPI_PICO_CORE_NAME`, `wz_capi_pico` when the build
+//! names none), which the package that ships the two gives it, so the additional library of a
+//! renamed core imports that core. `wz_cdylib_build::emit_pico_ext_library` writes the macro every
+//! block of imports is written in (`src/core_view.rs`): on Windows it names the core's DLL itself
+//! (`raw-dylib`), and nothing more is needed here. Elsewhere the core is a cdylib of another crate,
+//! which cargo cannot name as a dependency of this one, so the build that makes the two names the
+//! directory of the core it built: `WZ_CAPI_PICO_CORE_DIR`, the directory holding `lib<core>.so`
+//! (`.dylib` on Apple targets). This library then records the core as a library it needs, so the
+//! system loads the core with it and refuses it over a core without the functions it imports.
 //!
-//! Without the variable the imports stay for the program's own link of both libraries to resolve,
+//! Without the directory the imports stay for the program's own link of both libraries to resolve,
 //! which is how a workspace build compiles this crate: an ELF shared object may leave them, and an
 //! Apple one is told to (`-undefined dynamic_lookup`).
 
 fn main() {
-    wz_cdylib_build::emit_soname("wz_capi_pico_ext");
+    let core = wz_cdylib_build::emit_pico_ext_library("zext_pico");
     println!("cargo:rerun-if-env-changed=WZ_CAPI_PICO_CORE_DIR");
     // The target's, not this build script's host: a cross build reads the target's environment.
     if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
@@ -25,7 +30,7 @@ fn main() {
     match std::env::var("WZ_CAPI_PICO_CORE_DIR") {
         Ok(dir) if !dir.is_empty() => {
             println!("cargo:rustc-link-search=native={dir}");
-            println!("cargo:rustc-link-lib=dylib=wz_capi_pico");
+            println!("cargo:rustc-link-lib=dylib={core}");
         }
         _ if apple => println!("cargo:rustc-cdylib-link-arg=-Wl,-undefined,dynamic_lookup"),
         _ => {}

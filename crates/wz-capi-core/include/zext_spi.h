@@ -121,13 +121,13 @@ typedef struct zext_runtime_facts_t {
 
 /* ================================================ doors */
 
-#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
-    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
-    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
-    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
-    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
-    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
-    WZ_FEATURE_REPLAY_CACHE == 1)
+#if (defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) || \
+    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && \
+    ZEXT_FEATURE_E2E_SUPERVISION == 1) || (defined(ZEXT_FEATURE_INSTANCE_KEY) && \
+    ZEXT_FEATURE_INSTANCE_KEY == 1) || (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && \
+    ZEXT_FEATURE_MESSAGE_CATALOG == 1) || (defined(ZEXT_FEATURE_REPLAY_CACHE) && \
+    ZEXT_FEATURE_REPLAY_CACHE == 1)
 /* The version of the interface this library's core answers. Z_OK;
  * ZEXT_ERR_NULL for a NULL out; Z_EINVAL as above. */
 ZEXT_API z_result_t ZEXT_CALL
@@ -156,10 +156,9 @@ zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
  * waiting, as it does from a callback the library runs itself, since the
  * wait would be for the callback that is waiting.
  *
- * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, running nothing, when the library marks the
- * threads in callbacks in a table of fixed room (a build without std) and
- * other threads fill it (zext_callbacks_get_refused). */
+ * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing.
+ * Every thread is marked, however many run callbacks at once, so no body is
+ * refused. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
                                void *context);
@@ -186,13 +185,13 @@ zext_additional_interface(zext_interface_version_t *out);
 /* What the library says of a session. Z_OK; ZEXT_ERR_NULL for a NULL out, a
  * NULL session or the gravestone; Z_EINVAL for a struct_size short of
  * replay_depth_max's end, nothing written. */
-#if ((defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) || \
-    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) || \
-    (defined(WZ_FEATURE_E2E_SUPERVISION) && \
-    WZ_FEATURE_E2E_SUPERVISION == 1) || (defined(WZ_FEATURE_INSTANCE_KEY) && \
-    WZ_FEATURE_INSTANCE_KEY == 1) || (defined(WZ_FEATURE_MESSAGE_CATALOG) && \
-    WZ_FEATURE_MESSAGE_CATALOG == 1) || (defined(WZ_FEATURE_REPLAY_CACHE) && \
-    WZ_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
+#if ((defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) || \
+    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) || \
+    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && \
+    ZEXT_FEATURE_E2E_SUPERVISION == 1) || (defined(ZEXT_FEATURE_INSTANCE_KEY) && \
+    ZEXT_FEATURE_INSTANCE_KEY == 1) || (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && \
+    ZEXT_FEATURE_MESSAGE_CATALOG == 1) || (defined(ZEXT_FEATURE_REPLAY_CACHE) && \
+    ZEXT_FEATURE_REPLAY_CACHE == 1)) && defined(Z_FEATURE_QUERY) && \
     Z_FEATURE_QUERY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_session_facts(const z_loaned_session_t *session,
@@ -205,7 +204,7 @@ zext_interface_session_facts(const z_loaned_session_t *session,
  * otherwise one of MAX_QUERYABLES, as an application's queryable takes.
  * Answers, and consumes callback, as z_declare_queryable does. Added in minor
  * version 4. */
-#if defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
 ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
@@ -223,7 +222,7 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL out, a NULL time base or a dropped one, with
  * out the gravestone (hold) or nothing written (now_ms32). */
-#if defined(WZ_FEATURE_TIME_BASE) && WZ_FEATURE_TIME_BASE == 1
+#if defined(ZEXT_FEATURE_TIME_BASE) && ZEXT_FEATURE_TIME_BASE == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_time_base_hold(const zext_loaned_time_base_t *time_base,
                               zext_owned_time_base_t *out);
