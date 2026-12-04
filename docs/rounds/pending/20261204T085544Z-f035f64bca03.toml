@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land a batch of the Rust port of the static gates: 13 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. relicense_spdx --apply rewrites tracked files and stays in Python: a gate reads the tree and never writes it; the rewrite becomes a declared bx action. debt_plane_census drives mnemosyne-cli and is not ported; coverage_floor_gate, dissect_label_census and nostd_workspace_members wait for the corpus views (bytes JSON, submodules, cargo tree).
+'''
+changes = '''
+- wz-verify: 13 gates ported, anyke_reader_gate, armed_skip_guard, attachment_capacity_witness_gate, dissect_name_census, duplicate_module_lint, gate_test_pin_lint and others
+'''
+verification = '''
+wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 13 of them new; each port's named cargo tests pass. Every lane runs once after the landing.
+'''
+carry = '''
+The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver.
+'''
