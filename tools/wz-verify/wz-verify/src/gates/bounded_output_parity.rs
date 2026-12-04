@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use wz_corpus::py;
-use wz_corpus::pyre::{self, Re};
+use wz_corpus::pyre::{self, Caps, Re};
 use wz_corpus::Corpus;
 
 use crate::gate::{Context, Gate, Report};
@@ -143,17 +143,43 @@ pub fn extern_c_bodies(src: &str) -> Vec<(String, String)> {
     bodies
 }
 
+/// The leftmost match of Python's `\b` followed by `rest`, at or after `from`, for a `rest` that
+/// starts with the word `word`: every such match starts at an occurrence of `word` that follows no
+/// word character, so the occurrences are tried in order with `rest` anchored at each. Returns the
+/// match's start and its groups, whose offsets count from that start.
+///
+/// Searched this way and not as one pattern: pyre writes `\b` as lookarounds, which puts the
+/// whole search on fancy-regex's backtracking VM, and over a source of a megabyte (the C door's
+/// `lib.rs`) the VM reaches its backtrack limit, which pyre reads as no match. Every pattern
+/// anchored here has no lookaround, so it runs on the regex crate's own engine.
+fn word_search<'t>(text: &'t str, word: &str, rest: &Re, from: usize) -> Option<(usize, Caps<'t>)> {
+    let is_word = |c: char| c == '_' || pyre::unicode_alnum(c);
+    let mut at = from;
+    while let Some(found) = text.get(at..).and_then(|tail| tail.find(word)) {
+        let start = at + found;
+        let after_word = text[..start].chars().next_back().is_some_and(is_word);
+        if !after_word {
+            if let Some(m) = rest.match_(&text[start..]) {
+                return Some((start, m));
+            }
+        }
+        at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
 static NEXT_FN: LazyLock<Re> =
     LazyLock::new(|| Re::new(r"\n\s*(?:pub )?(?:async )?fn ", pyre::NONE));
 
-/// One `fn name(` and everything up to the next `fn` at any indent, comments removed.
+/// One `fn name(` and everything up to the next `fn` at any indent, comments removed: the script's
+/// `\bfn name\s*(?:<[^>{}]*>)?\s*\(`, searched through [`word_search`].
 pub fn fn_body(src: &str, name: &str) -> Option<String> {
     let head = Re::new(
-        &format!(r"\bfn {}\s*(?:<[^>{{}}]*>)?\s*\(", pyre::escape(name)),
+        &format!(r"fn {}\s*(?:<[^>{{}}]*>)?\s*\(", pyre::escape(name)),
         pyre::NONE,
     );
-    let m = head.search(src)?;
-    let rest = &src[m.end()..];
+    let (start, m) = word_search(src, "fn", &head, 0)?;
+    let rest = &src[start + m.end()..];
     let body = match NEXT_FN.search(rest) {
         Some(next) => &rest[..next.start()],
         None => rest,
@@ -161,19 +187,30 @@ pub fn fn_body(src: &str, name: &str) -> Option<String> {
     Some(strip_comments(body))
 }
 
+/// The script's `STR_CONST` after its leading `\b`, which [`word_search`] supplies.
 static STR_CONST: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*(.*?);",
+        r"const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*(.*?);",
         pyre::S,
     )
 });
+
+/// Every `&str` constant of `src` as `STR_CONST.findall` gives it: (name, text), in order.
+fn str_consts(src: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some((start, m)) = word_search(src, "const", &STR_CONST, at) {
+        found.push((m.g(1).to_string(), m.g(2).to_string()));
+        at = start + m.end();
+    }
+    found
+}
 
 /// `body` with every `&str` constant it names appended as the constant's own text; a constant
 /// named only by one appended before it is seen too, as the script's growing text sees it.
 pub fn with_constants(src: &str, body: &str) -> String {
     let mut consts: Vec<(String, String)> = Vec::new();
-    for m in STR_CONST.finditer(src) {
-        let (name, text) = (m.g(1).to_string(), m.g(2).to_string());
+    for (name, text) in str_consts(src) {
         match consts.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = text,
             None => consts.push((name, text)),
@@ -516,5 +553,38 @@ mod tests {
         let seen = with_constants(src, &body);
         assert!(seen.contains(super::GROUP_KEY));
         assert!(!with_constants(src, "nothing named").contains(super::GROUP_KEY));
+    }
+
+    /// A megabyte of code before what the gate looks for: more than a search of the whole text on
+    /// a backtracking engine can walk.
+    fn filler() -> String {
+        "    let a = b + 1;\n".repeat(70_000)
+    }
+
+    #[test]
+    fn bounded_output_parity_finds_a_test_past_a_megabyte_of_source() {
+        let src = format!(
+            "{}const EXPECTED: &str = \"{{\\\"dropped_by_limits\\\":1}}\";\n{}fn the_test() {{\n    assert_eq!(s, EXPECTED);\n}}\nfn next() {{}}\n",
+            filler(),
+            filler()
+        );
+        assert!(src.len() > 2_000_000);
+        let body = fn_body(&src, "the_test").expect("the test is found");
+        assert_eq!(body, ") {\n    assert_eq!(s, EXPECTED);\n}");
+        assert!(with_constants(&src, &body).contains(super::GROUP_KEY));
+        let mut files = sound();
+        files[0].1 = format!("{}{}", filler(), files[0].1);
+        let report = report_of(files);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+    }
+
+    #[test]
+    fn bounded_output_parity_needs_a_word_boundary_before_fn_and_const() {
+        let src = "xfn t() { a }\nfn t() { b }\n";
+        assert_eq!(fn_body(src, "t").unwrap(), ") { b }");
+        assert!(fn_body("_fn t() {}", "t").is_none());
+        let src = "notconst A: &str = \"x\";\nconst B: &str = \"y\"; const C: &'static str = \"z\";\nfn t() { A; B; C }\n";
+        let body = fn_body(src, "t").unwrap();
+        assert_eq!(with_constants(src, &body), ") { A; B; C }\n\"y\"\n\"z\"");
     }
 }
