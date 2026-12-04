@@ -207,6 +207,12 @@ pub trait Storage: 'static {
         Lend = Self::Lend<crate::slot_map::SlotRows<T, N>>,
     >;
 
+    /// The column of a list of at most `N` rows of `T` that a set of tables holds
+    /// ([`VecColumn`]): the policy's own sequence where the list keeps its rows itself, and on the
+    /// region policy the count of the rows that hold a value alone ([`RegionVec`]), whose rows the
+    /// list's set lends it for each operation ([`Self::Lend`]).
+    type VecColumn<T, const N: usize>: VecColumn<T, Lend = Self::Lend<VecRows<T, N>>>;
+
     /// What a table set of this policy lends a table of it its rows by for one operation, `R` the
     /// rows the set's tables are lent: nothing where each table keeps its rows itself, and on the
     /// region policy the place of the set's rows in the session's block ([`SetRows`]), reached
@@ -512,8 +518,8 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 /// naming the row's type, a private one of the table's own.
 ///
 /// # Safety
-/// For every `T` and `N`, `Self::Seq<T, N>`, `Self::SlotColumns<T, N>` and `Self::Text<N>` are
-/// `ZeroEmpty`.
+/// For every `T` and `N`, `Self::Seq<T, N>`, `Self::SlotColumns<T, N>`, `Self::VecColumn<T, N>`
+/// and `Self::Text<N>` are `ZeroEmpty`.
 pub unsafe trait ZeroSeqs: Storage {}
 
 /// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
@@ -827,6 +833,7 @@ impl Storage for Heap {
     type Seq<T, const N: usize> = Vec<T>;
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
+    type VecColumn<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
     fn lend_field<R, S>(_: (), _: usize) {}
@@ -871,6 +878,7 @@ impl Storage for Static {
     type Scratch = Static;
     type Seq<T, const N: usize> = heapless::Vec<T, N>;
     type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, Static>;
+    type VecColumn<T, const N: usize> = BoundedVec<T, N, Static>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
     fn lend_field<R, S>(_: (), _: usize) {}
@@ -918,6 +926,7 @@ impl Storage for Lent {
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
     type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, Lent>;
+    type VecColumn<T, const N: usize> = BoundedVec<T, N, Lent>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
     fn lend_field<R, S>(_: (), _: usize) {}
@@ -969,6 +978,7 @@ impl Storage for Region {
     type Scratch = Static;
     type Seq<T, const N: usize> = LentSeq<T>;
     type SlotColumns<T, const N: usize> = crate::slot_map::RegionSlots<T, N>;
+    type VecColumn<T, const N: usize> = RegionVec<T, N>;
     type Lend<R> = SetRows<R>;
     const ROWS_LENT_BY_SET: bool = true;
     fn lend_field<R, S>(at: SetRows<R>, offset: usize) -> SetRows<S> {
@@ -1084,6 +1094,7 @@ impl Storage for OnUse {
     type Scratch = Static;
     type Seq<T, const N: usize> = crate::on_use::FirstUse<T, N>;
     type SlotColumns<T, const N: usize> = crate::slot_map::OwnSlots<T, N, OnUse>;
+    type VecColumn<T, const N: usize> = BoundedVec<T, N, OnUse>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;
     fn lend_field<R, S>(_: (), _: usize) {}
@@ -1106,7 +1117,7 @@ impl Storage for OnUse {
 unsafe impl ZeroSeqs for Static {}
 // SAFETY: a `LentSeq` and a heapless 0.8 `String`, both `ZeroEmpty`.
 unsafe impl ZeroSeqs for Lent {}
-// SAFETY: as `Lent`'s.
+// SAFETY: a `LentSeq` and a `PlacedText`, as `Lent`'s, and a `RegionVec`, a count of no rows.
 unsafe impl ZeroSeqs for Region {}
 // SAFETY: a `FirstUse` column, whose zero bytes are an empty column of the build's bound, and a
 // `PlacedText`, both `ZeroEmpty`.
@@ -1978,6 +1989,21 @@ impl<T> LentSeq<T> {
         }
     }
 
+    /// The `room` rows at `base`, the first `len` of them holding values: a list's rows its set
+    /// lends it for one operation ([`RegionVec`]).
+    ///
+    /// # Safety
+    /// As [`Self::lent`], but for the first `len` rows, at most `room`, each holding a value of
+    /// `T` the table owns.
+    const unsafe fn holding(base: NonNull<T>, len: u32, room: u32) -> Self {
+        Self {
+            base: Some(base),
+            len,
+            room,
+            _owns: PhantomData,
+        }
+    }
+
     /// The rows that hold values.
     #[inline(always)]
     fn len(&self) -> usize {
@@ -2090,6 +2116,158 @@ impl<T, const N: usize> BoundedVec<T, N, Region> {
         };
         // At most the room, which is a `u32`.
         self.inner.len = held as u32;
+    }
+}
+
+/// The rows of a list of at most `N` rows of `T` that a set of tables lends it on the region
+/// policy ([`RegionVec`]): a region lays them out beside the set, which reaches them from the
+/// session's block.
+pub type VecRows<T, const N: usize> = [core::mem::MaybeUninit<T>; N];
+
+/// The column of a list a set of tables holds ([`Storage::VecColumn`]), lent for one operation as
+/// the sequence the operation reads and changes. A column that keeps its rows itself is lent
+/// nothing (`Lend = ()`) and is its own sequence; one whose set lends it its rows reaches them
+/// only through what it is lent, never through itself, so no reference to the list or to its set
+/// reaches a row.
+pub trait VecColumn<T> {
+    /// What the list's set lends the column its rows by ([`Storage::Lend`]).
+    type Lend: Copy;
+
+    /// The sequence an operation reads and changes.
+    type Seq: SeqBacking<T>;
+
+    /// The column lent its rows for one operation.
+    type Lent<'a>: DerefMut<Target = Self::Seq>
+    where
+        Self: 'a;
+
+    /// A column of no rows.
+    fn empty() -> Self;
+
+    /// The rows that hold a value.
+    fn len(&self) -> usize;
+
+    /// The column as its sequence for one operation, the set lending `lend`.
+    fn lent(&mut self, lend: Self::Lend) -> Self::Lent<'_>;
+
+    /// Drop every value the column holds, where it lies, the set lending `lend`, for a column
+    /// whose rows its own drop does not reach (the region policy's); nothing for the others.
+    ///
+    /// # Safety
+    /// `lend` is what the column's set lends it, and no row is reached after.
+    unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
+        let _ = lend;
+    }
+}
+
+impl<T, const N: usize, P: Storage> VecColumn<T> for BoundedVec<T, N, P> {
+    type Lend = ();
+    type Seq = P::Seq<T, N>;
+    type Lent<'a>
+        = &'a mut P::Seq<T, N>
+    where
+        Self: 'a;
+
+    fn empty() -> Self {
+        Self::default()
+    }
+
+    fn len(&self) -> usize {
+        self.inner.as_slice().len()
+    }
+
+    fn lent(&mut self, (): ()) -> &mut P::Seq<T, N> {
+        &mut self.inner
+    }
+}
+
+/// The column of a list of the region policy: how many of its rows hold a value, the rows lying in
+/// its set's rows, which the set lends it for each operation ([`SetRows`]). The list holds no
+/// pointer to them, so its open writes nothing and no reference to the list reaches a row; its set
+/// drops the values it holds ([`VecColumn::drop_lent_rows`]).
+pub struct RegionVec<T, const N: usize> {
+    len: u32,
+    kind: PhantomData<fn() -> T>,
+}
+
+// SAFETY: a count of no rows, and the marker is no bytes.
+unsafe impl<T, const N: usize> ZeroEmpty for RegionVec<T, N> {}
+
+impl<T, const N: usize> RegionVec<T, N> {
+    /// The rows the set lays out, the most the list holds: `N`, under what the count holds.
+    const ROOM: u32 = if N < u32::MAX as usize {
+        N as u32
+    } else {
+        u32::MAX
+    };
+}
+
+impl<T, const N: usize> VecColumn<T> for RegionVec<T, N> {
+    type Lend = SetRows<VecRows<T, N>>;
+    type Seq = LentSeq<T>;
+    type Lent<'a>
+        = RegionLent<'a, T>
+    where
+        Self: 'a;
+
+    fn empty() -> Self {
+        Self {
+            len: 0,
+            kind: PhantomData,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    fn lent(&mut self, lend: Self::Lend) -> RegionLent<'_, T> {
+        let seq = match lend.get() {
+            // SAFETY: the set's rows are `N` places of `T` (`VecRows`), from `ROOM` on none of them
+            // reached, aligned, reached by this list alone, its first `len` holding its values and
+            // the others none; their pointer has the provenance of the session's block.
+            Some(rows) => unsafe { LentSeq::holding(rows.cast::<T>(), self.len, Self::ROOM) },
+            None => {
+                debug_assert_eq!(self.len, 0, "a list lent no rows holds a value");
+                LentSeq::empty()
+            }
+        };
+        RegionLent {
+            seq: core::mem::ManuallyDrop::new(seq),
+            len: &mut self.len,
+        }
+    }
+
+    unsafe fn drop_lent_rows(&mut self, lend: Self::Lend) {
+        self.lent(lend).clear();
+    }
+}
+
+/// A list of the region policy lent its rows for one operation ([`RegionVec`]): its rows as a
+/// sequence, whose count is written back to the list when the lend ends, unwinding or not. The
+/// sequence owns no value: the list's set drops them, where they lie.
+pub struct RegionLent<'a, T> {
+    seq: core::mem::ManuallyDrop<LentSeq<T>>,
+    len: &'a mut u32,
+}
+
+impl<T> Deref for RegionLent<'_, T> {
+    type Target = LentSeq<T>;
+
+    fn deref(&self) -> &LentSeq<T> {
+        &self.seq
+    }
+}
+
+impl<T> DerefMut for RegionLent<'_, T> {
+    fn deref_mut(&mut self) -> &mut LentSeq<T> {
+        &mut self.seq
+    }
+}
+
+impl<T> Drop for RegionLent<'_, T> {
+    fn drop(&mut self) {
+        *self.len = self.seq.len;
     }
 }
 

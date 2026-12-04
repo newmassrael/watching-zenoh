@@ -714,7 +714,7 @@ impl<D: DeclSink, U: UndeclSink> RemoteQueryableTable<D, U, Profile> {
     }
 }
 
-/// The lines a region's description holds for one [`RemoteQueryableTable`] of the region policy: its
+/// The lines a description holds for one [`RemoteQueryableTable`] of the lent policy: its
 /// watchers'.
 pub const REMOTE_QUERYABLE_TABLE_LINES: usize = super::remote::REMOTE_DECL_TABLE_LINES;
 
@@ -728,13 +728,30 @@ unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: Matching
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteQueryableTable<D, U, P, M>
 {
-    /// The description of a table at `at` and, in a region, its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) at `rows`: its pair's lines.
+    /// The description of a table at `at` and its watchers'
+    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
+    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(
         at: usize,
         rows: usize,
     ) -> crate::bounded::RegionLines<REMOTE_QUERYABLE_TABLE_LINES> {
         RemoteDeclTable::<D, U, P, M>::places(at.wrapping_add(core::mem::offset_of!(Self, 0)), rows)
+    }
+}
+
+impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
+    RemoteQueryableTable<D, U, crate::bounded::Region, M>
+{
+    /// Lend the table its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
+    ///
+    /// # Safety
+    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
+    pub unsafe fn lend_rows(
+        &mut self,
+        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.lend_rows(rows) }
     }
 }
 
