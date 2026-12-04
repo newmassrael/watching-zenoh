@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! lwIP's UDP socket as the cooperative engine's datagram socket (`session-slot`):
-//! [`LwipDatagram`] is a [`DatagramSocket`], so the slot profile's stack over lwIP is the engine's
-//! own `IpStack` ([`LwipIpStack`]), and a session over it holds the one link body every stack's
-//! session holds ([`LwipBody`]).
+//! lwIP's UDP socket as the cooperative engine's datagram socket: [`LwipDatagram`] is a
+//! [`DatagramSocket`], so lwIP's links are the engine's own, the slot profile's stack its
+//! `IpStack` (`LwipIpStack`) and the heap profile's its `IpLinks` (`LwipIpLinks`), and a
+//! session over either holds the one link body every stack's session holds.
 //!
 //! ## Read where the socket queued it
 //!
@@ -13,13 +13,21 @@
 //! ([`DatagramSocket::lend_recv`]): a link over it holds no receive buffer, and the image's
 //! receive table lends it none.
 //!
+//! ## One outbound slot
+//!
+//! lwIP copies a datagram into a buffer of its own as it is sent, so a slot a link lends its
+//! session is back at the send. A heap link lends one ([`LWIP_LINK_TX_SLOTS`]), as zenoh-pico's
+//! session encodes into its one write buffer and sends it with `_z_link_send_wbuf`
+//! (`vendor/zenoh-pico/src/transport/common/tx.c:88`), whose lwIP write is `sendto`
+//! (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c:131`), which copies it into a pbuf.
+//!
 //! ## One socket, read by every session a listener admitted
 //!
-//! lwIP binds one socket to a port, so the sessions a listener admitted read the listener's
+//! On the slot profile, lwIP binds one socket to a port, so the sessions a listener admitted read the listener's
 //! (`crate::listener`), each through its peer's lane of the engine's port
 //! (`wz_runtime_coop::udp_lanes`): each is lent only the datagrams its own peer sent, and the
-//! others' stay at the head of the queue for theirs. A link's socket is therefore [`LwipSocket`],
-//! a socket of its own or a lane. The lane's hold is the session's pump's ([`LwipPump`]) and not
+//! others' stay at the head of the queue for theirs. A link's socket is therefore `LwipSocket`,
+//! a socket of its own or a lane. The lane's hold is the session's pump's (`LwipPump`) and not
 //! its link's: it is given back when the session's task ends, so a peer whose session has ended
 //! is read by the listener again (its datagrams dropped as strays, or a new `InitSyn` admitted)
 //! and never holds the queue's head for a reader that is gone, while a handle to the session may
@@ -39,71 +47,115 @@ use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
+#[cfg(feature = "session-slot")]
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::ip_stack::{IpLinks, IpSockets};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::link_cells::OneTask;
+#[cfg(feature = "session-slot")]
 use wz_runtime_coop::session_drive::DriverPump;
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::NoDial;
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 use wz_runtime_coop::udp_lanes::{LaneHold, LaneSocket};
 use wz_runtime_coop::udp_link::{DatagramSocket, Received};
+#[cfg(feature = "session-slot")]
 use wz_session_core::byte_cells::{ByteCells, ByteSource};
 
 use crate::links::{LwipLinks, StackHandle};
 
 /// The socket of a session's `udp/` link on [`LwipIpStack`]: a socket of the link's own (a
 /// dial's), or the listener's read through the lane of the peer it admitted.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 pub type LwipSocket<L = StackHandle> = LaneSocket<LwipDatagram<L>>;
 /// The socket of a session's `udp/` link on [`LwipIpStack`]: a build that admits no session
 /// dials each over a socket of its own.
-#[cfg(not(feature = "session-unicast-accept"))]
+#[cfg(all(feature = "session-slot", not(feature = "session-unicast-accept")))]
 pub type LwipSocket<L = StackHandle> = LwipDatagram<L>;
 
 /// What a session the listener admitted holds while it runs: its peer's lane of the listener's
 /// socket, given back when the session's task ends.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 pub type AdmittedLane<L = StackHandle> = LaneHold<LwipDatagram<L>>;
 
 /// The slot profile's stack over lwIP: the engine's own `IpStack`, whose `udp/` links are over
 /// [`LwipSocket`]s bound in the [`LwipLinks`] it holds, whose `tcp/` links run over the streams
 /// `D` opens (none by default; `crate::stream::LwipTcpDial` under `tcp`), and whose admitted
 /// sessions hold their listener's lane.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 pub type LwipIpStack<L = StackHandle, D = NoDial> =
     IpStack<LwipSocket<L>, D, NoDial, AdmittedLane<L>>;
 /// The slot profile's stack over lwIP: see the form with `session-unicast-accept`; a build that
 /// admits no session holds nothing for one.
-#[cfg(not(feature = "session-unicast-accept"))]
+#[cfg(all(feature = "session-slot", not(feature = "session-unicast-accept")))]
 pub type LwipIpStack<L = StackHandle, D = NoDial> = IpStack<LwipSocket<L>, D>;
 
 /// The link of a session on [`LwipIpStack`]: the one link body every slot stack opens, holding its
 /// socket in the place of the stack's sockets, the type an image names its session table, its
 /// runtime and its sessions' handles by.
+#[cfg(feature = "session-slot")]
 pub type LwipBody<L = StackHandle, D = NoDial> = IpDriverOf<LwipSocket<L>, D>;
 
 /// The pump of a session on [`LwipIpStack`], the type an image names its pump table and its task
 /// cells by.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>, AdmittedLane<L>>;
 /// The pump of a session on [`LwipIpStack`]: see the form with `session-unicast-accept`.
-#[cfg(not(feature = "session-unicast-accept"))]
+#[cfg(all(feature = "session-slot", not(feature = "session-unicast-accept")))]
 pub type LwipPump<L = StackHandle, D = NoDial> = DriverPump<LwipBody<L, D>>;
 
 /// The receive table of every [`LwipIpStack`]: its links read each datagram where lwIP queued it
 /// ([`DatagramSocket::LENT_CAPACITY`]) and claim no receive buffer.
+#[cfg(feature = "session-slot")]
 static NO_RX: ByteCells<0, 0> = ByteCells::new();
 
 /// The stack of a node whose own address is `local`, binding its sockets in `links`, whose links
 /// take the buffers their frames are encoded into from `frames`, a table the image declares with
 /// a cell for each session it holds at once. A node of several addresses names the unspecified
 /// one, and each link names its end by the address lwIP routes its peer from.
+#[cfg(feature = "session-slot")]
 pub fn lwip_ip_stack<L: Deref<Target = LwipLink> + Clone + 'static>(
     links: LwipLinks<L>,
     local: Ipv4Addr,
     frames: &'static dyn ByteSource,
 ) -> LwipIpStack<L> {
     IpStack::in_net(links, IpAddr::V4(local), &NO_RX, frames, NoDial).with_lane()
+}
+
+/// The outbound slots each link of [`LwipIpLinks`] lends its session: one, which lwIP copies out
+/// at the send (see the module documentation).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub const LWIP_LINK_TX_SLOTS: usize = 1;
+
+/// The sockets a link of [`LwipIpLinks`] holds: lwIP's UDP socket, the stack carrying no stream.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipSockets<L = StackHandle> = IpSockets<LwipDatagram<L>, NoDial, NoDial, OneTask>;
+
+/// The heap profile's links over lwIP: the engine's own `IpLinks`, whose `udp/` links are over
+/// [`LwipDatagram`]s bound in the [`LwipLinks`] it holds, each link the one link body every
+/// stack's session holds ([`LwipIpLink`]). Made by [`lwip_ip_links`].
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipIpLinks<L = StackHandle> = IpLinks<LwipDatagram<L>, NoDial>;
+
+/// A link of [`LwipIpLinks`]: the type a session spawned over the links as one owner's
+/// (`wz_runtime_coop::owned_session`) sends through, with no table between.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub type LwipIpLink<L = StackHandle> = wz_runtime_coop::ip_link::IpLink<OneTask, LwipSockets<L>>;
+
+/// The links of a node whose own address is `local`, binding their sockets in `links`: a link
+/// reads each datagram where lwIP queued it and holds no receive buffer, and lends its session
+/// [`LWIP_LINK_TX_SLOTS`] slots as long as the longest datagram the socket holds. A node of several
+/// addresses names the unspecified one, and each link names its end by the address lwIP routes its
+/// peer from once it first sends.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub fn lwip_ip_links<L: Deref<Target = LwipLink> + Clone + 'static>(
+    links: LwipLinks<L>,
+    local: Ipv4Addr,
+) -> LwipIpLinks<L> {
+    IpLinks::in_net(links, IpAddr::V4(local), NoDial)
+        .with_exact_tx_buffers(LWIP_LINK_TX_SLOTS, SESSION_RX_SLOT_SIZE)
 }
 
 /// Why lwIP's UDP socket refused a call.
@@ -116,9 +168,9 @@ pub enum LwipDatagramError {
     Link(LinkError),
 }
 
-/// One UDP socket on lwIP, as the engine's datagram link reads and sends through it: a dial's, or
-/// the one a listener holds, which the sessions it admitted read each through their peer's lane
-/// ([`LwipSocket`]). `L` is the handle lwIP is polled through.
+/// One UDP socket on lwIP, as the engine's datagram link reads and sends through it: a dial's, or,
+/// on the slot profile, the one a listener holds, which the sessions it admitted read each through
+/// their peer's lane (`LwipSocket`). `L` is the handle lwIP is polled through.
 pub struct LwipDatagram<L: Deref<Target = LwipLink> + Clone = StackHandle> {
     socket: RefCell<SessionRxSocket>,
     link: L,
@@ -161,7 +213,7 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
 /// A socket bound for a listener (`crate::listener::SessionListener::listen`): on `port`, on every
 /// address of the node, so each session it admits names its end by the address lwIP routes its
 /// peer from.
-#[cfg(feature = "session-unicast-accept")]
+#[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
 impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
     /// A socket of the pool bound on `port` on every address, for the node's listener. A full
     /// pool, like a port lwIP refuses, is [`LinkOpenError::Exhausted`].
@@ -182,6 +234,11 @@ fn socket_addr(addr: u32, port: u16) -> SocketAddr {
 
 impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatagram<L> {
     type Error = LwipDatagramError;
+
+    // The heap profile's links over lwIP name no handle a thread outside them could wait on: lwIP
+    // runs on the thread that drives them (see the module documentation).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Waits = wz_runtime_coop::session_drive::NoWaits;
 
     type Net = LwipLinks<L>;
 
@@ -419,7 +476,7 @@ mod tests {
         assert_eq!(bound.local(), named, "a bound address is kept");
     }
 
-    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
     static LISTENER: crate::listener::SessionListener<2, Link> =
         crate::listener::SessionListener::new();
 
@@ -429,7 +486,7 @@ mod tests {
     /// from. Once a session's lane is given back, the listener reads its peer's datagrams again, as
     /// strays, so they do not hold the head for the others though the session's socket is still
     /// held. Turned red by a lend of the head to a session whose peer did not send it.
-    #[cfg(feature = "session-unicast-accept")]
+    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
     #[test]
     fn each_session_of_a_listener_is_lent_its_own_peers_datagrams_only() {
         let (_gate, link) = lwip_test_link();
@@ -507,5 +564,65 @@ mod tests {
         );
         drop(b_socket);
         assert_eq!(LISTENER.in_use(), 1, "a socket holds no lane");
+    }
+
+    /// A heap link over lwIP is the datagram body of the engine's one link type: it reads each
+    /// datagram where lwIP queued it, holding no receive buffer, and lends its session one slot,
+    /// as long as the longest datagram the socket holds, lent again once given back. CONTROL: a
+    /// datagram sent through the link reaches its peer, and the peer's answer reaches the link.
+    /// Turned red by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a
+    /// stack that raises the one slot to the session's need, and by one that sizes the link's
+    /// buffers by a receive length (`LinkShape::datagram_buffers`).
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot() {
+        use wz_runtime_coop::link_body::LinkBody;
+        use wz_runtime_coop::session_drive::{Locator, SessionDatagramLink, SessionLinks};
+        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+        use wz_session_core::qos::Priority;
+        use wz_session_core::reliability::Reliability;
+
+        let (_gate, link) = lwip_test_link();
+        let link: Link = Box::leak(Box::new(link));
+        let net = net(link);
+        let links = lwip_ip_links(net, Ipv4Addr::LOCALHOST);
+        let peer = LwipDatagram::bind(&net, at(7581)).expect("bind the peer");
+        let opened = links
+            .open_initiator(Locator::udp(at(7581)))
+            .expect("a dial over the loopback");
+        let sink = &**opened.sink();
+        assert!(matches!(sink, LinkBody::Datagram(_)), "the datagram body");
+        assert_eq!(sink.link_rx_capacity(), SESSION_RX_SLOT_SIZE);
+
+        for round in 0..2 {
+            let grant = sink
+                .tx_slot_acquire(8, Priority::DEFAULT)
+                .unwrap_or_else(|| panic!("round {round}: the one slot"));
+            assert_eq!(sink.tx_slot_storage(grant.slot).1, SESSION_RX_SLOT_SIZE);
+            assert!(
+                sink.tx_slot_acquire(8, Priority::DEFAULT).is_none(),
+                "round {round}: no second slot"
+            );
+            sink.tx_slot_abort(grant.slot);
+        }
+
+        assert_eq!(
+            sink.send_blocking(b"out", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        peer.wait_readable(0);
+        let got = drain(&peer);
+        assert_eq!(got.len(), 1, "CONTROL: the peer got the datagram");
+        assert_eq!(got[0].0, b"out".to_vec());
+        peer.send_to(got[0].1, b"back").expect("sent");
+        let pump = opened.pump();
+        pump.service();
+        let mut read = None;
+        assert!(pump.recv_with(&mut |bytes| read = Some(bytes.to_vec())));
+        assert_eq!(
+            read.as_deref(),
+            Some(&b"back"[..]),
+            "CONTROL: the link read it"
+        );
     }
 }

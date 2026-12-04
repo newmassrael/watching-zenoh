@@ -46,9 +46,7 @@ use wz::runtime_coop::ClockSource;
 use wz::runtime_core::EthernetMac;
 use wz::runtime_zephyr::ZephyrClock;
 #[cfg(not(storage_fixed))]
-use wz::session_lwip::owned_links::OwnedLwipLinks;
-#[cfg(not(storage_fixed))]
-use wz::session_lwip::LwipLinks;
+use wz::session_lwip::{lwip_ip_links, LwipIpLinks, LwipLinks};
 #[cfg(storage_fixed)]
 use wz_session_core::bounded::BoundedVec;
 
@@ -106,7 +104,7 @@ impl<M: BoardMac> Port for MacPort<M> {
 pub struct LwipMacNet {
     link: Rc<LwipLink>,
     ports: Vec<Box<dyn Port>>,
-    links: Rc<OwnedLwipLinks>,
+    links: Rc<LwipIpLinks>,
     addresses: Vec<[u8; 4]>,
     zid: Vec<u8>,
 }
@@ -117,8 +115,12 @@ impl LwipMacNet {
     /// [`add_port`](Self::add_port).
     pub fn start() -> Self {
         let link = Rc::new(LwipLink::init());
-        // Each session owns its link: lwIP's driver beside the lwIP link it pumps.
-        let links = Rc::new(LwipLinks::new(link.clone()).owned());
+        // Each session owns its link, the engine's own over lwIP's socket. The node may have
+        // several addresses, so each link names its end by the one lwIP routes its peer from.
+        let links = Rc::new(lwip_ip_links(
+            LwipLinks::new(link.clone()),
+            core::net::Ipv4Addr::UNSPECIFIED,
+        ));
         Self {
             link,
             ports: Vec::new(),
@@ -158,9 +160,9 @@ impl LwipMacNet {
 
 #[cfg(not(storage_fixed))]
 impl NodeNet for LwipMacNet {
-    type Links = OwnedLwipLinks;
+    type Links = LwipIpLinks;
 
-    fn links(&self) -> Rc<OwnedLwipLinks> {
+    fn links(&self) -> Rc<LwipIpLinks> {
         self.links.clone()
     }
 

@@ -70,21 +70,20 @@ use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::sink::BoxedSink;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::{app_layer, session_actions, LwipLinks, LwipPump};
+use wz_session_lwip::{
+    app_layer, lwip_ip_links, session_actions, LwipIpLinks, LwipLinks, LwipPump,
+};
 
-/// The links the test opens its sockets with: `LwipLinks::new` by default, and with
-/// `static-link-storage` (Round 3277) over a leaked pool, since a test is host code
-/// and may allocate where a firmware declares a `static` pool. The count below
+/// The links the test opens: lwIP's heap links over sockets bound by `LwipLinks::new` by
+/// default, and with `static-link-storage` (Round 3277) over a leaked pool, since a test is
+/// host code and may allocate where a firmware declares a `static` pool. The count below
 /// reads the receive path, which the pool does not touch.
-fn new_links(link: Rc<LwipLink>) -> LwipLinks {
+fn new_links(link: Rc<LwipLink>) -> LwipIpLinks {
     #[cfg(not(feature = "static-link-storage"))]
-    {
-        LwipLinks::new(link)
-    }
+    let net = LwipLinks::new(link);
     #[cfg(feature = "static-link-storage")]
-    {
-        LwipLinks::new(link, wz_link_lwip::test_bind::session_sockets())
-    }
+    let net = LwipLinks::new(link, wz_link_lwip::test_bind::session_sockets());
+    lwip_ip_links(net, std::net::Ipv4Addr::LOCALHOST)
 }
 
 /// Counts the allocations made BY THE CURRENT THREAD, so the parallel test

@@ -53,7 +53,7 @@ use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::{session_actions, spawn_session, LwipLinks};
+use wz_session_lwip::{lwip_ip_links, session_actions, spawn_session, LwipIpLinks, LwipLinks};
 
 /// The smallest allocation read as link state: one socket's receive queue.
 const LINK_STATE_BYTES: usize = SESSION_RX_SLOTS * SESSION_RX_SLOT_SIZE;
@@ -216,27 +216,23 @@ fn params(zid: u8) -> SessionInitParams {
 #[cfg(feature = "static-link-storage")]
 static SESSIONS: SessionRxPool<2> = SessionRxPool::new();
 
-fn links_over(link: Rc<LwipLink>) -> LwipLinks {
+fn links_over(link: Rc<LwipLink>) -> LwipIpLinks {
     #[cfg(feature = "static-link-storage")]
-    {
-        LwipLinks::new(link, &SESSIONS)
-    }
+    let net = LwipLinks::new(link, &SESSIONS);
     #[cfg(not(feature = "static-link-storage"))]
-    {
-        LwipLinks::new(link)
-    }
+    let net = LwipLinks::new(link);
+    lwip_ip_links(net, std::net::Ipv4Addr::LOCALHOST)
 }
 
 /// An acceptor and an initiator, opened over the loopback through `LwipLinks`,
 /// carried to Established by the drive loop, and dropped.
 ///
-/// Each session's link is one cell of the heap, the driver beside the lwIP link it pumps,
-/// owned by the session's sink (`LwipOwnedLink::made`); its actions are one cell of the heap
-/// with the gate they send through, and their two halves one each
-/// (`wz_runtime_coop::owned_session::owned_actions`). That is the count the counted form made
-/// (the driver's cell; the actions' cell and their two halves), so the window allocates as many
-/// cells as before, and none of them is as large as a socket's receive queue: the receive queue
-/// is the socket's, bound out of the pool on `static-link-storage`.
+/// Each session's link is one cell of the heap, the engine's link body over lwIP's socket, owned
+/// by the session's sink, and its one outbound slot; its actions are one cell of the heap with
+/// the gate they send through, and their two halves one each
+/// (`wz_runtime_coop::owned_session::owned_actions`). None of them is as large as a socket's
+/// receive queue: the receive queue is the socket's, bound out of the pool on
+/// `static-link-storage`.
 fn a_session_pair_from_open_to_teardown(link: Rc<LwipLink>, port: u16) -> bool {
     let links = links_over(link);
     let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");

@@ -57,7 +57,7 @@ use wz::session_lwip::admin_node::AdminNode;
 #[cfg(not(feature = "fixed-memory"))]
 use wz::session_lwip::admin_status::{NodeIdentity, NodeStatus};
 #[cfg(not(feature = "fixed-memory"))]
-use wz::session_lwip::LwipLinks;
+use wz::session_lwip::{lwip_ip_links, LwipLinks};
 #[cfg(not(feature = "fixed-memory"))]
 use wz_eth_mac_lan9118::{Lan9118, MPS2_BASE};
 use wz_mcu_clock::SystickClock;
@@ -271,8 +271,11 @@ fn run_heap() -> ! {
     let accept_entropy = entropy.clone();
     let node = AdminNode::new(
         &local,
-        // Each session owns its link, as lwIP's driver beside the lwIP link it pumps.
-        Rc::new(LwipLinks::new(link.clone()).owned()),
+        // Each session owns its link, the engine's own over lwIP's socket.
+        Rc::new(lwip_ip_links(
+            LwipLinks::new(link.clone()),
+            core::net::Ipv4Addr::new(10, 0, 2, 15),
+        )),
         &CONTROL,
         &STATUS,
         NodeIdentity {

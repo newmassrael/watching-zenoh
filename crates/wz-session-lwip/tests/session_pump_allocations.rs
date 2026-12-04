@@ -494,7 +494,7 @@ use placing_on_the_heap as placing;
 mod placing_on_the_heap {
     use super::*;
     use core::mem::MaybeUninit;
-    use wz_runtime_coop::ip_link::owned_behind_tables;
+    use wz_runtime_coop::ip_link::owned_link;
     use wz_session_lwip::owned_links::LwipOwnedLink;
     use wz_session_lwip::{session_actions, LwipLinkParts, LwipPump};
 
@@ -549,7 +549,7 @@ mod placing_on_the_heap {
     ) -> (Handle, SessionEntropy, LwipLinkParts<Clk>) {
         let whole = LwipOwnedLink::made(link, |place| driver_in(place, socket, peer))
             .expect("the heap has room");
-        let Ok(opened) = owned_behind_tables(whole) else {
+        let Ok(opened) = owned_link(whole) else {
             panic!("a link made just now is its owner's alone");
         };
         let (_key, parts) = session_actions(opened, params(zid), CoopTime::new(runtime))
