@@ -102,7 +102,7 @@ pub(crate) struct AdminSpaceSlot {
 struct Running {
     /// pico's own documents, at `@/<zid>/pico/**`.
     pico: PlainQueryable,
-    /// wz's resource snapshot, at `wz/@/<zid>/snapshot`: under the wz-owned root and not inside
+    /// wz's resource snapshot, at `zext/@/<zid>/snapshot`: under the extension root and not inside
     /// pico's tree, as the hosted admin space serves its own, so a query for pico's documents
     /// meets exactly the documents pico has.
     #[cfg(feature = "resource-snapshot")]
@@ -212,7 +212,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
     })
 }
 
-/// Declare the queryable that serves the resource snapshot at `wz/@/<zid>/snapshot`
+/// Declare the queryable that serves the resource snapshot at `zext/@/<zid>/snapshot`
 /// (`wz_session_core::wz_root::snapshot_key`), answering the latest snapshot the program has
 /// taken (`zext_snapshot_poll`) and nothing before the first. There is no read permission in a
 /// pico node's admin space, so every query that reaches the key is allowed to read it.

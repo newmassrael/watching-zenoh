@@ -1,0 +1,14 @@
+impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
+decision = '''
+- wz's own documents are keyed under the public root zext/@/<zid>/<document>: a key peers read is an interface, and a shipped library names no internal name.
+'''
+changes = '''
+- wz_root: the root is zext, DOCUMENT_SPACE derived once; every test and doc derives or names the zext root.
+'''
+verification = '''
+- wz-session-core check, clippy, wz_root test; wz-admin and wz-capi-pico check and clippy.
+- Every pre-push gate: PASS.
+'''
+carry = '''
+- The tokio engine's link barrier key and the admin bridge's surface key still under the internal name.
+'''

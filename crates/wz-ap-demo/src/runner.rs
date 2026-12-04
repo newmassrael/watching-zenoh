@@ -5325,7 +5325,7 @@ async fn run_peer_until(
         );
         log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
 
-        // The resource snapshot, under the wz-owned root beside the router host's, with the same
+        // The resource snapshot, under the extension root beside the router host's, with the same
         // task and the same permit: served only where the node serves its admin space at all.
         #[cfg(feature = "resource-snapshot")]
         {
@@ -7456,7 +7456,7 @@ async fn run_router_hat_until(
              (linkstate/<region>, route/successor)"
         );
 
-        // The capacity report, under the wz-owned root and not inside upstream's admin space:
+        // The capacity report, under the extension root and not inside upstream's admin space:
         // a GET for `@/**` cannot meet it, so upstream's answers are the bytes they were. Read
         // per GET off the live config, the face table and the accept loop's own counters, and
         // gated by the same admin read permit as every admin leg.
@@ -7491,9 +7491,9 @@ async fn run_router_hat_until(
             log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
         }
 
-        // The resource snapshot, under the same wz-owned root: a task takes one on the build's
+        // The resource snapshot, under the same extension root: a task takes one on the build's
         // period from the host's own readings and from what every face's receive path has
-        // counted, and a GET for `wz/@/<zid>/snapshot` is answered with the latest, gated by the
+        // counted, and a GET for `zext/@/<zid>/snapshot` is answered with the latest, gated by the
         // same admin read permit.
         #[cfg(feature = "resource-snapshot")]
         {

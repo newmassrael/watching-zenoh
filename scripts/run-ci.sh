@@ -26699,7 +26699,7 @@ layer_e6f_adminspace_metrics() {
     _runci_guarded_test "Layer E6f (the peer's node registry)" 1 \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
         -- --ignored --quiet || return 1
-    # The peer's resource snapshot (the `resource-snapshot` capability), at `wz/@/<zid>/snapshot`
+    # The peer's resource snapshot (the `resource-snapshot` capability), at `zext/@/<zid>/snapshot`
     # beside the router's: served to a session client, denied with the read permit. Its own demo
     # build, run straight after it is built, since cargo uplifts every feature variant of the one
     # `--bin` to a single path and a variant is only safe inside the step that built it. With
@@ -27158,7 +27158,7 @@ layer_e7g_router_adminspace_read_deny() {
         _pico_cli_unavailable "Layer E7g (pico router adminspace read-deny z_get)" || return 1
     fi
     # The router's capacity report (R3523; docs/router-data-plane-scaling.md section 7.4), served
-    # at `wz/@/<zid>/capacity` outside upstream's admin space and behind the same read permit:
+    # at `zext/@/<zid>/capacity` outside upstream's admin space and behind the same read permit:
     # served to its own key, absent from upstream's answers, denied with the permit. Both ends are
     # wz, so no foreign-binary guard. The probe is built in its own invocation, as Layer E6j does:
     # cargo unifies features across packages built in one command, and the probe pins its own
@@ -27170,7 +27170,7 @@ layer_e7g_router_adminspace_read_deny() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1 --quiet || return 1
     # The router's resource snapshot (the `resource-snapshot` capability), served at
-    # `wz/@/<zid>/snapshot` beside the report above, under the same root and the same permit: served
+    # `zext/@/<zid>/snapshot` beside the report above, under the same root and the same permit: served
     # and the node's own, its count surviving the link that carried it, absent from upstream's
     # answers, denied with the permit. The demo is the build above, which carries
     # `resource-snapshot` for this. The count is 2 for the reason the one above is.
