@@ -387,14 +387,51 @@ pub enum WaitOn {
 }
 
 /// A wake a stack makes once for a session ([`LinkWaits::wake`]): what a wait names it by, and
-/// the waker that makes it ready from any thread. Whoever holds the waker ends the session's next
-/// wait over its links by waking it, as the program's word that its clock moved on does.
+/// what makes it ready from any thread. Whoever holds its waker ends the session's next wait over
+/// its links by waking it, as the program's word that its clock moved on does. The value owns what
+/// the wake is made of: a stack whose waker counts nothing (a descriptor's number in the waker's
+/// word) closes the wake's handles when this is dropped, so the session holds it after every
+/// holder of a clone of its waker.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait SessionWake: Send + Sync {
+    /// What a wait names the wake by.
+    fn on(&self) -> WaitOn;
+
+    /// Make the wake ready, from any thread.
+    fn wake(&self);
+
+    /// A waker that makes the wake ready, for a holder that keeps a `Waker` (a time base's watch,
+    /// the bookkeeping that lowers a due time).
+    ///
+    /// # Safety
+    /// No clone of the waker returned is woken, or dropped, after `self` is dropped: a waker that
+    /// counts nothing writes to a handle that drop closes, whose number may by then name another.
+    unsafe fn waker(&self) -> core::task::Waker;
+}
+
+/// A wake whose waker owns what it wakes (a count of its own, as `Arc`'s waker keeps): what a
+/// stack whose wake is not a handle of the system's makes. Any clone of its waker may outlive it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct StackWake {
     /// What a wait names the wake by.
     pub on: WaitOn,
     /// What makes the wake ready.
     pub waker: core::task::Waker,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl SessionWake for StackWake {
+    fn on(&self) -> WaitOn {
+        self.on
+    }
+
+    fn wake(&self) {
+        self.waker.wake_by_ref();
+    }
+
+    unsafe fn waker(&self) -> core::task::Waker {
+        self.waker.clone()
+    }
 }
 
 /// One entry of a wait over several links ([`LinkWaits::wait`]): the link, and whether the wait
@@ -430,6 +467,10 @@ impl LinkWait {
 /// nothing of any link.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub trait LinkWaits: Send + Sync {
+    /// The wake this stack makes for a session ([`Self::wake`]), a value that owns what it is
+    /// made of.
+    type Wake: SessionWake + 'static;
+
     /// Block until one of `on` has input, or room for an entry that asks for it, or `timeout_ms`
     /// has passed; at once when one already has, and when `on` is empty. A failed wait is a
     /// quiet link: the step that follows reads and reports the failure. An entry the stack cannot
@@ -474,7 +515,7 @@ pub trait LinkWaits: Send + Sync {
     /// session's links names beside them ([`WaitOn::Wake`]), and the waker any thread makes it
     /// ready with. `None` for a stack that has none, whose waits a wake beside them bounds at a
     /// look instead. The provided form has none.
-    fn wake(&self) -> Option<StackWake> {
+    fn wake(&self) -> Option<Self::Wake> {
         None
     }
 
@@ -505,6 +546,8 @@ pub struct NoWaits;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl LinkWaits for NoWaits {
+    type Wake = StackWake;
+
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
         let _ = (on, timeout_ms);
     }
@@ -2720,12 +2763,17 @@ impl<
     /// bookkeeping falls due ([`Self::service_due`]): its transport's ([`UnicastTransport::due_ms`]:
     /// the handshake's, the lease's, the keep-alive's and the application layer's) and the
     /// runtime's next timer. A Router the transport is lent keeps the deadline of
-    /// its chains with its owner, which sweeps it. `None` when nothing is armed.
+    /// its chains with its owner, which sweeps it. `None` when nothing is armed. A session whose
+    /// machine finished is due at once: the service that ends it is all it owes
+    /// ([`Self::service_due`]), and a step that finished it by what it took serves nothing.
     pub fn due_ms<R: RxReassembly>(
         &mut self,
         transport: &mut UnicastTransport<R>,
         now_ms: u64,
     ) -> Option<u64> {
+        if self.engine.is_in_final_state() {
+            return Some(now_ms);
+        }
         let session = transport.due_ms(&self.engine, &self.actions, now_ms);
         let runtime = self
             .runtime
@@ -4481,13 +4529,13 @@ mod wake_budget_tests {
         );
     }
 
-    /// The engine's shape of a session: a runtime reserved when the session opens and sealed, the
-    /// session's task on a local set, its pump holding a handle of the runtime. Letting go of every
+    /// A session on a runtime reserved when it opens: the session's task on a local set, its pump
+    /// holding a handle of the runtime. Letting go of every
     /// handle outside the table lets go of the runtime, and its clock with it: the table keeps no
     /// task past its set, so a task's handle does not keep the runtime that keeps the task.
     #[cfg(feature = "reassembly")]
     #[test]
-    fn a_sealed_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
+    fn a_reserved_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static RELEASED: AtomicU32 = AtomicU32::new(0);
         /// A clock that counts its drops: the runtime that holds it is gone when it is.
@@ -4514,17 +4562,15 @@ mod wake_budget_tests {
             crate::sync::Shared,
             dyn BoxedLinkDriver,
         >();
-        let runtime = CoopRuntime::try_opening(
+        let runtime = CoopRuntime::try_reserved(
             Released,
             crate::RuntimeRows {
                 tasks: 1,
                 task_bytes,
                 timers: 1,
             },
-            0,
         )
         .expect("the heap has room");
-        runtime.seal();
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());
@@ -4643,6 +4689,47 @@ mod wake_budget_tests {
         assert!(
             engine.is_in_final_state(),
             "a machine that has ended takes nothing more"
+        );
+    }
+
+    /// A session whose machine finished is due at once, whatever its transport's timers say: the
+    /// service that ends it is all it owes, and a step that finished it by what it took served
+    /// nothing. CONTROL: the established session it was is not due at that instant. Turned red by a
+    /// `LinkSession::due_ms` that reads the transport's timers alone, which a finished session's
+    /// leave at no time.
+    #[cfg(feature = "session-unicast-open")]
+    #[test]
+    fn a_finished_session_is_due_at_once() {
+        use wz_session_core::session_fsm_unicast::SessionFsmUnicastEvent as E;
+        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+        let clock = CoopTime::new(&runtime);
+        let (actions, _hold, _key) = held(Null, clock.clone());
+        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
+        let now_ms = clock.now_monotonic_ms();
+        let config = SessionDriveConfig {
+            timeouts: SessionTimeouts::from_build(),
+            role: SessionRole::Initiator,
+            max_iters: None,
+        };
+        let link = Rc::new(Recording::default());
+        let mut pump = SessionPump::try_new(runtime, link, actions, entropy, clock, config)
+            .expect("the heap has room");
+        let engine = &mut pump.session.engine;
+        engine.process_event(E::InitAckReceived);
+        engine.process_event(E::OpenAckReceived);
+        assert_ne!(
+            pump.due_ms(now_ms),
+            Some(now_ms),
+            "CONTROL: the established session is not due at once"
+        );
+        let engine = &mut pump.session.engine;
+        engine.process_event(E::LeaseExpired);
+        engine.process_event(E::LinkLost);
+        assert!(engine.is_in_final_state(), "CONTROL: the machine finished");
+        assert_eq!(
+            pump.due_ms(now_ms),
+            Some(now_ms),
+            "the finished session is due at once"
         );
     }
 

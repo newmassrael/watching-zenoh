@@ -1244,9 +1244,9 @@ pub mod connect_endpoints;
 // and the `connect/endpoints` config write (`admin_connect`), under the features of the same
 // names there. This crate keeps what those modules read and never names the crate above it.
 
-// The keys of the documents wz serves that upstream does not, under the one root outside `@/`.
-// Documented in its own `//!`; a plain comment here for the reason noted at `event_ring`.
-#[cfg(feature = "alloc")]
+// The keys wz puts on the wire that upstream does not, under the one root of wz's interfaces.
+// Documented in its own `//!`; a plain comment here for the reason noted at `event_ring`. Not
+// behind `alloc`: an admin space with no heap names the surface leg from here too.
 pub mod wz_root;
 
 // Shared slice-based VLE decoder (the `SceCursor::read_vle_u64` borrowed-slice
@@ -1361,6 +1361,10 @@ pub mod due_word;
 // reads, each a word written by its fact's one holder and read with no lock. Unconditional,
 // no_std and no_alloc.
 pub mod face_read;
+
+// A session's timers: the entries of its dues and the one bound its reads wait for in their
+// place. Unconditional, no_std and no_alloc.
+pub mod session_timers;
 
 // The outbound frame buffer seam (ARCHITECTURE section 9.1): [`tx_buf::TxBuf`]
 // is what an outbound encoder writes to, `Vec<u8>` is its heap form, and

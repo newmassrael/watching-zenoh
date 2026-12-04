@@ -3727,16 +3727,12 @@ jobs:
 
       - name: Build zenohd 1.10.2 + the storage-manager plugin (cache miss only)
         if: steps.zenohd-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 makes build-zenohd.sh take the SOURCE path (a shallow
-        # clone of the pinned tag) instead of falling to crates.io. That matters:
-        # `cargo install` yields the router BINARY but not the storage-manager
-        # cdylib, and without the plugin Layer Z's storage-replication leg SKIPs —
-        # green, and never executed. The lane would "run in CI" while one of its
-        # proofs quietly did not, which is the exact false-authority this whole axis
-        # exists to stop. Only a source tree produces the plugin, so CI builds from
-        # source. Cold cost is one build; the cache makes it ~zero thereafter.
-        env:
-          ZENOHD_ALLOW_CLONE: "1"
+        # build-zenohd.sh takes the SOURCE path on every machine (a shallow clone of
+        # the pinned tag when no tree it has names the pin), never crates.io unless
+        # asked. That matters: `cargo install` yields the router BINARY but not the
+        # storage-manager cdylib, and without the plugin Layer Z's storage-replication
+        # leg SKIPs — green, and never executed. Only a source tree produces the
+        # plugin. Cold cost is one build; the cache makes it ~zero thereafter.
         run: bash scripts/build-zenohd.sh
 
       - name: Assert zenohd + the storage plugin + the zenoh-ext oracles are present
@@ -4297,12 +4293,11 @@ jobs:
       - name: Build the unixpipe-enabled zenohd (cache miss only)
         if: steps.zenohd-unixpipe-cache.outputs.cache-hit != 'true'
         # ZENOHD_UNIXPIPE=1 selects the separate target + adds
-        # `--features zenoh/transport_unixpipe`; ZENOHD_ALLOW_CLONE=1 forces the
-        # source path (crates.io cannot add the feature). Cold cost is one extra
-        # zenohd build; the cache makes it ~zero thereafter.
+        # `--features zenoh/transport_unixpipe` on the source path (crates.io cannot
+        # add the feature). Cold cost is one extra zenohd build; the cache makes it
+        # ~zero thereafter.
         env:
           ZENOHD_UNIXPIPE: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the unixpipe zenohd ANSWERS at the pin (R2647)
@@ -4373,7 +4368,6 @@ jobs:
         if: steps.zenohd-vsock-cache.outputs.cache-hit != 'true'
         env:
           ZENOHD_VSOCK: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the vsock zenohd ANSWERS at the pin (R2647)
@@ -4413,11 +4407,10 @@ jobs:
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: steps.zenohd-shm-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: the examples exist only in a
+        # The SOURCE path, which every machine takes: the examples exist only in a
         # source tree, and `cargo install` yields no examples.
         env:
           ZENOHD_SHM: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the shared-memory zenohd ANSWERS at the pin and carries its examples
@@ -4460,11 +4453,10 @@ jobs:
 
       - name: Build the stats-enabled zenohd (cache miss only)
         if: steps.zenohd-stats-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: `cargo install` cannot add
+        # The SOURCE path, which every machine takes: `cargo install` cannot add
         # `zenoh/stats` to the published binary.
         env:
           ZENOHD_STATS: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the stats zenohd ANSWERS at the pin
@@ -7762,11 +7754,10 @@ jobs:
 
       - name: Build the shared-memory zenohd and its four examples (cache miss only)
         if: steps.zenohd-shm-cache.outputs.cache-hit != 'true'
-        # ZENOHD_ALLOW_CLONE=1 forces the SOURCE path: the examples exist only in a
+        # The SOURCE path, which every machine takes: the examples exist only in a
         # source tree, and `cargo install` yields no examples.
         env:
           ZENOHD_SHM: "1"
-          ZENOHD_ALLOW_CLONE: "1"
         run: bash scripts/build-zenohd.sh
 
       - name: Ensure the shared-memory zenohd ANSWERS at the pin and carries its examples

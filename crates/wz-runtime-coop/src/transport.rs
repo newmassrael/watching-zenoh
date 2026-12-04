@@ -19,7 +19,7 @@ use crate::executor::SpawnRefusal;
 use crate::faces::{DialEndpoint, EndpointRole, FaceId, FaceSession, HandshakeEnd};
 #[cfg(feature = "group")]
 use crate::group_transport::SplitGroup;
-use crate::link_cells::{CellRef, CountKind};
+use crate::link_cells::CellRef;
 use crate::locator_text::DialRefused;
 use crate::session_drive::{DynLink, LinkOpenError, LinkWait, SessionDatagramLink};
 use crate::session_runtime::SessionHandle;
@@ -33,7 +33,7 @@ mod state;
 #[cfg(feature = "reassembly")]
 pub use state::{
     ActionsCell, ActionsCellOf, FaceStep, LinkOf, LinkPump, OpenedAs, PlacedWire, PumpPlace,
-    RouterOf, StackLinkOf, TaskHoldOf, TransportFaces, TransportRouter, TransportState, WireMaking,
+    RouterOf, StackLinkOf, TransportFaces, TransportRouter, TransportState, WireMaking,
 };
 
 /// An endpoint a session could not use, at its open or at a later dial: which endpoint, by its
@@ -282,9 +282,9 @@ pub trait TransportSession<
 }
 
 /// What the session does in the making of each of its links' sessions, in the engine's own types
-/// (`TransportState::make_wire`): the transport makes the link's actions, its cells and its task;
-/// the session tells its tables of the link, puts the link's pump behind its gates, and says what
-/// the link's task hands its reads to and what its face keeps of the link. `L` is the type the
+/// (`TransportState::place_wire`): the transport makes the link's actions in its owner's row and
+/// places its pump; the session tells its tables of the link, puts the link's pump behind its gates,
+/// and says what the link's pump hands its reads to and what its face keeps of the link. `L` is the type the
 /// stack's shared handle on a link reads it as (`crate::session_drive::SharedPump::Link`), and `D`
 /// the type the link's actions send through it as (`crate::session_drive::SharedPump::Sink`): each
 /// the stack's own type where its set of links is closed, the link's trait where it is open. The
@@ -297,19 +297,13 @@ pub trait LinkCalls<
 >
 {
     /// The gates the session puts a link's pump behind, as the link's session and its pump hold
-    /// them: a handle on their cell of the session's table where they hold the link back, or the
-    /// link's own handle where nothing does ([`Self::gate`]).
+    /// them: the link's own handle where nothing holds the link back ([`Self::gate`]).
     type Gate: Clone + 'static;
-    /// What owns the gates where they lie in a cell of their own, which the link's end keeps and
-    /// lets go of after the link's task (`crate::faces::HeldTaskEnd`): `()` where the gates
-    /// own nothing of their own (the link is its own gate).
-    type GateOwner: 'static;
     /// The type the pump of a link's session reads the link as behind its gates
     /// ([`Self::gated_link`]): `L` where the link is its own gate, the gates' trait where they
     /// hold it back.
     type Link: ?Sized + DynLink;
-    /// What a link's task hands what its session reads to, or, for a link whose session its
-    /// owner steps itself, what the owner hands each step of it (`TransportState::place_wire`).
+    /// What the owner of a link's session hands each step of it (`TransportState::place_wire`).
     type Dispatch;
     /// The session's half of a link, as its face keeps it.
     type Session;
@@ -325,23 +319,17 @@ pub trait LinkCalls<
     );
 
     /// The gates over `pump`, the link's one shared handle, whose session sends through
-    /// `actions`, placed in a cell made through `cells` where they hold the link back: `None` when
-    /// no cell takes them. Where nothing holds the link back its gate is `pump` itself, which takes
-    /// no cell, so every call on the link goes through the link's own table and not first through a
-    /// table of the gates over it. The gates come with what owns them ([`Self::GateOwner`]).
-    fn gate(
-        &self,
-        pump: CellRef<L, K::LinkCount>,
-        actions: &SessionHandle<C, D, K>,
-        cells: &<K::LinkCount as CountKind>::Cells,
-    ) -> Option<(Self::GateOwner, Self::Gate)>;
+    /// `actions`. Where nothing holds the link back its gate is `pump` itself, which takes no
+    /// place of its own, so every call on the link goes through the link's own table and not first
+    /// through a table of the gates over it.
+    fn gate(&self, pump: CellRef<L, K::LinkCount>, actions: &SessionHandle<C, D, K>) -> Self::Gate;
 
     /// The link as it is read behind `gate`: what the pump of its session steps and what its face
     /// waits on.
     fn gated_link(gate: &Self::Gate) -> CellRef<Self::Link, K::LinkCount>;
 
-    /// What the task of the link of face `face` hands its reads to, and what the face keeps of the
-    /// link: its actions and its gates.
+    /// What the owner of the link of face `face` hands each step of its session, and what the face
+    /// keeps of the link: its actions and its gates.
     fn wire_parts(
         &self,
         face: FaceId,

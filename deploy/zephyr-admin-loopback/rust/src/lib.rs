@@ -995,6 +995,6 @@ pub extern "C" fn wz_app_main() -> i32 {
 const _: fn() = || {
     let _ = stack_usage;
     let _ = Cell::new(0u8);
-    let _: Option<IpDriver> = None;
+    let _: Option<IpDriver<()>> = None;
     let _ = (Str(""), U64(0));
 };

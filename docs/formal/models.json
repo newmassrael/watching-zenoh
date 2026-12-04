@@ -455,6 +455,100 @@
       "progress": [
         "GetsEnd"
       ]
+    },
+    {
+      "module": "EntityLifecycles",
+      "decision": "docs/c-abi-architecture.md, P11 and section 8.5; docs/c-abi-migration/sce-seam.md, section 4.6",
+      "parts": {
+        "StopAtEnd": "TRUE",
+        "LatchWait": "TRUE",
+        "InsideSkips": "TRUE",
+        "LastRelease": "TRUE",
+        "EndOnce": "TRUE",
+        "RefuseClosed": "TRUE"
+      },
+      "runs": [
+        {
+          "config": "EntityLifecycles.cfg",
+          "expect": "holds",
+          "states": 87985
+        },
+        {
+          "config": "EntityLifecycles_handles.cfg",
+          "expect": "holds",
+          "states": 17168
+        },
+        {
+          "config": "EntityLifecycles_inside_waits.cfg",
+          "expect": "holds",
+          "states": 22180
+        },
+        {
+          "config": "EntityLifecycles_without_fairness.cfg",
+          "expect": "violates",
+          "property": "Ends",
+          "against": "the fairness of LiveSpec"
+        },
+        {
+          "config": "EntityLifecycles_inside_waits_without_program_order.cfg",
+          "expect": "violates",
+          "property": "Ends",
+          "against": "ProgramOrder, the program's part in the form InsideWaits"
+        },
+        {
+          "config": "EntityLifecycles_without_stop_at_end.cfg",
+          "expect": "violates",
+          "invariant": "NothingAfterEnd",
+          "without": "StopAtEnd",
+          "promise": "broken"
+        },
+        {
+          "config": "EntityLifecycles_without_latch_wait.cfg",
+          "expect": "violates",
+          "invariant": "NothingAfterEnd",
+          "without": "LatchWait",
+          "promise": "broken"
+        },
+        {
+          "config": "EntityLifecycles_without_inside_skips.cfg",
+          "expect": "violates",
+          "property": "Ends",
+          "without": "InsideSkips",
+          "promise": "broken"
+        },
+        {
+          "config": "EntityLifecycles_without_last_release.cfg",
+          "expect": "violates",
+          "invariant": "DropAfterCalls",
+          "without": "LastRelease",
+          "promise": "broken"
+        },
+        {
+          "config": "EntityLifecycles_without_end_once.cfg",
+          "expect": "violates",
+          "invariant": "DropOnce",
+          "without": "EndOnce",
+          "promise": "broken"
+        },
+        {
+          "config": "EntityLifecycles_without_refuse_closed.cfg",
+          "expect": "violates",
+          "invariant": "ClosedHoldsNothing",
+          "without": "RefuseClosed",
+          "promise": "broken"
+        }
+      ],
+      "promise": "Refines",
+      "refines": "EntityLifecycleService",
+      "progress": [
+        "Ends"
+      ]
+    },
+    {
+      "module": "EntityLifecycleService",
+      "decision": "docs/c-abi-architecture.md, P11 and section 8.5; docs/c-abi-migration/sce-seam.md, section 4.6",
+      "runs": [],
+      "abstract": true
     }
   ]
 }

@@ -18,7 +18,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::{open, open_delivering, until, CatchAll, Engine, Router};
+use super::{open, open_delivering, until, CatchAll, Command, Engine, Router};
 use crate::EngineHold;
 
 /// What each subscriber of [`subscribe_putting`] was handed: its index and the payload.
@@ -559,10 +559,10 @@ fn an_undeclare_on_another_thread_waits_for_the_running_call() {
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
 }
 
-/// An undeclaration waiting on another thread for a running call is woken by the call's let-go of
-/// its row, not by a turn of a clock: it returns as soon as the released call's delivery has let
-/// the row go. Turned red, as a wait that never returns, by a let-go of a drained row that tells
-/// no waiter (`let_go_of_drained` without its telling), now that the wait asks again only when
+/// An undeclaration waiting on another thread for a running call is woken by the end of that
+/// call, not by a turn of a clock: it returns as soon as the released call has ended. Turned red,
+/// as a wait that never returns, by a joined row's last call that tells no waiter
+/// (`CallEnd::Joined` handled as `CallEnd::Running`), now that the wait asks again only when
 /// told.
 #[cfg(feature = "threads")]
 #[test]
@@ -660,10 +660,6 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
         .expect("declared")
         .id;
     *own.lock().unwrap() = Some(id);
-    #[cfg(wz_round)]
-    let walks = || engine.takes.walks.load(Ordering::SeqCst);
-    #[cfg(wz_round)]
-    let before = walks();
     assert_eq!(
         put_own(&engine, "demo/self/a", b"v"),
         Ok(1),
@@ -675,8 +671,6 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
         1,
         "let go of once its own call returned, before the put did"
     );
-    #[cfg(wz_round)]
-    assert_eq!(walks() - before, 1, "one walk let the marked row go");
     assert_eq!(
         put_own(&engine, "demo/self/b", b"v"),
         Ok(0),
@@ -684,11 +678,163 @@ fn a_callback_that_undeclares_its_own_subscriber_does_not_wait_for_itself() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(dropped.load(Ordering::SeqCst), 1, "let go of once");
-    #[cfg(wz_round)]
+}
+
+/// Records the thread its drop ran on: what the callback of a subscriber holds, to tell who let it
+/// go.
+struct DroppedOn(Arc<Mutex<Option<std::thread::ThreadId>>>);
+
+impl Drop for DroppedOn {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = Some(std::thread::current().id());
+    }
+}
+
+/// An undeclaration made on a thread no call of the session runs on returns after the call that
+/// runs on another thread has returned and after the callback's drop, which it makes itself: the
+/// call that ends last wakes it and leaves the row to it, as zenoh-pico's undeclare waits on its
+/// row's sync group. The CONTROL is the undeclaration while the call is held inside: not returned,
+/// the callback standing. Turned red by a last call that lets the joined row go itself (the drop
+/// then runs on the put's thread), or by an undeclaration that returns before the drop.
+#[cfg(feature = "threads")]
+#[test]
+fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    let guard = DroppedOn(Arc::clone(&dropped_on));
+    let id = engine
+        .declare_entity_on_wire(
+            "demo/joined/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _held = &guard;
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                }),
+            },
+        )
+        .expect("declared")
+        .id;
+    let putting = {
+        let engine = engine.clone();
+        std::thread::spawn(move || put_own(&engine, "demo/joined/a", b"v"))
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the put calls the callback");
+    let (returned, undeclared) = channel::<Option<std::thread::ThreadId>>();
+    let undeclaring = {
+        let (engine, dropped_on) = (engine.clone(), Arc::clone(&dropped_on));
+        std::thread::spawn(move || {
+            engine.undeclare_entity(id);
+            let _ = returned.send(*dropped_on.lock().unwrap());
+            std::thread::current().id()
+        })
+    };
     assert_eq!(
-        walks() - before,
-        1,
-        "a put that leaves no row waiting walks no table"
+        undeclared.recv_timeout(Duration::from_millis(200)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "CONTROL: the undeclaration waits while the call runs"
+    );
+    assert_eq!(
+        *dropped_on.lock().unwrap(),
+        None,
+        "CONTROL: the callback stands"
+    );
+    release
+        .send(())
+        .expect("the callback waits for its release");
+    let dropped_at_return = undeclared
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the end of the call woke the undeclaration");
+    let undeclarer = undeclaring.join().expect("the undeclaration returns");
+    assert_eq!(
+        dropped_at_return,
+        Some(undeclarer),
+        "the undeclaration dropped the callback itself, before it returned"
+    );
+    assert_eq!(
+        putting.join().expect("the put returns"),
+        Ok(1),
+        "the put reached the subscriber once"
+    );
+    assert_eq!(
+        put_own(&engine, "demo/joined/b", b"v"),
+        Ok(0),
+        "the row went with its undeclaration"
+    );
+}
+
+/// An undeclaration made from inside its own subscriber's call, in either form, returns inside
+/// that call with the callback standing, and the callback is dropped once the call has returned,
+/// by its end on the call's own thread, before the put that made it returns. The CONTROL is the
+/// call itself: it ran, and the undeclaration inside it returned. Turned red by an undeclaration
+/// that waits for its own thread's call (it never returns), or by a drop made while the call
+/// that holds the callback still runs.
+#[test]
+fn an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call() {
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let dropped_on: Arc<Mutex<Option<std::thread::ThreadId>>> = Arc::default();
+    let seen_at_return: Arc<Mutex<Option<Option<std::thread::ThreadId>>>> = Arc::default();
+    let own: Arc<Mutex<Option<EntityRow>>> = Arc::default();
+    let guard = DroppedOn(Arc::clone(&dropped_on));
+    let session = EngineHold::downgrade(&engine);
+    let id = engine
+        .declare_entity_on_wire(
+            "demo/own/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    let (own, seen, dropped_on) = (
+                        Arc::clone(&own),
+                        Arc::clone(&seen_at_return),
+                        Arc::clone(&dropped_on),
+                    );
+                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                        let _held = &guard;
+                        let id = own.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
+                            *seen.lock().unwrap() = Some(*dropped_on.lock().unwrap());
+                        }
+                    })
+                },
+            },
+        )
+        .expect("declared")
+        .id;
+    *own.lock().unwrap() = Some(id);
+    assert_eq!(put_own(&engine, "demo/own/a", b"v"), Ok(1));
+    assert_eq!(
+        *seen_at_return.lock().unwrap(),
+        Some(None),
+        "CONTROL: the undeclaration returned inside its own call, the callback standing"
+    );
+    assert_eq!(
+        *dropped_on.lock().unwrap(),
+        Some(std::thread::current().id()),
+        "dropped once the call returned, by its end on this thread, before the put returned"
+    );
+    assert_eq!(
+        put_own(&engine, "demo/own/b", b"v"),
+        Ok(0),
+        "nothing is left to reach"
     );
 }
 
@@ -802,7 +948,6 @@ fn an_undeclare_inside_another_sessions_callback_waits_for_the_call() {
 /// (`vendor/zenoh-pico/src/session/subscription.c` @ `_z_trigger_subscriptions_impl`). The
 /// CONTROL is the next put, which reaches the new subscriber. Turned red by a delivery that looks
 /// for the rows after a call in the tables as the call left them.
-#[cfg(not(wz_round))]
 #[test]
 fn a_subscriber_declared_inside_a_callback_is_handed_the_next_sample_and_not_that_one() {
     let router = Router::start(CatchAll::Held);
@@ -986,7 +1131,6 @@ fn a_subscriber_undeclared_inside_a_callback_is_handed_that_sample_and_keeps_its
 /// as for one: every row a sample reaches is pinned in the one hold that reads it, and the calls
 /// after it take the lock no more. Turned red by a delivery that takes the lock again after each
 /// call to find the next row.
-#[cfg(not(wz_round))]
 #[test]
 fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
     let router = Router::start(CatchAll::Held);
@@ -1022,7 +1166,6 @@ fn a_put_takes_the_session_as_often_for_three_subscribers_as_for_one() {
 /// row the sample reaches was pinned before the first call: no callback runs after the close. The
 /// CONTROL is the first subscriber, which ran. Turned red by a delivery that makes the calls it
 /// pinned without asking whether the session is still open.
-#[cfg(not(wz_round))]
 #[test]
 fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded() {
     use wz_capi_port::SessionDrive;
@@ -1065,5 +1208,63 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
         after.load(Ordering::SeqCst),
         0,
         "no callback after the close"
+    );
+}
+
+/// A Push the router sends, read where its frame lies, and a put of the session's own, the sample
+/// held in the put's frame, reach the same subscribers in one order, the table's: each sample is
+/// handed by the subscribers' one hand-out, as zenoh-pico's `_z_trigger_subscriptions_impl` hands
+/// a sample of either source. The CONTROL is the Push, handed to every subscriber in the order they
+/// were declared. Turned red by a source that hands its sample by a body of its own (the count of
+/// the one hand-out's calls short of the callbacks run) or in another order.
+#[test]
+fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
+    const SUBSCRIBERS: usize = 3;
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    let handed: Handed = Arc::default();
+    for index in 0..SUBSCRIBERS {
+        let into = handed.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/both/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock()
+                            .unwrap()
+                            .push((index, sample.payload().to_vec()));
+                    }),
+                },
+            )
+            .expect("a session with ids left declares");
+    }
+    until(&engine, "the router to hold the subscribers", || {
+        router.seen(|s| s.declares) >= SUBSCRIBERS
+    });
+    let calls = engine.takes.pinned_calls.load(Ordering::SeqCst);
+    router.send(Command::Push("demo/both/lent", b"lent"));
+    until(&engine, "the Push at every subscriber", || {
+        handed.lock().unwrap().len() >= SUBSCRIBERS
+    });
+    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+    engine
+        .publish_on_wire_all("demo/both/held", &WireKey::literal(), b"held", &own)
+        .expect("the publish is accepted");
+    let expected: Vec<(usize, Vec<u8>)> = [b"lent".as_slice(), b"held".as_slice()]
+        .into_iter()
+        .flat_map(|payload| (0..SUBSCRIBERS).map(move |index| (index, payload.to_vec())))
+        .collect();
+    assert_eq!(
+        *handed.lock().unwrap(),
+        expected,
+        "each sample handed to every subscriber in the order they were declared"
+    );
+    assert_eq!(
+        engine.takes.pinned_calls.load(Ordering::SeqCst) - calls,
+        2 * SUBSCRIBERS,
+        "every callback of both samples run by the subscribers' one hand-out"
     );
 }

@@ -533,6 +533,7 @@ one that is on.
 | `advanced-source-retention` | 1049 | off | the advanced subscriber lets a silent source's row go each retention period, where zenoh-pico's keeps it |
 | `advanced-time-grammar` | 1080 | off | the cache filters by RFC3339 instants and the `[t;d]` form, which zenoh-pico's reads as filtering nothing |
 | `advanced-miss-self-retract` | 1096 | off | an undeclare made inside a miss callback returns at once, where zenoh-pico's waits on the listener lock |
+| `concurrent-reads` | 2532 | off | a `zp_read` beside the read task waits for the reader's seat and reads, the reads leading and following each other, where zenoh-pico's session has one reader and a read beside its task is the program's to order |
 | `dial-address-reader` | 2191 | off | a dial reads its address by zenoh's grammar, where zenoh-pico hands every host to `getaddrinfo` |
 | `dial-in-flight` | 2177 | off | a connect is begun without waiting and the next address tried, where zenoh-pico's open waits in the call |
 | `ext-body-rules` | 2406 | off | messages zenoh-pico's reader admits are refused |

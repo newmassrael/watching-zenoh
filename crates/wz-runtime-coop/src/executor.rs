@@ -18,17 +18,16 @@
 //!   allocation after its open asks for: the table is the open's, and a spawn past it is refused.
 //! - Grown when every cell is taken (`CoopRuntime::try_new`, the heap profile), by a chunk of bare
 //!   cells that never moves; a cell keeps the bytes a spawn gave it for the next task that fits
-//!   them, so a program that spawns the same tasks again allocates nothing after the first. A
-//!   table reserved while its open lasts (`CoopRuntime::try_opening`) holds such cells beside the ones
-//!   it reserved. What these do is reached only through the table that has them, so a runtime
-//!   whose table is reserved links none of it.
+//!   them, so a program that spawns the same tasks again allocates nothing after the first. What
+//!   these do is reached only through the table that has them, so a runtime whose table is
+//!   reserved links none of it.
 //! - Reserved once for one task at most (`CoopRuntime::try_reserved_for_one`), for an engine whose
 //!   session holds one link at a time: its passes, spawns and sweeps look at that cell alone
 //!   (`Walks`), and only the making of such a table names them, as only the making of a table of
 //!   many names theirs, so a build whose runtimes are all of one cell links no walk of many.
-//! - No cell at all (`RuntimeForm::Taskless`), for an engine whose read steps its one link itself
-//!   and spawns nothing: a spawn is refused, counted, and a pass walks nothing, so such a build
-//!   links no pass, spawn or sweep over a cell.
+//! - No cell at all (`CoopRuntime::try_taskless`, `CoopRuntime::placed`), for an engine whose
+//!   read steps its one link itself and spawns nothing: a spawn is refused, counted, and a pass
+//!   walks nothing, so such a build links no pass, spawn or sweep over a cell.
 //!
 //! The first two refuse a task too large for their cells, or with an alignment past
 //! [`CELL_ALIGN`], as [`SpawnRefusal::TooLarge`] with the future handed back; the third gives
@@ -620,10 +619,9 @@ fn give_back_fitted(cells: &[TaskCell]) {
     }
 }
 
-/// The cells of a table that takes memory after it is made, beside the cells it reserved: what
-/// only such a table does, behind `TakesMemory`. Only `ExecutorState::try_growing` makes one
-/// (`Growing`) and only `ExecutorState::opening_in` the other (`Adding`), so a runtime whose
-/// table is reserved links neither, and one whose table grows links none of what an open does.
+/// The cells of a table that takes memory after it is made: what only such a table does, behind
+/// `TakesMemory`. Only `ExecutorState::try_growing` makes one (`Growing`), so a runtime whose
+/// table is reserved links none of it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 trait TakesMemory: Send + Sync {
     /// The cell at `index` among these cells, read inside the section `cs` the caller holds.
@@ -632,31 +630,27 @@ trait TakesMemory: Send + Sync {
     /// How many of these cells there are.
     fn count(&self) -> usize;
 
-    /// Take a free cell among these for a task of `need` bytes at `align`, given the bytes it
-    /// needs, or say why none was: none free (`Ok`), bytes no allocation can have, or a heap
-    /// with no room for them.
-    fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal>;
-
-    /// The open is over: a cell with no bytes is given none from now on. Nothing for a table that
-    /// has no open.
-    fn seal(&self) {}
-}
-
-/// How a spawn went among the cells of a `TakesMemory`.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-enum Taken {
-    /// A cell taken for the spawn (`Spawning`), and the bytes its task is written into.
-    Cell(&'static TaskCell, *mut u8),
-    /// None free: whether there is any of these cells, and whether one has bytes the task fits.
-    Full { any: bool, room: bool },
+    /// Take a free cell among these for a task of `need` bytes at `align` (`Spawning`), given
+    /// the bytes it needs, its task written into them; or say why none was: bytes no allocation
+    /// can have, or a heap with no room for them or for more cells.
+    fn take(
+        &self,
+        set: u32,
+        need: usize,
+        align: usize,
+    ) -> Result<(&'static TaskCell, *mut u8), SpawnRefusal>;
 }
 
 /// Give `cell`, which a spawn took (`Spawning`), the bytes a task of `need` bytes at `align`
 /// needs (`fit_cell`): the cell taken, or, refused, the cell given back and the cause.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-fn fitted(cell: &'static TaskCell, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
+fn fitted(
+    cell: &'static TaskCell,
+    need: usize,
+    align: usize,
+) -> Result<(&'static TaskCell, *mut u8), SpawnRefusal> {
     match fit_cell(cell, need, align) {
-        Ok(buf) => Ok(Taken::Cell(cell, buf)),
+        Ok(buf) => Ok((cell, buf)),
         Err(why) => {
             ExecutorState::release(cell);
             Err(why)
@@ -733,7 +727,12 @@ impl TakesMemory for Growing {
         })
     }
 
-    fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
+    fn take(
+        &self,
+        set: u32,
+        need: usize,
+        align: usize,
+    ) -> Result<(&'static TaskCell, *mut u8), SpawnRefusal> {
         // The search is one section: it takes the first free cell it finds, which no other context
         // may take between its look and its claim, and counts the cells it passes, which are all of
         // them when none is free: the size of the chunk added then.
@@ -755,79 +754,6 @@ impl TakesMemory for Growing {
             None => self.add_chunk(held, set)?,
         };
         fitted(cell, need, align)
-    }
-}
-
-/// The bare cells an opening table holds beside the cells it reserved, as many as its open may
-/// add: while the open lasts a free cell with no bytes takes a task and is given the bytes it
-/// needs, kept for the next task they fit; a cell takes a task its bytes fit at any time. The table
-/// adds no cell past these.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-struct Adding {
-    /// The cells: none for an open that adds none.
-    chunk: Option<Shared<TaskStore>>,
-    /// The open is over (`ExecutorState::seal`).
-    sealed: AtomicBool,
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl Adding {
-    /// The cells, none for an open that adds none.
-    fn cells(&self) -> &'static [TaskCell] {
-        match &self.chunk {
-            Some(chunk) => chunk.cells(),
-            None => &[],
-        }
-    }
-}
-
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl TakesMemory for Adding {
-    fn cell_at(&self, index: usize, _cs: CriticalSection<'_>) -> Option<&'static TaskCell> {
-        self.cells().get(index)
-    }
-
-    fn count(&self) -> usize {
-        self.cells().len()
-    }
-
-    fn take(&self, set: u32, need: usize, align: usize) -> Result<Taken, SpawnRefusal> {
-        let cells = self.cells();
-        let fills = !self.sealed.load(Ordering::Acquire);
-        let mut room = false;
-        // The search is one section: it takes the first free cell it may, which no other context
-        // may take between its look and its claim.
-        let found = crate::cs::with(|cs| {
-            cells.iter().find_map(|cell| {
-                cell.meta_in(cs, |meta| {
-                    let fits = meta.cap >= need && meta.buf_align >= align;
-                    room |= fits;
-                    if meta.state == State::Free && (fits || (fills && meta.buf.is_null())) {
-                        meta.state = State::Spawning;
-                        meta.set = set;
-                        cell.ended.store(false, Ordering::Relaxed);
-                        Some((cell, meta.buf))
-                    } else {
-                        None
-                    }
-                })
-            })
-        });
-        let Some((cell, buf)) = found else {
-            return Ok(Taken::Full {
-                any: !cells.is_empty(),
-                room,
-            });
-        };
-        // A cell taken with bytes is one they fit; one with none is given them.
-        if !buf.is_null() {
-            return Ok(Taken::Cell(cell, buf));
-        }
-        fitted(cell, need, align)
-    }
-
-    fn seal(&self) {
-        self.sealed.store(true, Ordering::Release);
     }
 }
 
@@ -1180,60 +1106,6 @@ impl ExecutorState {
         Some(state)
     }
 
-    /// `tasks` cells of `task_bytes` each, reserved now in one block, and `added` bare cells beside
-    /// them: while the open lasts, a task no free cell fits takes one of those and the bytes it
-    /// needs, kept for the next task it fits. Once [`Self::seal`] is called the table is fixed, and
-    /// a spawn that finds no free cell it fits is refused, counted; so is one that finds every
-    /// added cell taken. The table never holds more cells than it was made with.
-    /// `None`, having kept nothing of the heap, when the heap has no room for the cells or their
-    /// table.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn try_opening(tasks: usize, task_bytes: usize, added: usize) -> Option<Self> {
-        Self::opening_in(
-            TaskStore::try_new::<false>(tasks, Some(task_bytes), None)?,
-            added,
-        )
-    }
-
-    /// [`Self::try_opening`] for the tests, on a heap that has room.
-    #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn opening(tasks: usize, task_bytes: usize, added: usize) -> Self {
-        Self::try_opening(tasks, task_bytes, added).expect("the heap has room")
-    }
-
-    /// [`Self::try_opening`] over the cells `store` reserved, or `None`, with `store` let go of and
-    /// nothing of the heap kept, when the heap refuses the added cells or the state that holds
-    /// them.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn opening_in(store: Shared<TaskStore>, added: usize) -> Option<Self> {
-        let cell_bytes = store.cell_bytes;
-        let chunk = match added {
-            0 => None,
-            _ => Some(TaskStore::try_new::<false>(
-                added,
-                None,
-                Some(give_back_fitted),
-            )?),
-        };
-        let taking = crate::kept::try_box(Adding {
-            chunk,
-            sealed: AtomicBool::new(false),
-        })
-        .ok()?;
-        let mut state = Self::over(Cells::Store(store), cell_bytes, &MANY_CELLS);
-        state.taking = Some(taking);
-        Some(state)
-    }
-
-    /// The open is over: the table takes no more memory, and a spawn that finds no free cell it
-    /// fits is refused, counted. Nothing for a table that takes no memory after it is made.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    pub(crate) fn seal(&self) {
-        if let Some(taking) = self.taking.as_deref() {
-            taking.seal();
-        }
-    }
-
     /// `tasks` cells of `task_bytes` each, reserved now in one block: a spawn past them is
     /// refused, counted, and none allocates. `None`, having kept nothing of the heap, when the
     /// heap has no room for the block.
@@ -1286,7 +1158,7 @@ impl ExecutorState {
     }
 
     /// A table of no cell over `store`, which holds none, for a runtime that hosts no task: its
-    /// owner steps its links itself (`RuntimeForm::Taskless`). A spawn is refused, counted, as a
+    /// owner steps its links itself (`CoopRuntime::try_taskless`). A spawn is refused, counted, as a
     /// table of one cell that holds none refuses it, and a pass or a sweep walks nothing.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     pub(crate) fn taskless_in(store: Shared<TaskStore>) -> Self {
@@ -1512,25 +1384,15 @@ impl ExecutorState {
             self.note_high_water();
             return Ok(taken);
         }
-        // A table that takes memory after it is made looks among the cells it took memory for. A
-        // task a taken cell fits waits for one to come free; one no cell fits never will, which is
-        // the cause named.
+        // A table that takes memory after it is made takes a cell among those it took memory for,
+        // or takes more; what it refuses names its cause.
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         let taken_why = match self
             .taking
             .as_deref()
             .map(|taking| taking.take(set, need, align))
         {
-            Some(Ok(Taken::Cell(cell, buf))) => return Ok((cell, buf)),
-            Some(Ok(Taken::Full { any, room })) => {
-                let room = room || (fits && !fixed.is_empty());
-                let any = any || !fixed.is_empty();
-                Some(if room || !any {
-                    SpawnRefusal::NoTaskCell
-                } else {
-                    SpawnRefusal::TooLarge
-                })
-            }
+            Some(Ok(taken)) => return Ok(taken),
             Some(Err(why)) => Some(why),
             None => None,
         };
@@ -2360,71 +2222,6 @@ mod tests {
         );
     }
 
-    /// An opening table places a task its reserved cells fit in one of them, and a larger one in a
-    /// bare cell it gives the bytes: it holds as many bare cells as it was told, and no more.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn an_opening_table_takes_a_reserved_cell_first_and_fits_a_bare_one_after() {
-        let state = ExecutorState::opening(1, 64, 1);
-        assert_eq!(state.capacity(), 2);
-        let reserved = state.fixed_cells().first().expect("one reserved cell");
-        let (first, _) = state.claim_bytes(0, 32, 8).expect("the reserved cell");
-        assert!(ptr::eq(first, reserved));
-        let (second, buf) = state
-            .claim_bytes(0, 200, 8)
-            .expect("the bare cell, given bytes");
-        assert!(!ptr::eq(second, reserved));
-        assert!(!buf.is_null());
-        assert!(second.with_meta(|meta| meta.cap >= 200 && meta.buf == buf));
-        assert_eq!(
-            state.claim_bytes(0, 8, 8).map(|_| ()),
-            Err(SpawnRefusal::NoTaskCell),
-            "both cells are taken and no third is added"
-        );
-        assert_eq!(
-            state.refusals(),
-            Refusals {
-                no_task_cell: 1,
-                too_large: 0,
-                heap_refused: 0,
-            },
-            "a refusal the added cells answer is counted once, by its cause"
-        );
-        assert_eq!(state.capacity(), 2);
-        ExecutorState::release(first);
-        ExecutorState::release(second);
-    }
-
-    /// An opening table sealed before its bare cell was given bytes gives it none: a task no
-    /// reserved cell fits is refused as too large, and one they fit waits for a reserved cell.
-    /// Turned red by a sealed table that still gives an empty cell bytes (the first claim taken),
-    /// or by a refusal that names the want of a cell for a task no cell fits.
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    #[test]
-    fn a_sealed_opening_table_gives_an_empty_cell_no_bytes() {
-        let state = ExecutorState::opening(1, 64, 1);
-        state.seal();
-        assert_eq!(
-            state.claim_bytes(0, 200, 8).map(|_| ()),
-            Err(SpawnRefusal::TooLarge)
-        );
-        let (reserved, _) = state.claim_bytes(0, 32, 8).expect("the reserved cell");
-        assert_eq!(
-            state.claim_bytes(0, 32, 8).map(|_| ()),
-            Err(SpawnRefusal::NoTaskCell)
-        );
-        assert_eq!(
-            state.refusals(),
-            Refusals {
-                no_task_cell: 1,
-                too_large: 1,
-                heap_refused: 0,
-            }
-        );
-        assert_eq!(state.capacity(), 2);
-        ExecutorState::release(reserved);
-    }
-
     /// A grown table adds a chunk of `FIRST_CHUNK` cells for its first task, takes the first free
     /// cell for any task after, giving it more bytes when it has too few, and adds a chunk as large
     /// as the table once every cell is taken. Turned red by a search that passes over a free cell
@@ -2521,7 +2318,7 @@ mod tests {
 
     /// A table of no cell answers every claim as a table of one cell that holds none does, each
     /// counted alike, and its pass and its sweep find nothing: the table of a runtime that hosts no
-    /// task (`RuntimeForm::Taskless`), whose walks link nothing that polls or drops one.
+    /// task (`CoopRuntime::try_taskless`), whose walks link nothing that polls or drops one.
     ///
     /// # Control
     ///

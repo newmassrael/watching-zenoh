@@ -75,8 +75,11 @@ entry_id_prefix = "Round "
 # `examples` joins `paths` by the rule that put `conformance` there: it holds wz-authored crates
 # (the pinning repository's library, examples/pinned-library), which arrived as `2 unscanned` and
 # a rc=1 validate.
+# `tools` joins `paths` by the rule that put `conformance` and `examples` there. It holds
+# wz-authored Rust (tools/wz-verify, the gate port), which arrived as `13 unscanned` and an rc=1
+# validate.
 [plugins.set_equality_validator]
-paths = ["conformance", "crates", "deploy", "examples", "oracles", "xtask"]
+paths = ["conformance", "crates", "deploy", "examples", "oracles", "tools", "xtask"]
 scan_exclusions = ["vendor", "out", "third-party"]
 
 # R311y462 — WHICH Mnemosyne build is allowed to interpret this workspace.

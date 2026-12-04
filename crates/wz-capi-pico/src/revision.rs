@@ -167,14 +167,22 @@ pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 /// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
 /// handle and constant is an addition, so a program built against 13 keeps working.
 ///
-/// It moved to 15 when the capability macros a library's `zenoh-pico/config.h` states and the
+/// It moved to 15 when reads of one session from several threads at once took a capability of
+/// their own (`concurrent-reads`: a read beside the read task waits for the reader's seat and
+/// leads the next read): the stamp names `ZEXT_FEATURE_CONCURRENT_READS` and `zext/version.h`
+/// names `ZEXT_CAP_CONCURRENT_READS` (107), both additions, so a program built against 14 keeps
+/// working and one built against 15 may ask whether its library reads a session from several
+/// threads at once. No release arm carries it: a release session has one reader, as zenoh-pico's
+/// has.
+///
+/// It moved to 16 when the capability macros a library's `zenoh-pico/config.h` states and the
 /// `zext/` headers test took the namespace of the C API they guard: `ZEXT_FEATURE_<ID>` in place
 /// of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
 /// feature macro of another prefix than the API's was the one name of the core a program had to
 /// spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
 /// door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
 /// been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 15;
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 16;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

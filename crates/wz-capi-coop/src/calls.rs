@@ -16,15 +16,7 @@ use crate::engine::GetCall;
 use crate::engine::LivelinessCall;
 #[cfg(feature = "queryable")]
 use crate::engine::QueryableCall;
-use crate::engine::SubscriberCall;
-#[cfg(all(
-    any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ),
-    wz_round
-))]
-use crate::engine::WatchCall;
+use crate::engine::{CallEnd, SubscriberCall};
 use crate::form::CoopForm;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_sample::LivelinessSample;
@@ -44,21 +36,6 @@ impl RoundCalls for CoopCalls {
     type Queryable = QueryableCall;
     #[cfg(not(feature = "queryable"))]
     type Queryable = core::convert::Infallible;
-    #[cfg(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        wz_round
-    ))]
-    type Watch = WatchCall;
-    #[cfg(not(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        wz_round
-    )))]
     type Watch = core::convert::Infallible;
     #[cfg(feature = "query")]
     type Get = GetCall;
@@ -76,21 +53,6 @@ impl RoundCalls for CoopCalls {
     type Queries = wz_session_core::session_tables::Present;
     #[cfg(not(feature = "queryable"))]
     type Queries = wz_session_core::session_tables::Absent;
-    #[cfg(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        wz_round
-    ))]
-    type Watches = wz_session_core::session_tables::Present;
-    #[cfg(not(all(
-        any(
-            feature = "remote-declaration-watch",
-            feature = "declarations-synced-event"
-        ),
-        wz_round
-    )))]
     type Watches = wz_session_core::session_tables::Absent;
     #[cfg(feature = "advanced")]
     type Columns = wz_session_core::session_tables::Present;
@@ -105,9 +67,6 @@ impl RoundCalls for CoopCalls {
     #[cfg(not(feature = "group"))]
     type Group = wz_session_core::session_tables::Absent;
     type Locks = CoopSyncLocks;
-    #[cfg(all(test, feature = "std", wz_round))]
-    type Tally = crate::round::Handed;
-    #[cfg(not(all(test, feature = "std", wz_round)))]
     type Tally = ();
     type Form = CoopForm;
     type TablePolicy = crate::StatePolicy;
@@ -141,9 +100,16 @@ impl LockFamily for CoopSyncLocks {
     }
 }
 
+/// Whether the round marks the call it ended for its walk of the rows whose last call ended: the
+/// walk takes a row no undeclaration joined, which the latch's drained mark reads, and wakes the
+/// undeclaration that joined one, whose row is that undeclaration's to let go of.
+fn walked(end: CallEnd) -> bool {
+    matches!(end, CallEnd::LetGo(_) | CallEnd::Joined)
+}
+
 impl RoundCall for SubscriberCall {
     fn end(self) -> bool {
-        SubscriberCall::end(self)
+        walked(SubscriberCall::end(self))
     }
 }
 
@@ -151,17 +117,12 @@ impl SampleCall for SubscriberCall {
     fn hand(&self, sample: &SampleRef<'_>) {
         SubscriberCall::hand(self, sample);
     }
-
-    #[cfg(all(feature = "advanced", wz_round))]
-    fn hand_out(&self, out: &wz_capi_port::column::ColumnOut) {
-        SubscriberCall::hand_out(self, out);
-    }
 }
 
 #[cfg(feature = "query")]
 impl RoundCall for GetCall {
     fn end(self) -> bool {
-        GetCall::end(self)
+        walked(GetCall::end(self))
     }
 }
 
@@ -175,7 +136,7 @@ impl wz_session_core::round::ReplyCall for GetCall {
 #[cfg(feature = "liveliness")]
 impl RoundCall for LivelinessCall {
     fn end(self) -> bool {
-        LivelinessCall::end(self)
+        walked(LivelinessCall::end(self))
     }
 }
 
@@ -193,36 +154,6 @@ impl wz_session_core::round::TokenCall for LivelinessCall {
 #[cfg(feature = "queryable")]
 impl RoundCall for QueryableCall {
     fn end(self) -> bool {
-        QueryableCall::end(self)
-    }
-}
-
-#[cfg(all(
-    any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ),
-    wz_round
-))]
-impl RoundCall for WatchCall {
-    fn end(self) -> bool {
-        WatchCall::end(self)
-    }
-}
-
-#[cfg(all(
-    any(
-        feature = "remote-declaration-watch",
-        feature = "declarations-synced-event"
-    ),
-    wz_round
-))]
-impl wz_session_core::round::WatchCall for WatchCall {
-    fn same_row(&self, other: &Self) -> bool {
-        WatchCall::same_row(self, other)
-    }
-
-    fn hand(&self, event: wz_session_core::round::DeclEvent<'_>) {
-        WatchCall::hand(self, event);
+        walked(QueryableCall::end(self))
     }
 }
