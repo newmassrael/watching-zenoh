@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+Land the first step of moving the repository's static gates from Python to one Rust reader of the corpus (tools/wz-verify, a standalone cargo workspace): wz-corpus lists a tree through git and lexes and parses each Rust file once (ra_ap_rustc_lexer for comments, keeping every offset; syn for items, test-only spans and module resolution as rustc resolves it), and wz-verify runs gates as passes over that one corpus, beginning with policy_read and limit_read. The port is a strangler: the Python gates stay the authority and the wiring (run-ci.sh, pre-push) does not change in this item; it switches gate by gate once the two outputs are byte-equal on the tree, in a change of its own. tools joins the set-equality validator's paths, which widens what it scans. There is no gate-level verdict cache: verdicts stay keyed by digest in the receipts of RFC 0001.
+'''
+changes = '''
+- tools/wz-verify: wz-corpus, the reader of the tree, and wz-verify, the gates
+- wz-verify: policy-read and limit-read, with the Python wording and exits
+- mnemosyne.toml: tools joins the set-equality validator's scanned paths
+'''
+verification = '''
+On this tree, policy_read_gate.py and limit_read_gate.py --check against wz-verify policy-read and limit-read --check: stdout, stderr and exit codes byte-equal, and limit-read --list equal; both selftests exit 0 on each side; Python took about 3 min 25 s per gate, Rust about 9.5 s, on one machine under load. cargo check of both packages without warnings; wz-corpus 39 and wz-verify 37 tests pass by name. Every lane runs once after the landing.
+'''
+carry = '''
+The wiring still runs the Python gates; switching run-ci.sh and the pre-push hook to wz-verify is its own item, with the ALLOWED lists kept in one place then. The lane planner port (lane_digest, verify_plan) is in flight on its own branch, and the per-lane digest of run-ci.sh is being changed in Python first by the coordinating session. The other gates follow one by one; gate_reason_claims waits, since it reads the Python gate sources.
+'''
