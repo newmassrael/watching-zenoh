@@ -15,7 +15,8 @@
 //! of a row since let go of answers nothing.
 //!
 //! Beside them, where a dropped put is handed to the next holder of the session, the plain way
-//! each row keeps ([`FilterWays`]): what a put that brings nothing of its own is sent by.
+//! each row keeps (`FilterWays`, with a heap): what a put that brings nothing of its own is sent
+//! by.
 
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;

@@ -7,7 +7,7 @@
 //!
 //! Each closure is the three words every pico closure is, `{ context, call, drop }`, so the
 //! constructor, the call, null, check, loan and move are the shared bodies of [`crate::abi`]
-//! (`impl_closure_doors!`), and drop is [`crate::abi::closure_drop`]: the block is left null
+//! (`impl_closure_doors!`), and drop is `crate::abi::closure_drop`: the block is left null
 //! before the program's drop runs, so it runs once. The call takes the event first and the
 //! context last, as zenoh-pico's closures do
 //! (`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @

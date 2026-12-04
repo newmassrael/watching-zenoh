@@ -855,7 +855,7 @@ impl<P: Storage> PeerTokens<P> {
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
     /// resolved: a `DeclToken` for a NEW id that would leave more tokens than `quota` admits
-    /// is refused and counted as a full table refuses it ([`Self::refusals`]), and the tokens
+    /// is refused and counted as a full table refuses it (`refusals`), and the tokens
     /// already held are kept, as a lowered soft limit keeps what it holds.
     #[cfg(feature = "storage-profile")]
     pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
@@ -864,7 +864,7 @@ impl<P: Storage> PeerTokens<P> {
 
     /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
     /// resolved: a `DeclToken` whose keyexpr is longer than `quota` admits is refused and
-    /// counted ([`Self::refusals`]), as one longer than a fixed row holds is, and the tokens
+    /// counted (`refusals`), as one longer than a fixed row holds is, and the tokens
     /// already held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {

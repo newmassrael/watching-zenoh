@@ -941,8 +941,8 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// advertises ([`BoxedLinkDriver::link_rx_capacity`]).
 ///
 /// Who waits for the link's input is a fact of the link, set where the stack made it
-/// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
-/// writes what it owes and nothing else.
+/// (`Self::wait_by_owner`, on the heap profile): a link its owner waits for has no wait of its
+/// own, and its service writes what it owes and nothing else.
 ///
 /// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
 /// stream of the links that compose it, so one body of the link serves them all.

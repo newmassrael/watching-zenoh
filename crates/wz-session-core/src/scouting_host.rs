@@ -253,7 +253,7 @@ pub struct ScoutedHello {
 /// extension is taken or refused as this build's preset says ([`ScoutingExtRule::BUILD`]), and
 /// its chain judged by the build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules)):
 /// the heap list's read, whose host reads past wherever the build does; a window over a lent table
-/// reads by the rules its host hands it ([`ScoutWindowPlace::build_over`]).
+/// reads by the rules its host hands it ([`hello_table::HelloTable::read_chains_by`]).
 pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
     decode_scouted_hello_by(
         bytes,
