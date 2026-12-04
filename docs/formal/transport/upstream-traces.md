@@ -44,7 +44,7 @@ Inside, the play itself writes a pcap of the namespace's loopback while the scen
 packet socket bound to `lo` in a thread of its own; each packet carries the kernel's receive
 timestamp in nanoseconds, and of the two copies `lo` hands a packet socket (as sent and as
 received) only the received one is kept, with TCP and UDP the only traffic recorded. Afterwards each
-capture is read with `wz-analyze <capture> --messages --fields --json`, and each catalogue row is
+capture is read with `wz-analyze <capture> --messages --fields --health --json`, and each catalogue row is
 checked against what was read. `--only <scenario>[,...]` plays a subset; `--check <dir>` judges
 captures already written without playing; `--selftest` drives the reader and every judgement over
 synthetic documents and runs in Layer C0.
@@ -70,13 +70,30 @@ Everything is written under the artifact root, never into the checkout, at
 `$WZ_ARTIFACTS/target/upstream-traces/`: per scenario a directory with `capture.pcap`,
 `stimuli.json` (each stimulus with `at_ns` on the pcap's clock and `mono_ns`), `scenario.json`
 (the scenario, its catalogue rows with their chart paths, the lease, keep-alive and retry settings,
-the capture's packet and drop counts, and whether it played), each process's configuration (`<name>.json5`) and log (`<name>.log`, at
+the capture's packet and drop counts, and whether it played), each process's configuration
+(`<name>.json5`) and log (`<name>.log`, at
 `RUST_LOG` debug for zenoh-transport and the runtime, a host witness for hidden steps the wire does
 not carry) and `dissect.json`; and `verdict.json` beside them, one entry per row.
 
 A row fails when its wire half is not in its capture. It never passes empty: a scenario that did not
-play, a capture with no transport message, and a capture the dissector did not read whole (its exit
-code 1, a declined message, a listing cut short) fail every row of that scenario.
+play, a capture with no transport message, and a capture the dissector did not read whole (a reason
+in its verdict, a declined message, a listing cut short) fail every row of that scenario. The log
+carries, per scenario, a READ line with what the capture held and what the dissector said of it
+(its `complete` and `reasons`, and every nonzero counter of its capture and health groups), then
+each row's PASS or FAIL with its evidence: the captures stay on the host that ran the lane.
+
+One reason is answered by the capture and not taken as a hole. On `lo` no TCP or UDP checksum is
+ever finished: the stack leaves the field holding the pseudo-header sum for a device to complete,
+and loopback has none. wz-analyze counts such a segment partial, not verified and not failed
+(`crates/wz-capture/src/link.rs`, `TransportChecksum`), and with not one verified it names
+`checksums_uncorroborated`: nothing corroborates the payloads, which is true of every loopback
+capture. The kernel states the same per frame (`TP_STATUS_CSUMNOTREADY` in the packet socket's
+auxiliary data), which classic pcap has nowhere to carry and the capture counts into
+`scenario.json`. When that is the only reason, no checksum failed, and the segments the reader
+left partial are no more than the frames the kernel marked, the reading is taken as whole; any
+other reason, a failed checksum or a count the kernel does not cover fails the scenario. The one
+loopback segment that does verify is a reset the kernel sends for a refused dial, whose checksum it
+computes itself, which is why a capture holding one reads complete.
 
 Settings common to every scenario: endpoints on 127.0.0.1, lease 2000 ms with `keep_alive` 4 (a
 keep-alive every 500 ms), the dialer's retry from 500 ms doubling to 2000 ms, multicast scouting and

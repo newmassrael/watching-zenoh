@@ -432,11 +432,16 @@ PACKET_HOST = 0
 PACKET_OUTGOING = 4
 SOL_PACKET = 263
 PACKET_STATISTICS = 6
+PACKET_AUXDATA = 8
+TP_STATUS_CSUMNOTREADY = 1 << 3
 SO_TIMESTAMPNS = 35
-# The timespec SO_TIMESTAMPNS carries is two longs on every word size, and
-# PACKET_STATISTICS answers struct tpacket_stats, two unsigned ints.
+# The timespec SO_TIMESTAMPNS carries is two longs on every word size,
+# PACKET_STATISTICS answers struct tpacket_stats (two unsigned ints) and
+# PACKET_AUXDATA struct tpacket_auxdata (status, length, snaplen, then four
+# 16-bit fields).
 TIMESPEC = struct.Struct("@ll")
 TPACKET_STATS = struct.Struct("@II")
+AUXDATA = struct.Struct("@IIIHHHH")
 ETHERTYPE_IPV4 = 0x0800
 ETHERTYPE_IPV6 = 0x86DD
 IP_TCP_UDP = (6, 17)
@@ -471,6 +476,15 @@ def timestamp_of(ancdata: list[tuple[int, int, bytes]]) -> tuple[int, int] | Non
     return None
 
 
+def auxdata_of(ancdata: list[tuple[int, int, bytes]]) -> tuple[int, int] | None:
+    """The kernel's (tp_status, tp_len) for a frame, from its recvmsg ancillary data."""
+    for level, kind, body in ancdata:
+        if level == SOL_PACKET and kind == PACKET_AUXDATA and len(body) >= AUXDATA.size:
+            status, length = AUXDATA.unpack_from(body)[:2]
+            return status, length
+    return None
+
+
 def pcap_header() -> bytes:
     return PCAP_HEADER.pack(PCAP_MAGIC_NS, 2, 4, 0, 0, PCAP_SNAPLEN, LINKTYPE_ETHERNET)
 
@@ -479,18 +493,33 @@ def pcap_record(sec: int, nsec: int, frame: bytes) -> bytes:
     return PCAP_RECORD.pack(sec, nsec, len(frame), len(frame)) + frame
 
 
+@dataclass(frozen=True)
+class Captured:
+    """One kept frame: its pcap record, and whether the kernel left its checksum unfinished."""
+    record: bytes
+    checksum_not_ready: bool
+
+
 def capture_record(data: bytes, ancdata: list[tuple[int, int, bytes]], flags: int,
-                   address: tuple) -> bytes | None:
-    """The pcap record of one recvmsg() on the lo socket; None for a frame not kept."""
+                   address: tuple) -> Captured | None:
+    """The pcap record of one recvmsg() on the lo socket; None for a frame not kept.
+
+    The record's length is the frame's length on lo (tp_len, before any cut),
+    and a frame read shorter than that fails the capture: lo's MTU is under the
+    snaplen, so a cut is bytes lost and not a capture setting.
+    """
     if not kept(data, address[2]):
         return None
-    if flags & socket.MSG_TRUNC:
-        # lo's MTU is under the snaplen, so this is a capture that lost bytes.
-        raise ScenarioError(f"a frame longer than {len(data)} bytes was cut by the snaplen")
+    aux = auxdata_of(ancdata)
+    if aux is None:
+        raise ScenarioError("a frame came without the kernel's packet status")
+    status, length = aux
+    if flags & socket.MSG_TRUNC or length != len(data):
+        raise ScenarioError(f"a frame of {length} bytes on lo was read as {len(data)}")
     stamp = timestamp_of(ancdata)
     if stamp is None:
         raise ScenarioError("a frame came without the kernel's timestamp")
-    return pcap_record(stamp[0], stamp[1], data)
+    return Captured(pcap_record(stamp[0], stamp[1], data), bool(status & TP_STATUS_CSUMNOTREADY))
 
 
 class LoopbackCapture:
@@ -501,6 +530,11 @@ class LoopbackCapture:
     sandbox, where it refused tcpdump the capture path and the play the signal
     that stops it. A packet socket needs only the CAP_NET_RAW the sandbox
     holds, and is stopped by an event, with no child and no signal.
+
+    It also counts the frames whose checksum the kernel left for a device to
+    finish (TP_STATUS_CSUMNOTREADY): classic pcap has no place for that status,
+    and it is what answers the reader's uncorroborated checksums on lo (see
+    unread()).
     """
 
     def __init__(self, path: Path) -> None:
@@ -509,6 +543,7 @@ class LoopbackCapture:
         self.stop = threading.Event()
         self.error: str | None = None
         self.packets = 0
+        self.checksum_not_ready = 0
         self.drops = 0
         self.thread = threading.Thread(target=self._run, name="capture-lo", daemon=True)
 
@@ -537,10 +572,11 @@ class LoopbackCapture:
             with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0) as sock, \
                     open(self.path, "wb") as out:
                 sock.setsockopt(socket.SOL_SOCKET, SO_TIMESTAMPNS, 1)
+                sock.setsockopt(SOL_PACKET, PACKET_AUXDATA, 1)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, CAPTURE_RCVBUF)
                 sock.bind(("lo", ETH_P_ALL))
                 sock.settimeout(CAPTURE_POLL_S)
-                ancillary = socket.CMSG_SPACE(TIMESPEC.size)
+                ancillary = socket.CMSG_SPACE(TIMESPEC.size) + socket.CMSG_SPACE(AUXDATA.size)
                 out.write(pcap_header())
                 self.ready.set()
                 drain_until: float | None = None
@@ -555,10 +591,11 @@ class LoopbackCapture:
                         if drain_until is not None:
                             break
                         continue
-                    record = capture_record(data, ancdata, flags, address)
-                    if record is not None:
-                        out.write(record)
+                    frame = capture_record(data, ancdata, flags, address)
+                    if frame is not None:
+                        out.write(frame.record)
                         self.packets += 1
+                        self.checksum_not_ready += frame.checksum_not_ready
                 stats = sock.getsockopt(SOL_PACKET, PACKET_STATISTICS, TPACKET_STATS.size)
                 self.drops = TPACKET_STATS.unpack(stats)[1]
         except ScenarioError as e:
@@ -661,8 +698,9 @@ class Stage:
         try:
             capture.finish()
         finally:
-            self.capture_summary = {"packets": capture.packets, "drops": capture.drops,
-                                    "error": capture.error}
+            self.capture_summary = {"packets": capture.packets,
+                                    "checksum_not_ready": capture.checksum_not_ready,
+                                    "drops": capture.drops, "error": capture.error}
 
     def teardown(self) -> None:
         for proc in self.procs.values():
@@ -879,38 +917,117 @@ def judge_scenario(sc: Scenario, doc: dict | None, why: str | None) -> Verdict:
     return verdict
 
 
-def read_capture(analyzer: Path, d: Path) -> tuple[dict | None, str | None]:
+# The one reason wz-analyze names for an incomplete reading that this lane
+# answers from its own capture; see unread().
+UNCORROBORATED = "checksums_uncorroborated"
+
+
+def nonzero_counters(group: object, prefix: str) -> list[str]:
+    """Every nonzero count in a document group, as path=value."""
+    if isinstance(group, dict):
+        found: list[str] = []
+        for key, value in group.items():
+            found += nonzero_counters(value, f"{prefix}.{key}")
+        return found
+    if isinstance(group, bool) or not isinstance(group, int) or group == 0:
+        return []
+    return [f"{prefix}={group}"]
+
+
+def unread(doc: dict, capture: dict | None) -> tuple[str | None, str, str]:
+    """Why wz-analyze did not read the capture whole (None when it did), its verdict, its counters.
+
+    The verdict is the document's `complete` and the `reasons` it names
+    (`reasons()` in crates/wz-capture/src/report.rs), and every reason fails
+    the scenario but one. On lo no transport checksum is ever finished: the
+    stack leaves the field for a device to complete and loopback has none, so
+    the reader counts each such segment partial, and with none verified names
+    checksums_uncorroborated, a claim that nothing corroborates the payloads
+    and not that any were lost. The kernel states the same of each frame
+    (TP_STATUS_CSUMNOTREADY), which the capture counts, and the reason is
+    answered when no checksum failed and the segments the reader left partial
+    are no more than the frames the kernel marked.
+    """
+    reasons = doc.get("reasons")
+    complete = doc.get("complete")
+    health = doc.get("health") if isinstance(doc.get("health"), dict) else {}
+    counters = "; ".join(nonzero_counters(doc.get("capture"), "capture")
+                         + nonzero_counters(health, "health"))
+    if not isinstance(reasons, list) or not isinstance(complete, bool):
+        return "wz-analyze's document carries no complete/reasons verdict", "no verdict", counters
+    said = f"complete={str(complete).lower()} reasons=[{', '.join(map(str, reasons))}]"
+    if complete and not reasons:
+        return None, said, counters
+    if reasons == [UNCORROBORATED]:
+        streams = health.get("streams") if isinstance(health.get("streams"), dict) else {}
+        partial = streams.get("transport_checksum_partial")
+        invalid = streams.get("transport_checksum_invalid")
+        marked = (capture or {}).get("checksum_not_ready")
+        if (isinstance(partial, int) and isinstance(invalid, int) and isinstance(marked, int)
+                and invalid == 0 and 0 < partial <= marked):
+            return None, (f"{said}, answered: the kernel left {marked} frame(s) for a device "
+                          f"to checksum, the reader found {partial} partial and 0 failed"), counters
+    return f"wz-analyze did not see the capture whole: {said}", said, counters
+
+
+def capture_line(capture: dict | None) -> str:
+    if not capture:
+        return "capture: no summary"
+    return (f"capture: {capture.get('packets')} packet(s), {capture.get('drops')} dropped, "
+            f"{capture.get('checksum_not_ready')} left for a device to checksum"
+            + (f", error {capture['error']}" if capture.get("error") else ""))
+
+
+def read_capture(analyzer: Path, d: Path) -> tuple[dict | None, str | None, str]:
+    """A scenario's capture read by wz-analyze: (document, why it cannot be judged, the reading).
+
+    The reading is one line naming what the capture held and what the reader
+    said of it, printed in the lane's log since the captures stay on the host
+    that ran the lane.
+    """
     pcap = d / "capture.pcap"
     meta = d / "scenario.json"
-    if meta.is_file():
-        played = json.loads(meta.read_text(encoding="utf-8"))
-        if not played.get("played"):
-            return None, f"the scenario did not play: {played.get('error')}"
-    else:
-        return None, "the scenario wrote no scenario.json"
+    if not meta.is_file():
+        return None, "the scenario wrote no scenario.json", "no scenario.json"
+    played = json.loads(meta.read_text(encoding="utf-8"))
+    capture = played.get("capture") if isinstance(played.get("capture"), dict) else None
+    seen = capture_line(capture)
+    if not played.get("played"):
+        return None, f"the scenario did not play: {played.get('error')}", seen
     if not pcap.is_file():
-        return None, "no capture.pcap"
-    proc = subprocess.run([str(analyzer), str(pcap), "--messages", "--fields", "--json"],
+        return None, "no capture.pcap", seen
+    proc = subprocess.run([str(analyzer), str(pcap), "--messages", "--fields", "--health", "--json"],
                           capture_output=True, text=True, timeout=300)
     (d / "dissect.json").write_text(proc.stdout, encoding="utf-8")
-    if proc.returncode != 0:
-        return None, (f"wz-analyze rc={proc.returncode} (1: the capture was not seen whole): "
-                      + proc.stderr.strip()[-400:])
+    stderr = proc.stderr.strip()[-400:]
+    if proc.returncode not in (0, 1):
+        return None, f"wz-analyze failed rc={proc.returncode}: {stderr or 'no message'}", seen
     try:
-        return json.loads(proc.stdout), None
+        doc = json.loads(proc.stdout)
     except json.JSONDecodeError as e:
-        return None, f"wz-analyze wrote no JSON document: {e}"
+        return None, f"wz-analyze rc={proc.returncode} wrote no JSON document: {e}", seen
+    why, said, counters = unread(doc, capture)
+    reading = (f"{seen}; wz-analyze rc={proc.returncode} {said}"
+               + (f"; nonzero: {counters}" if counters else "")
+               + (f"; stderr: {stderr}" if stderr else ""))
+    whole = doc.get("complete") is True and not doc.get("reasons")
+    if (proc.returncode == 0) != whole:
+        return None, f"wz-analyze rc={proc.returncode} disagrees with its document: {said}", reading
+    if why is not None:
+        return None, why, reading
+    return doc, None, reading
 
 
 def check(out: Path, analyzer: Path, only: str | None) -> int:
     report = []
     for sc in selected(only):
-        doc, why = read_capture(analyzer, out / sc.name)
+        doc, why, reading = read_capture(analyzer, out / sc.name)
+        print(f"  READ  {sc.name:<14} {reading}")
         for row, (ok, evidence) in judge_scenario(sc, doc, why).items():
-            report.append({"scenario": sc.name, "row": row, "ok": ok, "evidence": evidence})
+            report.append({"scenario": sc.name, "row": row, "ok": ok, "evidence": evidence,
+                           "reading": reading})
+            print(f"  {'PASS' if ok else 'FAIL'}  {sc.name:<14} {row:<24} {evidence}")
     (out / "verdict.json").write_text(json.dumps(report, indent=1) + "\n", encoding="utf-8")
-    for r in report:
-        print(f"  {'PASS' if r['ok'] else 'FAIL'}  {r['scenario']:<14} {r['row']:<24} {r['evidence']}")
     failed = [r for r in report if not r["ok"]]
     if not report:
         print("upstream-traces: FAIL -- no row was judged", file=sys.stderr)
@@ -1208,7 +1325,7 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         (d / "scenario.json").write_text(json.dumps({"played": False, "error": "x"}), encoding="utf-8")
-        doc, why = read_capture(Path("/nonexistent"), d)
+        doc, why, _ = read_capture(Path("/nonexistent"), d)
         expect(doc is None and "did not play" in (why or ""), "an unplayed scenario is read")
 
     # The capture: one copy of each loopback packet, TCP and UDP only, and the
@@ -1225,18 +1342,24 @@ def selftest() -> int:
     received = ("lo", ETH_P_ALL, PACKET_HOST, 772, bytes(6))
     sent = ("lo", ETH_P_ALL, PACKET_OUTGOING, 772, bytes(6))
 
-    def stamped(sec: int, nsec: int) -> list[tuple[int, int, bytes]]:
-        return [(socket.SOL_SOCKET, SO_TIMESTAMPNS, TIMESPEC.pack(sec, nsec))]
+    def stamped(sec: int, nsec: int, length: int, status: int = TP_STATUS_CSUMNOTREADY
+                ) -> list[tuple[int, int, bytes]]:
+        return [(socket.SOL_SOCKET, SO_TIMESTAMPNS, TIMESPEC.pack(sec, nsec)),
+                (SOL_PACKET, PACKET_AUXDATA, AUXDATA.pack(status, length, length, 0, 14, 0, 0))]
 
-    expect(timestamp_of(stamped(7, 9)) == (7, 9), "the kernel's timestamp is not read")
+    expect(timestamp_of(stamped(7, 9, 54)) == (7, 9), "the kernel's timestamp is not read")
     expect(timestamp_of([]) is None, "a timestamp is read from no ancillary data")
+    expect(auxdata_of(stamped(7, 9, 54, 1)) == (1, 54), "the kernel's packet status is not read")
     blob = pcap_header()
-    for data, anc, address in ((tcp4, stamped(1_700_000_000, 123_456_789), sent),
-                               (tcp4, stamped(1_700_000_000, 123_456_789), received),
-                               (udp4, stamped(1_700_000_001, 5), received)):
-        record = capture_record(data, anc, 0, address)
-        if record is not None:
-            blob += record
+    marked = 0
+    for data, anc, address in ((tcp4, stamped(1_700_000_000, 123_456_789, len(tcp4)), sent),
+                               (tcp4, stamped(1_700_000_000, 123_456_789, len(tcp4)), received),
+                               (udp4, stamped(1_700_000_001, 5, len(udp4), 0), received)):
+        frame = capture_record(data, anc, 0, address)
+        if frame is not None:
+            blob += frame.record
+            marked += frame.checksum_not_ready
+    expect(marked == 1, f"{marked} kept frame(s) read as left for a device to checksum, not 1")
     expect(blob[:PCAP_HEADER.size].hex() == "4d3cb2a1" "02000400" "00000000" "00000000"
            "00000400" "01000000", f"pcap file header: {blob[:PCAP_HEADER.size].hex()}")
     read = _read_pcap(blob)
@@ -1245,13 +1368,42 @@ def selftest() -> int:
            f"the pcap of two packets reads back as {read}")
     expect(len(blob) == PCAP_HEADER.size + 2 * PCAP_RECORD.size + len(tcp4) + len(udp4),
            f"the pcap of two packets is {len(blob)} bytes")
-    for anc, flags, what in (([], 0, "without a timestamp"),
-                             (stamped(1, 2), socket.MSG_TRUNC, "cut by the snaplen")):
+    for anc, flags, what in ((stamped(1, 2, len(tcp4))[1:], 0, "without a timestamp"),
+                             (stamped(1, 2, len(tcp4))[:1], 0, "without a packet status"),
+                             (stamped(1, 2, len(tcp4) + 8), 0, "shorter than on lo"),
+                             (stamped(1, 2, len(tcp4)), socket.MSG_TRUNC, "cut by the buffer")):
         try:
             capture_record(tcp4, anc, flags, received)
             expect(False, f"a frame {what} is recorded")
         except ScenarioError:
             pass
+
+    # The reader's verdict: whole, one reason answered by the kernel's count,
+    # and every other shape refused with the reason named.
+    def verdict(complete: bool, reasons: list[str], partial: int = 0, invalid: int = 0) -> dict:
+        return {"complete": complete, "reasons": reasons,
+                "capture": {"packets_skipped": 0, "stream_flows": 2},
+                "health": {"streams": {"transport_checksum_valid": 0,
+                                       "transport_checksum_invalid": invalid,
+                                       "transport_checksum_partial": partial}}}
+
+    lo = {"packets": 40, "checksum_not_ready": 40, "drops": 0}
+    expect(unread(verdict(True, []), lo)[0] is None, "a whole reading is refused")
+    why, said, counters = unread(verdict(False, [UNCORROBORATED], partial=38), lo)
+    expect(why is None and "answered" in said, f"loopback checksums are not answered: {why}")
+    for doc, cap, what in ((verdict(False, [UNCORROBORATED], partial=41), lo, "more partial than marked"),
+                           (verdict(False, [UNCORROBORATED], partial=38, invalid=1), lo, "a failed checksum"),
+                           (verdict(False, [UNCORROBORATED], partial=38), None, "no capture summary"),
+                           (verdict(False, [UNCORROBORATED, "gaps_forced"], partial=38), lo, "a second reason"),
+                           (verdict(False, ["desyncs"]), lo, "a desync"),
+                           (verdict(False, []), lo, "no reason"),
+                           ({"flows": []}, lo, "no verdict")):
+        why, _, _ = unread(doc, cap)
+        expect(why is not None, f"a reading with {what} is taken as whole")
+    why, _, counters = unread(verdict(False, ["gaps_forced"], partial=3), lo)
+    expect("gaps_forced" in (why or ""), f"the reason is not named: {why}")
+    expect(counters == "capture.stream_flows=2; health.streams.transport_checksum_partial=3",
+           f"nonzero counters: {counters}")
 
     for f in failures:
         print(f"upstream-traces selftest FAIL: {f}", file=sys.stderr)

@@ -2700,7 +2700,9 @@ layer_c0_test_discipline() {
     _runci_leg op_stages.selftest -- python3 scripts/host-bench/op_stages.py --selftest
     # The upstream transport traces (`bx --command upstream-traces`, docs/formal/transport/upstream-traces.md):
     # the reader of wz-analyze's document and each scenario's judgement over synthetic documents, an empty
-    # capture and a partial read among them, and the loopback capture's pcap bytes and one-copy rule. The scenarios run on a build host, in the namespace sandbox.
+    # capture and a partial read among them, the loopback capture's pcap bytes and one-copy rule, and the
+    # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
+    # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
