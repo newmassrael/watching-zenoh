@@ -814,8 +814,8 @@ const FIXTURE_RUN_CI: &str = concat!(
     "        return 1\n",
     "    fi\n",
     "    read -r -a args <<<\"$resolved\"\n",
-    "    (cd crates && cargo test -p wz-integration-tests \"DLR{args[@]}\" --test alpha alpha_is_fine -- --ignored --exact)\n",
-    "    (cd crates && cargo test -p wz-integration-tests \"DLR{other[@]}\" --test beta -- --ignored)\n",
+    "    (cd crates && cargo test -p wz-integration-tests \"${args[@]}\" --test alpha alpha_is_fine -- --ignored --exact)\n",
+    "    (cd crates && cargo test -p wz-integration-tests \"${other[@]}\" --test beta -- --ignored)\n",
     "}\n",
     "run_layer A layer_a || overall=1\n",
     "run_layer C layer_c || overall=1\n",
@@ -1049,7 +1049,7 @@ mod tests {
         let arrays: BTreeSet<String> = ["args".to_string()].into();
         let loops: Vec<Loop> = vec![(0, "leg".to_string(), strings(&["a", "b"]))];
         let read = |cmd: &str| parse_invocation(cmd, &loops, 10, &arrays);
-        let inv = read("cargo test -p wz-integration-tests DLR{args[@]} --test x --test y --skip s -- --ignored --exact \"$leg\"); done").expect("read");
+        let inv = read("cargo test -p wz-integration-tests ${args[@]} --test x --test y --skip s -- --ignored --exact \"$leg\"); done").expect("read");
         assert_eq!(inv.package.as_deref(), Some("wz-integration-tests"));
         assert_eq!(inv.kind, "test");
         assert_eq!(inv.targets, strings(&["x", "y"]));

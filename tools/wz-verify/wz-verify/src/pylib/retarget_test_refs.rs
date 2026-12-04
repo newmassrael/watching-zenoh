@@ -11,9 +11,9 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Caps, Re};
 
 /// The array a call fills for `cargo test`: the test target, and the filter when the call names one.
-pub const ARRAY: &str = "\"DLR{WZ_TEST_ARGS[@]}\"";
+pub const ARRAY: &str = "\"${WZ_TEST_ARGS[@]}\"";
 /// The array a call fills for a command that builds a target and runs none: the target alone.
-pub const TARGET_ARRAY: &str = "\"DLR{WZ_TEST_TARGET[@]}\"";
+pub const TARGET_ARRAY: &str = "\"${WZ_TEST_TARGET[@]}\"";
 
 /// The helper's third word: a test name, or a quoted variable that holds one.
 const THIRD: &str = r#"([A-Za-z0-9_:]+|"\$[A-Za-z_]\w*")"#;
@@ -33,7 +33,7 @@ static CALL: LazyLock<Re> = LazyLock::new(|| call_pattern(r"^[ \t]*", r"\n"));
 static CHAIN_CALL: LazyLock<Re> = LazyLock::new(|| call_pattern(r"^[ \t]*&&[ \t]+", r"\\\n"));
 /// A call inside a chain of commands on one line.
 static INLINE_CALL: LazyLock<Re> = LazyLock::new(|| call_pattern("", r"&&[ \t]*"));
-/// A test named whole in a merged executable: `--exact "DLR{WZ_TEST_PREFIX}<test>"`.
+/// A test named whole in a merged executable: `--exact "${WZ_TEST_PREFIX}<test>"`.
 static PREFIXED: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#""\$\{WZ_TEST_PREFIX\}([^"]*)""#, pyre::NONE));
 
