@@ -12958,6 +12958,22 @@
       "carry_forward_bullets": [
         "The pinned SCE does not parse a seam document; the statechart imports it only once SCE ADR 0170 step 6 (import seam) lands, and its enum results on calls and the frame size set by the deployment wait for the ADR 0170 amendment SCE is writing. The transport_link seam is next."
       ]
+    },
+    "Round 4914": {
+      "decision_summary": "Fill an identity slot once across threads. Under host-lock the slot was Sync while its fill checked and set a OnceCell in two steps, so two threads filling at once could both make an identity. A fill now claims the slot atomically before it makes the identity and gives the claim back when the make fails; each form states its own reason for Sync.",
+      "changes_bullets": [
+        "tls-mbedtls: an identity slot is claimed atomically before its fill"
+      ],
+      "verification_bullets": [
+        "On main, the two slot tests ran by name with vendored and host-lock and passed (ran 2): a refused second fill, and two threads racing to fill one slot. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
