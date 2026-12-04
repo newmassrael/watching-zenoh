@@ -30,7 +30,9 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 
-use common::{library, now_unix, rustls_client, serve, server_config, Authority, End};
+use common::{
+    hello_reader, library, now_unix, rustls_client, serve, server_config, Authority, End,
+};
 use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
@@ -215,8 +217,9 @@ fn a_chain_dial_checks_the_name_only_when_asked() {
 /// that name at the address the name resolved to, as zenoh-pico sets it
 /// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
 /// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`): a certificate for the
-/// name opens, one for another name is refused, and the control, the same certificate dialled by
-/// its address alone, is refused because the certificate does not cover the address.
+/// name opens, one for another name is refused and opens once the check is off, and the control,
+/// the same certificate dialled by its address alone, is refused because the certificate does not
+/// cover the address.
 #[test]
 fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let _library = library();
@@ -247,6 +250,15 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let _ = served.join();
 
     let (port, served) = serve(server_config(&named, None));
+    let endpoint = format!("tls/elsewhere.invalid:{port}");
+    let stream = chain_dial(&authority, false, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .expect("with the check off the name's mismatch alone is forgiven");
+    echo_through(&stream);
+    stream.shutdown();
+    served.join().expect("thread").expect("served");
+
+    let (port, served) = serve(server_config(&named, None));
     let endpoint = format!("tls/127.0.0.1:{port}");
     let refused = chain_dial(&authority, true, None).dial_for(at(port), DialPeer::of(&endpoint));
     assert!(
@@ -254,6 +266,40 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
         "an endpoint that writes the address is checked against the address"
     );
     let _ = served.join();
+}
+
+/// A chain dial sends the host name its endpoint writes whether or not it checks it, as
+/// zenoh-pico sends it (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and none for an
+/// endpoint that writes an address, which is no server name (RFC 6066 section 3), read by the
+/// server from the hello it is sent. The CONTROL: the dial of the address, with the check on and
+/// off, sends none, so the name read is the endpoint's. Turned red by a name handed to the
+/// library only when it is checked, or by an address sent as a name.
+#[test]
+fn a_chain_dial_sends_its_host_name_checked_or_not_and_never_an_address() {
+    let _library = library();
+    let authority = Authority::new();
+    for verify_name in [true, false] {
+        let (port, hello) = hello_reader();
+        let endpoint = format!("tls/router.invalid:{port}");
+        let _ =
+            chain_dial(&authority, verify_name, None).dial_for(at(port), DialPeer::of(&endpoint));
+        assert_eq!(
+            hello.join().expect("thread").as_deref(),
+            Some("router.invalid"),
+            "the host name is sent, checked: {verify_name}"
+        );
+
+        let (port, hello) = hello_reader();
+        let endpoint = format!("tls/127.0.0.1:{port}");
+        let _ =
+            chain_dial(&authority, verify_name, None).dial_for(at(port), DialPeer::of(&endpoint));
+        assert_eq!(
+            hello.join().expect("thread"),
+            None,
+            "an address is sent as no name, checked: {verify_name}"
+        );
+    }
 }
 
 #[test]

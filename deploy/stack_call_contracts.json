@@ -869,8 +869,8 @@
     {
       "id": "x509-verify-cb",
       "where": {"function": "^x509_crt_verify_restartable_ca_cb"},
-      "callees": "^verify_dates$",
-      "why": "f_vrfy, set by wz_tls.c with mbedtls_ssl_conf_verify (verify_dates); f_ca_cb is NULL unless mbedtls_ssl_conf_ca_cb sets it, and the image does not"
+      "callees": "^verify_peer$",
+      "why": "f_vrfy, set by wz_tls.c with mbedtls_ssl_conf_verify (verify_peer); f_ca_cb is NULL unless mbedtls_ssl_conf_ca_cb sets it, and the image does not"
     },
     {
       "id": "pk-verify",

@@ -15,6 +15,7 @@ use core::cell::{OnceCell, UnsafeCell};
 use core::ffi::{c_int, c_void, CStr};
 use core::fmt;
 use core::marker::PhantomData;
+use core::net::IpAddr;
 use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -566,6 +567,30 @@ fn step(rc: c_int) -> Result<Step<usize>, TlsError> {
     }
 }
 
+/// What a client knows its server by ([`Session::open_chain`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerName<'a> {
+    /// A host name: sent as the server's name and matched against the certificate's names.
+    Host(&'a CStr),
+    /// The address dialled: matched against the certificate's IP addresses and never sent, as
+    /// no address is a server name (RFC 6066 section 3). The scope of a link-local end is no
+    /// part of what a certificate can name, so it is not read.
+    Address(IpAddr),
+}
+
+/// The bytes of `at` in network order, as a certificate's IP address holds them, and how many
+/// of the 16 are its own: 4 for IPv4, 16 for IPv6.
+fn address_octets(at: IpAddr) -> ([u8; 16], usize) {
+    let mut octets = [0; 16];
+    match at {
+        IpAddr::V4(v4) => {
+            octets[..4].copy_from_slice(&v4.octets());
+            (octets, 4)
+        }
+        IpAddr::V6(v6) => (v6.octets(), 16),
+    }
+}
+
 /// One TLS 1.3 session over a transport of type `T` each call is handed, presenting the identity
 /// it borrows. Opened by [`Session::open`] no chain is the verdict: once the handshake is done,
 /// [`Session::peer_zid`] is the zid of the key the peer proved, for the caller to pin. Opened by
@@ -600,27 +625,43 @@ impl<'id, T: Transport> Session<'id, T> {
     /// A session of `role` whose peer is verified by a certificate chain.
     ///
     /// A client verifies the server's chain against `trust` (required) and presents `own` when it
-    /// has one, which is mutual TLS. It sends `server_name` and requires the certificate to
-    /// cover it; `None` sends no name and checks none. A server presents `own` (required) and,
-    /// given a `trust`, requires the client's chain to verify against it; with none it asks the
-    /// client for no certificate. A role missing what it needs is [`TlsError::NoTrust`].
+    /// has one, which is mutual TLS. It knows the server by `name` ([`ServerName`]): a host name
+    /// is sent whether or not it is checked, and the certificate must cover the name only when
+    /// `check_name`, a mismatch alone forgiven otherwise; `None` sends no name and checks none.
+    /// A server presents `own` (required) and, given a `trust`, requires the client's chain to
+    /// verify against it; with none it asks the client for no certificate. A server reads neither
+    /// `name` nor `check_name`. A role missing what it needs is [`TlsError::NoTrust`].
     pub fn open_chain(
         role: Role,
         own: Option<&'id Identity>,
         trust: Option<&'id Trust>,
-        server_name: Option<&CStr>,
+        name: Option<ServerName<'_>>,
+        check_name: bool,
     ) -> Result<Self, TlsError> {
+        let (octets, octets_len) = match name {
+            Some(ServerName::Address(at)) => address_octets(at),
+            _ => ([0; 16], 0),
+        };
+        let raw_name = name.map(|name| ffi::ServerName {
+            host: match name {
+                ServerName::Host(host) => host.as_ptr(),
+                ServerName::Address(_) => ptr::null(),
+            },
+            address: octets.as_ptr(),
+            address_len: octets_len,
+            check: c_int::from(check_name),
+        });
         Self::open_with(role, |out, role, io| {
             // SAFETY: a live out-pointer, an identity and a trust (or null) the session's
-            // lifetime is tied to, a NUL-terminated name (or null) the library copies, and an
-            // `Io` it copies.
+            // lifetime is tied to, a name (or null) whose host text and address bytes live
+            // through the call and which the library copies, and an `Io` it copies.
             unsafe {
                 ffi::wz_tls_session_open_chain(
                     out,
                     role,
                     own.map_or(ptr::null(), |id| id.raw.as_ptr()),
                     trust.map_or(ptr::null(), |t| t.raw.as_ptr()),
-                    server_name.map_or(ptr::null(), CStr::as_ptr),
+                    raw_name.as_ref().map_or(ptr::null(), ptr::from_ref),
                     io,
                 )
             }
@@ -728,5 +769,24 @@ impl<T: Transport> Drop for Session<'_, T> {
     fn drop(&mut self) {
         // SAFETY: this session's own pointer, freed once.
         unsafe { ffi::wz_tls_session_free(self.raw.as_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::net::{Ipv4Addr, Ipv6Addr};
+
+    /// An address is handed to the library as the bytes a certificate's IP address holds: the
+    /// four of IPv4, the sixteen of IPv6, an IPv4-mapped IPv6 address being sixteen, as a
+    /// certificate that names it holds it.
+    #[test]
+    fn an_address_is_handed_on_as_the_bytes_a_certificate_holds() {
+        let (v4, len) = address_octets(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)));
+        assert_eq!((&v4[..len], len), (&[192, 0, 2, 7][..], 4));
+        let at = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        assert_eq!(address_octets(IpAddr::V6(at)), (at.octets(), 16));
+        let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped();
+        assert_eq!(address_octets(IpAddr::V6(mapped)).1, 16);
     }
 }
