@@ -4202,7 +4202,7 @@ fn query_allcomplete_target_loopback_fires_only_complete_queryable() {
     feature = "query-get",
     feature = "query-queryable",
     feature = "adminspace-core",
-    feature = "transport-shm"
+    feature = "session-extshm"
 ))]
 #[test]
 fn declare_adminspace_reports_the_negotiated_shm_flag() {
