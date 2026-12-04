@@ -342,6 +342,10 @@ fn recovery_flush_reports_miss_for_unfilled_hole() {
 
 /// The periodic requests `state` hands, in the order it hands them.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
     let mut requests = Vec::new();
     state.periodic_requests(Job::Periodic, |request| {
@@ -355,6 +359,10 @@ fn periodic(state: &mut State) -> Vec<RecoveryRequest> {
 /// every retransmission source `_sn=last+1..` once, marking each with a GET
 /// in flight so a second tick is a no-op until the GET finalises.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_reask_each_source_once() {
     let mut state = silent(true);
@@ -397,6 +405,10 @@ fn periodic_requests_reask_each_source_once() {
 /// zenoh-pico takes back the mark of a periodic get that failed. Turned red by a refused request
 /// whose mark stays: the source is then never asked again.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
     let mut state = silent(true);
@@ -426,6 +438,10 @@ fn a_periodic_get_that_does_not_go_out_is_asked_again_the_next_period() {
 /// Turned red by a list shorter than the table: the request past it would be dropped, its source
 /// left unasked for a period.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_periods_list_holds_every_source_of_a_full_table() {
     let mut state = silent(true);
@@ -452,6 +468,10 @@ fn a_periods_list_holds_every_source_of_a_full_table() {
 /// its table, and the re-ask walks the rows in order, so a run is reproducible and needs no
 /// entropy.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn periodic_requests_come_in_the_order_the_sources_were_met() {
     let mut state = silent(true);
@@ -569,6 +589,10 @@ fn the_retention_sweep_reclaims_only_quiet_sources_that_no_token_calls_live() {
 /// Turned red by a finish that reaches the row by its slot alone (`Sources::tagged_mut` without
 /// the generation): the old get would close the new source's get.
 #[cfg(feature = "advanced-retention")]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_get_whose_source_was_swept_closes_no_other_source() {
     let mut state = silent(true);

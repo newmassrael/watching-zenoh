@@ -404,6 +404,9 @@ advanced = [
     "wz-ext-pubsub/engine-host",
     # The contract this door hands, the one an image of this door alone links.
     "wz-ext-pubsub/contract-zenoh-pico",
+    # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
+    # source; that capability links the declaration's one job beside them.
+    "wz-ext-pubsub/periodic-jobs-per-source",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
     "wz-ext-pubsub/pubsub-qos",
     "wz-ext-pubsub/pubsub-encoding",
@@ -1109,7 +1112,10 @@ advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
 # otherwise is not asked. On in a build that names nothing, which has had it with `advanced`, and
 # off in the zenoh-pico preset. The door hands the choice to the one host as data
 # (`wz-ext-pubsub`'s `PeriodicJobs`), on either engine.
-advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
+advanced-periodic-at-declare = [
+    "wz-capi-core?/advanced-periodic-at-declare",
+    "wz-ext-pubsub?/periodic-jobs-at-declare",
+]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be

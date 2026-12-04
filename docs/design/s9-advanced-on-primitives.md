@@ -99,6 +99,13 @@ its own (`parse_zenoh_adv_key` and `seconds_text`; `parse_pico_adv_key` and `age
 so `capability_cost_gate.py` reads by name that the twin links none of zenoh's and the zenoh-c
 default none of zenoh-pico's. `PeriodicJobs` and `NumberOrder` follow, one step each.
 
+`PeriodicJobs` (S9-1b) takes the same terms: `periodic-jobs-at-declare` and
+`periodic-jobs-per-source`, read through `PeriodicJobs::linked`. Each door's `advanced` turns on
+one job for each source, and its `advanced-periodic-at-declare` the declaration's one job beside it,
+so the twin, which leaves that capability off, links no declaration's job
+(`advanced_subscriber::host::periodic_job`, a forbid row of the twin and a require row of the
+zenoh-c default) and no walk of the state's over every source for it; the Rust host links both.
+
 ## 4. Steps
 
 Each step is one commit, kept only when the twin's `.text` falls and the client's does not rise.

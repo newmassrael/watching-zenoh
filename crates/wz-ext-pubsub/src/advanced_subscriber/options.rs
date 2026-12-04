@@ -647,7 +647,7 @@ impl Default for AdvancedSubscriberOptions {
             #[cfg(feature = "advanced-recovery")]
             periodic_queries: None,
             #[cfg(feature = "advanced-recovery")]
-            periodic_jobs: PeriodicJobs::AtDeclare,
+            periodic_jobs: PeriodicJobs::default(),
             subscriber_detection: None,
             forms: None,
             #[cfg(feature = "advanced-recovery")]
@@ -762,12 +762,17 @@ impl AdvancedSubscriberOptions {
 
 /// How a host on an engine's port runs an advanced subscriber's periodic gets
 /// ([`AdvancedSubscriberOptions::periodic_jobs`]).
+///
+/// A door hands its value; which values an image can hand is set by the door crates it links,
+/// each turning on the feature of each value it may hand (`periodic-jobs-at-declare`,
+/// `periodic-jobs-per-source`). A host reads the value through [`Self::linked`], so an image
+/// that links one way alone keeps that way's jobs and no other, as an [`AdvancedContract`] is
+/// read.
 #[cfg(feature = "advanced-recovery")]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeriodicJobs {
     /// One job, started with the declaration, that asks every source each period; a declaration
     /// the engine starts no job for is refused.
-    #[default]
     AtDeclare,
     /// One job for each sequenced source, started when the source is first met by a live sample
     /// or its publisher's token. Under zenoh-pico's contract a source met while the history get
@@ -780,6 +785,50 @@ pub enum PeriodicJobs {
     /// A job the engine refuses leaves its source with no periodic gets and the declaration
     /// standing, as zenoh-pico ignores a refused spawn.
     PerSource,
+}
+
+/// The one way of running the periodic gets the image links, when its door crates turn on one
+/// way's feature alone; `None` with both on or neither, where a host reads the value its door
+/// handed.
+#[cfg(feature = "advanced-recovery")]
+const LINKED_JOBS: Option<PeriodicJobs> = match (
+    cfg!(feature = "periodic-jobs-at-declare"),
+    cfg!(feature = "periodic-jobs-per-source"),
+) {
+    (true, false) => Some(PeriodicJobs::AtDeclare),
+    (false, true) => Some(PeriodicJobs::PerSource),
+    _ => None,
+};
+
+#[cfg(feature = "advanced-recovery")]
+impl Default for PeriodicJobs {
+    /// The way the image links, one job from the declaration where it links both or neither.
+    fn default() -> Self {
+        match LINKED_JOBS {
+            Some(only) => only,
+            None => Self::AtDeclare,
+        }
+    }
+}
+
+#[cfg(feature = "advanced-recovery")]
+impl PeriodicJobs {
+    /// The way a host runs the periodic gets: the one the image links where it links one alone,
+    /// a constant the other way's jobs fold away behind, and otherwise this value. A value no
+    /// door of the image hands is unreachable, refused by a debug build.
+    #[inline(always)]
+    pub fn linked(self) -> Self {
+        match LINKED_JOBS {
+            Some(only) => {
+                debug_assert!(
+                    self == only,
+                    "no door of this image hands this way of running the periodic gets"
+                );
+                only
+            }
+            None => self,
+        }
+    }
 }
 
 /// Startup-history configuration ([`AdvancedSubscriberOptions::with_history`]).
@@ -869,6 +918,65 @@ fn age_of_seconds(seconds: f64) -> Duration {
 #[cfg(all(test, feature = "advanced-history"))]
 mod tests {
     use super::*;
+
+    /// The way each value is read as, in the form the test is built in. With both features on or
+    /// neither, each value as the door handed it and the default one job from the declaration,
+    /// as before the features; with one alone, that way, which is the default too. Turned red by
+    /// a host that reads another value than the one handed where both are linked, or by a build
+    /// of one way whose default is the other.
+    #[test]
+    fn a_way_of_running_the_periodic_gets_is_read_as_handed_unless_the_image_links_one_alone() {
+        use PeriodicJobs::{AtDeclare, PerSource};
+        match (
+            cfg!(feature = "periodic-jobs-at-declare"),
+            cfg!(feature = "periodic-jobs-per-source"),
+        ) {
+            (true, false) => {
+                assert_eq!(AtDeclare.linked(), AtDeclare);
+                assert_eq!(PeriodicJobs::default(), AtDeclare);
+            }
+            (false, true) => {
+                assert_eq!(PerSource.linked(), PerSource);
+                assert_eq!(PeriodicJobs::default(), PerSource);
+            }
+            _ => {
+                assert_eq!(AtDeclare.linked(), AtDeclare);
+                assert_eq!(PerSource.linked(), PerSource);
+                assert_eq!(PeriodicJobs::default(), AtDeclare);
+            }
+        }
+        assert_eq!(
+            AdvancedSubscriberOptions::default().periodic_jobs,
+            PeriodicJobs::default(),
+            "the options carry the way the image links"
+        );
+    }
+
+    /// An image of one job for each source alone refuses, in a debug build, the declaration's
+    /// one job: no door of it hands that way. Turned red by `linked` reading it as handed.
+    #[cfg(all(
+        feature = "periodic-jobs-per-source",
+        not(feature = "periodic-jobs-at-declare"),
+        debug_assertions
+    ))]
+    #[test]
+    #[should_panic(expected = "no door of this image hands this way of running the periodic gets")]
+    fn an_image_of_per_source_jobs_refuses_the_declarations_job() {
+        let _ = PeriodicJobs::AtDeclare.linked();
+    }
+
+    /// An image of the declaration's one job alone refuses, in a debug build, a job for each
+    /// source. Turned red by `linked` reading it as handed.
+    #[cfg(all(
+        feature = "periodic-jobs-at-declare",
+        not(feature = "periodic-jobs-per-source"),
+        debug_assertions
+    ))]
+    #[test]
+    #[should_panic(expected = "no door of this image hands this way of running the periodic gets")]
+    fn an_image_of_the_declarations_job_refuses_per_source_jobs() {
+        let _ = PeriodicJobs::PerSource.linked();
+    }
 
     /// An age in seconds is held to the nanosecond; past a `Duration` it is the longest one, under
     /// a nanosecond one nanosecond, and a negative or NaN age a zero one. Turned red by a

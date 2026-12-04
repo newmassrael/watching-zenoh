@@ -153,6 +153,9 @@ advanced = [
     "wz-ext-pubsub/advanced-publisher",
     # The contract this door hands, zenoh's.
     "wz-ext-pubsub/contract-zenoh",
+    # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
+    # source; that feature links the declaration's one job beside them.
+    "wz-ext-pubsub/periodic-jobs-per-source",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
 ]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
@@ -162,7 +165,10 @@ advanced = [
 # asking whatever is out (`zenoh-ext/src/advanced_subscriber.rs` @
 # `fn spawn_periodic_queries(`), which a build without it runs, under zenoh's contract. The door
 # hands the choice to the one host as data (`wz-ext-pubsub`'s `PeriodicJobs`).
-advanced-periodic-at-declare = ["wz-capi-core/advanced-periodic-at-declare"]
+advanced-periodic-at-declare = [
+    "wz-capi-core/advanced-periodic-at-declare",
+    "wz-ext-pubsub?/periodic-jobs-at-declare",
+]
 # The group membership of zenoh-ext.
 group = ["wz-capi-core/group"]
 # A session told of a node by one it holds a link to dials it.

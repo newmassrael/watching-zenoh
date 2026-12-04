@@ -37,9 +37,13 @@ use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use crate::advanced_contract::AdvancedContract;
 
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
+use super::super::options::PeriodicJobs;
 use super::super::options::{
-    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, PeriodicJobs, RecoveryConfig,
-    SubscriberDetection,
+    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, RecoveryConfig, SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
@@ -867,6 +871,12 @@ fn publisher_hex() -> String {
 
 /// Whether this build sweeps the sources that went away (`advanced-retention`), and so starts the
 /// retention job beside what a test asks for.
+#[cfg(any(
+    feature = "contract-zenoh",
+    not(feature = "contract-zenoh-pico"),
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 fn sweeps() -> bool {
     cfg!(feature = "advanced-retention")
 }
@@ -1526,6 +1536,10 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
 /// source, so its next sample past a gap asks for what it missed. Turned red, in the build without
 /// the sweep, by a retention job started there.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     let script = Script::new(1);
@@ -1592,6 +1606,10 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
 /// over the subscriber's part, their owner: no closure is made for them, a run moves nothing out of
 /// them, and each is the column's, so the engine holds the part for it. Turned red by a job made as
 /// a shared closure, or one no column owns (`Tick::raw`).
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
     let script = Script::new(1);
@@ -1629,6 +1647,10 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
 
 /// An engine named by its own type hosts the same subscriber as the port's object does: the same
 /// entities and jobs declared, and the same retracted when it is dropped.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn an_engine_of_its_own_type_hosts_the_subscriber_as_the_port_object_does() {
     let options = || {
@@ -1659,6 +1681,10 @@ fn an_engine_of_its_own_type_hosts_the_subscriber_as_the_port_object_does() {
 
 /// A subscriber that wants a periodic job on an engine that runs none is refused, not left
 /// without the job.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
     let script = Script::new(1);
@@ -1735,6 +1761,10 @@ fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
 /// asks each period all the same, as zenoh-pico reads the period whether or not it recovers.
 /// Turned red by the host reading the period from the recovery alone.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_period_given_apart_from_the_recovery_asks_each_period() {
     let script = Script::new(1);
@@ -1754,6 +1784,10 @@ fn a_period_given_apart_from_the_recovery_asks_each_period() {
 
 /// The options of a subscriber that runs one periodic job for each source, as both upstreams do,
 /// under `contract`'s rules for when a job starts and when a period asks.
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
     AdvancedSubscriberOptions::new()
         .with_periodic_queries(Duration::from_millis(500))
@@ -1763,6 +1797,10 @@ fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
 
 /// The publisher's zid as zenoh-pico writes it in an `@adv` key: 32 digits.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 fn wide_publisher_hex() -> String {
     String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec()).expect("hex digits")
 }
@@ -1773,6 +1811,10 @@ fn wide_publisher_hex() -> String {
 /// every one. Turned red by a job started at the declaration, a second job for a source met
 /// again, or a job the teardown leaves running.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
     let script = Script::new(1);
@@ -1832,6 +1874,10 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 /// one then, as zenoh-pico starts none while its history query is pending and starts each
 /// source's at its end. Turned red by a job started while the history is out, or none at its end.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
     let script = Script::new(1);
@@ -1862,6 +1908,10 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
 /// whatever is out: the history get and the source's own gets. Turned red by a job held back for
 /// the history, or a period that waits for a get in flight.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
     let script = Script::new(1);
@@ -1894,6 +1944,10 @@ fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
 /// one it had stopped, so the job's period counts from the end. Turned red by a history end that
 /// leaves a running job as it was, as zenoh-pico's does.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn the_history_end_starts_every_zenoh_source_job_again() {
     let script = Script::new(1);
@@ -1928,6 +1982,10 @@ fn the_history_end_starts_every_zenoh_source_job_again() {
 /// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
 /// token's source left without a job, or a first number asked of a source that has none.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
     let script = Script::new(1);
@@ -1964,6 +2022,10 @@ fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
 /// go unasked, as zenoh-pico ignores a refused spawn. Turned red by the declaration refused, or a
 /// sample left undelivered because its source's job was refused.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_refused_source_job_leaves_the_subscriber_standing() {
     let script = Script::new(1);
@@ -1986,6 +2048,10 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
 /// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
 /// source.
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_job_whose_row_was_taken_stops_itself() {
     let script = Script::new(1);
@@ -2023,6 +2089,10 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
 /// job of a source it let go of running.
 #[cfg(feature = "advanced-retention")]
 #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
     let script = Script::new(1);
@@ -3023,6 +3093,10 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
 /// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
 /// job as running (`start_job`).
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     let script = Script::new(1);
@@ -4033,6 +4107,10 @@ fn a_value_lodged_in_a_lent_place_takes_no_memory_and_goes_back_once() {
 /// subscriber names its row in the engine's listener rows and holds nothing of the part. One
 /// refused before the part is made gives the place back at once, with nothing declared. Turned red
 /// by a listener that holds a count of the part (the place goes back only with the listener).
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder() {
     let options = || {
@@ -4119,6 +4197,10 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
 /// place, and one refused after its first declaration leaves the place as it found it. Turned red
 /// by a declaration that makes the subscriber elsewhere and moves it in, or a refusal that writes
 /// the place.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_subscriber_is_declared_in_the_place_its_host_gives() {
     let given = AtomicU64::new(0);

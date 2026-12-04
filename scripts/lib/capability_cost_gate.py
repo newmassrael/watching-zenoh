@@ -399,6 +399,10 @@ ZENOH_ADV_ARMS = (r"wz_ext_pubsub::advanced_subscriber::plans::"
                   r"(?:parse_zenoh_adv_key|seconds_text)\b")
 PICO_ADV_ARMS = (r"wz_ext_pubsub::(?:advanced_subscriber::plans::parse_pico_adv_key"
                  r"|pico_time_range::age_seconds_text)\b")
+# The advanced subscriber's one periodic job from its declaration (`PeriodicJobs::AtDeclare`,
+# D-S9-1 as the contracts): a door links it with `advanced-periodic-at-declare`, so an image
+# whose door hands one job for each source alone links none of it.
+PERIODIC_AT_DECLARE = r"wz_ext_pubsub::advanced_subscriber::host::periodic_job\b"
 # pico's two header arms (`multi-thread`): each exports doors the other must not. A build
 # without the capability is the single-threaded arm, so the two are each other's absence.
 THREADED = r"^(z_mutex_init|zp_start_read_task)$"
@@ -1390,9 +1394,10 @@ CASES: tuple[Case, ...] = (
          # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
          # session, so no read that leads others is linked.
          # Nor zenoh's arms of the advanced rules: the door hands zenoh-pico's contract alone.
+         # Nor the subscriber's one job from its declaration: the door hands one for each source.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, ZENOH_ADV_ARMS,
-                 *COOP_REMOVED),
+                 PERIODIC_AT_DECLARE, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, PICO_ADV_ARMS),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
          note="pico-client-coop-nostd's form (NOSTD_RELEASE_FORM: the profile, the configuration "
@@ -1864,9 +1869,11 @@ CASES: tuple[Case, ...] = (
     # budget is that reading and 3,500, to the hundred.
     Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, 11_336_200,
          # zenoh's arms of the advanced rules and none of zenoh-pico's: the door hands zenoh's.
+         # The subscriber's one job from its declaration, which the default build hands.
          forbid=(PICO_ADV_ARMS,),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
-                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS),
+                  MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
+                  PERIODIC_AT_DECLARE),
          exports=838,
          note="838 exports with the door that answers what a config's access control decides "
               "(`wz_capi_c_config_acl_verdicts`, c87d823ca, `config-verdict` with `interceptors`), "

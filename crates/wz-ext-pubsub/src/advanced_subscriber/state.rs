@@ -2998,7 +2998,15 @@ impl State {
         let history_pending = false;
         let (sources, mut out) = self.parts();
         match job {
-            Job::Periodic => each_periodic(sources, |request| ask(&mut out, request)),
+            // Only an image that links the declaration's job ever ticks one; in another the
+            // arm is a constant false and its walk over every source is not linked.
+            Job::Periodic => {
+                if super::options::PeriodicJobs::AtDeclare.linked()
+                    == super::options::PeriodicJobs::AtDeclare
+                {
+                    each_periodic(sources, |request| ask(&mut out, request));
+                }
+            }
             Job::Source(word) => {
                 let tag = SourceTag::of_word(word);
                 let Some((SourceKey::Sequenced(source), SourceRow::Sequenced(state))) =
