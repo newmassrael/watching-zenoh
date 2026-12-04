@@ -191,7 +191,7 @@ pub fn has_bare_flag(params: &[u8], key: &str) -> bool {
         .any(|parameter| parameter == key.as_bytes())
 }
 
-/// [`param_value`] over the RAW bytes a [`QueryView`](crate::query_sink::QueryView)
+/// [`param_value`] over the RAW bytes a [`QueryRef`](crate::query_sink::QueryRef)
 /// carries, which is the shape every wire-side caller actually holds.
 ///
 /// R2494 (open-debt item 677) — lifted here rather than re-typed at the second

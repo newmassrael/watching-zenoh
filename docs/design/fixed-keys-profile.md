@@ -46,7 +46,7 @@ What a profile cannot state, the document states beside it:
 - the pace, `zext/limits` `DECLARATION_SYNC_BURST_MESSAGES` (8) and
   `DECLARATION_SYNC_INTERVAL_MS` (10), which keep their defaults otherwise;
 - an endpoint toward a stock node (a router), whose key wire is `declared` by
-  `zext/key-ids/links` (`zext_config_key_wire_form_for`); a router role refuses any form but
+  `zext/key-ids/links` (`zext_config_set_key_wire_form`); a router role refuses any form but
   `declared`, so the profile is for clients and peers.
 
 ## 3. How a program names it
@@ -56,8 +56,8 @@ The profile is one row of `[[profile]]` in `deploy/wz-config.toml`, generated in
 `deploy/wz-config.schema.json`. Every reader looks a profile up in `PROFILES`, so no reader
 changes:
 
-- pico C ABI: `zext_config_profile(config, "fixed-keys")` (`config-policy`), or a document whose
-  `zext` member names it, handed as text to `zext_config_document` (`config-document`):
+- pico C ABI: `zext_config_set_profile(config, "fixed-keys")` (`config-policy`), or a document whose
+  `zext` member names it, handed as text to `zext_config_apply_document` (`config-document`):
   `{ zext: { profile: "fixed-keys", "owned-address": "192.0.2.7", "key-ids": ... } }`;
 - the same document as a file, `zext_config_from_file` (branch `cfg-file-1201`,
   `docs/design/pico-config-file.md` there): the file door hands its `zext` member to the same
@@ -83,7 +83,7 @@ alone had before), so a new policy cannot reach this one through a build's defau
 
 A session that derives its zid from the node's address and is given none (it only dials, states
 no zid and no `zext/owned-address`) is refused by the pico ABI's `z_open` before any engine is
-asked, with `ZEXT_ERR_NO_OWNED_ADDRESS` (-30) and a log line that name the missing address; the
+asked, with `ZEXT_ERR_NO_OWNED_ADDRESS` (-22) and a log line that name the missing address; the
 cooperative engine answers the same code when a listener names no address of the node. Every
 sample of the profile states `owned-address`.
 
@@ -92,8 +92,8 @@ Unit tests, each red when the value or the refusal it holds changes:
 - `wz-session-core`: `fixed-keys` equals `standard` but for the seven rows of section 2, each
   at its value; a document naming it resolves each of the seven with `Origin::Profile`, and
   `zext/policies` overrides one of them.
-- `wz-capi-pico`: `zext_config_profile` resolves every value from the profile, and with a
-  listener and no key ids the open refuses the `shared` key wire (`Z_ERR_INVALID`; a build
+- `wz-capi-pico`: `zext_config_set_profile` resolves every value from the profile, and with a
+  listener and no key ids the open refuses the `shared` key wire (`Z_EINVAL`; a build
   without `shared-key-ids` answers `ZEXT_ERR_UNSUPPORTED`); a document with the key ids and the
   own address opens a dialling session; the refusal above, for the profile and for the policy
   alone, and a listener, an own address and a random zid each passing it.
@@ -119,7 +119,7 @@ control runs first and must fail:
 |---|---|---|
 | 1 | `session.profile` `standard`, `key_ids.forms` `shared` on both sides, `owned_address`, dictionary | FAIL in the runs where wz listens: the counterpart's OpenSyn with no cookie is refused |
 | 2 | `session.profile` `fixed-keys`, `owned_address`, dictionary, no `WZ_POLICY_*` | PASS, every aspect of the three checks |
-| 3 | the same as 2 without `owned_address` | FAIL: wz's party that only dials is refused at the open with `ZEXT_ERR_NO_OWNED_ADDRESS` (-30) |
+| 3 | the same as 2 without `owned_address` | FAIL: wz's party that only dials is refused at the open with `ZEXT_ERR_NO_OWNED_ADDRESS` (-22) |
 
 The lane does not show crossing dials, the replay's pace or an empty final on the wire; those
 three are held by the tests above against each policy's contract.

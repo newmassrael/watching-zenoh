@@ -36,6 +36,8 @@ use std::io;
 use std::net::IpAddr;
 use std::time::Duration;
 
+use tokio::sync::Notify;
+
 use wz_codecs::whatami::{WhatAmI, WhatAmIMatcher};
 use wz_routing_graph::{AutoConnect, AutoConnectStrategies, Zid};
 use wz_runtime_tokio::accept_loop::DialIntentSender;
@@ -47,8 +49,7 @@ use wz_runtime_tokio::scouting_fanout::{
     bind_scout_sockets, scout_interface_addresses, ScoutFanOut,
 };
 use wz_runtime_tokio::scouting_glue::{
-    drive_scouting_until_resolved, new_scouting_engine, ScoutOutcome, ScoutParams, ScoutedHello,
-    ScoutingActions,
+    drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
 };
 use wz_runtime_tokio::zenoh_config::ZenohNodeConfig;
 use wz_runtime_tokio::{McastSocketConfig, UdpDriver};
@@ -62,8 +63,6 @@ use crate::scouting::SCOUT_TICK_MS;
 /// `const SCOUT_PERIOD_INCREASE_FACTOR: u32 = 2;`).
 const SCOUT_INITIAL_PERIOD_MS: u64 = 1_000;
 const SCOUT_MAX_PERIOD_MS: u64 = 8_000;
-/// How often the answers of a running window are read.
-const HARVEST_PERIOD: Duration = Duration::from_millis(20);
 
 /// `scouting/delay` and `scouting/timeout` defaults, in milliseconds.
 const DELAY_DEFAULT_MS: u64 = 500;
@@ -347,11 +346,10 @@ impl ScoutLink {
     ///
     /// The cadence is upstream's: one Scout, then the answers to it for a window of one second,
     /// the next window twice as long, and so on up to eight (`orchestrator.rs` @
-    /// `const SCOUT_INITIAL_PERIOD: Duration`). An answer is acted on when it arrives and not
-    /// when its window ends: the scouting machine hands its answers over only at the window's
-    /// end, so they are read from it every `HARVEST_PERIOD` while it runs, and a node that
-    /// answers at once is dialled at once, which is what keeps a scouted open as quick as one
-    /// that was told where to connect.
+    /// `const SCOUT_INITIAL_PERIOD: Duration`). An answer is acted on when the window takes it
+    /// and not when its window ends: the window's record hands each Hello over as it records it,
+    /// so a node that answers at once is dialled at once, which is what keeps a scouted open as
+    /// quick as one that was told where to connect.
     ///
     /// Returns when the receiver is gone (the session is closing) or the scouting link is lost.
     pub async fn autoconnect(self, plan: &ScoutingPlan, zid: &[u8], intents: &DialIntentSender) {
@@ -404,10 +402,12 @@ impl ScoutLink {
         mut each: impl FnMut(Delivery) -> bool,
     ) {
         let clock = TokioTime::new();
+        // Told when `each` declines, so the window it declined in is let go of at once.
+        let declined = Notify::new();
         let mut window_ms = SCOUT_INITIAL_PERIOD_MS;
         let mut window = 0u64;
         loop {
-            let actions = ScoutingActions::new(ScoutParams {
+            let mut scout = ScoutWindow::new(ScoutParams {
                 what,
                 zid: asker,
                 timeout_ms: window_ms,
@@ -415,32 +415,19 @@ impl ScoutLink {
                 // callback returns `Loop::Continue` always).
                 exit_on_first: false,
             });
-            let mut engine = new_scouting_engine(&actions);
-            let drive = drive_scouting_until_resolved(
-                &mut self.driver,
-                &actions,
-                &mut engine,
-                &clock,
-                None,
-                SCOUT_TICK_MS,
-            );
-            tokio::pin!(drive);
-            let mut handed = 0;
-            let mut harvest = tokio::time::interval(HARVEST_PERIOD);
-            let outcome = loop {
-                tokio::select! {
-                    outcome = &mut drive => break outcome,
-                    _ = harvest.tick() => {
-                        if !hand_over(&actions, what, window, &mut handed, &mut each) {
-                            return;
-                        }
-                    }
-                }
+            let mut record = Handing::new(what, window, &mut each, &declined);
+            let outcome = tokio::select! {
+                outcome = drive_window(
+                    &mut self.driver,
+                    &mut scout,
+                    &mut record,
+                    &clock,
+                    None,
+                    SCOUT_TICK_MS,
+                ) => outcome,
+                () = declined.notified() => return,
             };
-            // What arrived in the last tick before the window closed.
-            if !hand_over(&actions, what, window, &mut handed, &mut each)
-                || matches!(outcome, ScoutOutcome::LinkLost(_))
-            {
+            if record.declined() || matches!(outcome, Some(ScoutOutcome::LinkLost(_))) {
                 return;
             }
             window_ms = (window_ms * 2).min(SCOUT_MAX_PERIOD_MS);
@@ -458,21 +445,80 @@ pub struct Delivery {
     pub window: u64,
 }
 
+/// The record of one window of [`ScoutLink::scout_each`]: every Hello the window takes, each
+/// handed over as the window takes it, until the caller declines.
+struct Handing<'e, F> {
+    hellos: HelloList,
+    what: u8,
+    window: u64,
+    handed: usize,
+    each: &'e mut F,
+    /// Told once `each` has declined.
+    told: &'e Notify,
+    declined: bool,
+}
+
+impl<'e, F: FnMut(Delivery) -> bool> Handing<'e, F> {
+    /// A record of window `window` that hands `each` the Hellos of the roles `what` names, and
+    /// tells `told` when `each` declines.
+    fn new(what: u8, window: u64, each: &'e mut F, told: &'e Notify) -> Self {
+        Self {
+            hellos: HelloList::new(),
+            what,
+            window,
+            handed: 0,
+            each,
+            told,
+            declined: false,
+        }
+    }
+
+    /// Whether `each` declined: nothing is handed over after that.
+    fn declined(&self) -> bool {
+        self.declined
+    }
+}
+
+impl<F: FnMut(Delivery) -> bool> HelloRecord for Handing<'_, F> {
+    fn stage(&mut self, bytes: &[u8], exit_on_first: bool) -> bool {
+        self.hellos.stage(bytes, exit_on_first)
+    }
+
+    fn commit(&mut self) {
+        self.hellos.commit();
+        if !self.declined
+            && !hand_over(
+                &self.hellos,
+                self.what,
+                self.window,
+                &mut self.handed,
+                self.each,
+            )
+        {
+            self.declined = true;
+            self.told.notify_one();
+        }
+    }
+}
+
 /// Hand `each` the Hellos of this window that it has not been handed, in arrival order, and drop
 /// those of a role `what` did not ask for. `false` when `each` declined.
 fn hand_over(
-    actions: &ScoutingActions,
+    hellos: &HelloList,
     what: u8,
     window: u64,
     handed: &mut usize,
     each: &mut impl FnMut(Delivery) -> bool,
 ) -> bool {
-    for hello in actions.scouted_hellos().into_iter().skip(*handed) {
+    for hello in hellos.hellos().iter().skip(*handed) {
         *handed += 1;
         if !hello.whatami.is_some_and(|role| what & role.to_api() != 0) {
             continue;
         }
-        if !each(Delivery { hello, window }) {
+        if !each(Delivery {
+            hello: hello.clone(),
+            window,
+        }) {
             return false;
         }
     }
@@ -753,51 +799,63 @@ mod tests {
         }
     }
 
-    /// A window hands each Hello over once, as it arrives, in arrival order, and leaves out one
-    /// whose role was not asked for or that names no role; a caller that declines is told so.
+    /// A Hello datagram from the node whose zid is the one byte `zid`, of the wire role `role`
+    /// (`0b11` names none), advertising no locator.
+    fn hello_bytes(zid: u8, role: u8) -> Vec<u8> {
+        // [S_MID_HELLO][version][cbyte: role, a zid of one byte][zid]
+        vec![0x02, 0x09, role & 0x03, zid]
+    }
+
+    /// A window's record hands each Hello over once, as the window takes it, in arrival order,
+    /// and leaves out one whose role was not asked for or that names no role.
     #[test]
     fn a_window_hands_each_hello_over_once_and_only_of_the_roles_asked_for() {
-        let actions: std::sync::Arc<ScoutingActions> = ScoutingActions::new(ScoutParams {
-            what: 2,
-            zid: Some([9].into()),
-            timeout_ms: 1000,
-            exit_on_first: false,
-        });
-        let hello = |zid: u8, role: Option<WhatAmI>| ScoutedHello {
-            version: 9,
-            whatami: role,
-            zid: [zid].into(),
-            locators: vec![],
-        };
-        let mut handed = 0;
+        const PEER: u8 = 0b01;
+        const ROUTER: u8 = 0b00;
+        const NONE: u8 = 0b11;
+        let told = Notify::new();
         let mut got = Vec::new();
         let mut each = |delivery: Delivery| {
             got.push((delivery.hello.zid[0], delivery.window));
             true
         };
-        actions.record().hellos.lock().unwrap().extend([
-            hello(1, Some(WhatAmI::Peer)),
-            hello(2, Some(WhatAmI::Router)),
-            hello(3, None),
-        ]);
-        assert!(hand_over(&actions, 2, 7, &mut handed, &mut each));
-        actions
-            .record()
-            .hellos
-            .lock()
-            .unwrap()
-            .push(hello(4, Some(WhatAmI::Peer)));
-        assert!(hand_over(&actions, 2, 7, &mut handed, &mut each));
+        let mut record = Handing::new(2, 7, &mut each, &told);
+        for (zid, role) in [(1, PEER), (2, ROUTER), (3, NONE), (4, PEER)] {
+            assert!(
+                record.stage(&hello_bytes(zid, role), false),
+                "Hello {zid} is taken"
+            );
+            record.commit();
+        }
+        assert!(!record.declined());
+        assert_eq!(record.hellos.hellos().len(), 4, "every Hello is recorded");
+        drop(record);
         assert_eq!(got, vec![(1, 7), (4, 7)], "once each, and the peers only");
-        actions
-            .record()
-            .hellos
-            .lock()
-            .unwrap()
-            .push(hello(5, Some(WhatAmI::Peer)));
+    }
+
+    /// A caller that declines is handed nothing more, and the window is told to end. Turned red by
+    /// a record that keeps handing Hellos over after the caller declined, or ends no window.
+    #[tokio::test]
+    async fn a_caller_that_declines_ends_the_window() {
+        let told = Notify::new();
+        let mut calls = 0;
+        let mut declines = |_: Delivery| {
+            calls += 1;
+            false
+        };
+        let mut record = Handing::new(2, 0, &mut declines, &told);
+        for zid in [5, 6] {
+            assert!(record.stage(&hello_bytes(zid, 0b01), false));
+            record.commit();
+        }
+        assert!(record.declined());
+        drop(record);
+        assert_eq!(calls, 1, "nothing is handed over after the caller declined");
         assert!(
-            !hand_over(&actions, 2, 7, &mut handed, &mut |_: Delivery| false),
-            "a caller that declines ends the window"
+            tokio::time::timeout(Duration::ZERO, told.notified())
+                .await
+                .is_ok(),
+            "the window is told the caller declined"
         );
     }
 

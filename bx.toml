@@ -223,6 +223,11 @@ path = "~/.local/bin/cargo-mutants"
 install = "PREFIX={prefix} CARGO_HOME={scratch}/cargo bash scripts/install-cargo-mutants.sh --force"
 install_inputs = ["scripts/install-cargo-mutants.sh", "deploy/mutation_ratchet.json"]
 prefix_file = "cargo-mutants"
+# Asked as cargo runs a subcommand (`cargo-mutants mutants --version`, which prints
+# "cargo-mutants <version>"): the bare binary run with `--version` alone does not answer with
+# its version, so a machine holding the pinned build was judged to lack it and every build of
+# the tool failed its own check (measured 2026-12-03 on four build machines).
+version_args = ["mutants", "--version"]
 needed_by = ["--layer Cmut"]
 
 # THE ARM GNU TOOLCHAIN Layer Bc compiles and weighs the C11 emission with (scripts/c11-lane.sh):

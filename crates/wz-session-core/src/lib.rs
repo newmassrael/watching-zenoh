@@ -236,6 +236,11 @@ pub mod slot_map;
 // links it.
 pub mod session_tables;
 
+// The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
+// held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
+// are the `alloc` profile's, as a filter's row keeps one there alone.
+pub mod filter_verdicts;
+
 // The session's state as its layer holds it, apart from the links and the engine that drives
 // them: the tables of what it declared and asked, in the engine's own types where its parts are
 // the engine's. Unconditional, like [`session_tables`]: it is a value and needs no feature.
@@ -353,6 +358,10 @@ pub mod key_gate;
 #[cfg(feature = "shared-key-ids")]
 pub mod shared_key_ids;
 
+// What one link of a session is opened with apart from the session's (`link-settings`).
+#[cfg(feature = "link-settings")]
+pub mod link_settings;
+
 // The pace of a paced declaration replay: `ReplayPacing`, the burst and the interval between
 // turns, and the pace a session's snapshot states through the `declaration-sync-pacing` policy.
 // A value and not a clock, so the heap runtime and the slot node hold the same type.
@@ -453,7 +462,7 @@ mod once_built;
 // cross-check land in later sub-rounds (gc-2b / gc-3).
 pub mod switchboard;
 
-// R311gb-3 — query-dispatch seam (`QueryView` inbound accessor contract
+// R311gb-3 — query-dispatch seam (`QueryRef` inbound record
 // + `ReplyOut` outbound emit contract + `QuerySink` DIP trait + the
 // `alloc`-only `BoxedQuerySink` closure adapter). The request/response
 // sibling of `sink`: unconditional so the queryable registry can
@@ -462,9 +471,9 @@ pub mod switchboard;
 // consumer-supplied closed `enum`, §2.4 static-first dynamic-opt-in).
 // The queryable model-B seam: the registry is generic over its sink `C`
 // (R311gb-3b), the reply accumulator `query::QueryResponder` impls
-// `ReplyOut` directly, and the dispatch hands its view and that responder
-// to the sink as their own types (`QuerySinkOf`), which every `QuerySink`
-// takes as trait objects (R311gb-3b-cleanup retired the prior
+// `ReplyOut` directly, and the dispatch hands the query's record and that
+// responder to the sink as its own type (`QuerySinkOf`), which every
+// `QuerySink` takes as a trait object (R311gb-3b-cleanup retired the prior
 // `QueryEvent`/`ReplyEmitter` wrapper module).
 pub mod query_sink;
 
@@ -479,6 +488,11 @@ pub mod query_sink;
 // generic-over-`C: ReplySink` rewrite + `impl ReplyView for InboundReply`
 // land in the apply sub-round.
 pub mod reply_sink;
+
+// A reply and a query as one record each, read by field (docs/design/s11-value-records.md). Under
+// the session machinery, where the parts' types live, as `sink::SampleRef`.
+#[cfg(feature = "storage-profile")]
+pub mod value_records;
 
 // R311gb-3d — declare-event delivery seam (`DeclView` accessor contract
 // + `DeclSink` / `UndeclSink` DIP traits + the `alloc`-only
@@ -535,6 +549,11 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
+
+// The node at the far end of the link a message came over, which the engine that read it states on
+// the query and reply views it hands on. no_std + no_alloc clean.
+#[cfg(feature = "link-peer")]
+pub mod link_peer;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -655,8 +674,8 @@ pub mod action_trace;
 
 // R311ep — scouting script-action dispatch trace counters (`ScoutTrace`,
 // four `u32` counters). Pure no_std + no_alloc; unconditional. The
-// scouting-side sibling of `action_trace`; the live
-// `R::Mutex<ScoutTrace>` slot stays in `wz-runtime-tokio::scouting_glue`.
+// scouting-side sibling of `action_trace`; the live counts are the
+// scouting window's (`scouting_host::window`).
 pub mod scout_trace;
 
 // R311ep — per-deploy active-scouting parameters (`ScoutParams`:
@@ -706,6 +725,9 @@ pub mod locator;
 // The part of the locator grammar that needs no heap: the span split every leaf shares and the
 // serial leaf, read and written, for the heap profile's leaf above and an engine without a heap.
 pub mod locator_grammar;
+// An endpoint's text read once into views of it and the tag of its scheme, for every reader of an
+// endpoint.
+pub mod endpoint;
 // The endpoint a session joins a multicast group by, read once into fields of fixed size, for
 // every engine that opens group sockets.
 pub mod group_locator;
@@ -2042,7 +2064,7 @@ pub mod request_routing_context;
 // control plane (the `BoundedVec` queryable table + `BoundedString`
 // patterns + `register_sink` / `unregister` / matching) compiles on
 // the MCU no-heap profile, with the borrowed no-heap fire entry
-// (`dispatch_borrowed` via the `QueryView` / `ReplyOut` seam). The
+// (`dispatch_borrowed` via the `QueryRef` / `ReplyOut` seam). The
 // reply-accumulator surface (`QueryReply` / `ReplyBody` /
 // `QueryResponder`, all holding owned `String` / `Vec<u8>`) is
 // `alloc`-gated, and the wire-dispatch entry points (`dispatch_request`

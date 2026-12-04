@@ -241,7 +241,7 @@ fn a_sender_and_a_receiver_shared_by_threads_keep_each_streams_counter() {
 
         for stream in 0..THREADS {
             let mut next = 0u64;
-            assert!(zext_e2e_sender_next(
+            assert!(zext_e2e_sender_get_next(
                 zext_e2e_sender_loan(&tx),
                 stream,
                 &mut next
@@ -319,7 +319,7 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
                         );
                         let mut out = [0u8; ROOM];
                         let mut len = 0usize;
-                        let rc = zext_instance_keyer_last(
+                        let rc = zext_instance_keyer_get_last(
                             keyer,
                             instance,
                             out.as_mut_ptr(),
@@ -337,16 +337,11 @@ fn a_keyer_shared_by_threads_keeps_each_instances_last_value() {
             }
         });
 
-        let mut undecodable = 0u64;
-        let rc = zext_instance_keyer_counts(
-            zext_instance_keyer_loan(&keyer),
-            &mut undecodable,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
+        let mut counts = zext_instance_keyer_counts_t::default();
+        let rc = zext_instance_keyer_get_counts(zext_instance_keyer_loan(&keyer), &mut counts);
         assert_eq!(rc, Z_OK);
         assert_eq!(
-            undecodable,
+            counts.undecodable,
             (THREADS * ROUNDS) as u64,
             "every drop of every thread is counted"
         );
@@ -384,7 +379,12 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                     let path = CString::new("serial").unwrap();
                     // The thread's storage, which outlives its payload.
                     let (fields, bytes) = (8, 64);
-                    let mut storage = vec![0u8; zext_message_payload_storage_size(fields, bytes)];
+                    let mut size = 0usize;
+                    assert_eq!(
+                        zext_message_payload_storage_size(fields, bytes, &mut size),
+                        Z_OK
+                    );
+                    let mut storage = vec![0u8; size];
                     let options = zext_message_payload_options_t {
                         struct_size: core::mem::size_of::<zext_message_payload_options_t>(),
                         storage: storage.as_mut_ptr(),
@@ -403,12 +403,12 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                         std::ptr::null_mut(),
                     );
                     assert_eq!(rc, Z_OK, "thread {thread}'s payload");
-                    let mine = zext_message_payload_loan(&payload);
+                    let mine = zext_message_payload_loan_mut(&mut payload);
                     start.wait();
                     for round in 0..ROUNDS {
                         let mut entry = zext_message_entry_t::default();
                         let index = round % 2;
-                        let rc = zext_message_catalog_entry(catalog, index, &mut entry);
+                        let rc = zext_message_catalog_get_entry(catalog, index, &mut entry);
                         assert_eq!(rc, Z_OK);
                         let key = CStr::from_ptr(entry.key_expr);
                         let mut found = usize::MAX;
@@ -416,11 +416,21 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                         assert_eq!((rc, found), (Z_OK, index), "a key finds its own entry");
 
                         let serial = (thread * ROUNDS + round) as u64;
-                        let rc = zext_message_payload_set_uint(mine, path.as_ptr(), serial);
+                        let rc = zext_message_payload_set_uint(
+                            mine,
+                            path.as_ptr(),
+                            serial,
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(rc, Z_OK);
                         let mut size = 0usize;
-                        let rc =
-                            zext_message_payload_encode(mine, std::ptr::null_mut(), 0, &mut size);
+                        let rc = zext_message_payload_encode(
+                            mine,
+                            std::ptr::null_mut(),
+                            0,
+                            &mut size,
+                            std::ptr::null_mut(),
+                        );
                         assert!(rc == Z_OK || rc == Z_ERR_OVERFLOW, "{rc}");
                         let mut bytes = vec![0u8; size];
                         let rc = zext_message_payload_encode(
@@ -428,14 +438,25 @@ fn a_catalog_and_a_schema_are_read_by_threads_at_once() {
                             bytes.as_mut_ptr(),
                             bytes.len(),
                             &mut size,
+                            std::ptr::null_mut(),
                         );
                         assert_eq!(rc, Z_OK);
                         let rc = zext_message_payload_reset(mine);
                         assert_eq!(rc, Z_OK);
-                        let rc = zext_message_payload_decode(mine, bytes.as_ptr(), bytes.len());
+                        let rc = zext_message_payload_decode(
+                            mine,
+                            bytes.as_ptr(),
+                            bytes.len(),
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(rc, Z_OK);
                         let mut back = u64::MAX;
-                        let rc = zext_message_payload_get_uint(mine, path.as_ptr(), &mut back);
+                        let rc = zext_message_payload_get_uint(
+                            mine,
+                            path.as_ptr(),
+                            &mut back,
+                            std::ptr::null_mut(),
+                        );
                         assert_eq!(
                             (rc, back),
                             (Z_OK, serial),

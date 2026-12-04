@@ -41,7 +41,7 @@ use core::ffi::{c_char, c_void};
 
 use wz_session_core::sample::{BoundedEncoding, EncodingRef};
 
-use crate::abi::{handle_ref, impl_handle_ownership7, z_owned_string_t};
+use crate::abi::{handle_ref, impl_owned_family, z_owned_string_t};
 use crate::bytes::{store_owned_string, NoRoom};
 use crate::ffi::guarded;
 use crate::object_slot::{Kind, Placed, Slot};
@@ -379,19 +379,62 @@ unsafe fn free_encoding(h: *mut c_void) {
     crate::object_slot::release(h.cast::<HeldEncoding>());
 }
 
-impl_handle_ownership7!(
+const _: () = assert!(
+    !<z_owned_encoding_t as crate::abi::HandleOwnership>::BORROWABLE,
+    "an owned encoding's drop lets go of every live handle"
+);
+
+impl_owned_family!(
     z_owned_encoding_t,
     z_loaned_encoding_t,
     z_moved_encoding_t,
-    free_encoding,
+    Some(free_encoding as unsafe fn(*mut c_void)),
     z_internal_encoding_null,
     z_internal_encoding_check,
     z_encoding_loan,
     z_encoding_loan_mut,
     z_encoding_move,
-    z_encoding_take,
-    z_encoding_drop
+    z_encoding_take
 );
+
+/// Drop an owned encoding (pico `z_encoding_drop`): its schema is let go and its id is kept, as
+/// zenoh-pico's drop clears the schema string alone
+/// (`vendor/zenoh-pico/include/zenoh-pico/net/encoding.h` @ `static inline void _z_encoding_clear(`).
+/// A program that reads an encoding after it dropped it reads what it would read on zenoh-pico:
+/// the well-known encoding of its id, which `z_internal_encoding_check` reports as set, or the
+/// null encoding when the id is the default one, which zenoh-pico's check reports as unset
+/// (`_z_encoding_check`). An id the table does not name has no constant to be held by, and only a
+/// received message carries one, so such an encoding reads as null once dropped.
+///
+/// Dropping it again changes nothing: a constant is no slot's, and its id is kept again.
+///
+/// # Safety
+/// `this_` must be null or a moved owned encoding.
+#[no_mangle]
+pub unsafe extern "C" fn z_encoding_drop(this_: *mut z_moved_encoding_t) {
+    let owned = this_.cast::<z_owned_encoding_t>();
+    // The id is read before the drop gives back the slot that holds it.
+    let kept = encoding_view(owned.cast::<z_loaned_encoding_t>())
+        .and_then(|view| constant_after_drop(view.packed_id));
+    crate::abi::obj_drop(this_.cast(), <z_owned_encoding_t>::facts());
+    if let Some(constant) = kept {
+        (*owned).handle = (constant as *const EncodingState).cast_mut().cast();
+    }
+}
+
+/// The well-known constant a dropped encoding of wire word `packed_id` is left as: its id's, with
+/// no schema; none for the default id, which zenoh-pico's dropped encoding reads as unset, and none
+/// for an id the table does not name.
+fn constant_after_drop(packed_id: u32) -> Option<&'static EncodingState> {
+    let id = packed_id >> 1;
+    if id == u32::from(ENCODING_ID_DEFAULT) {
+        return None;
+    }
+    constant_of(EncodingRef {
+        packed_id: id << 1,
+        schema: None,
+    })
+}
 
 /// Hand `encoding` to `dst`, which the caller left null: its constant when it has one, else kept
 /// in a slot of the pool of encodings. `Z_OK`, or `_Z_ERR_SYSTEM_OUT_OF_MEMORY` with `dst` still
@@ -900,7 +943,9 @@ mod tests {
                     .packed_id
             );
             z_encoding_drop(z_encoding_move(&mut owned));
-            assert!(!z_internal_encoding_check(&owned));
+            // A dropped encoding keeps its id, as zenoh-pico's does, and reads as the constant.
+            assert!(z_internal_encoding_check(&owned));
+            assert_eq!(owned.handle, (*z_encoding_text_plain()).handle);
             // The constant is still readable, which a handle copy would have
             // made false.
             assert_eq!(
@@ -910,6 +955,130 @@ mod tests {
                     >> 1,
                 4
             );
+        }
+    }
+
+    /// What `z_encoding_to_string` renders for `encoding`, read as text.
+    ///
+    /// # Safety
+    /// `encoding` is null or a live loaned encoding.
+    unsafe fn text_of(encoding: *const z_loaned_encoding_t) -> String {
+        let mut s = z_owned_string_t::null_value();
+        assert_eq!(z_encoding_to_string(encoding, &mut s), Z_OK);
+        let loaned = crate::bytes::z_string_loan(&s);
+        let bytes = core::slice::from_raw_parts(
+            crate::bytes::z_string_data(loaned).cast::<u8>(),
+            crate::bytes::z_string_len(loaned),
+        )
+        .to_vec();
+        crate::bytes::z_string_drop(crate::bytes::z_string_move(&mut s));
+        String::from_utf8(bytes).expect("an encoding renders as text")
+    }
+
+    /// A dropped encoding of a well-known id keeps the id and lets go of the schema, as
+    /// zenoh-pico's `_z_encoding_clear` does: it reads as set and renders as the id alone.
+    /// Turned red by `constant_after_drop` returning none, or by the drop leaving the handle null.
+    #[test]
+    fn a_dropped_encoding_keeps_its_id_and_lets_go_of_its_schema() {
+        let mut owned = z_owned_encoding_t::null_value();
+        let text = b"zenoh/string;utf8";
+        // SAFETY: a live local and a live byte string of the length given.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_substr(&mut owned, text.as_ptr().cast(), 15),
+                Z_OK
+            );
+            assert_eq!(text_of(z_encoding_loan(&owned)), "zenoh/string;ut");
+            z_encoding_drop(z_encoding_move(&mut owned));
+            assert!(z_internal_encoding_check(&owned), "the id is kept");
+            assert_eq!(text_of(z_encoding_loan(&owned)), "zenoh/string");
+            let view = encoding_view(z_encoding_loan(&owned)).expect("kept");
+            assert_eq!(view.packed_id, 1 << 1, "id 1, no schema flag");
+            assert!(view.schema.is_none());
+            assert!(is_constant(&*owned.handle.cast::<EncodingState>()));
+            assert!(owned._pad.iter().all(|p| p.is_null()));
+        }
+    }
+
+    /// A dropped encoding of the default id reads as unset, as zenoh-pico's check of id 0 with no
+    /// schema does. Turned red by `constant_after_drop` keeping the default id's constant.
+    #[test]
+    fn a_dropped_encoding_of_the_default_id_reads_as_null() {
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: a live local and a NUL-terminated string.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_str(&mut owned, c"custom_id;custom_schema".as_ptr()),
+                Z_OK
+            );
+            assert!(z_internal_encoding_check(&owned));
+            z_encoding_drop(z_encoding_move(&mut owned));
+            assert!(!z_internal_encoding_check(&owned));
+            assert_eq!(text_of(z_encoding_loan(&owned)), "zenoh/bytes");
+        }
+    }
+
+    /// An id the table does not name has no constant to be kept by, so the dropped encoding
+    /// reads as null. Turned red by `constant_after_drop` indexing past the table.
+    #[test]
+    fn a_dropped_encoding_of_an_id_outside_the_table_reads_as_null() {
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: a live local.
+        unsafe {
+            assert_eq!(
+                store_encoding(
+                    &mut owned,
+                    EncodingRef {
+                        packed_id: 200 << 1,
+                        schema: None,
+                    }
+                ),
+                Z_OK
+            );
+            assert!(z_internal_encoding_check(&owned));
+            z_encoding_drop(z_encoding_move(&mut owned));
+            assert!(!z_internal_encoding_check(&owned));
+        }
+    }
+
+    /// Dropping a dropped encoding again changes nothing, and a null moved pointer is no fault.
+    /// Turned red by a drop that lets go of a constant's state.
+    #[test]
+    fn dropping_a_dropped_encoding_again_changes_nothing() {
+        let mut owned = z_owned_encoding_t::null_value();
+        // SAFETY: a live local and a NUL-terminated string.
+        unsafe {
+            assert_eq!(
+                z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
+                Z_OK
+            );
+            z_encoding_drop(z_encoding_move(&mut owned));
+            let kept = owned.handle;
+            z_encoding_drop(z_encoding_move(&mut owned));
+            assert_eq!(owned.handle, kept);
+            assert_eq!(kept, (*z_encoding_text_plain()).handle);
+            assert_eq!(text_of(z_encoding_text_plain()), "text/plain");
+            z_encoding_drop(core::ptr::null_mut());
+        }
+    }
+
+    /// The schema's slot is given back by the drop that keeps the id: more encodings with a
+    /// schema are made and dropped than the pool holds at once. Turned red by a drop that leaves
+    /// the slot held.
+    #[test]
+    fn a_drop_that_keeps_the_id_gives_back_the_slot() {
+        // SAFETY: a live local and a NUL-terminated string, each round.
+        unsafe {
+            for _ in 0..1000 {
+                let mut owned = z_owned_encoding_t::null_value();
+                assert_eq!(
+                    z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
+                    Z_OK
+                );
+                assert!(!is_constant(&*owned.handle.cast::<EncodingState>()));
+                z_encoding_drop(z_encoding_move(&mut owned));
+                assert!(is_constant(&*owned.handle.cast::<EncodingState>()));
+            }
         }
     }
 

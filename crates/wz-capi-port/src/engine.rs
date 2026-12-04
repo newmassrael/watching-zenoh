@@ -25,7 +25,8 @@ use core::ops::Deref;
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::face::{FaceEventSink, FaceLinkRow, FaceRowSink, FaceSnapshot, LinkTexts};
-use wz_session_core::link_restriction::LinkRestriction;
+use wz_session_core::key_gate::EntityKind;
+use wz_session_core::link_restriction::{LinkRestriction, LinkSlot};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PlainPutParams, PublishOptions};
 use wz_session_core::query_options::QueryOptionsOf;
@@ -37,17 +38,17 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::wire_id::EntityId;
 
 use crate::cancellation::CancellableFan;
-use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchSink};
+use crate::decl_watch::{DeclPlane, DeclWatchId, DeclWatchKey, DeclWatchSink};
 use crate::declare_request::{
-    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilteredRequest,
+    DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder, FilteredRequest,
 };
 use crate::entity_place::{CacheBytes, PlaceLender};
 use crate::held_key::SessionKeys;
 use crate::peers::PeerIdentity;
 use crate::{
-    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, HeldQueryId,
-    HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal, ReplyCallback, Tick,
-    TickerId, WireKey,
+    BatchStep, Declared, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite,
+    HeldQueryId, HoldRefused, KeyHold, LinksNotHonoured, MatchId, MatchingSink, Refusal,
+    ReplyCallback, Tick, TickerId, WireKey,
 };
 
 /// Why [`SessionEngine::redeclare`] told no peer anything.
@@ -57,6 +58,9 @@ pub enum RedeclareRefusal {
     Unsupported,
     /// The session is closed.
     Closed,
+    /// The entity was undeclared, or the row names no entity of the session
+    /// ([`SessionEngine::redeclare_entity`]).
+    Undeclared,
 }
 
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
@@ -261,6 +265,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         None
     }
 
+    /// [`Self::face_link_at`], with what the engine says of the link beside its row
+    /// ([`crate::LinkFacts`]), read in the same hold. The provided answer states no fact
+    /// ([`crate::LinkFacts::unstated`]), for an engine that keeps none.
+    fn face_link_facts_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts, crate::LinkFacts)> {
+        self.face_link_at(at).map(|(row, texts)| {
+            let facts = crate::LinkFacts::unstated(&row);
+            (row, texts, facts)
+        })
+    }
+
     /// Begin a history of the faces for a watcher being registered, and hand `register` the
     /// number its watcher starts at ([`wz_session_core::face::NumberedRow::at`]): the changes
     /// numbered below it were taken out to be told, and the faces as they left them are read with
@@ -320,21 +334,25 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
-    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names,
-    /// on every link the session holds and every link that comes up later, until
+    /// Tell `sink` what the peers of the session declare and retract of the kind `plane` names, on
+    /// a key that intersects `key` (every key with none), on every link the session holds and
+    /// every link that comes up later, until
     /// [`Self::undeclare_decl_watch`] is called with the id answered ([`crate::decl_watch`]).
     /// Refused, with `sink` let go of and nothing installed: [`Refusal::NotBuilt`] by an engine
     /// that does not watch, which is the provided answer (a watch that was taken and never told
     /// anything would read as peers that declare nothing), or by one built without the plane of
     /// the kind asked for; [`Refusal::Closed`] on a closed session; [`Refusal::TableFull`] when the
     /// session's table of observers of what a peer declares is at its bound
-    /// (`MAX_DECL_OBSERVERS`).
+    /// (`MAX_DECL_OBSERVERS`); with a key, [`Refusal::KeyTooLong`] for one longer than the engine
+    /// holds, and [`Refusal::NotBuilt`] for a plane whose retractions the engine cannot key (a
+    /// retraction must be judged by the key it was declared on, or the watch would miss it).
     fn declare_decl_watch(
         &self,
         plane: DeclPlane,
+        key: DeclWatchKey<'_>,
         sink: DeclWatchSink,
     ) -> Result<DeclWatchId, Refusal> {
-        let _ = (plane, sink);
+        let _ = (plane, key, sink);
         Err(Refusal::NotBuilt)
     }
 
@@ -391,6 +409,17 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
     /// answer.
     fn redeclare(&self) -> Result<usize, RedeclareRefusal> {
+        Err(RedeclareRefusal::Unsupported)
+    }
+
+    /// Tell the peer of every link that is up, and that the entity's links admit, the
+    /// declaration of the one entity `row` names again, under its id, as [`Self::redeclare`]
+    /// tells every entity: the count of links told. A link whose own telling of the session's
+    /// declarations has not reached the entity is told it by that telling, and not counted.
+    /// [`RedeclareRefusal::Undeclared`] for an entity that no longer stands; an engine that keeps
+    /// no record of what it declared answers [`RedeclareRefusal::Unsupported`], the provided
+    /// answer.
+    fn redeclare_entity(&self, _row: EntityRow) -> Result<usize, RedeclareRefusal> {
         Err(RedeclareRefusal::Unsupported)
     }
 
@@ -476,6 +505,15 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<DeclaredFiltered, DeclareRefusal> {
         crate::declare_request::declare_filtered(self, request)
     }
+
+    /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
+    /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
+    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
+    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
+    /// Asked only in a build with the closed key set compiled in
+    /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
+    fn admit_declared(&self, keyexpr: &str, kind: EntityKind) -> Result<(), Refusal>;
 
     /// Declare an entity of the kind `order` names on `keyexpr`, announced as `wire`, its row
     /// keeping what the order hands it: one entry for every kind, whose engine reads the kind as
@@ -815,15 +853,16 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// wire names it, as the entity was declared with them ([`Self::declare_filtered`]), so the
     /// caller keeps neither. Nothing is sent when the filter holds the write back
     /// (`Suppressed`, answered as a success as zenoh-pico answers it), nor for a filter the
-    /// engine holds no more (`Suppressed` too: its entity is gone). A write with `opts` goes the
-    /// general way. One with none brings nothing of its own: it goes the plain way its filter's
-    /// row keeps ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent,
-    /// for the caller to send it again with the options it is sent with the general way.
+    /// engine holds no more (`Suppressed` too: its entity is gone). A write with options of its
+    /// own (`FilteredWrite::Options`) goes the general way. A bare one brings nothing of its own
+    /// but how it rides (`FilteredWrite::Bare`): it goes the plain way its filter's row keeps
+    /// ([`Self::keep_write_filter_plain`]), or is answered `NotPlain`, nothing sent, for the
+    /// caller to send it again with the options it is sent with the general way.
     fn publish_filtered(
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut;
 
     /// Whether the session has a transport to carry a batch window: a face, or a listener that
@@ -910,6 +949,14 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         self.get(ask, fan, callback)
     }
 
+    /// Whether this engine tells each get's callback how its get ended
+    /// ([`ReplyCallback::note_end`]): answered, timed out, cancelled or closed, as it retires the
+    /// get. The provided answer is no, for an engine that keeps no end of a get apart from the
+    /// drop of its callback.
+    fn tells_get_ends(&self) -> bool {
+        false
+    }
+
     /// End every get `owner` asked ([`ReplyCallback::of_owner`]) that is still in flight, as a
     /// cancellation of each does: no reply of it is handed after, and each ends once, its callback
     /// let go of with the tag it kept. With `wait`, returns only once no call of them runs, as an
@@ -925,7 +972,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// Hold `column` as the machine of the subscriber `row` names: from here every entry of the
     /// subscriber, its side subscriptions, its tokens, its gets (found by the column's place,
     /// their owner) and its jobs is walked through it under the lock the engine serializes the
-    /// row's deliveries by, and what a walk stages is made after that lock in the order staged
+    /// row's deliveries by, and what a walk keeps is handed on after that lock in the order kept
     /// ([`crate::column`]). The column stands until the row is retracted.
     ///
     /// The engine is the place's one owner from here ([`crate::column::ColumnLife`]): it holds
@@ -1017,6 +1064,107 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Address every write of the entity holding write filter `filter` (a publisher) to the node
+    /// `node` names alone (policy `targeted-publication`, which the entry point admitted): the
+    /// filter's record keeps it, each write of the entity that names no node of its own is sent on
+    /// that node's link alone, to no group and to none of the session's own subscribers, and the
+    /// filter's answer and its matching listeners count what that node declared alone. The
+    /// provided answer is an engine's that keeps no such filter: refused as that statement
+    /// ([`Refusal::NotHonoured`]), the record left as it was.
+    fn address_write_filter(&self, filter: FilterId, node: SessionZid) -> Result<(), Refusal> {
+        let _ = (filter, node);
+        Err(Refusal::NotHonoured(
+            crate::StatementNotHonoured::TargetPeer,
+        ))
+    }
+
+    /// [`Self::declare_write_filter`] of a filter whose entity is limited to `links`, by an engine
+    /// that asks a filter's Interest of a set ([`Self::asks_write_filters_on_link_set`]): its
+    /// record keeps the set from the declaration, as [`Self::limit_write_filter_links`] keeps it,
+    /// and its Interest is asked of the nodes behind those links only, as an entity declared on a
+    /// set is declared to them ([`Self::declare_entity_on_link_set`]). A set the engine cannot
+    /// honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing is declared,
+    /// which is the provided answer; no set is the call of [`Self::declare_write_filter`].
+    fn declare_write_filter_on_link_set(
+        &self,
+        filter: FilterOrder<'_>,
+        links: LinkRestriction,
+    ) -> Result<Declared<FilterId>, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        let FilterOrder {
+            plane,
+            keyexpr,
+            wire,
+            ask,
+            count_local,
+            schema,
+        } = filter;
+        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
+    }
+
+    /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of
+    /// the set's links alone ([`Self::declare_write_filter_on_link_set`]), so the declaration its
+    /// key is named by is told to those links alone too. The provided answer is `false`: an engine
+    /// that asks every link, the declaration told to every link, keeps the set after the filter is
+    /// declared ([`Self::limit_write_filter_links`]).
+    fn asks_write_filters_on_link_set(&self) -> bool {
+        false
+    }
+
+    /// What write filter `filter` answers link by link ([`FilterLinks`]): on which of the links
+    /// that are up a peer declared what it counts on its key, and which of them a write of its
+    /// entity (a get, for a querier's) goes to now, the entity's set of links and the session's
+    /// `write-filter-scope` applied as a write applies them. `None` from an engine with no such
+    /// answer in this build, which is the provided answer, and for a filter the session does not
+    /// hold.
+    fn write_filter_links(&self, filter: FilterId) -> Option<FilterLinks> {
+        let _ = filter;
+        None
+    }
+
+    /// The set of links the entity `row` names was declared on
+    /// ([`Self::declare_entity_on_link_set`]), read off the engine's record of it:
+    /// [`LinkRestriction::Any`] for one declared on none. `None` from an engine that keeps no set
+    /// in this build, which is the provided answer, for an entity retracted and for one of a closed
+    /// session.
+    fn entity_link_set(&self, row: EntityRow) -> Option<LinkRestriction> {
+        let _ = row;
+        None
+    }
+
+    /// The set of links every write of the entity holding write filter `filter` is limited to
+    /// ([`Self::limit_write_filter_links`]), read off the filter's record:
+    /// [`LinkRestriction::Any`] for an entity limited to none. `None` as
+    /// [`Self::entity_link_set`] answers none, and for a filter the session does not hold.
+    fn write_filter_link_set(&self, filter: FilterId) -> Option<LinkRestriction> {
+        let _ = filter;
+        None
+    }
+
+    /// Where the liveliness token `row` names stands with the peers of the links it may use
+    /// ([`TokenState`]): which of the links that are up told their peer of it, whether one still
+    /// owes it, and whether a refused send holds it back there. `None` from an engine with no such
+    /// record in this build, which is the provided answer, for a token retracted and for one of a
+    /// closed session.
+    fn token_state(&self, row: EntityRow) -> Option<TokenState> {
+        let _ = row;
+        None
+    }
+
+    /// [`Self::acquire_keyexpr`] told to the links of `links` alone: a declaration of its own,
+    /// apart from one of the same key on other links or on none, whose id only the peers behind
+    /// those links are told, so an entity names its key by it only on links of that set. A set the
+    /// engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), and nothing
+    /// is declared.
+    fn acquire_keyexpr_on(
+        &self,
+        keyexpr: &str,
+        links: LinkRestriction,
+    ) -> Result<KeyHold, Refusal> {
+        LinksNotHonoured::unless_unrestricted(links)?;
+        self.acquire_keyexpr(keyexpr)
+    }
+
     /// [`Self::get`] limited to the links of `links`: asked of the nodes behind those links only. A
     /// set the engine cannot honour is refused as that statement ([`Refusal::NotHonoured`]), no leg
     /// is issued and `callback` is dropped.
@@ -1029,6 +1177,69 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     ) -> Result<usize, Refusal> {
         LinksNotHonoured::unless_unrestricted(links)?;
         self.get(ask, fan, callback)
+    }
+}
+
+/// A write filter's answer link by link ([`SessionEngine::write_filter_links`]): a bit for each
+/// slot, as a set of links names a link by its slot, and a flag for the links no slot names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FilterLinks {
+    /// The links whose peer declared what the filter counts on its key.
+    pub matching: u64,
+    /// Whether a link no slot names has such a peer.
+    pub matching_unnamed: bool,
+    /// The links a write of the filter's entity goes to now.
+    pub routed: u64,
+    /// Whether a write goes to a link no slot names.
+    pub routed_unnamed: bool,
+}
+
+impl FilterLinks {
+    /// Count the link of `slot`, `None` for one no slot names: whether its peer declared what the
+    /// filter counts, and whether a write goes to it.
+    pub fn note(&mut self, slot: Option<LinkSlot>, matching: bool, routed: bool) {
+        match slot {
+            Some(slot) => {
+                let bit = 1u64 << slot.get();
+                if matching {
+                    self.matching |= bit;
+                }
+                if routed {
+                    self.routed |= bit;
+                }
+            }
+            None => {
+                self.matching_unnamed |= matching;
+                self.routed_unnamed |= routed;
+            }
+        }
+    }
+}
+
+/// Where a liveliness token stands with the peers of its links ([`SessionEngine::token_state`]):
+/// a bit for each link that is up and whose peer was told the token, by its slot, a flag for such a
+/// link no slot names, and what a link that is up and that the token may use still owes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenState {
+    /// The links whose peer was told the token.
+    pub told: u64,
+    /// Whether a link no slot names was told it.
+    pub told_unnamed: bool,
+    /// Whether a link that is up and that the token may use has not told its peer of it yet.
+    pub owed: bool,
+    /// Whether such a link holds the token back on a send it refused: a paced replay's refused
+    /// turn, retried at the pace. `false` from an engine that keeps no record of why.
+    pub held_back: bool,
+}
+
+impl TokenState {
+    /// Count the link of `slot`, `None` for one no slot names, as one whose peer was told the
+    /// token.
+    pub fn note_told(&mut self, slot: Option<LinkSlot>) {
+        match slot {
+            Some(slot) => self.told |= 1u64 << slot.get(),
+            None => self.told_unnamed = true,
+        }
     }
 }
 
@@ -1130,13 +1341,6 @@ impl FilterWords {
 pub trait EngineHolder: Clone + Send + Sync + 'static + Deref<Target: SessionEngine> {
     /// What reaches the engine without keeping it standing.
     type Handle: Clone + Send + Sync;
-
-    /// Whether the engine takes a column walk's outs as the walk stages them, each in a round of
-    /// its deliveries ([`crate::column::Handed::Entry`], [`crate::column::Handed::Out`]);
-    /// otherwise it takes none, and hands the column what the walk kept once the walk is over
-    /// ([`crate::column::Handed::Kept`]). A host of a column leaves out what its engine's form
-    /// never reaches.
-    const COLUMN_ROUNDS: bool = false;
 
     /// A reach of the engine `this` holds.
     fn downgrade(this: &Self) -> Self::Handle;
@@ -1242,5 +1446,53 @@ mod identified_loan_tests {
         assert_eq!(owner, LoanOwner::Filter(7), "owner");
         let loan_end = words.loan().as_ptr().wrapping_add(1).cast::<u8>();
         assert!(words.facts().as_ptr().cast::<u8>() >= loan_end, "apart");
+    }
+}
+
+#[cfg(test)]
+mod filter_links_tests {
+    use super::{FilterLinks, TokenState};
+    use wz_session_core::link_restriction::LinkSlot;
+
+    /// Each link is counted in its slot's bit of the set it belongs to, a link no slot names in its
+    /// flag, and neither answer touches the other. Turned red by a bit at the wrong place, or by a
+    /// match counted as a route.
+    #[test]
+    fn each_link_is_counted_in_its_slots_bit_and_an_unnamed_one_in_its_flag() {
+        let mut links = FilterLinks::default();
+        links.note(LinkSlot::new(0), true, false);
+        links.note(LinkSlot::new(33), false, true);
+        links.note(LinkSlot::new(63), true, true);
+        assert_eq!(links.matching, 1 | (1 << 63));
+        assert_eq!(links.routed, (1 << 33) | (1 << 63));
+        assert!(!links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, true, false);
+        assert!(links.matching_unnamed && !links.routed_unnamed);
+        links.note(None, false, true);
+        assert!(links.matching_unnamed && links.routed_unnamed);
+        assert_eq!(
+            links.matching,
+            1 | (1 << 63),
+            "an unnamed link names no slot"
+        );
+    }
+
+    /// A link told a token is its slot's bit, and one no slot names the flag alone. Turned red by
+    /// a bit at the wrong place, or an unnamed link counted in a slot.
+    #[test]
+    fn a_told_link_is_its_slots_bit_and_an_unnamed_one_the_flag() {
+        let mut state = TokenState::default();
+        state.note_told(LinkSlot::new(1));
+        state.note_told(LinkSlot::new(32));
+        assert_eq!(state.told, (1 << 1) | (1 << 32));
+        assert!(!state.told_unnamed);
+        state.note_told(None);
+        assert!(state.told_unnamed);
+        assert_eq!(
+            state.told,
+            (1 << 1) | (1 << 32),
+            "an unnamed link names no slot"
+        );
+        assert!(!state.owed && !state.held_back, "telling owes nothing");
     }
 }

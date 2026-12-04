@@ -84,11 +84,22 @@ impl EncodingState {
     /// is a separate discriminant from the `Cow` variant, as this type's own doc
     /// comment says.
     pub(crate) fn from_hint(hint: &EncodingHint) -> Self {
+        Self::from_parts(hint.packed_id, hint.schema.as_deref())
+    }
+
+    /// [`Self::from_hint`] of an encoding read where it lies, its packed id and its schema's
+    /// bytes, with no hint made for them.
+    pub(crate) fn from_parts(packed_id: u32, schema: Option<&[u8]>) -> Self {
+        let rendered = wz_session_core::encoding_hint::parts_to_bytes_in(
+            packed_id,
+            schema,
+            wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
+        );
         Self {
-            label: Cow::Owned(wz_capi_core::encoding_ids::hint_to_string_in(
-                hint,
-                wz_capi_core::encoding_ids::EncodingDialect::ZenohC,
-            )),
+            label: Cow::Owned(match String::from_utf8(rendered) {
+                Ok(text) => text,
+                Err(bytes) => String::from_utf8_lossy(bytes.as_bytes()).into_owned(),
+            }),
             heap: false,
         }
     }
@@ -833,6 +844,38 @@ pub unsafe extern "C" fn z_internal_encoding_null(this_: *mut z_owned_encoding_t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An encoding read as its parts renders as the hint of the same parts does: a table id with
+    /// and without a schema, the sentinel id whose schema renders alone, and a schema that is not
+    /// UTF-8.
+    #[test]
+    fn an_encoding_read_as_parts_renders_as_its_hint() {
+        let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
+            .map(|id| (id as u32) << 1)
+            .expect("text/plain is in the table");
+        let unknown = (u32::from(wz_capi_core::encoding_ids::ENCODING_ID_UNKNOWN) << 1) | 1;
+        let cases: [(u32, Option<&[u8]>); 4] = [
+            (text_plain, None),
+            (text_plain | 1, Some(&b"utf8"[..])),
+            (unknown, Some(&b"my/own"[..])),
+            (text_plain | 1, Some(&[0xff, 0xfe][..])),
+        ];
+        for (packed_id, schema) in cases {
+            let hint = EncodingHint {
+                packed_id,
+                schema: schema.map(<[u8]>::to_vec),
+            };
+            assert_eq!(
+                EncodingState::from_parts(packed_id, schema).label,
+                EncodingState::from_hint(&hint).label,
+                "packed id {packed_id:#x}"
+            );
+        }
+        assert_eq!(
+            EncodingState::from_parts(text_plain | 1, Some(&b"utf8"[..])).label,
+            "text/plain;utf8"
+        );
+    }
 
     /// Each constant is a STABLE pointer — a program may hold one indefinitely,
     /// and two calls must agree or a C-side comparison would be meaningless.

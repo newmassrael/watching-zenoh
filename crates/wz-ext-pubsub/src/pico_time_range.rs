@@ -4,7 +4,8 @@
 //! zenoh-pico's reading of a `_time` selector, for the build that carries exactly zenoh-pico's
 //! behaviour (the zenoh-pico preset): what its cache reads of a query's range and asks of each
 //! sample's time (`vendor/zenoh-pico/src/utils/time_range.c` @
-//! `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`).
+//! `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`), and
+//! the seconds its subscriber writes in a history get's range ([`age_seconds_text`]).
 //!
 //! Its bounds are `now(<duration>)` alone, no RFC3339 instant; a duration is the number C's
 //! `strtod` reads at the head of the text, scaled by the unit its LAST character names, so the
@@ -13,6 +14,7 @@
 //! grammar instead ([`crate::time_range`]).
 
 use wz_session_core::ascii_split::{split_once, AsciiSep};
+use wz_session_core::text_out::{FixedText, TextOut as _};
 
 /// The number at the head of a text as C's `strtod` reads it: its value, `0.0` when no number
 /// heads it. A C library hands its own reader, as zenoh-pico reads with it.
@@ -275,9 +277,114 @@ pub fn core_head(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The places `%.17f` prints after the point.
+const PLACES: u32 = 17;
+
+/// The most bytes [`age_seconds_text`] writes: a `u64`'s twenty digits, the point and the places.
+pub const AGE_SECONDS_BYTES: usize = 20 + 1 + PLACES as usize;
+
+/// `ms` milliseconds as zenoh-pico's subscriber writes them in its history get's `_time`: the
+/// `double` `ms * 0.001` printed `%.17f`, then its trailing zeros and a bare point left out
+/// (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+/// `double max_age_s = (double)max_age_ms * _Z_TIME_RANGE_MS_TO_SECS;`,
+/// `vendor/zenoh-pico/src/utils/time_range.c` @
+/// `int len = snprintf(&buf[pos], buf_len - pos, "%.17f", bound->now_offset);`), so 100 ms is
+/// `0.10000000000000001`. The places are the `double`'s exact value rounded to nearest, ties to
+/// even, as a C library that prints a `double` exactly rounds it; they are worked out from its
+/// bits, so no formatter of core's is linked and no C library's is asked.
+pub fn age_seconds_text(ms: u64) -> FixedText<AGE_SECONDS_BYTES> {
+    const SCALE: u128 = 10u128.pow(PLACES);
+    // As C converts the `uint64_t`: to the nearest `double`.
+    let seconds = ms as f64 * MS_TO_SECS;
+    let bits = seconds.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    let fraction_bits = bits & ((1 << 52) - 1);
+    // The value is `mantissa * 2^exponent`; a subnormal has no implied leading one.
+    let (mantissa, exponent) = if biased == 0 {
+        (fraction_bits, -1074)
+    } else {
+        (fraction_bits | 1 << 52, biased - 1075)
+    };
+    let (mut whole, mut places) = if exponent >= 0 {
+        // At most 2^64 ms of seconds is under 2^54, so the shift is of a bit or two.
+        (u128::from(mantissa) << exponent, 0)
+    } else {
+        let shift = exponent.unsigned_abs();
+        let (whole, part) = if shift < 64 {
+            (mantissa >> shift, mantissa & ((1 << shift) - 1))
+        } else {
+            (0, mantissa)
+        };
+        // `part` is under 2^53 and the scale under 2^57, so the product fits.
+        let scaled = u128::from(part) * SCALE;
+        let places = if shift < 128 {
+            let kept = scaled >> shift;
+            let dropped = scaled & ((1 << shift) - 1);
+            let half = 1u128 << (shift - 1);
+            let up = dropped > half || (dropped == half && kept & 1 == 1);
+            kept + u128::from(up)
+        } else {
+            // The scaled value is under 2^110 and this shifts it by 128 or more: under a half.
+            0
+        };
+        (u128::from(whole), places)
+    };
+    if places == SCALE {
+        whole += 1;
+        places = 0;
+    }
+    let mut text = FixedText::new();
+    text.push_u64(u64::try_from(whole).unwrap_or(u64::MAX));
+    if places != 0 {
+        // The seventeen places with their leading zeros, the trailing ones left out.
+        let mut digits = [b'0'; PLACES as usize];
+        let mut rest = u64::try_from(places).unwrap_or(0);
+        for digit in digits.iter_mut().rev() {
+            *digit = b'0' + (rest % 10) as u8;
+            rest /= 10;
+        }
+        let shown = digits
+            .iter()
+            .rposition(|&digit| digit != b'0')
+            .map_or(0, |last| last + 1);
+        text.push_str(".");
+        text.push_str(
+            core::str::from_utf8(digits.get(..shown).unwrap_or_default()).unwrap_or_default(),
+        );
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The seconds written for an age are what `%.17f` prints for `ms * 0.001`, trimmed: the
+    /// values below are a C library's exact printing of each `double`. Turned red by the age
+    /// written as the decimal of the milliseconds (`0.1` for 100 ms), by places cut instead of
+    /// rounded (`1234.56700000000000727`), or by trailing zeros or a bare point kept.
+    #[test]
+    fn an_age_is_written_as_zenoh_picos_printf_writes_it() {
+        for (ms, seconds) in [
+            (1u64, "0.001"),
+            (7, "0.007"),
+            (100, "0.10000000000000001"),
+            (123, "0.123"),
+            (999, "0.999"),
+            (1_000, "1"),
+            (1_500, "1.5"),
+            (59_999, "59.99900000000000233"),
+            (1_234_567, "1234.56700000000000728"),
+            (86_400_000, "86400"),
+            (u64::MAX, "18446744073709552"),
+        ] {
+            assert_eq!(age_seconds_text(ms).prefix(), seconds, "{ms} ms");
+        }
+        assert!(
+            !age_seconds_text(u64::MAX).overflowed(),
+            "the longest age fits the text"
+        );
+    }
 
     const SEC: u64 = 1 << 32;
 

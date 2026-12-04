@@ -20,7 +20,7 @@
 //! name it. Not the config: a config that dials makes `z_open` wait for the handshake, whose bytes
 //! the program hands in through `zext_transport_received` from its own thread WHILE `z_open`
 //! runs, so the program needs the object before the session exists and apart from the config,
-//! which `z_open` consumes. `zext_config_transport` gives a config a reference to it; the
+//! which `z_open` consumes. `zext_config_set_transport` gives a config a reference to it; the
 //! session opened from that config holds one for as long as it has a link; the program's own
 //! drops when it drops it. The program's `drop(context)` runs once, when the last of them goes.
 //!
@@ -340,7 +340,7 @@ pub unsafe extern "C" fn zext_transport_new(
 /// # Safety
 /// `config` is null or a loaned config; `transport` is null or a loan of a live transport.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_transport(
+pub unsafe extern "C" fn zext_config_set_transport(
     config: *mut z_loaned_config_t,
     transport: *const zext_loaned_transport_t,
 ) -> ZResult {
@@ -442,7 +442,7 @@ pub unsafe extern "C" fn zext_transport_event(
 
 /// The program says `link` failed, and why: `cause` (no further than its `struct_size`), which
 /// the session tells of the link's end (a link events listener reads it with
-/// `zext_link_event_cause`). The link is closed, as `zext_transport_event` with
+/// `zext_link_event_get_cause`). The link is closed, as `zext_transport_event` with
 /// `ZEXT_LINK_EVENT_CLOSED` closes it; the bytes the session has not read are still read first.
 ///
 /// Z_OK; Z_ERR_NULL for a NULL transport or cause; Z_EINVAL for a `struct_size` short of the
@@ -470,10 +470,7 @@ pub unsafe extern "C" fn zext_transport_failed(
         let Some(cause) = cause.cause() else {
             return Z_EINVAL;
         };
-        if let Err(refusal) = transport.with(|table| table.state_cause(link, cause)) {
-            return refusal_code(refusal);
-        }
-        match transport.event(link, ProgramEvent::Closed) {
+        match transport.failed(link, cause) {
             Ok(()) => Z_OK,
             Err(refusal) => refusal_code(refusal),
         }
@@ -591,22 +588,25 @@ pub unsafe extern "C" fn zext_internal_transport_check(
 }
 
 /// Why an open over the transport `config` names would be refused before any link is opened, or
-/// `None` when every locator it names is one the transport carries on this engine.
+/// `None` when every locator it names, each of its connect locators among them, is one the
+/// transport carries on this engine.
 ///
 /// A config with neither a connect nor a listen locator would scout on the system's sockets, which
 /// the transport replaces, and is refused as a capability the engine lacks. A locator no kind
 /// carries (`tls/`, `serial/`, ...) is refused as an unknown scheme, and so is one of a kind this
 /// build carries no link of, as the same locator over the system's sockets is: a `udp/` dial or
 /// listen without pico's unicast UDP link (`link-udp`), a group without the multicast transport.
-pub(crate) fn refused_open(connect: Option<&str>, listen: Option<&str>) -> Option<ZResult> {
+pub(crate) fn refused_open<'a>(
+    connect: impl IntoIterator<Item = &'a str>,
+    listen: Option<&'a str>,
+) -> Option<ZResult> {
     use wz_session_core::app_link_table::kind_for_locator;
-    if connect.is_none() && listen.is_none() {
+    let mut connect = connect.into_iter().peekable();
+    if connect.peek().is_none() && listen.is_none() {
         return Some(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
-    for (locator, is_listen) in [(connect, false), (listen, true)] {
-        let Some(locator) = locator else {
-            continue;
-        };
+    let dialled = connect.map(|locator| (locator, false));
+    for (locator, is_listen) in dialled.chain(listen.map(|locator| (locator, true))) {
         let carried = match kind_for_locator(locator, is_listen) {
             None => false,
             Some(
@@ -725,7 +725,7 @@ mod tests {
         use crate::result::{ZEXT_ERR_LINK_CLOSED, ZEXT_ERR_LINK_UNKNOWN};
         use wz_session_core::app_link::AppLinkState;
         use wz_session_core::limit_binding::Quota;
-        use wz_session_core::link::{LinkCause, LinkCauseKind};
+        use wz_session_core::link::{LinkCause, LinkCauseKind, LostCause};
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
             context: core::ptr::null_mut(),
@@ -778,17 +778,20 @@ mod tests {
             );
         }
         assert_eq!(
-            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            transport.with(|table| (table.state(link), table.end_cause(link))),
             (Some(AppLinkState::Open), None),
             "a refused call leaves the link as it was"
         );
         // SAFETY: as above.
         assert_eq!(unsafe { zext_transport_failed(loan, link, &cause) }, Z_OK);
         assert_eq!(
-            transport.with(|table| (table.state(link), table.stated_cause(link))),
+            transport.with(|table| (table.state(link), table.end_cause(link))),
             (
                 Some(AppLinkState::Closed),
-                Some(LinkCause::new(LinkCauseKind::Refused, 111))
+                Some(LostCause::Stated(LinkCause::new(
+                    LinkCauseKind::Refused,
+                    111
+                )))
             )
         );
         // SAFETY: as above.
@@ -871,6 +874,15 @@ mod tests {
         assert_eq!(refused_open(None, None), Some(ZEXT_ERR_UNSUPPORTED));
         assert_eq!(
             refused_open(Some("tls/192.0.2.8:7447"), None),
+            Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+        );
+        // Each connect locator is judged, not the first alone.
+        assert_eq!(
+            refused_open(["tcp/192.0.2.8:7447", "tcp/192.0.2.9:7447"], None),
+            None
+        );
+        assert_eq!(
+            refused_open(["tcp/192.0.2.8:7447", "tls/192.0.2.9:7447"], None),
             Some(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
         );
         let refused_unless =

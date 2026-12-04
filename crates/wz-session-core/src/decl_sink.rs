@@ -135,6 +135,15 @@ pub trait DeclSink {
 pub trait UndeclSink {
     /// Observe one inbound peer undeclaration, identified by its `id`.
     fn on_undeclared(&mut self, id: u64);
+
+    /// Observe one inbound peer undeclaration with the declaration it retracts, as the table that
+    /// held it read it as it let the row go: its id and the key it was declared on, so a sink
+    /// judges the retraction by the key as it judged the declaration. A registry that keeps the
+    /// rows it is told of (a peer's subscribers and queryables) hands this; one that keeps none
+    /// hands the bare id ([`Self::on_undeclared`]). The provided answer reads the id alone.
+    fn on_undeclared_of(&mut self, undecl: &dyn DeclView) {
+        self.on_undeclared(undecl.id());
+    }
 }
 
 /// One keyed observer slot in a [`DeclObserverPair`] list: the
@@ -367,6 +376,18 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> DeclObserverPair<D, U, P> {
         }
         fired
     }
+
+    /// No-heap undeclaration fire with the declaration retracted: hand each undeclaration
+    /// observer the borrowed [`DeclView`] of the row its table let go of
+    /// ([`UndeclSink::on_undeclared_of`]). Returns the count fired.
+    pub fn fire_undeclared_of(&mut self, view: &dyn DeclView) -> usize {
+        let mut fired: usize = 0;
+        for keyed in self.on_undecl.iter_mut() {
+            keyed.sink.on_undeclared_of(view);
+            fired = fired.saturating_add(1);
+        }
+        fired
+    }
 }
 
 /// Heap declaration-closure type backing [`BoxedDeclSink`]. Factored to a
@@ -402,9 +423,10 @@ impl DeclSink for BoxedDeclSink {
     }
 }
 
-/// Heap undeclaration-closure type backing [`BoxedUndeclSink`].
+/// Heap undeclaration-closure type backing [`BoxedUndeclSink`]: handed the declaration
+/// retracted, whose key is empty where the registry keeps none.
 #[cfg(feature = "alloc")]
-type BoxedUndeclFn = Box<dyn FnMut(u64) + Send + 'static>;
+type BoxedUndeclFn = Box<dyn FnMut(&dyn DeclView) + Send + 'static>;
 
 /// AP / `alloc`-profile adapter wrapping an undeclaration closure on the
 /// heap. No MCU counterpart — the no-heap profile uses a consumer-
@@ -417,7 +439,14 @@ pub struct BoxedUndeclSink {
 #[cfg(feature = "alloc")]
 impl BoxedUndeclSink {
     /// Wrap a capturing undeclaration observer as a heap-stored sink.
-    pub fn new(callback: impl FnMut(u64) + Send + 'static) -> Self {
+    pub fn new(mut callback: impl FnMut(u64) + Send + 'static) -> Self {
+        Self::of_view(move |undecl| callback(undecl.id()))
+    }
+
+    /// Wrap an undeclaration observer handed the declaration retracted
+    /// ([`UndeclSink::on_undeclared_of`]): its id, and the key it was declared on, empty where
+    /// the registry keeps no row of it.
+    pub fn of_view(callback: impl FnMut(&dyn DeclView) + Send + 'static) -> Self {
         Self {
             inner: Box::new(callback),
         }
@@ -427,7 +456,15 @@ impl BoxedUndeclSink {
 #[cfg(feature = "alloc")]
 impl UndeclSink for BoxedUndeclSink {
     fn on_undeclared(&mut self, id: u64) {
-        (self.inner)(id)
+        (self.inner)(&BorrowedDecl {
+            id,
+            keyexpr: "",
+            held: None,
+        })
+    }
+
+    fn on_undeclared_of(&mut self, undecl: &dyn DeclView) {
+        (self.inner)(undecl)
     }
 }
 

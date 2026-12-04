@@ -81,6 +81,10 @@ compile_error!(
 
 pub mod cs;
 pub mod sync;
+// The lockset check of a debug build on `std`'s thread-locals over the values a runtime lends with
+// no lock of their own. Documented in its own `//!`.
+#[cfg(all(debug_assertions, feature = "std"))]
+mod lockset;
 
 // R311bb — Arc + AtomicBool/U64 polyfill via portable-atomic{,-util}
 // for thumbv6m (Cortex-M0+). Crate-private: call sites import via
@@ -130,7 +134,7 @@ pub use runtime_impl::CoopRuntime;
 #[cfg(feature = "session-slot")]
 pub use runtime_impl::RuntimeCell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use runtime_impl::{RuntimeForm, RuntimePlace, RuntimeRows};
+pub use runtime_impl::{RuntimePlace, RuntimeRows};
 #[cfg(feature = "runtime")]
 pub use time::{ClockSource, CoopTime};
 #[cfg(feature = "runtime")]
@@ -217,6 +221,16 @@ pub mod udp_link;
 #[cfg(feature = "session-unicast")]
 pub mod link_storage;
 
+// The one form of a link's receive and outbound memory and the book of its slots, which the stores
+// above lend.
+#[cfg(feature = "session-unicast")]
+pub mod link_region;
+
+// A platform's socket held by value beside the table of its type's calls: the one form of a socket
+// a link is written over.
+#[cfg(feature = "session-unicast")]
+pub mod erased_socket;
+
 // The cells a session's links' drivers live in, each named by counted handles as an `Rc` would
 // name it, lent from the session's arena: a link taken after the open takes no memory of the heap.
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]
@@ -227,6 +241,11 @@ pub mod link_cells;
 // (`stream_link::StreamSocket`), and the batch framing and the driver are here.
 #[cfg(feature = "session-unicast")]
 pub mod stream_link;
+
+// The session's link over one platform socket, whatever its protocol: a datagram socket's flow or
+// a stream's, the one type a session names for a unicast link.
+#[cfg(feature = "session-unicast")]
+pub mod link_body;
 
 // The two links above as one network stack: a dial names its protocol, and the stack opens that
 // link, into the session slots on the slot profile (`IpStack`) and as the session shell's links on

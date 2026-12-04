@@ -648,8 +648,8 @@ fn the_schema_states_the_readers_members_and_refusals() {
         );
     }
     let words: Vec<&str> = RefusalKind::ALL.iter().map(|k| k.word()).collect();
-    assert_eq!(keys(member(&schema, "x-wz-refusals")), words);
-    for word in strings(member(&schema, "x-wz-reader-only")) {
+    assert_eq!(keys(member(&schema, "x-zext-refusals")), words);
+    for word in strings(member(&schema, "x-zext-reader-only")) {
         assert!(words.contains(&word), "`{word}` is a refusal");
     }
 }

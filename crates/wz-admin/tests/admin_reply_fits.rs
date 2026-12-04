@@ -36,7 +36,7 @@ use wz_admin::adminspace::{AdminNodeFacts, AdminSession};
 use wz_session_core::locality::Locality;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
-use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reply_stage::{ReplyStage, ReplyStaging, RequestFinals};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_core::text_out::TextOut;
@@ -110,7 +110,7 @@ fn node<const BODY: usize>() -> (
             "@/a1b2/peer/**",
             Locality::Any,
             false,
-            BoxedQuerySink::new(move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            BoxedQuerySink::new(move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let sessions: [AdminSession; 0] = [];
                 let mut arena = shared.lock().expect("not poisoned");
                 let _ = arena.answer(

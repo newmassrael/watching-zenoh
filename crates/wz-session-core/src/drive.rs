@@ -339,7 +339,8 @@ fn decide_unit_in<R: SessionRuntime, T: TimeSource>(
         Ok(_) => {
             // Made once for the event and the checks: making them reads the zid.
             let facts = frame.control_facts();
-            match crate::inbound::control_event(frame.ext_admission(), &facts) {
+            match crate::inbound::control_event(frame.ext_admission(actions.chain_rules()), &facts)
+            {
                 Some(event) => decide_admitted(
                     event,
                     &facts,
@@ -571,10 +572,11 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // state, not on the triggering frame's wire payload, so
     // the engine-free FSM carries no `cond=` for them — the
     // dispatcher evaluates admission and injects the event
-    // only when it passes. Denial drops silently: no Close
-    // frame, no FSM advance (anti-amplification per the §2.7
-    // trust-class matrix). Engine-free successor of the
-    // retired Lua `cond="cookie_valid()"` transition guard.
+    // only when it passes. A denied InitSyn drops silently: no
+    // Close frame, no FSM advance (anti-amplification per the
+    // §2.7 trust-class matrix). A denied OpenSyn is answered as
+    // `handshake-stray-message` says, below. Engine-free successor
+    // of the retired Lua `cond="cookie_valid()"` transition guard.
     let admit = match event {
         // A build with no accept side has neither event (the session machine states
         // that gate), no cookie to verify and no handshake to admit: a peer's InitSyn
@@ -590,6 +592,25 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
         _ => true,
     };
     if !admit {
+        // An OpenSyn whose cookie is refused in the step that awaits it is judged as a message
+        // out of its step, so under `fail` the attempt ends INVALID as upstream's acceptor answers
+        // an unknown cookie (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+        // `"Rejecting OpenSyn on: {}. Unknown cookie."`). The Close amplifies nothing: it is
+        // shorter than the OpenSyn it answers and goes back over a link that already took this
+        // node's InitAck. Past the establishment the same refusal is a replay, dropped as
+        // upstream drops an Open that reaches a session.
+        #[cfg(all(feature = "session-unicast-accept", feature = "codec-open-body"))]
+        if matches!(event, E::OpenSynReceived)
+            && awaited == Some(crate::handshake_stray::HandshakeMessage::OpenSyn)
+        {
+            use crate::handshake_stray::{judge_refused_cookie, StrayVerdict};
+            let policy = actions.params.policy.handshake_stray_message();
+            if judge_refused_cookie(policy) == StrayVerdict::Reject {
+                *to_engine = Some(E::FramingError);
+                return DriverLoopOutcome::HandshakeStrayRejected;
+            }
+            return DriverLoopOutcome::HandshakeStrayIgnored;
+        }
         return DriverLoopOutcome::SideEffectOnly;
     }
     // An InitSyn of another protocol version is refused before any
@@ -671,7 +692,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // baseline).
     //
     // A build without `handshake-regions` reads no bound off either Open: the chain answers none,
-    // so an OpenSyn has nothing to refuse and an OpenAck takes none.
+    // so an OpenSyn has nothing to refuse and an OpenAck takes none. A session whose link does not
+    // read the regions (`reads_handshake_regions`) passes the entry over as such a build does.
     #[cfg(all(
         feature = "codec-open-body",
         feature = "session-unicast-accept",
@@ -1018,8 +1040,9 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // decision reads (the peer's zid, role and region name) is the
     // admitted one, and before the event, because upstream fails the
     // handshake on an error here instead of sending its Open. A build
-    // without `handshake-regions` decides none and so announces none, as
-    // zenoh-pico's Open carries none.
+    // without `handshake-regions`, or a session whose link does not read
+    // the regions, decides none and so announces none, as zenoh-pico's
+    // Open carries none.
     #[cfg(all(
         feature = "codec-init-body",
         feature = "codec-open-body",
@@ -1051,14 +1074,22 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     // `close::reason::MAX_LINKS => tracing::debug!`).
     // The FSM takes the Close, and the open reports what it reports for a link its own
     // node refused, [`DriverLoopOutcome::LinkRefused`], so that a connect whose link
-    // the other end refused is told apart from one that failed. A build without `link-admission`
-    // takes it as any Close, as zenoh-pico's open takes one.
-    #[cfg(all(feature = "link-admission", feature = "codec-close"))]
+    // the other end refused is told apart from one that failed. Only a link its node admits
+    // (`SessionLinkActions::admits_link`) reads it so: a link of a session whose node does not
+    // admit its links (a client's, or the cooperative engine's `link-admission` policy off, its
+    // default) and every link of a build without `link-admission` takes it as any Close, as
+    // upstream's open does.
+    #[cfg(all(
+        feature = "link-admission",
+        target_has_atomic = "ptr",
+        feature = "codec-close"
+    ))]
     if matches!(
         facts,
         crate::inbound::ControlFacts::Close { reason, .. }
             if *reason == crate::close_reason::CloseReason::MaxLinks as u8
     ) && !actions.is_established()
+        && actions.admits_link()
     {
         *to_engine = Some(event);
         return DriverLoopOutcome::LinkRefused;
@@ -1124,11 +1155,12 @@ fn judge_handshake_step<R: SessionRuntime, T: TimeSource>(
 fn replay_held_answer<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
 ) -> DriverLoopOutcome {
-    #[cfg(any(feature = "session-unicast-open", feature = "session-unicast-accept"))]
+    // A build that writes neither answer holds none, so it has nothing to send again.
+    #[cfg(wz_held_answer)]
     if actions.resend_held_answer() {
         return DriverLoopOutcome::HandshakeStrayReplayed;
     }
-    #[cfg(not(any(feature = "session-unicast-open", feature = "session-unicast-accept")))]
+    #[cfg(not(wz_held_answer))]
     let _ = actions;
     DriverLoopOutcome::HandshakeStrayNotReplayed
 }
@@ -1174,18 +1206,16 @@ fn awaited_in(
 fn refuse_frame<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    if !actions.negotiated_qos() && priority != crate::qos::Priority::DEFAULT {
+    if !actions.negotiated_qos() && head.priority != crate::qos::Priority::DEFAULT {
         *to_engine = Some(E::LinkLost);
         return Some(DriverLoopOutcome::LinkLost(
             crate::link::LostCause::UnknownPriority,
         ));
     }
-    refuse_by_sn(actions, to_engine, priority, reliable, sn)
+    refuse_by_sn(actions, to_engine, head)
 }
 
 /// What [`admit_head_in_place`] made of the head of a `Frame` or a `Fragment`.
@@ -1205,9 +1235,7 @@ enum HeadAdmission {
 #[cfg(feature = "codec-frame")]
 #[derive(Clone, Copy)]
 struct HeadGates {
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
     received_ms: u64,
 }
 
@@ -1227,19 +1255,14 @@ fn admit_head_in_place<
     head: HeadGates,
     on_event: &mut F,
 ) -> HeadAdmission {
-    let HeadGates {
-        priority,
-        reliable,
-        sn,
-        received_ms,
-    } = head;
+    let HeadGates { head, received_ms } = head;
     // The datagram's bytes were counted when it was read (`account_datagram`); the head is one
     // transport message of it.
     #[cfg(any(feature = "transport-stats", feature = "resource-snapshot"))]
     note_rx_transport_message(actions);
     actions.stamp_rx_activity_at(received_ms);
     let mut to_engine = None;
-    let Some(refused) = refuse_frame(actions, &mut to_engine, priority, reliable, sn) else {
+    let Some(refused) = refuse_frame(actions, &mut to_engine, head) else {
         return HeadAdmission::Admitted;
     };
     if let Some(event) = to_engine {
@@ -1266,9 +1289,7 @@ fn admit_head_in_place<
 fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     actions: &SessionLinkActions<R, T>,
     to_engine: &mut Option<crate::session_fsm_unicast::SessionFsmUnicastEvent>,
-    priority: crate::qos::Priority,
-    reliable: bool,
-    sn: u64,
+    head: crate::peer_rx::RxHead,
 ) -> Option<DriverLoopOutcome> {
     use crate::policy::ReliableGapReconnect as Mode;
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
@@ -1278,15 +1299,15 @@ fn refuse_by_sn<R: SessionRuntime, T: TimeSource>(
     let mode = actions.params.policy.reliable_gap_reconnect();
     // One judgement of the gate whatever the mode: a gap passes unless the mode reacts to it on
     // the reliable channel.
-    match actions.admit_rx_frame_sn_judged(priority, reliable, sn) {
+    match actions.admit_rx_head(head) {
         RxAdmit::Accept => None,
         RxAdmit::Stale => Some(DriverLoopOutcome::RxSnRejected {
-            priority,
-            reliable,
-            sn,
+            priority: head.priority,
+            reliable: head.reliable,
+            sn: head.sn,
         }),
         RxAdmit::Gap { .. }
-            if reliable
+            if head.reliable
                 && !matches!(mode, Mode::Off)
                 && crate::sn::reacts_to_gap(mode, actions.peer_declarations_settled()) =>
         {
@@ -1638,7 +1659,11 @@ fn account_datagram<R: SessionRuntime, T: TimeSource>(
 /// `Ok(None)` for a session that does not compress, whose datagram is the batch. A batch that does
 /// not inflate, or would past the session's batch bound, is a framing error: the engine takes it,
 /// `on_event` is told, and the path is the answer.
-#[cfg(all(feature = "alloc", feature = "transport-compression"))]
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
 fn inflate_datagram<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
     datagram: &[u8],
     actions: &SessionLinkActions<R, T>,
@@ -1806,9 +1831,11 @@ fn fragment_without_router<
     on_event: &mut F,
 ) -> DatagramPath {
     let gates = HeadGates {
-        priority: head.priority(),
-        reliable: head.reliable,
-        sn: head.sn,
+        head: crate::peer_rx::RxHead {
+            priority: head.priority(),
+            reliable: head.reliable,
+            sn: head.sn,
+        },
         received_ms,
     };
     if admit_head_in_place(actions, engine, gates, on_event) == HeadAdmission::Admitted {
@@ -2130,13 +2157,15 @@ fn refused_data_unit<R: SessionRuntime, T: TimeSource>(
             note_rx_transport_message(actions);
             DriverLoopOutcome::AdvancedFsm
         }
-        CopyReason::FrameHeadUndecodable => match crate::inbound::parse_frame_in_place(unit) {
-            Some(Err(err)) => DriverLoopOutcome::ParseError(err),
-            _ => DriverLoopOutcome::AdvancedFsm,
-        },
+        CopyReason::FrameHeadUndecodable => {
+            match crate::inbound::parse_frame_in_place(actions.chain_rules(), unit) {
+                Some(Err(err)) => DriverLoopOutcome::ParseError(err),
+                _ => DriverLoopOutcome::AdvancedFsm,
+            }
+        }
         #[cfg(feature = "reassembly")]
         CopyReason::FragmentHeadUndecodable => {
-            match crate::inbound::parse_fragment_in_place(unit) {
+            match crate::inbound::parse_fragment_in_place(actions.chain_rules(), unit) {
                 Some(Err(err)) => DriverLoopOutcome::ParseError(err),
                 _ => DriverLoopOutcome::AdvancedFsm,
             }
@@ -2195,7 +2224,7 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
     // Judged where the read left it: the message and its facts are borrowed out of the read's
     // answer, not moved out of it.
-    let read = crate::inbound::read_control(unit);
+    let read = crate::inbound::read_control(actions.chain_rules(), unit);
     let (message, used) = match &read {
         Ok((message, used)) => (message, *used),
         Err(err) => {
@@ -2297,6 +2326,7 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
         may_stop: false,
     };
     let walked = walk_records_in_place(
+        actions.chain_rules(),
         unit,
         carrier,
         UnitFrame::default(),
@@ -2334,8 +2364,8 @@ fn lean_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventS
 /// the records end, and answers all of it, as a frame whose records do not decode is read no
 /// further.
 #[cfg(feature = "codec-frame")]
-fn frame_records_extent(payload: &[u8]) -> usize {
-    crate::network_message::try_for_each_record(payload, |_| Ok(())).unwrap_or(payload.len())
+fn frame_records_extent(rules: crate::ext_admit::ChainRules, payload: &[u8]) -> usize {
+    crate::network_message::try_for_each_record(rules, payload, |_| Ok(())).unwrap_or(payload.len())
 }
 
 /// The admissible `Frame` at the front of a unit, read where it lies: what the gates made of its
@@ -2375,9 +2405,11 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         HeadAdmission::Admitted
     } else {
         let gates = HeadGates {
-            priority,
-            reliable,
-            sn,
+            head: crate::peer_rx::RxHead {
+                priority,
+                reliable,
+                sn,
+            },
             received_ms,
         };
         admit_head_in_place(actions, engine, gates, on_event)
@@ -2389,8 +2421,9 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         // the refused frame's reader and reads on (`commons/zenoh-codec/src/transport/frame.rs` @
         // `impl<R: BacktrackableReader> Drop for FrameReader<'_, R> {`).
         HeadAdmission::Dropped => {
-            let end =
-                records_at.saturating_add(unit.get(records_at..).map_or(0, frame_records_extent));
+            let end = records_at.saturating_add(unit.get(records_at..).map_or(0, |payload| {
+                frame_records_extent(actions.chain_rules(), payload)
+            }));
             return (admitted, end, false);
         }
         // A refusal that ends the link reads nothing more.
@@ -2405,6 +2438,7 @@ fn frame_in_place<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::Event
         may_stop,
     };
     let walked = walk_records_in_place(
+        actions.chain_rules(),
         // The records begin after the frame's head, or where a stopped walk left them, both
         // within the unit.
         unit.get(records_at..).unwrap_or_default(),
@@ -2535,6 +2569,7 @@ impl RecordCarrier {
 /// (`routing-namespace`), which strips each record's key in place or drops it, or nothing.
 #[cfg(feature = "codec-frame")]
 pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
+    rules: crate::ext_admit::ChainRules,
     payload: &[u8],
     carrier: RecordCarrier,
     frame: UnitFrame<'_>,
@@ -2546,6 +2581,7 @@ pub(crate) fn walk_records_in_place<F: crate::driver_loop::EventSink + ?Sized>(
     on_event: &mut F,
 ) -> Result<(usize, bool), crate::parse_error::InboundParseError> {
     let walk = crate::driver_loop::LentWalk::new(
+        rules,
         payload,
         carrier.reliable,
         carrier.sn,
@@ -2647,9 +2683,11 @@ where
     // The copying `Fragment` arm's two gates, in its order; a fragment the SN gate drops clears
     // its channel's chain, as the copying loop's report does.
     let gates = HeadGates {
-        priority,
-        reliable,
-        sn,
+        head: crate::peer_rx::RxHead {
+            priority,
+            reliable,
+            sn,
+        },
         received_ms: now_ms,
     };
     match admit_head_in_place(actions, engine, gates, on_event) {
@@ -2673,6 +2711,7 @@ where
     #[cfg(feature = "routing-namespace")]
     let mut admit = crate::session_actions::NamespaceAdmit(actions);
     let face = crate::driver_loop::ChainFace::new(
+        actions.chain_rules(),
         None,
         // A reassembled message that does not decode is reported and dropped; the session goes
         // on, as on the copying path.
@@ -2751,9 +2790,7 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
             Err(CopyReason::NotAFrame)
         };
     }
-    #[cfg(not(feature = "transport-lowlatency"))]
-    let _ = actions;
-    if let Some(head) = crate::inbound::parse_frame_in_place(unit) {
+    if let Some(head) = crate::inbound::parse_frame_in_place(actions.chain_rules(), unit) {
         let (head, payload_at) = head.map_err(|_| CopyReason::FrameHeadUndecodable)?;
         return match head.ext_admission() {
             ExtAdmission::Admissible => Ok(InPlaceUnit::Frame(head, payload_at)),
@@ -2761,7 +2798,7 @@ fn in_place_unit<R: SessionRuntime, T: TimeSource>(
         };
     }
     #[cfg(feature = "reassembly")]
-    if let Some(head) = crate::inbound::parse_fragment_in_place(unit) {
+    if let Some(head) = crate::inbound::parse_fragment_in_place(actions.chain_rules(), unit) {
         let (head, payload_at) = head.map_err(|_| CopyReason::FragmentHeadUndecodable)?;
         return match head.ext_admission() {
             ExtAdmission::Admissible => Ok(InPlaceUnit::Fragment(head, payload_at)),
@@ -3873,12 +3910,83 @@ mod mandatory_extension_seam_tests {
     #[test]
     fn a_mandatory_extension_the_message_does_not_define_refuses_the_batch() {
         let optional = crate::link::RxBytes::from(push_with_put_ext(0x03));
-        assert!(crate::network_message::admit_frame_payload_in(&optional).is_ok());
+        assert!(crate::network_message::admit_frame_payload_in(
+            crate::ext_admit::ChainRules::BUILD,
+            &optional
+        )
+        .is_ok());
         let mandatory = crate::link::RxBytes::from(push_with_put_ext(0x13));
         assert_eq!(
-            crate::network_message::admit_frame_payload_in(&mandatory).unwrap_err(),
+            crate::network_message::admit_frame_payload_in(
+                crate::ext_admit::ChainRules::BUILD,
+                &mandatory
+            )
+            .unwrap_err(),
             crate::parse_error::InboundParseError::UnknownMandatoryExt { eid: 0x13 }
         );
+    }
+
+    /// The seam and the walk of a link's frame judge a batch by the rules they are handed, not by
+    /// the build's: a Put carrying an entry of the reserved encoding with the `M` bit clear passes
+    /// zenoh-pico's rules and is refused by C33's, in one build. Turned red by a seam or a walk
+    /// that reads its rules off the build (`ChainRules::BUILD`) and not off its caller.
+    #[cfg(all(feature = "ext-body-rules", feature = "rx-push"))]
+    #[test]
+    fn the_seam_and_the_walk_judge_a_batch_by_the_rules_they_are_handed() {
+        use crate::driver_loop::{EventSink, InPlaceRecord, IterationEvent};
+        use crate::ext_admit::ChainRules;
+
+        /// A host that counts the records it is lent.
+        struct Lent(usize);
+        impl EventSink for Lent {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::InPlace(record) = event {
+                    self.record(record);
+                }
+            }
+            fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+                self.0 += 1;
+            }
+        }
+
+        // The encoder writes a unit entry's encoding bits off its body, so the entry is written as
+        // a unit and its encoding is then turned to the reserved one, which has no body to write.
+        let mut reserved = push_with_put_ext(0x0F);
+        let entry = reserved
+            .windows(2)
+            .position(|bytes| bytes == [0x81, 0x0F])
+            .expect("the Put's one entry follows its header")
+            + 1;
+        reserved[entry] = 0x6F;
+        let refusal = crate::parse_error::InboundParseError::ReservedExtEncoding { eid: 0x6F };
+        let frame = crate::link::RxBytes::from(reserved.clone());
+        assert!(crate::network_message::admit_frame_payload_in(ChainRules::Pico, &frame).is_ok());
+        assert_eq!(
+            crate::network_message::admit_frame_payload_in(ChainRules::Body, &frame).unwrap_err(),
+            refusal
+        );
+        for (rules, admitted) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+            let mut host = Lent(0);
+            let walked = super::walk_records_in_place(
+                rules,
+                &reserved,
+                super::RecordCarrier {
+                    reliable: true,
+                    sn: 0,
+                    priority: crate::qos::Priority::DEFAULT,
+                    has_ext: false,
+                    may_stop: false,
+                },
+                super::UnitFrame::default(),
+                #[cfg(feature = "transport-stats")]
+                &mut |_record: &crate::network_message::RecordClass<'_>| {},
+                #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+                &mut (),
+                &mut host,
+            );
+            assert_eq!(walked.err(), (!admitted).then_some(refusal), "{rules:?}");
+            assert_eq!(host.0, usize::from(admitted), "{rules:?}");
+        }
     }
 }
 
@@ -4007,6 +4115,7 @@ mod walk_admission_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
+            crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
             super::UnitFrame::default(),
@@ -4115,6 +4224,7 @@ mod walk_frame_tests {
             may_stop: false,
         };
         super::walk_records_in_place(
+            crate::ext_admit::ChainRules::BUILD,
             payload,
             carrier,
             frame,

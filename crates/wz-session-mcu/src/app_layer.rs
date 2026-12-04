@@ -473,9 +473,12 @@ where
         }
         mailbox.drain(|request, sink| match self.get(request, sink) {
             Ok(_) => Disposition::Asked,
-            // No free pending row now, or the session is between transports: both pass.
+            // No free pending row now, the session is between transports, or its link took
+            // nothing within the deadline: each passes.
             Err(GetError::Register(RegisterError::TableFull))
-            | Err(GetError::Send(SendWireError::TransportUnavailable)) => Disposition::Retry,
+            | Err(GetError::Send(SendWireError::TransportUnavailable | SendWireError::Expired)) => {
+                Disposition::Retry
+            }
             Err(_) => Disposition::Reject,
         });
     }
@@ -581,6 +584,7 @@ mod tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -709,7 +713,8 @@ mod tests {
                     wz_session_core::locality::Locality::Any,
                     false,
                     wz_session_core::query_sink::BoxedQuerySink::new(|_query, responder| {
-                        responder.reply(b"pong");
+                        let _ =
+                            responder.send(wz_session_core::query_sink::AnswerParts::put(b"pong"));
                     }),
                 )
                 .expect("a fresh observer takes the queryable")

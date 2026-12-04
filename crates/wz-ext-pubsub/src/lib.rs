@@ -49,16 +49,14 @@ mod prelude {
     pub(crate) use alloc::vec::Vec;
 }
 
-// The lock of a cache on the heap and of an advanced subscriber's state; a cache in the session's
-// ring is under the ring's lock alone.
-#[cfg(all(
-    any(feature = "std", feature = "host-sync"),
-    any(test, feature = "cache-heap", feature = "advanced-subscriber")
-))]
+// The lock of a cache on the heap, of a cache in lent bytes and of an advanced subscriber's state;
+// a cache in the session's ring is under the ring's lock alone.
+#[cfg(any(feature = "std", feature = "host-sync"))]
 mod sync;
 
 #[cfg(any(feature = "std", feature = "host-sync"))]
 pub mod advanced_cache;
+pub mod advanced_contract;
 pub mod advanced_ke;
 #[cfg(feature = "advanced-publisher")]
 pub mod advanced_publisher;

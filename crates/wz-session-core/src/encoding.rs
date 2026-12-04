@@ -55,7 +55,7 @@ pub const fn packed_no_schema(id: EncodingId) -> u32 {
 
 /// The wire `packed_id` of zenoh's `Encoding::APPLICATION_JSON`, for a replier that has no
 /// `EncodingHint` to lend because the build has no heap
-/// ([`crate::query_sink::ReplyOut::reply_keyed_encoded_parts`] takes the id as a number).
+/// ([`crate::query_sink::AnswerParts::keyed_encoded_parts`] takes the id as a number).
 pub const PACKED_APPLICATION_JSON: u32 = packed_no_schema(ID_APPLICATION_JSON);
 
 #[cfg(feature = "alloc")]
@@ -237,7 +237,7 @@ pub fn encoding_from_mime(s: &str) -> EncodingHint {
 /// `encoding_from_mime` as BORROWED parts, `(packed_id, schema)`, with the schema a
 /// slice of `s`: the parse without the `String` an `EncodingHint` owns, for a
 /// caller that hands the parts straight to a reply
-/// ([`crate::query_sink::ReplyOut::reply_keyed_encoded_parts`]) and has no use
+/// ([`crate::query_sink::AnswerParts::keyed_encoded_parts`]) and has no use
 /// for an owned hint. `encoding_from_mime` is this function plus that copy, so
 /// the two cannot differ.
 pub fn encoding_parts_from_mime(s: &str) -> (u32, Option<&str>) {

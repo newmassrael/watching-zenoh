@@ -16,6 +16,12 @@
 //! after the step moved on) is dropped and the step keeps waiting, under the same deadline: the
 //! establishment's deadline is armed once for the whole of it and nothing a peer sends moves it.
 //!
+//! An OpenSyn whose cookie the acceptor does not admit (`handshake-cookie`) is the Open the step
+//! awaits carrying what the step refuses, and is judged the same way: upstream's acceptor ends the
+//! attempt with INVALID on a cookie it cannot decode or did not mint for this handshake
+//! (`io/zenoh-transport/src/unicast/establishment/accept.rs` @
+//! `"Rejecting OpenSyn on: {}. Unknown cookie."`), which is `fail`, and `ignore` drops it.
+//!
 //! The judgement is the dispatcher's, ahead of the statechart: whether a message is out of its
 //! step depends on the policy, which is host state, so the dispatcher pre-classifies as it does
 //! for the accept-side admission guards (`sources/session/session_fsm_unicast.scxml`, "Accept-side
@@ -90,6 +96,18 @@ pub const fn judge(
     }
 }
 
+/// The verdict on an OpenSyn whose cookie the acceptor refuses, in the step that awaits the
+/// OpenSyn, under `policy`: rejected under `fail` and dropped under either ignoring value. It is
+/// never answered again, since it repeats no step this side answered.
+pub const fn judge_refused_cookie(policy: HandshakeStrayMessage) -> StrayVerdict {
+    match policy {
+        HandshakeStrayMessage::Fail => StrayVerdict::Reject,
+        HandshakeStrayMessage::Ignore | HandshakeStrayMessage::IgnoreAndReplay => {
+            StrayVerdict::Drop
+        }
+    }
+}
+
 /// Whether a handshake message that reaches an ESTABLISHED session is kept out of the session's
 /// liveness and handshake records under `policy`. Upstream drops such a message too, but counts
 /// it as traffic from the peer for the lease, as it counts every message; under `ignore` a late
@@ -140,6 +158,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A refused cookie ends the attempt under `fail` alone, and no value answers it again.
+    #[test]
+    fn a_refused_cookie_is_rejected_under_fail_and_dropped_under_either_ignore() {
+        assert_eq!(
+            judge_refused_cookie(HandshakeStrayMessage::Fail),
+            StrayVerdict::Reject
+        );
+        assert_eq!(
+            judge_refused_cookie(HandshakeStrayMessage::Ignore),
+            StrayVerdict::Drop
+        );
+        assert_eq!(
+            judge_refused_cookie(HandshakeStrayMessage::IgnoreAndReplay),
+            StrayVerdict::Drop
+        );
     }
 
     /// Only the ignoring values keep a late Init or Open out of an established session's lease.

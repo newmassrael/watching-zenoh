@@ -144,6 +144,171 @@
       "lines": null,
       "branches": null,
       "functions": null
+    },
+    "crates/wz-capi-pico/src/group_binding.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/clock_source.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/event_log.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/supervision.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/snapshot.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/session_memory.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/segment_sender.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/transfer_sender.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/transfer_receiver.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/object_pool.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/session_region.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/decl_watch.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/ffi.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/session_task.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/publish_retry.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_reads.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_table.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_cause.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_settings.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/publication.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/publisher_settings.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/encoding_parts.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/locality.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/placed_channel.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/key_set.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/token_state.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/tls_memory.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/history_storage.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/history_queryables.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_facts.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/open_declared.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/link_peer.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/get_end.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
     }
   }
 }

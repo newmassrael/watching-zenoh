@@ -79,7 +79,7 @@ pub enum Commander<'a> {
 
 impl<'a> Commander<'a> {
     /// The commander of a query that arrived from `requester`
-    /// ([`crate::query_sink::QueryView::requester`]): the zid the link proved, or nobody shown.
+    /// ([`crate::query_sink::QueryRef::requester`]): the zid the link proved, or nobody shown.
     pub const fn of_requester(requester: Option<&'a Zid>) -> Self {
         match requester {
             Some(zid) => Self::Verified(zid),

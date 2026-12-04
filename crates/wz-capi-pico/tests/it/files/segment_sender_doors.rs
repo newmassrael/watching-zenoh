@@ -28,8 +28,9 @@ use wz_capi_pico::{
 const ORIGIN: u16 = 0x0102;
 /// The same value as the values text states it.
 const VALUES: &str = r#"{"origin": 258}"#;
-/// A code no door of the library returns, for a callback that stops a split.
-const STOPPED: ZResult = -42;
+/// A code no door of the library returns, for a callback that stops a split: positive and past
+/// zenoh-pico's own positive codes (1 to 6), so outside every band `zext/errors.h` reserves.
+const STOPPED: ZResult = 100;
 
 fn message(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 7 + 3) as u8).collect()
@@ -117,17 +118,17 @@ unsafe fn release(sender: &mut zext_owned_segment_sender_t) {
 
 unsafe fn next_of(sender: &zext_owned_segment_sender_t) -> Option<u64> {
     let mut out = u64::MAX;
-    zext_segment_sender_next(zext_segment_sender_loan(sender), &mut out).then_some(out)
+    zext_segment_sender_get_next(zext_segment_sender_loan(sender), &mut out).then_some(out)
 }
 
-unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+unsafe extern "C" fn collect(piece: *const u8, len: usize, context: *mut c_void) -> ZResult {
     let pieces = &mut *context.cast::<Vec<Vec<u8>>>();
     pieces.push(std::slice::from_raw_parts(piece, len).to_vec());
     Z_OK
 }
 
 /// Accepts as many pieces as the counter behind `context` says, then stops the split.
-unsafe extern "C" fn stop_after(context: *mut c_void, _piece: *const u8, _len: usize) -> ZResult {
+unsafe extern "C" fn stop_after(_piece: *const u8, _len: usize, context: *mut c_void) -> ZResult {
     let left = &mut *context.cast::<usize>();
     if *left == 0 {
         return STOPPED;
@@ -365,6 +366,50 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
     }
 }
 
+/// A message of one piece whose callback refuses that piece: the split answers what the callback
+/// returned, reports none sent of one, names the piece that did not go under the number it used,
+/// and the next message carries the number after it. Turned red by a refusal left the null state
+/// for a split that stopped before its first piece went, or by the number given back.
+#[test]
+fn a_callback_that_refuses_the_only_piece_has_used_the_number() {
+    let _program = crate::programs::admit();
+    // SAFETY: as above.
+    unsafe {
+        let mut sender = demo(1, ZEXT_SEGMENT_ROLLOVER_REFUSE);
+        let msg = message(5);
+        let mut left = 0usize;
+        let mut result = zext_segment_result_t::default();
+        let mut refusal: z_owned_string_t = std::mem::zeroed();
+        let rc = zext_segment_sender_split(
+            zext_segment_sender_loan(&sender),
+            msg.as_ptr(),
+            msg.len(),
+            8,
+            Some(stop_after),
+            (&mut left as *mut usize).cast::<c_void>(),
+            &mut result,
+            &mut refusal,
+        );
+        let refusal = take(&mut refusal);
+        assert_eq!(rc, STOPPED, "the split returns what the callback returned");
+        assert_eq!(
+            result,
+            zext_segment_result_t {
+                transfer: 1,
+                pieces: 1,
+                sent: 0,
+                ..zext_segment_result_t::default()
+            }
+        );
+        assert!(
+            refusal.contains("piece 1 of 1 of transfer 1"),
+            "the refusal names the piece that did not go: {refusal}"
+        );
+        assert_eq!(next_of(&sender), Some(2), "the number is used");
+        release(&mut sender);
+    }
+}
+
 #[test]
 fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
     let _program = crate::programs::admit();
@@ -380,7 +425,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         assert_eq!(next_of(&refusing), None);
         // `set` gives the stream a number again.
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&refusing), 3),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut refusing), 3),
             Z_OK
         );
         assert_eq!(split(&refusing, &msg, 8).result.transfer, 3);
@@ -389,7 +434,7 @@ fn the_number_is_refused_past_its_largest_value_unless_the_sender_restarts() {
         // Restarting goes back to the number the sender was made with, not to 0.
         let mut restarting = demo(1, ZEXT_SEGMENT_ROLLOVER_RESTART);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&restarting), 255),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut restarting), 255),
             Z_OK
         );
         let outcome = split(&restarting, &msg, 8);
@@ -506,7 +551,13 @@ fn a_dropped_sender_is_the_null_state_and_a_second_drop_does_nothing() {
 
         assert_eq!(next_of(&sender), None);
         assert_eq!(
-            zext_segment_sender_set(zext_segment_sender_loan(&sender), 4),
+            zext_segment_sender_set_next(zext_segment_sender_loan_mut(&mut sender), 4),
+            Z_ERR_NULL
+        );
+        // The mutable loan of no sender is none, and a set of none is refused.
+        assert!(zext_segment_sender_loan_mut(std::ptr::null_mut()).is_null());
+        assert_eq!(
+            zext_segment_sender_set_next(std::ptr::null_mut(), 4),
             Z_ERR_NULL
         );
         let msg = message(4);

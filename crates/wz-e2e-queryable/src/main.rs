@@ -48,12 +48,14 @@ fn main() -> ExitCode {
                     queryable_key,
                     QueryableOptions::default(),
                     move |query, responder| {
-                        responder.reply(reply.as_bytes());
+                        let _ = responder.send(wz::runtime_tokio::query_sink::AnswerParts::put(
+                            reply.as_bytes(),
+                        ));
                         log::info!(
                             "{BINARY}: QUERYABLE FIRED pattern='{}' rid={} keyexpr='{}' reply='{}'",
                             pattern_for_callback,
-                            query.rid(),
-                            query.keyexpr(),
+                            query.rid,
+                            query.keyexpr,
                             reply,
                         );
                     },

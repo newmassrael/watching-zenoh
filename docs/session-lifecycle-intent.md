@@ -2298,7 +2298,7 @@ it checked (`ScoutedHello::zid`). zenoh-c's `z_scout` and the Rust API's
 `zid: None`; a node's own autoconnect scout still names the node, which a wz
 responder's self-echo gate compares. zenoh-pico's `z_scout` names the id its
 config states, read as its open reads it and refused with the open's
-`Z_ERR_INVALID`, and nobody when it states none, as pico's `z_scout` does.
+`Z_EINVAL`, and nobody when it states none, as pico's `z_scout` does.
 
 An observer is not a participant: a capture of a peer that sends a zero zid
 must still dissect. The refusal therefore lives in the participant's entry

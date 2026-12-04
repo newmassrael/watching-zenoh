@@ -354,10 +354,6 @@
         "copies": 100,
         "bytes": 900
       },
-      "wz_session_core::scouting_host::locator": {
-        "copies": 8,
-        "bytes": 877
-      },
       "wz_session_core::ext_admit::judge_ext_entries": {
         "copies": 5,
         "bytes": 861
@@ -1055,10 +1051,6 @@
       "wz_capi_coop::engine::registry::held::split": {
         "copies": 17,
         "bytes": 899
-      },
-      "wz_session_core::scouting_host::locator": {
-        "copies": 8,
-        "bytes": 883
       },
       "wz_session_core::lent_response::bytes": {
         "copies": 18,

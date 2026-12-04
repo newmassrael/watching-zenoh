@@ -1020,6 +1020,16 @@ fn emit_one_push(
                  skipping this iteration"
             );
         }
+        // A blocking Put whose link took nothing within its deadline, on a session the
+        // `tx-expiry-keeps-session` policy kept: dropped and told, transient as a held conduit is.
+        // The demo's sessions do not keep a session through an expiry, and the exhaustive match
+        // keeps the arm.
+        Err(e @ PublishAliasError::Expired) => {
+            log::warn!(
+                "wz-ap-demo: publisher_task publish expired on idx={idx}: {e}; \
+                 skipping this iteration"
+            );
+        }
     }
 }
 

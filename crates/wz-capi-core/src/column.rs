@@ -14,17 +14,16 @@
 //! reaches of its place: its row's callback, let go of with it after its last call, each get and
 //! each job the column owns, let go of with them, and each walk under way. The last of them lets
 //! the engine's hold of the place go ([`ColumnLife`]), which runs its let-go at once: this engine
-//! keeps no list. A side subscription's deliveries are walked by its route's row ([`Router`]),
+//! keeps no list. A side subscription's deliveries are walked by its route's row (`Router`),
 //! which holds nothing of the place.
 
 use core::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use wz_capi_port::column::{Ask, Column, ColumnHold, ColumnLife, Entry, Finisher, Handed, Staged};
+use wz_capi_port::column::{Column, ColumnHold, ColumnLife, Entry, Finisher};
 use wz_capi_port::EntityRow;
 use wz_platform::os;
-use wz_session_core::sample::EntityGlobalId;
 
 /// One column: the machine, the lock its walks are made under, the thread that holds it, and the
 /// engine's hold of its place, let go of as the last count of the column goes.
@@ -62,27 +61,6 @@ impl Drop for Turn<'_> {
     }
 }
 
-/// What a walk stages here: everything left to the machine, which the walk's hand-out hands on.
-struct Kept;
-
-impl Staged for Kept {
-    fn hand_entry(&mut self) -> bool {
-        false
-    }
-
-    fn hand_held(&mut self, _at: usize) -> bool {
-        false
-    }
-
-    fn tell_miss(&mut self, _source: EntityGlobalId, _nb: u32) -> bool {
-        false
-    }
-
-    fn ask(&mut self, _ask: Ask) -> bool {
-        false
-    }
-}
-
 impl Held {
     /// Walk the machine with `entry` at the engine's time, read by `now_ms` once the walk holds
     /// the column, and hand on what it kept, under the column's lock, or inside the hold this
@@ -110,10 +88,11 @@ impl Held {
         let now_ms = now_ms();
         // SAFETY: the column's walks are made one at a time, under its lock or inside this
         // thread's hold of it, and the column stands while the table or a walk holds it.
-        unsafe { self.column.walk(entry, now_ms, &mut Kept) };
-        // SAFETY: no lock of the session is held, and what is handed was kept by the walk just
-        // made.
-        unsafe { self.column.hand_out(Handed::Kept(lent)) };
+        unsafe { self.column.walk(entry, now_ms) };
+        // SAFETY: no lock of the session is held, and the column's walks and hand-outs are made
+        // one at a time under its lock, save one from inside this hand-out on this thread; `lent`
+        // is the sample of the walk just made.
+        unsafe { self.column.hand_out(lent) };
     }
 }
 
@@ -342,9 +321,10 @@ mod tests {
         }
     }
 
-    /// A machine that keeps what each walk stages and hands it on in order: a job's run is kept as
-    /// `tick`, a sample as its entry, and the first tick walks a get's end from inside its own
-    /// hand-out, which is kept as `end`. `walked_ms` is the time the last walk was made at.
+    /// A machine that keeps what each walk hands on and hands it on in order: a job's run is kept as
+    /// `tick`, a sample as its entry, handed from the sample its hand-out is lent, and the first
+    /// tick walks a get's end from inside its own hand-out, which is kept as `end`. `walked_ms` is
+    /// the time the last walk was made at.
     struct Machine {
         kept: Mutex<Vec<&'static str>>,
         walked_ms: AtomicU64,
@@ -353,24 +333,13 @@ mod tests {
         row: EntityRow,
     }
 
-    unsafe fn walk_machine(
-        at: *mut c_void,
-        entry: Entry<'_>,
-        now_ms: u64,
-        staged: &mut dyn Staged,
-    ) {
+    unsafe fn walk_machine(at: *mut c_void, entry: Entry<'_>, now_ms: u64) {
         // SAFETY: the column's place is a machine the test leaked.
         let machine = unsafe { &*at.cast::<Machine>() };
         machine.walked_ms.store(now_ms, Ordering::Relaxed);
         let kept = match entry {
             Entry::Tick(_) => "tick",
-            Entry::Sample(_) => {
-                assert!(
-                    !staged.hand_entry(),
-                    "this engine takes nothing in its walk"
-                );
-                "entry"
-            }
+            Entry::Sample(_) => "entry",
             Entry::GetEnd { .. } => "end",
             Entry::Side(side, sample) => {
                 assert_eq!(side, wz_capi_port::column::Side::Heartbeat);
@@ -390,12 +359,9 @@ mod tests {
         machine.kept.lock().unwrap().push(kept);
     }
 
-    unsafe fn hand_machine(at: *mut c_void, handed: Handed<'_>) {
+    unsafe fn hand_machine(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
         // SAFETY: as `walk_machine`'s.
         let machine = unsafe { &*at.cast::<Machine>() };
-        let Handed::Kept(lent) = handed else {
-            return;
-        };
         loop {
             let next = {
                 let mut kept = machine.kept.lock().unwrap();

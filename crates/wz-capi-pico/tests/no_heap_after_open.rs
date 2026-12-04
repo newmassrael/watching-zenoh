@@ -1024,9 +1024,15 @@ impl MessagePayload {
             Z_OK,
             "the synthetic schema reads"
         );
-        let size = wz_capi_pico::message_payload::zext_message_payload_storage_size(
-            PAYLOAD_FIELDS,
-            PAYLOAD_BYTES,
+        let mut size = 0usize;
+        assert_eq!(
+            wz_capi_pico::message_payload::zext_message_payload_storage_size(
+                PAYLOAD_FIELDS,
+                PAYLOAD_BYTES,
+                &mut size,
+            ),
+            Z_OK,
+            "the payload's storage has a size"
         );
         let mut storage = [vec![0u8; size], vec![0u8; size]];
         let [sending_at, receiving_at] = &mut storage;
@@ -1082,35 +1088,51 @@ impl MessagePayload {
     unsafe fn round(&mut self) {
         use wz_capi_pico::message_payload::{
             zext_message_payload_decode, zext_message_payload_encode,
-            zext_message_payload_get_uint, zext_message_payload_loan, zext_message_payload_set_int,
-            zext_message_payload_set_uint,
+            zext_message_payload_get_uint, zext_message_payload_loan_mut,
+            zext_message_payload_set_int, zext_message_payload_set_uint,
         };
         self.serial += 1;
-        let sending = zext_message_payload_loan(&self.sending);
+        let sending = zext_message_payload_loan_mut(&mut self.sending);
         assert_eq!(
-            zext_message_payload_set_uint(sending, c"serial".as_ptr(), self.serial),
+            zext_message_payload_set_uint(
+                sending,
+                c"serial".as_ptr(),
+                self.serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(
-            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3),
+            zext_message_payload_set_int(sending, c"origin.x".as_ptr(), -3, std::ptr::null_mut()),
             Z_OK
         );
         let mut bytes = [0u8; PAYLOAD_ROOM];
         let mut written = 0usize;
         assert_eq!(
-            zext_message_payload_encode(sending, bytes.as_mut_ptr(), bytes.len(), &mut written),
+            zext_message_payload_encode(
+                sending,
+                bytes.as_mut_ptr(),
+                bytes.len(),
+                &mut written,
+                std::ptr::null_mut()
+            ),
             Z_OK,
             "the payload encodes into the room"
         );
-        let receiving = zext_message_payload_loan(&self.receiving);
+        let receiving = zext_message_payload_loan_mut(&mut self.receiving);
         assert_eq!(
-            zext_message_payload_decode(receiving, bytes.as_ptr(), written),
+            zext_message_payload_decode(receiving, bytes.as_ptr(), written, std::ptr::null_mut()),
             Z_OK,
             "the bytes decode"
         );
         let mut serial = 0u64;
         assert_eq!(
-            zext_message_payload_get_uint(receiving, c"serial".as_ptr(), &mut serial),
+            zext_message_payload_get_uint(
+                receiving,
+                c"serial".as_ptr(),
+                &mut serial,
+                std::ptr::null_mut()
+            ),
             Z_OK
         );
         assert_eq!(serial, self.serial, "the serial set is the serial read");
@@ -1144,7 +1166,7 @@ struct Supervision {
 impl Supervision {
     unsafe fn new() -> Self {
         use wz_capi_pico::stream_supervision::{
-            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan,
+            zext_stream_slot_t, zext_stream_supervisor_add, zext_stream_supervisor_loan_mut,
             zext_stream_supervisor_new,
         };
         let mut supervision = Self {
@@ -1161,8 +1183,7 @@ impl Supervision {
                 supervision.values.as_mut_ptr(),
                 SUPERVISED_CELL,
                 0,
-                None,
-                std::ptr::null_mut(),
+                std::ptr::null(),
             ),
             Z_OK,
             "the supervisor is made over the program's storage"
@@ -1170,7 +1191,7 @@ impl Supervision {
         // A deadline far past a window, so a round's poll judges the stream and tells no loss.
         assert_eq!(
             zext_stream_supervisor_add(
-                zext_stream_supervisor_loan(&supervision.supervisor),
+                zext_stream_supervisor_loan_mut(&mut supervision.supervisor),
                 1_000,
                 2,
                 1,
@@ -1250,8 +1271,13 @@ impl Replay {
             depth: 4,
             instances: 1,
         };
-        let size = zext_replay_publisher_storage_size(&shape);
-        assert!(size > 0, "a cache of {shape:?} has a size");
+        let mut size = 0usize;
+        assert_eq!(
+            zext_replay_publisher_storage_size(&shape, &mut size),
+            Z_OK,
+            "a cache of {shape:?} has a size"
+        );
+        assert!(size > 0);
         let mut replay = Self {
             publisher,
             cache: std::mem::zeroed(),
@@ -1800,22 +1826,31 @@ impl Bench {
         feature = "declarations-synced-event"
     ))]
     unsafe fn decl_watch(&self) {
+        use wz_capi_pico::closures::zext_moved_closure_declaration_event_t;
+        use wz_capi_pico::closures::zext_owned_closure_declaration_event_t;
         use wz_capi_pico::decl_watch::{
-            zext_decl_watch_declare, zext_decl_watch_drop, zext_owned_decl_watch_t,
-            ZEXT_DECL_SUBSCRIBER,
+            zext_declaration_listener_drop, zext_declaration_listener_move,
+            zext_declare_declaration_listener, zext_owned_declaration_listener_t,
         };
+        use wz_capi_pico::entity_kind::ZEXT_ENTITY_SUBSCRIBER;
         let declared = TOLD.declared.load(Ordering::SeqCst);
         let undeclared = TOLD.undeclared.load(Ordering::SeqCst);
         let dropped = TOLD.dropped.load(Ordering::SeqCst);
-        let mut watch: zext_owned_decl_watch_t = std::mem::zeroed();
+        let mut watch: zext_owned_declaration_listener_t = std::mem::zeroed();
+        let mut told_closure = zext_moved_closure_declaration_event_t {
+            _this: zext_owned_closure_declaration_event_t {
+                context: told_context(),
+                call: Some(on_told),
+                drop: Some(told_drop),
+            },
+        };
         assert_eq!(
-            zext_decl_watch_declare(
+            zext_declare_declaration_listener(
                 z_session_loan(self.pair.listener()),
                 &mut watch,
-                ZEXT_DECL_SUBSCRIBER,
-                Some(on_told),
-                Some(told_drop),
-                told_context(),
+                ZEXT_ENTITY_SUBSCRIBER,
+                &mut told_closure,
+                std::ptr::null(),
             ),
             Z_OK,
             "a declaration watch is declared"
@@ -1847,8 +1882,8 @@ impl Bench {
                 > undeclared),
             "an undeclaration was not told to the watch within {WAIT_BOUND:?}"
         );
-        zext_decl_watch_drop(&mut watch);
-        assert!(watch._val.is_null(), "a dropped watch holds none");
+        zext_declaration_listener_drop(zext_declaration_listener_move(&mut watch));
+        assert!(watch._handle.is_null(), "a dropped watch holds none");
         assert_eq!(
             TOLD.dropped.load(Ordering::SeqCst),
             dropped + 1,
@@ -2319,21 +2354,23 @@ fn told_context() -> *mut std::ffi::c_void {
     feature = "declarations-synced-event"
 ))]
 unsafe extern "C" fn on_told(
+    event: *const wz_capi_pico::closures::zext_declaration_event_t,
     context: *mut std::ffi::c_void,
-    event: *const wz_capi_pico::decl_watch::zext_decl_event_t,
 ) {
-    use wz_capi_pico::decl_watch::{ZEXT_DECL_DECLARED, ZEXT_DECL_UNDECLARED};
+    use wz_capi_pico::decl_watch::{
+        zext_declaration_event_t, ZEXT_DECLARATION_DECLARED, ZEXT_DECLARATION_UNDECLARED,
+    };
     let told = &*(context as *const Told);
-    let event = &*event;
+    let event = &*event.cast::<zext_declaration_event_t>();
     match event.kind {
-        ZEXT_DECL_DECLARED if !event.keyexpr.is_null() => {
+        ZEXT_DECLARATION_DECLARED if !event.keyexpr.is_null() => {
             let key = std::slice::from_raw_parts(event.keyexpr.cast::<u8>(), event.keyexpr_len);
             if key == DECLARED.to_bytes() {
                 told.id.store(event.id, Ordering::SeqCst);
                 told.declared.fetch_add(1, Ordering::SeqCst);
             }
         }
-        ZEXT_DECL_UNDECLARED if event.id == told.id.load(Ordering::SeqCst) => {
+        ZEXT_DECLARATION_UNDECLARED if event.id == told.id.load(Ordering::SeqCst) => {
             told.undeclared.fetch_add(1, Ordering::SeqCst);
         }
         _ => {}
@@ -2384,14 +2421,14 @@ const DOCUMENT: &CStr = c"{ mode: \"peer\" }";
 /// Make a config and hand it the document, as a program does before it opens another session.
 #[cfg(feature = "config-document")]
 unsafe fn config_document() {
-    use wz_capi_pico::config_policy::zext_config_document;
+    use wz_capi_pico::config_policy::zext_config_apply_document;
     use wz_capi_pico::{
         z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_owned_config_t,
     };
     let mut config: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut config), Z_OK);
     assert_eq!(
-        zext_config_document(z_config_loan_mut(&mut config), DOCUMENT.as_ptr()),
+        zext_config_apply_document(z_config_loan_mut(&mut config), DOCUMENT.as_ptr()),
         Z_OK,
         "the document is taken"
     );
@@ -2571,11 +2608,11 @@ const SHARED_ID: u16 = 40;
 /// what either session sends over it names `DATA_KEY` by its id, with no declaration first.
 #[cfg(feature = "shared-key-ids")]
 unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::key_ids::{zext_config_key_ids, zext_config_key_wire_form_for};
+    use wz_capi_pico::key_ids::{zext_config_set_key_ids, zext_config_set_key_wire_form};
     let ids = [SHARED_ID];
     let keys = [DATA_KEY.as_ptr()];
     assert_eq!(
-        zext_config_key_ids(
+        zext_config_set_key_ids(
             wz_capi_pico::z_config_loan_mut(config),
             ids.as_ptr(),
             keys.as_ptr(),
@@ -2585,7 +2622,7 @@ unsafe fn state_key_ids(config: &mut wz_capi_pico::z_owned_config_t) {
         "the config holds the dictionary"
     );
     assert_eq!(
-        zext_config_key_wire_form_for(
+        zext_config_set_key_wire_form(
             wz_capi_pico::z_config_loan_mut(config),
             pipe_pair::LISTEN.as_ptr(),
             c"shared".as_ptr()
@@ -2733,11 +2770,11 @@ unsafe extern "C" fn program_now_ns(_context: *mut std::ffi::c_void) -> u64 {
 /// Hand a config of the time base pair the time base the pair holds.
 #[cfg(feature = "time-base")]
 unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
-    use wz_capi_pico::time_base::{zext_config_time_base, zext_time_base_loan};
+    use wz_capi_pico::time_base::{zext_config_set_time_base, zext_time_base_loan};
     let time_base = PAIR_TIME_BASE.load(Ordering::SeqCst);
     assert!(!time_base.is_null(), "the pair's time base is made first");
     assert_eq!(
-        zext_config_time_base(
+        zext_config_set_time_base(
             wz_capi_pico::z_config_loan_mut(config),
             zext_time_base_loan(time_base)
         ),

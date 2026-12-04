@@ -687,11 +687,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-cdylib-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-codecs"
 version = "0.1.0"
 dependencies = [
  "sce-forge-runtime",
  "sce-portable-bytes",
+]
+
+[[package]]
+name = "wz-host-sync"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -718,6 +730,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
 ]
@@ -760,6 +773,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "wz-cdylib-build",
  "wz-runtime-coop",
  "wz-session-core",
 ]

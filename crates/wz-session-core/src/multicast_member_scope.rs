@@ -730,6 +730,7 @@ mod tests {
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
                 let walk = LentWalk::new(
+                    crate::ext_admit::ChainRules::BUILD,
                     &payload,
                     true,
                     1,
@@ -791,6 +792,7 @@ mod tests {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             let mut count = |_: &crate::network_message::RecordClass<'_>| {};
             let walk = LentWalk::new(
+                crate::ext_admit::ChainRules::BUILD,
                 &payload,
                 true,
                 1,
@@ -850,6 +852,7 @@ mod tests {
             let walked = {
                 let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
                 let walk = LentWalk::new(
+                    crate::ext_admit::ChainRules::BUILD,
                     &payload,
                     true,
                     1,
@@ -913,6 +916,7 @@ mod tests {
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
                 let face = ChainFace::new(
+                    crate::ext_admit::ChainRules::BUILD,
                     source,
                     reports_decode_error,
                     #[cfg(all(feature = "transport-stats", feature = "alloc"))]

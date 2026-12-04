@@ -221,6 +221,14 @@ fn question_everything(
         string_door("live_session_table", |o| {
             wz_dissect_live_session_table(handle, o)
         });
+        // From the start, and from a cursor the handle may never have handed
+        // back: the whole table either way, through the memory the call moves.
+        string_door("live_session_table_since", |o| {
+            wz_dissect_live_session_table_since(handle, 0, o)
+        });
+        string_door("live_session_table_since_past", |o| {
+            wz_dissect_live_session_table_since(handle, u64::MAX, o)
+        });
         string_door("live_selection", |o| {
             wz_dissect_live_selection(handle, sel, o)
         });
@@ -251,6 +259,7 @@ fn question_everything(
         string_door("live_field_values_since_window", |o| {
             wz_dissect_live_field_values_since_window(handle, dec, sel, paths, 1, 3, o)
         });
+        row_facts_since_flagged(handle, (b, n), dec);
         string_door("live_retention", |o| wz_dissect_live_retention(handle, o));
         string_door("live_memory", |o| wz_dissect_live_memory(handle, o));
         string_door("live_health", |o| wz_dissect_live_health(handle, o));
@@ -332,4 +341,94 @@ fn drain(handle: *mut LiveDissection) {
         }
         batch.clear();
     }
+}
+
+/// The flagged row-facts door, which moves the handle's memory on every call and
+/// so is not held to a buffer door's ask-three-times contract: each document is
+/// sized and taken, from the start and then from past its end (where the heads
+/// the first one handed out are still held), under each set of the flags, and a
+/// flag no build knows is refused with nothing stated.
+fn row_facts_since_flagged(
+    handle: *mut LiveDissection,
+    (b, n): (*const u8, usize),
+    dec: *const core::ffi::c_char,
+) {
+    /// The most bytes a document is taken into, so an input cannot make the
+    /// harness run out of memory.
+    const MOST: usize = 1 << 22;
+    for flags in [
+        0,
+        WZ_DISSECT_ROW_FACTS_CHANGED_HEADS,
+        WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+        WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
+    ] {
+        for after_seq in [0, u64::MAX] {
+            let mut needed = usize::MAX;
+            // SAFETY: a live handle, the fuzz input's bytes and a C string.
+            let rc = unsafe {
+                wz_dissect_live_row_facts_since_flagged(
+                    handle,
+                    b,
+                    n,
+                    dec,
+                    after_seq,
+                    0,
+                    flags,
+                    core::ptr::null_mut(),
+                    0,
+                    &mut needed,
+                )
+            };
+            assert!(
+                is_dissect_code(rc),
+                "live_row_facts_since_flagged: answered {rc}, a code the crate does not define"
+            );
+            if rc != WZ_DISSECT_OK {
+                assert_eq!(
+                    needed, 0,
+                    "live_row_facts_since_flagged: failed with {rc} and stated {needed}"
+                );
+                continue;
+            }
+            assert!(
+                needed > 0,
+                "live_row_facts_since_flagged: an empty document"
+            );
+            if needed > MOST {
+                continue;
+            }
+            let mut doc = vec![0u8; needed];
+            let mut held = usize::MAX;
+            // SAFETY: `doc` is writable for `needed` bytes.
+            let rc = unsafe {
+                wz_dissect_live_row_facts_take(handle, doc.as_mut_ptr(), needed, &mut held)
+            };
+            assert_eq!(rc, WZ_DISSECT_OK, "live_row_facts_take: answered {rc}");
+            assert_eq!(
+                held, needed,
+                "live_row_facts_take: held {held}, the door stated {needed}"
+            );
+        }
+    }
+    let mut needed = usize::MAX;
+    // SAFETY: as above.
+    let rc = unsafe {
+        wz_dissect_live_row_facts_since_flagged(
+            handle,
+            b,
+            n,
+            dec,
+            0,
+            0,
+            1 << 31,
+            core::ptr::null_mut(),
+            0,
+            &mut needed,
+        )
+    };
+    assert_eq!(
+        (rc, needed),
+        (WZ_DISSECT_ERR_INVALID_ARG, 0),
+        "live_row_facts_since_flagged: an unknown flag answered {rc} stating {needed}"
+    );
 }

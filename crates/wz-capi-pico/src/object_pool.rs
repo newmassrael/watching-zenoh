@@ -14,7 +14,7 @@
 //!
 //! A program that states its own counts reserves the pools before its first object: from the heap
 //! in one allocation (`zext_object_pool_reserve`) or, with the `object-pool-region` capability,
-//! over memory it hands over (`zext_object_pool_place`), whose size `zext_object_pool_bytes`
+//! over memory it hands over (`zext_object_pool_place`), whose size `zext_object_pool_storage_size`
 //! answers. A reservation is all or nothing: a refused one leaves no pool and touches no memory.
 //! The counts are read as the pools' module says: the entity counts per session, bounded by the
 //! limits a session opens under; every other count as stated, zero being none, so a program that
@@ -29,7 +29,7 @@
 //!
 //! # Reading
 //!
-//! The pools are reported by size class (`zext_object_pool_class`), the pools whose slots a
+//! The pools are reported by size class (`zext_object_pool_get_class`), the pools whose slots a
 //! class holds together, the kinds' and the payload blocks': the class's largest slot, their slots
 //! and the bytes those take (a slot is its object's own size, so the slots of one class differ),
 //! those in use, the most in use at once and the objects refused for want of a free slot, an open
@@ -51,7 +51,8 @@
 //! # Releasing
 //!
 //! `zext_object_pool_release` gives the pools up when no object is held in them and no session is
-//! open: the heap's memory is freed and the program's is the program's again, and the count of
+//! open: the memory the library reserved is given back where it came from (the heap's, or the
+//! build's pools' own, a host's pages) and the program's is the program's again, and the count of
 //! sessions they were reserved with bounds the opens no more. The next object reserves the build's
 //! pools again, unless the program reserves its own first.
 
@@ -63,15 +64,59 @@ use core::ptr;
 use core::ptr::NonNull;
 
 use crate::ffi::guarded;
-use crate::process_pool::{self, Counts, Plan, Refused, Unplanned};
+use crate::process_pool::{self, Counts, KindNotReported, Plan, Refused, Unplanned};
 use crate::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK,
 };
 use crate::sized::{Out, SizedOut};
 
 /// How many size classes the pools are reported by, the largest slot of the smallest 16 bytes and
 /// each one's twice the one before's, up to 16 KiB.
 pub const ZEXT_OBJECT_POOL_CLASSES: usize = process_pool::CLASSES;
+
+/// The numbers `zext_object_pool_get_kind` reports the pools by, as `zext.h` names them: each kind's
+/// own number, which it keeps in every build, and after the kinds the pools of payload blocks. A
+/// gap is a kind whose objects take no slot any longer.
+pub const ZEXT_OBJECT_POOL_KIND_SESSION: usize = 0;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_SAMPLE: usize = 6;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_REPLY: usize = 7;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_QUERY: usize = 8;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_CONFIG: usize = 10;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_HELLO: usize = 11;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_QUERIER: usize = 12;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_KEYEXPR: usize = 13;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_ENCODING: usize = 14;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_GET: usize = 15;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET: usize = 16;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_DECL_WATCH: usize = 18;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER: usize = 19;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER: usize = 20;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER: usize = 21;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER: usize = 22;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK: usize = 23;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK: usize = 24;
+/// See [`ZEXT_OBJECT_POOL_KIND_SESSION`].
+pub const ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK: usize = 25;
+/// How many numbers the kinds and the pools of payload blocks take.
+pub const ZEXT_OBJECT_POOL_KINDS: usize = process_pool::KIND_NUMBERS;
 
 /// How many of each object the program holds at once, as it states them to reserve the pools.
 ///
@@ -243,7 +288,7 @@ impl zext_object_pool_counts_t {
 }
 
 /// The pools of one size class, the kinds whose slots it holds together, as
-/// `zext_object_pool_class` reports them, into a struct the program sized (`crate::sized`).
+/// `zext_object_pool_get_class` reports them, into a struct the program sized (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_object_pool_class_t {
@@ -282,6 +327,49 @@ impl Default for zext_object_pool_class_t {
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_object_pool_class_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
+/// The pool of one kind of object, or of one size of payload block, alone, as
+/// `zext_object_pool_get_kind` reports it, into a struct the program sized (`crate::sized`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_object_pool_kind_t {
+    /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
+    /// wrote.
+    pub struct_size: usize,
+    /// The bytes of one slot of the pool: its object's own size, rounded up to 16 bytes.
+    pub slot_bytes: usize,
+    /// Its slots; zero while no pool is reserved.
+    pub slots: usize,
+    /// The slots holding an object now.
+    pub in_use: usize,
+    /// The most slots that held an object at once since the reservation.
+    pub high_water: usize,
+    /// The objects it refused for want of a free slot since the reservation, and the opens refused
+    /// for stating more of a held value than its slots.
+    pub refused: usize,
+    /// The bytes its slots take; zero while no pool is reserved.
+    pub bytes: usize,
+}
+
+impl Default for zext_object_pool_kind_t {
+    /// Nothing reported, in a struct of this build's size.
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            slot_bytes: 0,
+            slots: 0,
+            in_use: 0,
+            high_water: 0,
+            refused: 0,
+            bytes: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_object_pool_kind_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
@@ -348,25 +436,25 @@ unsafe fn planned(counts: *const zext_object_pool_counts_t) -> Result<(Plan, usi
     Ok((plan, stated.sessions))
 }
 
-/// The bytes the pools of `counts` take, in `out_bytes` (zero on every error): what memory a
+/// The bytes the pools of `counts` take, in `out` (zero on every error): what memory a
 /// program hands `zext_object_pool_place`. `Z_OK`; `Z_ERR_NULL` for a NULL argument;
 /// `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make no pool (a count left at zero whose limit
 /// holds no bound, or no slot at all); `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for more than the address
 /// space holds; `Z_EINVAL` for a `struct_size` short of the counts up to `encodings`, or for a
 /// `payload_bytes` not zero.
 #[no_mangle]
-pub unsafe extern "C" fn zext_object_pool_bytes(
+pub unsafe extern "C" fn zext_object_pool_storage_size(
     counts: *const zext_object_pool_counts_t,
-    out_bytes: *mut usize,
+    out: *mut usize,
 ) -> ZResult {
     guarded(|| {
-        if out_bytes.is_null() {
+        if out.is_null() {
             return Z_ERR_NULL;
         }
-        *out_bytes = 0;
+        *out = 0;
         match planned(counts).and_then(|(plan, _)| plan.bytes().map_err(code_of)) {
             Ok(bytes) => {
-                *out_bytes = bytes;
+                *out = bytes;
                 Z_OK
             }
             Err(code) => code,
@@ -397,7 +485,7 @@ pub unsafe extern "C" fn zext_object_pool_reserve(
 /// `Z_OK`; `Z_ERR_NULL` for a NULL argument; `_Z_ERR_CONFIG_INVALID_VALUE` for counts that make
 /// no pool; `Z_EINVAL` for a `base` not aligned to 16 bytes, when pools are reserved already, or
 /// for a `struct_size` short of the counts up to `encodings` or a `payload_bytes` not zero;
-/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a `len` under what `zext_object_pool_bytes` answers. A
+/// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for a `len` under what `zext_object_pool_storage_size` answers. A
 /// refused call writes nothing at `base`.
 #[cfg(feature = "object-pool-region")]
 #[no_mangle]
@@ -433,7 +521,7 @@ pub unsafe extern "C" fn zext_object_pool_place(
 /// `Z_ERR_NULL` for a NULL `out`; `Z_EINVAL` for a `class` past the last, or for a `struct_size`
 /// short of the struct, nothing written then.
 #[no_mangle]
-pub unsafe extern "C" fn zext_object_pool_class(
+pub unsafe extern "C" fn zext_object_pool_get_class(
     class: usize,
     out: *mut zext_object_pool_class_t,
 ) -> ZResult {
@@ -459,8 +547,43 @@ pub unsafe extern "C" fn zext_object_pool_class(
     })
 }
 
-/// Give the pools up, so that the next object reserves the build's again: the heap's memory is
-/// freed, a program's is the program's again, and the count of sessions they were reserved with
+/// The pool of the kind `kind` names (a `ZEXT_OBJECT_POOL_KIND_*`) alone, in `out`: the bytes of
+/// one of its slots, and while pools are reserved its slots and their bytes, those in use, the
+/// most in use at once and the objects it refused. `Z_OK`; `Z_ERR_NULL` for a NULL `out`;
+/// `Z_EINVAL` for a `struct_size` short of the struct, or a number no kind has (past the last,
+/// or a gap), nothing written then; `ZEXT_ERR_UNSUPPORTED` for a kind this build keeps no pool
+/// of, nothing written.
+#[no_mangle]
+pub unsafe extern "C" fn zext_object_pool_get_kind(
+    kind: usize,
+    out: *mut zext_object_pool_kind_t,
+) -> ZResult {
+    guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        let report = match process_pool::kind_report(kind) {
+            Ok(report) => report,
+            Err(KindNotReported::NoSuchKind) => return Z_EINVAL,
+            Err(KindNotReported::NotKept) => return ZEXT_ERR_UNSUPPORTED,
+        };
+        out.put(&zext_object_pool_kind_t {
+            struct_size: 0,
+            slot_bytes: report.slot_bytes,
+            slots: report.slots,
+            in_use: report.in_use,
+            high_water: report.high_water,
+            refused: report.refused,
+            bytes: report.bytes,
+        });
+        Z_OK
+    })
+}
+
+/// Give the pools up, so that the next object reserves the build's again: the memory the library
+/// reserved is given back where it came from (the heap's, or the build's pools' own, a host's
+/// pages), a program's is the program's again, and the count of sessions they were reserved with
 /// no longer bounds the opens. `Z_OK`, also when none are reserved; `Z_EINVAL` while an object is
 /// held in them or a session is open, which keeps them.
 #[no_mangle]
@@ -695,7 +818,7 @@ mod tests {
             assert_eq!(unsafe { stated(&counts) }, Err(Z_EINVAL), "{short}");
             let mut bytes = 7usize;
             // SAFETY: both arguments are live locals.
-            let code = unsafe { zext_object_pool_bytes(&counts, &mut bytes) };
+            let code = unsafe { zext_object_pool_storage_size(&counts, &mut bytes) };
             assert_eq!((code, bytes), (Z_EINVAL, 0), "{short}");
         }
         // SAFETY: a null pointer is the case under test.
@@ -709,7 +832,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_object_pool_class_t, _>(
             |out| {
                 // SAFETY: `out` is a live struct of this build's size.
-                unsafe { zext_object_pool_class(0, out) }
+                unsafe { zext_object_pool_get_class(0, out) }
             },
             Z_EINVAL,
         );
@@ -737,7 +860,7 @@ mod tests {
         assert_ne!(stating.payload_bytes, 0);
         let mut bytes = 7usize;
         // SAFETY: both arguments are live locals.
-        let code = unsafe { zext_object_pool_bytes(&stating, &mut bytes) };
+        let code = unsafe { zext_object_pool_storage_size(&stating, &mut bytes) };
         assert_eq!((code, bytes), (Z_EINVAL, 0));
         // SAFETY: a live local; refused before anything is reserved.
         assert_eq!(unsafe { zext_object_pool_reserve(&stating) }, Z_EINVAL);
@@ -766,8 +889,144 @@ mod tests {
         let nothing = zext_object_pool_counts_t::default();
         let mut bytes = 7usize;
         // SAFETY: both arguments are live locals.
-        let code = unsafe { zext_object_pool_bytes(&nothing, &mut bytes) };
+        let code = unsafe { zext_object_pool_storage_size(&nothing, &mut bytes) };
         assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
         assert_eq!(bytes, 0);
+    }
+
+    /// A short struct is refused untouched, before the kind is read. Turned red by a door that
+    /// writes a struct shorter than its own.
+    #[test]
+    fn a_short_kind_struct_is_refused_untouched() {
+        crate::sized::a_short_struct_is_refused_untouched::<zext_object_pool_kind_t, _>(
+            |out| {
+                // SAFETY: `out` is a live struct of this build's size.
+                unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_CONFIG, out) }
+            },
+            Z_EINVAL,
+        );
+    }
+
+    /// A NULL struct, a gap and a number past the last are refused, the struct left as it was; a
+    /// kind this build keeps no pool of answers unsupported. Turned red by a gap read as a kind,
+    /// or a struct written for a refused number.
+    #[test]
+    fn a_number_no_kept_kind_has_is_refused() {
+        // SAFETY: null is the case the door handles itself.
+        assert_eq!(
+            unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SAMPLE, ptr::null_mut()) },
+            Z_ERR_NULL
+        );
+        for gap in [1, 5, 9, 17, ZEXT_OBJECT_POOL_KINDS, usize::MAX] {
+            let mut out = zext_object_pool_kind_t {
+                in_use: 7,
+                ..Default::default()
+            };
+            // SAFETY: `out` is a live struct of this build's size.
+            assert_eq!(
+                unsafe { zext_object_pool_get_kind(gap, &mut out) },
+                Z_EINVAL,
+                "{gap}"
+            );
+            assert_eq!(out.in_use, 7, "nothing written for {gap}");
+        }
+        #[cfg(not(feature = "engine-tokio"))]
+        {
+            let mut out = zext_object_pool_kind_t::default();
+            // SAFETY: `out` is a live struct of this build's size.
+            let code =
+                unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut out) };
+            assert_eq!(
+                code, ZEXT_ERR_UNSUPPORTED,
+                "a session of the cooperative engine lies in its own arena"
+            );
+        }
+    }
+
+    /// A kept kind is reported in a struct of the door's size, its slot the size of its object.
+    /// Turned red by a report of another pool's slot.
+    #[test]
+    fn a_kept_kind_reports_its_own_slot() {
+        let mut out = zext_object_pool_kind_t {
+            struct_size: size_of::<zext_object_pool_kind_t>(),
+            ..Default::default()
+        };
+        // SAFETY: `out` is a live struct of this build's size.
+        let code = unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_CONFIG, &mut out) };
+        assert_eq!(code, Z_OK);
+        assert_eq!(out.struct_size, size_of::<zext_object_pool_kind_t>());
+        assert_eq!(
+            out.slot_bytes,
+            size_of::<crate::config::ConfigState>().next_multiple_of(process_pool::SLOT_ALIGN)
+        );
+        assert_eq!(out.bytes, out.slots * out.slot_bytes);
+    }
+
+    /// Each number the header names is the kind's own, and the pools of payload blocks follow the
+    /// kinds; a kind whose objects lie in its session's arena (every entity of the cooperative
+    /// engine) is no pool's. Turned red by a constant moved off its kind.
+    #[test]
+    fn the_kind_numbers_are_the_kinds_own() {
+        use crate::object_slot::Kind;
+        let pool = |number| process_pool::pool_of_kind(number);
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_SAMPLE),
+            Ok(Kind::Sample as usize)
+        );
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_CONFIG),
+            Ok(Kind::Config as usize)
+        );
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_KEYEXPR),
+            Ok(Kind::Keyexpr as usize)
+        );
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_ENCODING),
+            Ok(Kind::Encoding as usize)
+        );
+        #[cfg(feature = "query")]
+        assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_REPLY), Ok(Kind::Reply as usize));
+        #[cfg(feature = "queryable")]
+        assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_QUERY), Ok(Kind::Query as usize));
+        #[cfg(all(feature = "engine-tokio", feature = "query"))]
+        {
+            assert_eq!(
+                pool(ZEXT_OBJECT_POOL_KIND_QUERIER),
+                Ok(Kind::Querier as usize)
+            );
+            assert_eq!(pool(ZEXT_OBJECT_POOL_KIND_GET), Ok(Kind::Get as usize));
+        }
+        #[cfg(all(feature = "engine-tokio", feature = "advanced"))]
+        assert_eq!(
+            pool(ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER),
+            Ok(Kind::AdvancedPublisher as usize)
+        );
+        #[cfg(not(feature = "engine-tokio"))]
+        for in_arena in [
+            ZEXT_OBJECT_POOL_KIND_SESSION,
+            ZEXT_OBJECT_POOL_KIND_QUERIER,
+            ZEXT_OBJECT_POOL_KIND_GET,
+            ZEXT_OBJECT_POOL_KIND_LIVELINESS_GET,
+            ZEXT_OBJECT_POOL_KIND_DECL_WATCH,
+            ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER,
+            ZEXT_OBJECT_POOL_KIND_ADVANCED_PUBLISHER,
+            ZEXT_OBJECT_POOL_KIND_ADVANCED_SUBSCRIBER,
+            ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER,
+        ] {
+            assert_eq!(pool(in_arena), Err(KindNotReported::NotKept), "{in_arena}");
+        }
+        let blocks = [
+            ZEXT_OBJECT_POOL_KIND_SMALL_PAYLOAD_BLOCK,
+            ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
+            ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK,
+        ];
+        assert_eq!(blocks, [23, 24, 25]);
+        assert_eq!(ZEXT_OBJECT_POOL_KINDS, 26);
+        assert!(blocks.iter().all(|&number| pool(number).is_ok()));
+        assert!(matches!(
+            pool(ZEXT_OBJECT_POOL_KIND_HELLO),
+            Ok(_) | Err(KindNotReported::NotKept)
+        ));
     }
 }

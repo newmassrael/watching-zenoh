@@ -45,7 +45,7 @@
 //! [`ReadRoom`]: crate::round::ReadRoom
 //! [`RoundCounts`]: crate::round::RoundCounts
 
-use core::cell::{OnceCell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::convert::Infallible;
 use core::marker::PhantomData;
 use core::mem::MaybeUninit;
@@ -68,14 +68,15 @@ use crate::key_arena::{KeyRef, KeySpace, KeysLocked};
 use crate::placed::Placed;
 use crate::plane_lock::LockFamily;
 use crate::qos::CongestionControl;
-use crate::query_sink::QueryView;
+use crate::query_sink::QueryRef;
 use crate::reliability::Reliability;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::row_callback::ThreadForm;
-use crate::sample::{EncodingHint, QosLevel, SampleKind, SourceInfo};
+use crate::sample::{QosLevel, SampleKind, SourceInfo};
 use crate::session_tables::Presence;
 use crate::session_zid::ZID_MAX;
 use crate::sink::{SampleRef, SampleView};
+use crate::value_records::ReplyRef;
 
 /// A call a record of the round owes, begun on a row of the session's tables under its lock and
 /// ended once, with no lock held, after the record was handed to it or refused.
@@ -119,6 +120,9 @@ pub trait ReplyCall: RoundCall {
 pub enum DeclEventKind {
     /// A peer declared an entity.
     Declared,
+    /// A peer held a declaration when the watch was declared: told in the watch's catch-up, ahead
+    /// of every live event.
+    Initial,
     /// A peer retracted the entity it had declared.
     Undeclared,
     /// A peer has sent every declaration it held when its link came up.
@@ -136,7 +140,8 @@ pub struct DeclEvent<'a> {
     /// The id of the declaration, for a declaration and a retraction; how many events were lost,
     /// for a loss.
     pub id: u64,
-    /// The key of a declaration; empty for the others.
+    /// The key of a declaration, and of the declaration a retraction retracts where the peer's
+    /// table kept it; empty for the others.
     pub keyexpr: &'a str,
     /// The zenoh id of the peer it came from, as its link's handshake gave it, when it names one.
     pub peer: Option<&'a [u8]>,
@@ -681,6 +686,24 @@ struct HeldQuery {
     source_info: Option<SourceInfo>,
 }
 
+impl HeldQuery {
+    /// The query as each queryable it reached is handed it, every part read where `table` holds
+    /// it.
+    fn record<'t, C: RoundCalls>(&'t self, table: &'t Table<C>) -> QueryRef<'t> {
+        let bytes = |span: Span| table.bytes(span);
+        QueryRef {
+            parameters: self.parameters.map(bytes),
+            payload: self.payload.map(bytes),
+            encoding: self
+                .encoding
+                .map(|(packed_id, schema)| (packed_id, schema.map(bytes))),
+            attachment: self.attachment.map(bytes),
+            source_info: self.source_info.as_ref(),
+            ..QueryRef::new(self.rid, table.text(self.key), self.qos)
+        }
+    }
+}
+
 /// A record of the round: what it is, and the callbacks it owes, `owed` of them from `first` on.
 /// Both count callbacks of a table of at most `DELIVERY_LANE_CALLBACKS`, which a `u32` holds.
 struct Entry<C: RoundCalls> {
@@ -883,7 +906,7 @@ impl<C: RoundCalls<TablePolicy = Lent>> RoundRows<C> {
 impl<C: RoundCalls<TablePolicy = OnUse>> RoundRows<C> {
     /// The tables of a round of `counts` that take their rows at its first record, all of each
     /// table's count at once, and keep them: what a session whose tables take their memory on use
-    /// keeps in place of [`Self::lent`]'s. A record whose rows the allocator refuses is refused as
+    /// keeps in place of `RoundRows::lent`'s. A record whose rows the allocator refuses is refused as
     /// one with a part that found no place ([`RoundCounts::unplaced`]).
     pub fn counted(counts: RoundRowCounts) -> Self {
         const {
@@ -1236,7 +1259,7 @@ pub type Captured<C> =
 pub trait AnswersQueries<C: RoundCalls> {
     /// Hand `query`, which arrived on the link of `generation`, to the callback `call` was
     /// begun for, and send what it answers. The call is ended by the round.
-    fn answer_query(&self, call: &C::Queryable, query: &dyn QueryView, generation: u64);
+    fn answer_query(&self, call: &C::Queryable, query: &QueryRef<'_>, generation: u64);
 }
 
 /// The datagram of a group a record of the round reads, its first byte and its length.
@@ -2230,10 +2253,11 @@ impl<C: RoundCalls> Round<C> {
             self.released.end_reply(call);
             return;
         }
-        let held = view.keyexpr_held();
+        let view = ReplyRef::of(view);
+        let held = view.held;
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_reply(table, view, held, lending)
+            Self::place_reply(table, &view, held, lending)
         } else {
             None
         };
@@ -2324,49 +2348,42 @@ impl<C: RoundCalls> Round<C> {
     /// `view` placed in `table`; `None` when a part finds no room.
     fn place_reply(
         table: &mut Table<C>,
-        view: &dyn ReplyView,
+        view: &ReplyRef<'_>,
         held: Option<&KeyRef>,
         lending: Option<Lending>,
     ) -> Option<HeldReply> {
         let key = match held.and_then(|held| table.held_key(held)) {
             Some(key) => key,
-            None => table.place_key(view.keyexpr().as_bytes(), lending)?,
+            None => table.place_key(view.keyexpr.as_bytes(), lending)?,
         };
-        let payload = table.place(view.payload(), lending)?;
-        let attachment = match view.attachment() {
+        let payload = table.place(view.payload, lending)?;
+        let attachment = match view.attachment {
             Some(part) => Some(table.place(part, lending)?),
             None => None,
         };
-        let encoding = match view.put_encoding().or_else(|| view.err_encoding()) {
+        let encoding = match view.encoding {
             Some((id, Some(schema))) => Some((id, Some(table.place(schema, lending)?))),
             Some((id, None)) => Some((id, None)),
             None => None,
         };
-        let stamp = view
-            .timestamp_parts()
-            .map(|stamp| (stamp.time, stamp.zid))
-            .or_else(|| {
-                view.timestamp()
-                    .map(|hint| (hint.time, hint.zid.as_slice()))
-            });
-        let timestamp = match stamp {
-            Some((time, zid)) => Some((Word::of(time), table.place(zid, lending)?)),
+        let timestamp = match view.timestamp {
+            Some(stamp) => Some((Word::of(stamp.time), table.place(stamp.zid, lending)?)),
             None => None,
         };
-        let responder = match view.responder() {
+        let responder = match view.responder {
             Some((zid, eid)) => Some((table.place(zid, lending)?, eid)),
             None => None,
         };
         Some(HeldReply {
-            rid: view.rid(),
-            kind: view.kind(),
-            qos: view.qos(),
+            rid: view.rid,
+            kind: view.kind,
+            qos: view.qos,
             key,
             payload,
             attachment,
             encoding,
             timestamp,
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info.cloned(),
             responder,
         })
     }
@@ -2438,7 +2455,7 @@ impl<C: RoundCalls> Round<C> {
             .is_some_and(|slot| <C::Locks as LockFamily>::with(&slot.0, |held| held.is_some()))
     }
 
-    /// Hold `view`, a query of the link of `generation`, for `call`, the call begun on the
+    /// Hold `query`, a query of the link of `generation`, for `call`, the call begun on the
     /// queryable's row it reached, each part read where it lies or written into the table: whether
     /// the round took it. A query not taken is refused and counted as a record that holds its
     /// sender, and its call is ended; the caller lets go of the hold it took on its Final.
@@ -2448,7 +2465,7 @@ impl<C: RoundCalls> Round<C> {
     pub unsafe fn offer_query(
         &self,
         call: C::Queryable,
-        view: &dyn QueryView,
+        query: &QueryRef<'_>,
         generation: u64,
     ) -> bool {
         // SAFETY: the caller's contract.
@@ -2463,11 +2480,11 @@ impl<C: RoundCalls> Round<C> {
         // do: a query is one record whatever the queryables it reaches.
         let joins = match table.entries.last() {
             Some(Entry {
-                what: Held::Query(query),
+                what: Held::Query(held),
                 ..
             }) => {
-                let query = <C::Queries as Presence>::read::<HeldQuery>(query);
-                query.rid == view.rid() && query.generation.get() == generation
+                let held = <C::Queries as Presence>::read::<HeldQuery>(held);
+                held.rid == query.rid && held.generation.get() == generation
             }
             _ => false,
         };
@@ -2491,7 +2508,7 @@ impl<C: RoundCalls> Round<C> {
         }
         // Rows the allocator refused are a place not found.
         let placed = if Self::take_rows(table) {
-            Self::place_query(table, view, generation, lending)
+            Self::place_query(table, query, generation, lending)
         } else {
             None
         };
@@ -2532,34 +2549,34 @@ impl<C: RoundCalls> Round<C> {
     /// `view` placed in `table`; `None` when a part finds no place.
     fn place_query(
         table: &mut Table<C>,
-        view: &dyn QueryView,
+        view: &QueryRef<'_>,
         generation: u64,
         lending: Option<Lending>,
     ) -> Option<HeldQuery> {
-        let key = table.place_key(view.keyexpr().as_bytes(), lending)?;
+        let key = table.place_key(view.keyexpr.as_bytes(), lending)?;
         let mut part = |bytes: Option<&[u8]>| match bytes {
             Some(bytes) => table.place(bytes, lending).map(Some),
             None => Some(None),
         };
-        let parameters = part(view.parameters())?;
-        let payload = part(view.payload())?;
-        let attachment = part(view.attachment())?;
+        let parameters = part(view.parameters)?;
+        let payload = part(view.payload)?;
+        let attachment = part(view.attachment)?;
         // Its encoding where the dispatcher read it, so a schema that lies in the datagram is read
         // there and not out of the hint the dispatcher made.
-        let encoding = match view.encoding_parts() {
+        let encoding = match view.encoding {
             Some((packed_id, schema)) => Some((packed_id, part(schema)?)),
             None => None,
         };
         Some(HeldQuery {
-            rid: view.rid(),
-            qos: view.qos(),
+            rid: view.rid,
+            qos: view.qos,
             generation: Word::of(generation),
             key,
             parameters,
             payload,
             attachment,
             encoding,
-            source_info: view.source_info().cloned(),
+            source_info: view.source_info.cloned(),
         })
     }
 
@@ -2846,13 +2863,9 @@ impl<C: RoundCalls> Round<C> {
                         // first in its drop, and no delivery runs past its drop's start
                         // (`Self::answer_queries_with`).
                         let answering = unsafe { answering.as_ref() };
-                        let view = RoundQuery {
-                            query,
-                            table,
-                            encoding: OnceCell::new(),
-                        };
+                        let record = query.record(table);
                         for call in owed.iter().filter_map(Owed::query) {
-                            answering.answer_query(call, &view, query.generation.get());
+                            answering.answer_query(call, &record, query.generation.get());
                         }
                     }
                 }
@@ -2904,59 +2917,6 @@ impl<C: RoundCalls> Round<C> {
             })
             .count();
         (samples, lent)
-    }
-}
-
-/// A query of the round, read where its parts lie: what each queryable it reached is handed.
-struct RoundQuery<'t, C: RoundCalls> {
-    query: &'t HeldQuery,
-    table: &'t Table<C>,
-    /// The encoding as the hint a queryable reads it by, made from the table's parts the first
-    /// time one asks for it.
-    encoding: OnceCell<EncodingHint>,
-}
-
-impl<C: RoundCalls> QueryView for RoundQuery<'_, C> {
-    fn keyexpr(&self) -> &str {
-        self.table.text(self.query.key)
-    }
-
-    fn parameters(&self) -> Option<&[u8]> {
-        self.query.parameters.map(|span| self.table.bytes(span))
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        self.query.attachment.map(|span| self.table.bytes(span))
-    }
-
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.query.source_info.as_ref()
-    }
-
-    fn payload(&self) -> Option<&[u8]> {
-        self.query.payload.map(|span| self.table.bytes(span))
-    }
-
-    fn encoding(&self) -> Option<&EncodingHint> {
-        let (packed_id, schema) = self.query.encoding?;
-        crate::once_built::get_or_build(&self.encoding, || EncodingHint {
-            packed_id,
-            schema: schema.map(|span| self.table.bytes(span).to_vec()),
-        })
-    }
-
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.query
-            .encoding
-            .map(|(packed_id, schema)| (packed_id, schema.map(|span| self.table.bytes(span))))
-    }
-
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.query.rid
-    }
-
-    fn qos(&self) -> QosLevel {
-        self.query.qos
     }
 }
 

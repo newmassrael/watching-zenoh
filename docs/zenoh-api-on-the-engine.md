@@ -870,7 +870,7 @@ Each lands whole with its surface lines, tests and faults in one round.
   The query side is the same stack on the other two messages that carry it, as the last extension
   of a Request and of a Response: `QueryOptions::with_ts_stack` gives a get the stack of its
   loopback leg and that of the Request that leaves; a queryable is shown the stack its query
-  arrived with (`QueryView::ts_stack`), which the session completes with its routing, when the
+  arrived with (`QueryRef::ts_stack`), which the session completes with its routing, when the
   query came in over a link, and its receive; every reply and error reply a queryable stages
   starts from that stack and records its send, and its routing when the query was a remote one
   (`ReplyOut::with_ts_stack`, then the Response builders); and the reply is handed to the getter

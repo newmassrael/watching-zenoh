@@ -138,8 +138,9 @@ transport-multicast = [
 # The group's send socket holds the datagram it had no room for and the send returns, the next ask
 # for room offering it first (`group_drive::GroupDriver`): a behaviour, which implies nothing.
 # Off, the send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks.
-# The held datagram's lane is read back off its head by the session core's receive decode, which
-# the storage profile carries.
+# A driver holds unless its holder tells it otherwise (`GroupLinkDriver::with_send_hold`), so an
+# image selects the hold by its build and a session by its policy. The held datagram's lane is
+# read back off its head by the session core's receive decode, which the storage profile carries.
 multicast-send-hold = ["wz-session-core/storage-profile"]
 # The group's batch window (`GroupTxStage::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
@@ -326,7 +327,7 @@ wz-workload = { path = "../wz-workload", default-features = false }
 
 [dev-dependencies]
 # critical-section's std impl backs CoopRuntime's critical_section::Mutex, this
-# crate's own sections (`cs::with` without `host-lock`) and the portable-atomic
+# crate's own sections (`cs::with` without `single-context`) and the portable-atomic
 # polyfill on the host test path.
 critical-section = { version = "1", features = ["std"] }
 # Builds the Push / Request records the shell's tests feed the observer.

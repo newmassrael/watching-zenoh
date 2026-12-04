@@ -80,6 +80,63 @@ pub trait RecordHand {
     fn owes(&self) -> bool {
         false
     }
+
+    /// Whether this hand judges the records it is handed ([`Self::admit`]), as a host's sink
+    /// does ([`EventSink::judges`]): a hand that states an ingress answers `true`. Defaults to
+    /// `false`, so a hand with no policy has no record's facts read.
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        false
+    }
+
+    /// Whether the record whose facts are `facts` is handed at all, asked once for each record
+    /// before it is handed and only of a hand that judges ([`EventSink::admit`]). Defaults to
+    /// handing it as it was read.
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, _facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        crate::driver_loop::Admission::Deliver
+    }
+}
+
+/// A hand lent as a reference, or as an object a host hands its read, is the hand it lends.
+impl<H: RecordHand + ?Sized> RecordHand for &mut H {
+    fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+        (**self).record(record);
+    }
+
+    fn event(&mut self, event: IterationEvent<'_, '_>) {
+        (**self).event(event);
+    }
+
+    fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
+        (**self).fragment(fragment);
+    }
+
+    fn end_records(&mut self) {
+        (**self).end_records();
+    }
+
+    fn takes_another(&mut self) -> bool {
+        (**self).takes_another()
+    }
+
+    fn reads_on(&self) -> bool {
+        (**self).reads_on()
+    }
+
+    fn owes(&self) -> bool {
+        (**self).owes()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        (**self).judges()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        (**self).admit(facts)
+    }
 }
 
 /// The receive of one face as its walk drives it: the face's link, its link session and the
@@ -106,6 +163,14 @@ pub trait FaceRx {
 
     /// Whether the link holds input it already took from its stack.
     fn holds_input(&self) -> bool;
+
+    /// Whether what the link holds includes a whole unit the next take hands over with no read
+    /// of its stack: what a run goes on through past its first unit. A stream link whose last
+    /// read filled its buffer holds input whose rest is still in the stack, which only a read
+    /// brings. Provided as [`Self::holds_input`], for a link whose input is held a unit at a time.
+    fn holds_whole_unit(&self) -> bool {
+        self.holds_input()
+    }
 
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
     /// its walk, the face's life bringing the link up at its next look.
@@ -175,12 +240,15 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// Walk `input` at `now_ms`, each record handed to `hand` before the next is read.
     ///
     /// A run of what the link holds goes on, on a link whose session was established before the
-    /// walk, through every unit the link already took from its stack: the wait and the look at the
-    /// life are paid once for what one receive brought, as zenoh-pico's read of a peer's socket
-    /// processes what the read left behind its first batch before it waits again
+    /// walk, through every whole unit the link already took from its stack: the wait and the look
+    /// at the life are paid once for what one receive brought, as zenoh-pico's read of a peer's
+    /// socket processes what the read left behind its first batch before it waits again
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
-    /// `static z_result_t _zp_unicast_process_peer_event(`). A run that took nothing serves the
-    /// session, which tells it of a link that is gone.
+    /// `static z_result_t _zp_unicast_process_peer_event(`). Past its first unit the run reads
+    /// nothing more of the stack ([`FaceRx::holds_whole_unit`]), as that read takes one receive
+    /// of each peer in turn: a peer that keeps its stream full would otherwise hold the run, and
+    /// the read of every other face of the session, for as long as it sends. A run that took
+    /// nothing serves the session, which tells it of a link that is gone.
     pub fn walk<H: RecordHand>(
         &mut self,
         input: ReadInput<'_>,
@@ -262,7 +330,7 @@ fn walk_rx<R: FaceRx, H: RecordHand>(
                 return Walked::Ended;
             }
         }
-        if sink.hand.owes() || !settled || !rx.holds_input() || !sink.hand.reads_on() {
+        if sink.hand.owes() || !settled || !rx.holds_whole_unit() || !sink.hand.reads_on() {
             break;
         }
         let (at, due_now) = rx.time_now();
@@ -308,6 +376,10 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
         (**self).holds_input()
     }
 
+    fn holds_whole_unit(&self) -> bool {
+        (**self).holds_whole_unit()
+    }
+
     fn established(&self) -> bool {
         (**self).established()
     }
@@ -347,6 +419,16 @@ impl<H: RecordHand + ?Sized> EventSink for HandSink<'_, H> {
 
     fn end_records(&mut self) {
         self.hand.end_records();
+    }
+
+    #[cfg(feature = "alloc")]
+    fn judges(&self) -> bool {
+        self.hand.judges()
+    }
+
+    #[cfg(feature = "alloc")]
+    fn admit(&mut self, facts: &crate::judged::JudgedFacts<'_>) -> crate::driver_loop::Admission {
+        self.hand.admit(facts)
     }
 }
 
@@ -687,6 +769,88 @@ mod tests {
         );
     }
 
+    /// A face's receive over a stream its peer keeps full: each read of the stack brings
+    /// `per_read` whole units and the part of one more, so the buffer it fills holds input whose
+    /// rest is still in the stack until the stack's `left` units are read.
+    struct Streamed {
+        per_read: usize,
+        left: usize,
+        whole: usize,
+        reads: usize,
+    }
+
+    impl FaceRx for Streamed {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            _sink: &mut F,
+        ) {
+        }
+
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
+            if self.whole == 0 {
+                if self.left == 0 {
+                    return false;
+                }
+                let brought = self.per_read.min(self.left);
+                self.left -= brought;
+                self.whole = brought;
+                self.reads += 1;
+            }
+            self.whole -= 1;
+            sink.event(IterationEvent::AppWake);
+            true
+        }
+
+        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
+        fn holds_input(&self) -> bool {
+            self.whole > 0 || self.left > 0
+        }
+
+        fn holds_whole_unit(&self) -> bool {
+            self.whole > 0
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+    }
+
+    /// A run over a stream its peer keeps full takes what one read of the stack brought and
+    /// leaves the rest held for the next walk, so the read of a session with many faces turns to
+    /// the next face, as zenoh-pico's read takes one receive of each peer in turn. The CONTROL is
+    /// the next walk, which reads the stack again and takes what that read brought. Turned red by
+    /// a run that goes on while its link holds input still to be read from the stack
+    /// (`holds_input` in the place of `holds_whole_unit` in `walk_rx`, or a `&mut` receive that
+    /// does not pass `holds_whole_unit` on): it takes every unit the peer sends, and a listener's
+    /// other faces wait for as long as that peer sends, their queries past their timeouts.
+    #[test]
+    fn a_run_takes_what_one_read_of_the_stack_brought() {
+        let mut rx = Streamed {
+            per_read: 3,
+            left: 1_000,
+            whole: 0,
+            reads: 0,
+        };
+        let mut hand = Hand::default();
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), 3, "the units one read brought");
+        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), 6, "CONTROL: the next walk reads on");
+        assert_eq!((rx.reads, rx.left), (2, 994));
+        assert!(rx.holds_input(), "the rest is held for the next walk");
+        assert_eq!(hand.handed, 6, "each unit handed once");
+    }
+
     /// A record that owes calls stops the walk after it, and the resume hands the rest. Turned
     /// red by a walk that reads the next unit before the calls owed are made, or that serves the
     /// session in their place.
@@ -772,6 +936,154 @@ mod tests {
             Some(Walked::Done)
         );
         assert_eq!(read.rx().served, 1, "a walk that took nothing served");
+    }
+
+    /// A receive whose every datagram is one record lent, a declaration, handed through the walk's
+    /// sink as the one receive walk hands a record it read (`report_lent_record`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    struct Declares;
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl FaceRx for Declares {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            sink: &mut F,
+        ) {
+            use sce_forge_runtime::codec::SceCursor;
+            let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
+                .expect("build")
+                .try_as_borrowed()
+                .expect("a borrowed view")
+                .encode_to_vec();
+            let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
+                .expect("it decodes");
+            crate::driver_loop::report_lent_record(
+                crate::network_message::WalkedRecord::Lent(
+                    crate::driver_loop::RecordView::Declare(&declare),
+                ),
+                crate::driver_loop::RecordPlace::of_frame(true, 0, crate::qos::Priority::DEFAULT),
+                sink,
+            );
+        }
+
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
+        fn holds_input(&self) -> bool {
+            false
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+    }
+
+    /// A hand that judges every record, refusing each where `refuses`, and counts what it is
+    /// handed.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    struct Judges {
+        judges: bool,
+        refuses: bool,
+        asked: usize,
+        handed: usize,
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl RecordHand for Judges {
+        fn record(&mut self, _record: InPlaceRecord<'_, '_>) {
+            self.handed += 1;
+        }
+
+        fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+        fn judges(&self) -> bool {
+            self.judges
+        }
+
+        fn admit(
+            &mut self,
+            _facts: &crate::judged::JudgedFacts<'_>,
+        ) -> crate::driver_loop::Admission {
+            self.asked += 1;
+            if self.refuses {
+                crate::driver_loop::Admission::Drop
+            } else {
+                crate::driver_loop::Admission::Deliver
+            }
+        }
+    }
+
+    /// A hand's judgement is asked through the walk, the hand lent as an object as a host lends
+    /// its read: a hand that refuses every record is handed none of a batch, one that admits it is
+    /// handed it after it was asked, and one that judges nothing is handed it unasked (CONTROL).
+    /// Turned red by a walk's sink that does not hand the hand's `judges` or `admit` on
+    /// (`HandSink`), which hands the refused record too, or a lent hand that answers its own
+    /// defaults rather than the hand's (`RecordHand for &mut H`).
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    #[test]
+    fn a_hosts_judgement_is_asked_through_the_walk() {
+        for (judges, refuses, asked, handed) in [
+            (false, false, 0, 1),
+            (true, false, 1, 1),
+            (true, true, 1, 0),
+        ] {
+            let mut hand = Judges {
+                judges,
+                refuses,
+                asked: 0,
+                handed: 0,
+            };
+            let lent: &mut dyn RecordHand = &mut hand;
+            let mut rx = Declares;
+            let mut read = FaceRead::over(&mut rx);
+            let walked = read.walk(
+                ReadInput::Batch(LentDatagram::bytes(&[0])),
+                0,
+                &mut &mut *lent,
+            );
+            assert_eq!(walked, Walked::Done);
+            assert_eq!(
+                (hand.asked, hand.handed),
+                (asked, handed),
+                "judges: {judges}, refuses: {refuses}"
+            );
+        }
     }
 
     /// Turned red by a sink that hands the receive another record of a frame after one that owes.

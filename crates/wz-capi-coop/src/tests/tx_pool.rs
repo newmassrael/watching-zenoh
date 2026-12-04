@@ -6,7 +6,9 @@
 //! another link that may be dropped is dropped without a wait, and one that may not waits for a
 //! slot with nothing of the session held, on the slow link's room for the rest of its
 //! `wait_before_close` and not on a clock, and is sent, not lost, once the slow stream takes the
-//! rest.
+//! rest. That wait is the probe stage's, which a session runs only under its `tx-probe` policy:
+//! the publisher here states it on, and a build whose policy has only off has no such publish to
+//! try.
 //!
 //! The system layer (`docs/deterministic-tests.md` section 4): the kernel's stream buffers are the
 //! subject, so the slow stream fills over the host's sockets. Every verdict is a state the sessions
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::{SessionDrive, SessionEngine, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
-use wz_runtime_coop::session_drive::{LinkOpenError, WaitedByOwner};
+use wz_runtime_coop::session_drive::LinkOpenError;
 use wz_runtime_coop::stream_link::{NoDial, StreamDial};
 use wz_runtime_posix::net::PosixUdpSocket;
 use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpSocket};
@@ -38,6 +40,8 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
+#[cfg(feature = "threads")]
+use super::host_links;
 #[cfg(not(feature = "threads"))]
 use super::one_thread::OwnThread;
 #[cfg(feature = "threads")]
@@ -84,8 +88,7 @@ impl StreamDial for SlowReader {
 
 /// The slow peer's links: the host's, their streams dialled by [`SlowReader`], held as the engine's
 /// form holds a link and waited for by their owner.
-type SlowLinks =
-    IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount, WaitedByOwner>;
+type SlowLinks = IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount>;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
 fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, PosixClock>> {
@@ -132,6 +135,27 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
     engine
 }
 
+/// [`stepped`] under the session's `tx-probe` policy on, whose blocking publish to a short pool
+/// probes the faces and waits for a slot with nothing of the session held. The module's build
+/// carries the probe stage, so its policy admits on.
+#[cfg(feature = "threads")]
+fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_tx_probe(wz_session_core::policy::TxProbe::On)
+        .expect("a build carrying tx-probe admits it on");
+    let engine = Engine::open_with_policy(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        config,
+        policy,
+    )
+    .expect("the session opens");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    engine
+}
+
 /// A listener of one outbound slot holds two faces: a good peer, which came first, and a slow one
 /// that stops reading. The slow peer's stream is filled until its link holds the slot for a frame
 /// it has not finished, and the publisher's read task is stopped there, so nothing but a publish
@@ -139,7 +163,8 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 /// wait, and a blocking one waits for the slot without holding the session, on the slow link's
 /// room for the rest of its `wait_before_close`, while the session answers. Once the slow peer
 /// reads again the blocking publish is sent: the good peer hears it, and never the dropped one,
-/// which was published before it on the same stream.
+/// which was published before it on the same stream. Turned red by a publisher whose probe stage
+/// is not turned on by its policy (`probes`).
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
@@ -149,7 +174,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         // A build that keeps the build's value alone has no pool of one slot to try.
         return;
     }
-    let publisher = stepped(CoopConfig {
+    let publisher = stepped_probing(CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],

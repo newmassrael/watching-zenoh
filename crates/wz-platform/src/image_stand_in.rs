@@ -271,7 +271,12 @@ extern "C" fn wz_os_sleep_ms(ms: u32) {
 
 #[cfg(test)]
 mod tests {
-    use crate::os::{spawn, StaticCondvar, StaticMutex};
+    use crate::os::{
+        mutex_in, mutex_place_in, spawn, KernelLock, Mutex, StaticCondvar, StaticMutex,
+    };
+    use core::mem::MaybeUninit;
+    use core::ptr::NonNull;
+    use wz_host_sync::RawMutex;
 
     static RAISED: StaticMutex<bool> = StaticMutex::new(false);
     static TOLD: StaticCondvar = StaticCondvar::new();
@@ -299,5 +304,62 @@ mod tests {
         drop(guard);
         thread.join();
         assert!(mutex.try_lock().is_some(), "let go by both threads");
+    }
+
+    /// The kernel arm's typed lock is the in-place lock over the kernel's mutex, made in its place:
+    /// a take holds it (a try is refused), its release lets it go with what the hold wrote, a
+    /// called take holds it the same way, and it says a take can wait for another thread. Turned
+    /// red by a try that does not ask the kernel (a held mutex is given) or a release that does not
+    /// reach the kernel's unlock (the try after it is refused).
+    #[test]
+    fn a_kernel_lock_made_in_its_place_is_taken_and_let_go_through_the_typed_lock() {
+        let mut place = MaybeUninit::<Mutex<u32>>::uninit();
+        // SAFETY: the place is this frame's, unmoved until it is dropped below.
+        unsafe { mutex_in(NonNull::from(&mut place).cast(), |value| value.write(1)) };
+        // SAFETY: made above.
+        let mutex = unsafe { place.assume_init_ref() };
+        let mut held = mutex.lock();
+        assert!(
+            mutex.try_lock().is_none(),
+            "a held kernel mutex refuses a try"
+        );
+        *held = 2;
+        drop(held);
+        assert_eq!(
+            mutex.try_lock().map(|value| *value),
+            Some(2),
+            "let go, with what the hold wrote"
+        );
+        let called = mutex.lock_called();
+        assert!(mutex.try_lock().is_none(), "a called take holds it too");
+        drop(called);
+        const _: () = assert!(<KernelLock as RawMutex>::WAITS);
+        // SAFETY: made in `place`, dropped once, there.
+        unsafe { place.assume_init_drop() };
+    }
+
+    /// A kernel mutex made in two steps (`mutex_place_in`) is made before its value is written, and
+    /// holds the value written after at the place handed back, inside its own. Turned red by a
+    /// place handed back outside the mutex, or a mutex made held.
+    #[test]
+    fn a_kernel_lock_made_in_two_steps_holds_what_was_written_at_its_place() {
+        let mut place = MaybeUninit::<Mutex<u64>>::uninit();
+        let start = place.as_ptr() as usize;
+        // SAFETY: the place is this frame's, unmoved until it is dropped below; the value is
+        // written before the mutex is reached.
+        let value = unsafe { mutex_place_in(NonNull::from(&mut place).cast::<Mutex<u64>>()) };
+        let at = value.as_ptr() as usize;
+        assert!(
+            at >= start
+                && at + core::mem::size_of::<u64>() <= start + core::mem::size_of::<Mutex<u64>>(),
+            "the value's place lies in the mutex's place"
+        );
+        // SAFETY: the place handed back, written once before the mutex is reached.
+        unsafe { value.as_ptr().write(7) };
+        // SAFETY: made above, its value written.
+        let mutex = unsafe { place.assume_init_ref() };
+        assert_eq!(mutex.try_lock().map(|value| *value), Some(7), "made free");
+        // SAFETY: made in `place`, dropped once, there.
+        unsafe { place.assume_init_drop() };
     }
 }
