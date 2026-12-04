@@ -226,8 +226,8 @@ fn top_level_semis(text: &str, lo: usize, hi: usize) -> Vec<usize> {
 fn statement_start(text: &str, block: Span, pos: usize) -> usize {
     top_level_semis(text, block.0, block.1)
         .into_iter()
-        .filter(|s| *s < pos)
-        .last()
+        .rev()
+        .find(|s| *s < pos)
         .map_or(block.0 + 1, |s| s + 1)
 }
 
