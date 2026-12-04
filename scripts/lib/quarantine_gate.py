@@ -327,7 +327,9 @@ def selftest() -> int:
     expect("an entry with no expiry is refused", kinds(no_date) == ["NO-EXPIRY"], kinds(no_date))
     # Red when the term or the calendar is not read.
     expect("a term past MAX_TERM_DAYS is refused", kinds(dict(good, expires="2027-03-06")) == ["TERM"])
-    expect("an expiry before the declaration is refused", kinds(dict(good, expires="2026-12-01")) == ["TERM"])
+    early = dict(good, expires="2026-12-01")
+    expect("an expiry before the declaration is refused", kinds(early, date(2026, 11, 30)) == ["TERM"],
+           kinds(early, date(2026, 11, 30)))
     expect("an entry past its date is refused", kinds(good, date(2027, 3, 2)) == ["EXPIRED"])
     expect("an entry on its date holds", kinds(good, date(2027, 3, 1)) == [])
     renewed = dict(good, renewals=[{"on": "2027-02-20", "until": "2027-05-01",
