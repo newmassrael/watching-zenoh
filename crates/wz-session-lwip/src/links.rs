@@ -199,7 +199,7 @@ pub(crate) fn test_net(link: Rc<LwipLink>) -> LwipLinks {
 /// (`crate::datagram::lwip_ip_links`) bound in [`test_net`].
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
 pub(crate) fn test_links(link: Rc<LwipLink>) -> crate::datagram::LwipIpLinks {
-    crate::datagram::lwip_ip_links(test_net(link), core::net::Ipv4Addr::LOCALHOST)
+    crate::datagram::lwip_ip_links(test_net(link))
 }
 
 #[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]

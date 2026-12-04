@@ -12,8 +12,6 @@
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 
-use core::net::Ipv4Addr;
-
 use wz::link_lwip::rx_sockets::SESSION_RX_SLOT_SIZE;
 use wz::link_lwip::{ipv4_addr_loopback, LwipLink, LwipUdpSocket};
 use wz::runtime_coop::ip_link::OwnedLink;
@@ -60,7 +58,7 @@ impl LwipTopology {
         let peer = LwipUdpSocket::bind(&link, PEER_PORT).expect("bind peer socket");
 
         Self {
-            links: lwip_ip_links(LwipLinks::new(link.clone()), Ipv4Addr::LOCALHOST),
+            links: lwip_ip_links(LwipLinks::new(link.clone())),
             link,
             peer,
         }

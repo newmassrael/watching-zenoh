@@ -272,10 +272,7 @@ fn run_heap() -> ! {
     let node = AdminNode::new(
         &local,
         // Each session owns its link, the engine's own over lwIP's socket.
-        Rc::new(lwip_ip_links(
-            LwipLinks::new(link.clone()),
-            core::net::Ipv4Addr::new(10, 0, 2, 15),
-        )),
+        Rc::new(lwip_ip_links(LwipLinks::new(link.clone()))),
         &CONTROL,
         &STATUS,
         NodeIdentity {

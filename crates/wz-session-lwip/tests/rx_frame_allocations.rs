@@ -83,7 +83,7 @@ fn new_links(link: Rc<LwipLink>) -> LwipIpLinks {
     let net = LwipLinks::new(link);
     #[cfg(feature = "static-link-storage")]
     let net = LwipLinks::new(link, wz_link_lwip::test_bind::session_sockets());
-    lwip_ip_links(net, std::net::Ipv4Addr::LOCALHOST)
+    lwip_ip_links(net)
 }
 
 /// Counts the allocations made BY THE CURRENT THREAD, so the parallel test

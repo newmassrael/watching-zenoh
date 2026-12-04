@@ -221,7 +221,7 @@ fn links_over(link: Rc<LwipLink>) -> LwipIpLinks {
     let net = LwipLinks::new(link, &SESSIONS);
     #[cfg(not(feature = "static-link-storage"))]
     let net = LwipLinks::new(link);
-    lwip_ip_links(net, std::net::Ipv4Addr::LOCALHOST)
+    lwip_ip_links(net)
 }
 
 /// An acceptor and an initiator, opened over the loopback through `LwipLinks`,

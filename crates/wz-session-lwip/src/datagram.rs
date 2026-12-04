@@ -144,17 +144,17 @@ pub type LwipIpLinks<L = StackHandle> = IpLinks<LwipDatagram<L>, NoDial>;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub type LwipIpLink<L = StackHandle> = wz_runtime_coop::ip_link::IpLink<OneTask, LwipSockets<L>>;
 
-/// The links of a node whose own address is `local`, binding their sockets in `links`: a link
-/// reads each datagram where lwIP queued it and holds no receive buffer, and lends its session
-/// [`LWIP_LINK_TX_SLOTS`] slots as long as the longest datagram the socket holds. A node of several
-/// addresses names the unspecified one, and each link names its end by the address lwIP routes its
-/// peer from once it first sends.
+/// The links of a node whose sockets are bound in `links`: a link reads each datagram where lwIP
+/// queued it and holds no receive buffer, and lends its session [`LWIP_LINK_TX_SLOTS`] slots as
+/// long as the longest datagram the socket holds. A session socket is bound on every address of
+/// the node (`LwipLinks::bind_socket`), so each link names its end by the address lwIP routes its
+/// peer from once it first sends, which no image has to configure and a node of several
+/// addresses gets right for each peer.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub fn lwip_ip_links<L: Deref<Target = LwipLink> + Clone + 'static>(
     links: LwipLinks<L>,
-    local: Ipv4Addr,
 ) -> LwipIpLinks<L> {
-    IpLinks::in_net(links, IpAddr::V4(local), NoDial)
+    IpLinks::in_net(links, IpAddr::V4(Ipv4Addr::UNSPECIFIED), NoDial)
         .with_exact_tx_buffers(LWIP_LINK_TX_SLOTS, SESSION_RX_SLOT_SIZE)
 }
 
@@ -570,22 +570,24 @@ mod tests {
     /// datagram where lwIP queued it, holding no receive buffer, and lends its session one slot,
     /// as long as the longest datagram the socket holds, lent again once given back. CONTROL: a
     /// datagram sent through the link reaches its peer, and the peer's answer reaches the link.
-    /// Turned red by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a
-    /// stack that raises the one slot to the session's need, and by one that sizes the link's
-    /// buffers by a receive length (`LinkShape::datagram_buffers`).
+    /// Once it sent, the link names its end by the address lwIP routes the peer from. Turned red
+    /// by heap links over lwIP that are not the engine's (`lwip_ip_links`), by a stack that
+    /// raises the one slot to the session's need, by one that sizes the link's buffers by a
+    /// receive length (`LinkShape::datagram_buffers`), and by links that bind a fixed address
+    /// in place of the unspecified one.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_heap_link_over_lwip_is_the_datagram_body_and_lends_one_slot() {
         use wz_runtime_coop::link_body::LinkBody;
         use wz_runtime_coop::session_drive::{Locator, SessionDatagramLink, SessionLinks};
-        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+        use wz_session_core::link::{BoxedLinkDriver, LinkEnd, LinkSendOutcome};
         use wz_session_core::qos::Priority;
         use wz_session_core::reliability::Reliability;
 
         let (_gate, link) = lwip_test_link();
         let link: Link = Box::leak(Box::new(link));
         let net = net(link);
-        let links = lwip_ip_links(net, Ipv4Addr::LOCALHOST);
+        let links = lwip_ip_links(net);
         let peer = LwipDatagram::bind(&net, at(7581)).expect("bind the peer");
         let opened = links
             .open_initiator(Locator::udp(at(7581)))
@@ -623,6 +625,17 @@ mod tests {
             read.as_deref(),
             Some(&b"back"[..]),
             "CONTROL: the link read it"
+        );
+
+        let ends = sink.link_ends().expect("a link that sent has its ends");
+        assert_eq!(ends.dst, LinkEnd::Ip(at(7581)), "the peer's end");
+        let LinkEnd::Ip(src) = ends.src else {
+            panic!("an IP link's end is an address");
+        };
+        assert_eq!(
+            src.ip(),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            "the end lwIP routes the peer from, not the unspecified address"
         );
     }
 }

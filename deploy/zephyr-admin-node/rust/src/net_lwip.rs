@@ -115,12 +115,8 @@ impl LwipMacNet {
     /// [`add_port`](Self::add_port).
     pub fn start() -> Self {
         let link = Rc::new(LwipLink::init());
-        // Each session owns its link, the engine's own over lwIP's socket. The node may have
-        // several addresses, so each link names its end by the one lwIP routes its peer from.
-        let links = Rc::new(lwip_ip_links(
-            LwipLinks::new(link.clone()),
-            core::net::Ipv4Addr::UNSPECIFIED,
-        ));
+        // Each session owns its link, the engine's own over lwIP's socket.
+        let links = Rc::new(lwip_ip_links(LwipLinks::new(link.clone())));
         Self {
             link,
             ports: Vec::new(),
