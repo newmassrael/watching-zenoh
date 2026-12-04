@@ -231,6 +231,11 @@ pub mod link_region;
 #[cfg(feature = "session-unicast")]
 pub mod erased_socket;
 
+// Which refused datagram send loses that datagram alone: the one table every stack's datagram
+// socket reads its refusals against.
+#[cfg(feature = "session-unicast")]
+pub mod datagram_loss;
+
 // The cells a session's links' drivers live in, each named by counted handles as an `Rc` would
 // name it, lent from the session's arena: a link taken after the open takes no memory of the heap.
 #[cfg(all(feature = "session-unicast", not(feature = "session-slot")))]

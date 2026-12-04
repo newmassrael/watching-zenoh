@@ -77,10 +77,10 @@ use heapless::spsc::Queue;
 use heapless::Vec;
 
 use lwip_sys::{
-    err_enum_t_ERR_OK, igmp_joingroup, igmp_leavegroup, ip4_addr_t, ip_addr_t, lwip_init,
-    netif_poll_all, pbuf, pbuf_alloc, pbuf_copy_partial, pbuf_free, pbuf_layer_PBUF_TRANSPORT,
-    pbuf_take, pbuf_type_PBUF_RAM, sys_check_timeouts, u16_t, udp_bind, udp_new, udp_pcb, udp_recv,
-    udp_remove, udp_sendto,
+    err_enum_t_ERR_BUF, err_enum_t_ERR_MEM, err_enum_t_ERR_OK, igmp_joingroup, igmp_leavegroup,
+    ip4_addr_t, ip_addr_t, lwip_init, netif_poll_all, pbuf, pbuf_alloc, pbuf_copy_partial,
+    pbuf_free, pbuf_layer_PBUF_TRANSPORT, pbuf_take, pbuf_type_PBUF_RAM, sys_check_timeouts, u16_t,
+    udp_bind, udp_new, udp_pcb, udp_recv, udp_remove, udp_sendto,
 };
 
 // ── R311ip — MCU rx buffer-pool SSOT consumers ──────────────────────
@@ -554,6 +554,16 @@ pub enum LinkError {
     /// routing is compiled out). A typed no-op result — never a silent success —
     /// per the feature-toggle-independent-signature rule.
     FeatureDisabled,
+}
+
+impl LinkError {
+    /// `udp_sendto`'s refusal for no memory (`ERR_MEM`): no pbuf to put UDP's header in, or a
+    /// datagram too long to take it (`vendor/lwip/src/core/udp.c` @ `packet too large to add a
+    /// UDP header`).
+    pub const SEND_NO_MEMORY: Self = Self::SendFailed(err_enum_t_ERR_MEM as i8);
+    /// IP's output refusal for a pbuf with no room in front for IP's header (`ERR_BUF`,
+    /// `vendor/lwip/src/core/ipv4/ip4.c` @ `not enough room for IP header in pbuf`).
+    pub const SEND_NO_HEADER_ROOM: Self = Self::SendFailed(err_enum_t_ERR_BUF as i8);
 }
 
 /// Top-level link handle. Owns the `lwip_init` + netif state for the

@@ -34,8 +34,9 @@ use core::sync::atomic::AtomicBool;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-use wz_session_core::link::{LinkDropCause, LostCause};
+use wz_session_core::link::LostCause;
 
+use crate::datagram_loss::DatagramLoss;
 #[cfg(feature = "serial")]
 use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
@@ -67,27 +68,6 @@ pub enum Flow {
     /// connection to make or end: what is written is read at the other end of the line.
     #[cfg(feature = "serial")]
     Line,
-}
-
-/// Why a datagram socket's refused send lost that one datagram and not the socket: the next
-/// datagram goes as it would have (`DatagramSocket::lost_datagram`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatagramLoss {
-    /// The socket has no room for it now and takes the next once it has.
-    NoRoom,
-    /// It is longer than the socket sends in one datagram; a shorter one goes.
-    Oversize,
-}
-
-impl DatagramLoss {
-    /// The drop the session counts the datagram as. Neither closes the link's send gate, which
-    /// a writer's end (`LinkDropCause::WriterGone`) does.
-    pub const fn drop_cause(self) -> LinkDropCause {
-        match self {
-            Self::NoRoom => LinkDropCause::NoRoom,
-            Self::Oversize => LinkDropCause::Oversize,
-        }
-    }
 }
 
 /// Why a socket's call failed, as the link over it acts on it: the loss of the link and its

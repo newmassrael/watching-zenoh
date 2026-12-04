@@ -27,7 +27,7 @@ use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as ws;
-use wz_runtime_coop::erased_socket::DatagramLoss;
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::group_transport::GroupInterface;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 

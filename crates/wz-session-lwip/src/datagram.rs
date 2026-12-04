@@ -37,6 +37,7 @@ use core::ops::Deref;
 
 use wz_link_lwip::rx_sockets::{SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::{ipv4_addr_from_octets, ipv4_octets, route_source, LinkError, LwipLink};
+use wz_runtime_coop::datagram_loss::{lwip_rows, DatagramLoss, LossRows};
 use wz_runtime_coop::ip_stack::{IpDriverOf, IpStack};
 use wz_runtime_coop::session_drive::DriverPump;
 use wz_runtime_coop::stream_link::NoDial;
@@ -180,6 +181,14 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipDatagram<L> {
     }
 }
 
+/// lwIP's refusals for the rows of the one table of refused datagram sends, and the link's own
+/// refusal of a datagram lwIP's heap had no pbuf for (`LinkError::PbufAlloc`).
+const LOSS_ROWS: LossRows<LinkError, 3> = lwip_rows(
+    LinkError::SEND_NO_MEMORY,
+    LinkError::SEND_NO_HEADER_ROOM,
+    LinkError::PbufAlloc,
+);
+
 /// A socket address of lwIP's address word and a port.
 fn socket_addr(addr: u32, port: u16) -> SocketAddr {
     SocketAddr::from((ipv4_octets(addr), port))
@@ -280,6 +289,13 @@ impl<L: Deref<Target = LwipLink> + Clone + 'static> DatagramSocket for LwipDatag
             queue.borrow_mut().consume_recv();
         }
         Ok(true)
+    }
+
+    fn lost_datagram(error: &LwipDatagramError) -> Option<DatagramLoss> {
+        match *error {
+            LwipDatagramError::Link(refused) => LOSS_ROWS.lost(refused),
+            LwipDatagramError::Ipv6 => None,
+        }
     }
 
     fn refuses_address(error: &LwipDatagramError) -> bool {
@@ -389,6 +405,28 @@ mod tests {
         );
         let socket = LwipDatagram::bind(&net, at(7494)).expect("CONTROL: IPv4 binds");
         assert_eq!(socket.send_to(v6, b"x"), Err(LwipDatagramError::Ipv6));
+    }
+
+    /// A send lwIP refused for want of memory or of room for a header loses that datagram alone,
+    /// and so does one lwIP's heap had no pbuf for; a refusal for no route, and an address lwIP
+    /// never carries, end the writer (the CONTROL). Turned red by rows in other numbers than
+    /// lwIP's `err_t`, or a refusal not read through them.
+    #[test]
+    fn a_refused_send_loses_the_datagram_alone_only_for_lwips_codes_of_no_room() {
+        let lost = |refused| LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Link(refused));
+        assert_eq!(lost(LinkError::SendFailed(-1)), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(LinkError::SendFailed(-2)), Some(DatagramLoss::NoRoom));
+        assert_eq!(lost(LinkError::PbufAlloc), Some(DatagramLoss::NoRoom));
+        assert_eq!(
+            lost(LinkError::SendFailed(-4)),
+            None,
+            "CONTROL: ERR_RTE, no route"
+        );
+        assert_eq!(
+            LwipDatagram::<Link>::lost_datagram(&LwipDatagramError::Ipv6),
+            None,
+            "CONTROL: an address lwIP never carries"
+        );
     }
 
     /// A socket bound on every address of the node names no address of its own until it sends,

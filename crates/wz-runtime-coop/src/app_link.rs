@@ -81,7 +81,8 @@ use wz_session_core::byte_cells::{ByteBuf, CellFlag};
 use wz_session_core::group_locator::{GroupLocator, UdpGroup};
 use wz_session_core::link::LostCause;
 
-use crate::erased_socket::{DatagramLoss, ErasedSocket, HoldsSocket, OneOf};
+use crate::datagram_loss::DatagramLoss;
+use crate::erased_socket::{ErasedSocket, HoldsSocket, OneOf};
 use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
     SplitGroup,

@@ -1,41 +1,30 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Which refused datagram send loses that one datagram and which leaves a socket that sends no
-//! more, read from the host's error code: the one table of every host this crate runs on, the
-//! POSIX hosts' `errno` and Winsock's codes, which each host's datagram socket answers its link
-//! with (`DatagramSocket::lost_datagram`).
-//!
-//! A datagram longer than the socket sends in one (`EMSGSIZE`, `WSAEMSGSIZE`: past the 65,507
-//! bytes an IPv4 datagram carries) is refused alone, and a shorter one goes. A socket that has no
-//! buffer for a datagram now (`EAGAIN`, `ENOBUFS`; `WSAEWOULDBLOCK`, `WSAENOBUFS`) loses it
-//! alone and takes the next once it has room. Any other code is a socket that sends no more, and
-//! ends the link's writer.
+//! The rows of the one table of refused datagram sends (`wz_runtime_coop::datagram_loss`) for
+//! every host this crate runs on, each in the host's own numbers: the POSIX hosts' `errno` and
+//! Winsock's codes. Each host's datagram socket answers its link with them
+//! (`DatagramSocket::lost_datagram`).
 
-use wz_runtime_coop::erased_socket::DatagramLoss;
+use wz_runtime_coop::datagram_loss::{socket_rows, DatagramLoss, LossRows};
 
-/// What a send refused with `errno` `code` lost: the datagram alone and why, or `None` for a
-/// socket that sends no more.
+/// The POSIX host's numbers for the rows. `EWOULDBLOCK` is `EAGAIN` on every POSIX host this
+/// crate builds for.
 #[cfg(unix)]
-pub(crate) fn lost_datagram(code: core::ffi::c_int) -> Option<DatagramLoss> {
-    match code {
-        libc::EMSGSIZE => Some(DatagramLoss::Oversize),
-        // `EWOULDBLOCK` is `EAGAIN` on every POSIX host this crate builds for.
-        libc::EAGAIN | libc::ENOBUFS => Some(DatagramLoss::NoRoom),
-        _ => None,
-    }
-}
+const ROWS: LossRows<core::ffi::c_int, 3> =
+    socket_rows(libc::EMSGSIZE, libc::EAGAIN, libc::ENOBUFS);
 
-/// What a send refused with the Winsock code `code` lost: the datagram alone and why, or `None`
-/// for a socket that sends no more.
+/// Winsock's numbers for the rows.
 #[cfg(windows)]
-pub(crate) fn lost_datagram(code: i32) -> Option<DatagramLoss> {
+const ROWS: LossRows<core::ffi::c_int, 3> = {
     use windows_sys::Win32::Networking::WinSock as ws;
-    match code {
-        ws::WSAEMSGSIZE => Some(DatagramLoss::Oversize),
-        ws::WSAEWOULDBLOCK | ws::WSAENOBUFS => Some(DatagramLoss::NoRoom),
-        _ => None,
-    }
+    socket_rows(ws::WSAEMSGSIZE, ws::WSAEWOULDBLOCK, ws::WSAENOBUFS)
+};
+
+/// What a send refused with the host's code `code` (`errno`, or Winsock's) lost: the datagram
+/// alone and why, or `None` for a socket that sends no more.
+pub(crate) fn lost_datagram(code: core::ffi::c_int) -> Option<DatagramLoss> {
+    ROWS.lost(code)
 }
 
 #[cfg(test)]

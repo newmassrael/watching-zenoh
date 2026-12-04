@@ -250,6 +250,23 @@ pub mod socket {
     }
 }
 
+/// The `errno` numbers of an image's C library, as the board reads a call's `errno` back
+/// (`wz_net_errno`). Zephyr's minimal libc (`lib/libc/minimal/include/errno.h`) and picolibc
+/// (`newlib/libc/include/sys/errno.h`) give each the same number, and the board's hooks file
+/// holds the image's own C library to them when it is built (`wz_board_hooks.c`).
+///
+/// They are not a host's: `EMSGSIZE` is 90 on Linux and 122 here.
+pub mod errno {
+    use core::ffi::c_int;
+
+    /// `EAGAIN`, which `EWOULDBLOCK` is too: no buffer for the call now.
+    pub const EAGAIN: c_int = 11;
+    /// `ENOBUFS`: no buffer space available.
+    pub const ENOBUFS: c_int = 105;
+    /// `EMSGSIZE`: a message longer than the socket sends in one.
+    pub const EMSGSIZE: c_int = 122;
+}
+
 use core::ffi::c_void;
 
 extern "C" {

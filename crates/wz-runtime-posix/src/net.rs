@@ -30,7 +30,7 @@ use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 wz_runtime_coop::with_heap_link_seams! {
     use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 }
-use wz_runtime_coop::erased_socket::DatagramLoss;
+use wz_runtime_coop::datagram_loss::DatagramLoss;
 use wz_runtime_coop::locator_text::NamedHost;
 use wz_runtime_coop::udp_link::{DatagramSocket, Received, SERVICE_WAIT_MS};
 

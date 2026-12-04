@@ -56,7 +56,8 @@ use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
-use crate::erased_socket::{DatagramLoss, ErasedSocket, HoldsSocket, SocketFault};
+use crate::datagram_loss::DatagramLoss;
+use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, RxStore, TxLender, TxRegion};
 #[cfg(test)]
 use crate::session_drive::Locator;
