@@ -987,7 +987,7 @@ impl StreamWriteDriver {
             // envelope); `bytes.len() <= u16::MAX` is the caller's to guarantee.
             StreamEnvelope {
                 payload_len: bytes.len() as u16,
-                payload: wz_codecs::Bounded::new(bytes)
+                payload: wz_codecs::Bytes::try_from(bytes)
                     .expect("the caller holds a payload within the u16 prefix"),
             }
             .encode_to_vec()

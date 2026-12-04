@@ -3047,20 +3047,21 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
                     LocalFaceEvent::TokenUp {
                         id: token.id,
                         keyexpr,
-                        interest: declare.interest_id,
+                        interest: declare.interest_id.as_option().copied(),
                     }
                 })
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(token) => Some(LocalFaceEvent::TokenDown {
                 id: token.id,
                 keyexpr: resolve_ext_keyexpr(
-                    token.extensions.as_deref(),
+                    wz_session_core::held_list::HeldList::entries(&token.extensions),
                     &hashbrown::HashMap::new(),
                 ),
             }),
             DeclareOwnedVariant::CodecZenohDeclFinal(_) => declare
                 .interest_id
-                .map(|interest| LocalFaceEvent::InterestFinal { interest }),
+                .as_option()
+                .map(|&interest| LocalFaceEvent::InterestFinal { interest }),
             _ => None,
         },
         _ => None,
@@ -7786,7 +7787,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         inbound: FaceId,
         region: Region,
         declare: &DeclareOwned,
-        exts: Option<&Vec<wz_codecs::ext_entry::ExtEntryOwned>>,
+        exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned]>,
         plane: DeclKind,
         decl_id: u64,
         stored: impl FnOnce(&BrokerHat) -> Option<String>,
@@ -8074,7 +8075,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8159,9 +8163,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             return;
         };
         let (decl_id, info) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohDeclQueryable(dq) => {
-                (dq.id, read_queryable_info(dq.extensions.as_deref()))
-            }
+            DeclareOwnedVariant::CodecZenohDeclQueryable(dq) => (
+                dq.id,
+                read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                    &dq.extensions,
+                )),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
@@ -8237,7 +8244,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8470,7 +8480,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclToken(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclToken(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8609,7 +8622,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if body.r() {
                 match body
                     .keyexpr
-                    .as_ref()
+                    .as_option()
                     .and_then(|w| resolve_wireexpr(&w.body, &s.keyexpr_table))
                 {
                     Some(ke) => Some(ke),
@@ -14802,7 +14815,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // interest's: a router asks no interest of its own, so no other final has an
             // interest of its to close.
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
-                if declare.interest_id == Some(INITIAL_INTEREST_ID) && !tier.bound().is_south() =>
+                if declare.interest_id.as_option() == Some(&INITIAL_INTEREST_ID)
+                    && !tier.bound().is_south() =>
             {
                 if let Some(face) = self.tables.face_mut(id) {
                     face.initial_final = true;

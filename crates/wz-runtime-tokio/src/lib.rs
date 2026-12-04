@@ -3457,9 +3457,8 @@ impl LinkDriver for TcpDriver {
         // no owned copy (the envelope lives only until `encode_to_vec`).
         let envelope = StreamEnvelope {
             payload_len,
-            payload: wz_codecs::Bounded::new(frame.bytes).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes")
-            })?,
+            payload: wz_codecs::Bytes::try_from(frame.bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes"))?,
         };
         let wire = envelope.encode_to_vec();
         stream.write_all(&wire).await?;
