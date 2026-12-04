@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(
             got.stdout,
             "  negotiated-axis: body:delta_size witnessed by merged_params() in wz-runtime-tokio/tests/probe.rs\n\
-             \x20 negotiated-axis: body:gamma_res witnessed by merged_params() in wz-runtime-tokio/tests/probe.rs (+1 more)\n\
+             \x20 negotiated-axis: body:gamma_res witnessed by negotiated_gamma_mask() in wz-runtime-tokio/tests/probe.rs\n\
              \x20 negotiated-axis: ext:negotiate_alpha_against_peer witnessed by is_alpha() in wz-runtime-tokio/tests/probe.rs\n\
              \x20 negotiated-axis: ext:negotiate_beta_against_peer witnessed by negotiated_beta() in wz-runtime-tokio/tests/probe.rs\n\
              \x20 negotiated-axis: 4 of 4 axis(es) asserted\n"
