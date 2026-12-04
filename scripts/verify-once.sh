@@ -19,6 +19,9 @@
 #   bash scripts/verify-once.sh --summary    one line per lane the branch moved: lane,
 #                                            digest, verdict, executor (a round's verification)
 #   --base <ref>                             the target of the diff (default origin/main)
+#   --preflight                              first compile every cargo build shape of the lanes
+#                                            (scripts/preflight-shapes.sh), and run no lane
+#                                            while one fails
 #
 # The lane set, each lane's class and its digest D(L, t) are scripts/lib/lane_digest.py's;
 # the author receipt store and the plans are scripts/lib/gate_ledger.py's, whose docstring
@@ -48,9 +51,10 @@ reason=""
 plan_only=0
 check_only=0
 summary_only=0
+preflight=0
 
 usage() {
-    sed -n '5,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,24p' "$0" | sed 's/^# \{0,1\}//'
 }
 set_mode() {
     if [[ "$mode" != "changed" ]]; then
@@ -89,6 +93,10 @@ while [[ $# -gt 0 ]]; do
         ;;
     --summary)
         summary_only=1
+        shift
+        ;;
+    --preflight)
+        preflight=1
         shift
         ;;
     -h | --help)
@@ -161,6 +169,27 @@ fi
 if [[ -z "$bx_bin" ]]; then
     echo "verify-once: no bx on PATH or at ~/.local/bin/bx; the lanes run in the fleet through it" >&2
     exit 2
+fi
+
+# The shapes compile in minutes and the lanes take hours: a compile or clippy error the shapes
+# find is the lanes' first red, given before any lane runs.
+if [[ $preflight -eq 1 ]]; then
+    preflight_rc=0
+    bash scripts/preflight-shapes.sh || preflight_rc=$?
+    case "$preflight_rc" in
+    0) ;;
+    3)
+        echo "verify-once: a build shape was not measured (above); the lanes build it themselves" >&2
+        ;;
+    1)
+        echo "verify-once: a build shape of the lanes failed (above); no lane runs until it compiles" >&2
+        exit 1
+        ;;
+    *)
+        echo "verify-once: the build shapes could not be run (exit $preflight_rc, above)" >&2
+        exit 2
+        ;;
+    esac
 fi
 
 if [[ ! -s "$work/ids" ]]; then
