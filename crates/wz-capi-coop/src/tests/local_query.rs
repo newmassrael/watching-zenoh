@@ -928,7 +928,6 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
         "demo/inside/qbl",
         &get_for(Locality::SessionLocal),
         None,
-        None,
     );
     assert_eq!(
         issued,
