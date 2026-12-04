@@ -18,7 +18,7 @@ use crate::pyrefs::{
     CARGO_READS,
 };
 use crate::runci_plan::{self, Asks, Env, Hosted, Parted, PlanError, Table};
-use crate::shell::{executed, function_closure, parse_shell, word_re};
+use crate::shell::{computed_calls, executed, function_closure, parse_shell, spelled};
 use crate::yaml::{self, Y};
 use indexmap::IndexMap;
 use sha2::{Digest as _, Sha256};
@@ -776,19 +776,28 @@ impl Digester {
         } else if !b.funcs.contains_key(func) {
             whole.push(format!("it defines no function {func} this reader found"));
         }
+        let mut functions: Vec<String> = Vec::new();
+        if whole.is_empty() {
+            let mut seeds: BTreeSet<String> = spelled(&b.preamble);
+            seeds.insert(func.clone());
+            seeds.insert("run_layer".into());
+            functions = function_closure(&b.funcs, seeds.iter().map(String::as_str));
+            let reached = std::iter::once(("the code outside its functions", &b.preamble))
+                .chain(functions.iter().map(|n| (n.as_str(), &b.funcs[n])));
+            for (where_, text) in reached {
+                for construct in computed_calls(text, &b.funcs) {
+                    whole.push(format!(
+                        "{where_} may call a function by a name it does not spell ({construct})"
+                    ));
+                }
+            }
+        }
         let mut runci;
         let texts: Vec<String>;
         if !whole.is_empty() {
             runci = J::Dict(vec![("unit".into(), J::s("file"))]);
             texts = vec![b.text.clone()];
         } else {
-            let mut seeds: BTreeSet<String> = word_re()
-                .findall(&executed(&b.preamble))
-                .into_iter()
-                .collect();
-            seeds.insert(func.clone());
-            seeds.insert("run_layer".into());
-            let functions = function_closure(&b.funcs, seeds.iter().map(String::as_str));
             runci = J::Dict(vec![
                 ("unit".into(), J::s("definitions")),
                 ("top".into(), J::s(sha(b.preamble.as_bytes()))),

@@ -110,6 +110,8 @@ pub enum K {
         target: Id,
         annotation: Id,
         value: Option<Id>,
+        /// a plain name, not in parentheses
+        simple: bool,
     },
     For {
         target: Id,
@@ -426,6 +428,7 @@ impl Tree {
                 target,
                 annotation,
                 value,
+                ..
             } => {
                 out.extend([*target, *annotation]);
                 o(&mut out, value);

@@ -435,8 +435,10 @@ impl Parser {
             }
             _ => {}
         }
+        let opened = self.is_op("(");
         let first = self.rhs()?;
         if self.eat_op(":") {
+            let simple = !opened && matches!(self.tree.kind(first), K::Name { .. });
             self.set_ctx(first, Ctx::Store)?;
             let annotation = self.expression()?;
             let value = if self.eat_op("=") {
@@ -449,6 +451,7 @@ impl Parser {
                     target: first,
                     annotation,
                     value,
+                    simple,
                 },
                 start,
             ));

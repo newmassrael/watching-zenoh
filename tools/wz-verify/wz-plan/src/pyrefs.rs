@@ -10,7 +10,7 @@ use crate::pyparse;
 use crate::pyre::{self, Re};
 use crate::shell::executed;
 use indexmap::IndexMap;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// A set of names, or None for "every one" / "cannot be read".
@@ -325,7 +325,137 @@ fn definition_roots(t: &Tree, stmt: Id, roots: &mut Vec<Id>) {
     }
 }
 
-/// `_lib_reached`: the nodes importing the module runs when its importers use `used`.
+/// Builtins whose call on inert arguments builds a container and runs no code of the tree.
+const INERT_BUILDERS: [&str; 5] = ["dict", "frozenset", "list", "set", "tuple"];
+
+/// `_inert_bindings`: the module's top-level assignments of an inert value to plain names, by the
+/// names they bind. A value is inert when evaluating it runs no code of the tree and opens nothing;
+/// what its strings name is read only by code that names what it binds (`lib_reached`).
+fn inert_bindings(t: &Tree) -> IndexMap<String, Vec<Id>> {
+    let mut bindings: HashMap<String, usize> = HashMap::new();
+    for node in t.walk(t.root) {
+        for name in bound_names(t, node) {
+            *bindings.entry(name).or_default() += 1;
+        }
+    }
+    let typed = bindings.get("NamedTuple") == Some(&1)
+        && t.body().iter().any(|&s| match t.kind(s) {
+            K::ImportFrom { module: Some(m), names, level: 0 } => {
+                m == "typing"
+                    && names.iter().any(|&a| matches!(t.kind(a), K::Alias { name, asname: None } if name == "NamedTuple"))
+            }
+            _ => false,
+        });
+    let records: HashSet<String> = t
+        .body()
+        .iter()
+        .filter_map(|&s| match t.kind(s) {
+            K::ClassDef {
+                name,
+                bases,
+                keywords,
+                decorators,
+                ..
+            } if typed
+                && decorators.is_empty()
+                && keywords.is_empty()
+                && bases.len() == 1
+                && t.name_id(bases[0]) == Some("NamedTuple")
+                && bindings.get(name) == Some(&1) =>
+            {
+                Some(name.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    let builders: HashSet<&str> = INERT_BUILDERS
+        .iter()
+        .copied()
+        .filter(|b| !bindings.contains_key(*b))
+        .collect();
+    let mut out: IndexMap<String, Vec<Id>> = IndexMap::new();
+    for &stmt in t.body() {
+        let (targets, value): (Vec<Id>, Id) = match t.kind(stmt) {
+            K::Assign { targets, value } => (targets.clone(), *value),
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                simple: true,
+                ..
+            } => (vec![*target], *value),
+            _ => continue,
+        };
+        let names: Option<Vec<&str>> = targets
+            .iter()
+            .map(|&x| match t.kind(x) {
+                K::Name { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let Some(names) = names else { continue };
+        if inert(t, &records, &builders, value, true) {
+            for name in names {
+                out.entry(name.to_string()).or_default().push(stmt);
+            }
+        }
+    }
+    out
+}
+
+/// Whether evaluating `e` runs no code of the tree. Where a value is hashed or iterated (`stored`
+/// false: a set's member, a dict's key, a builtin's argument) a name is not inert: its object's
+/// own methods would run.
+fn inert(
+    t: &Tree,
+    records: &HashSet<String>,
+    builders: &HashSet<&str>,
+    e: Id,
+    stored: bool,
+) -> bool {
+    let not_starred = |x: &Id| !matches!(t.kind(*x), K::Starred { .. });
+    match t.kind(e) {
+        K::Constant(_) => true,
+        K::Name { ctx, .. } => stored && *ctx == Ctx::Load,
+        K::Tuple { elts, .. } | K::List { elts, .. } => elts
+            .iter()
+            .all(|x| not_starred(x) && inert(t, records, builders, *x, stored)),
+        K::Set(elts) => elts
+            .iter()
+            .all(|x| not_starred(x) && inert(t, records, builders, *x, false)),
+        K::Dict { keys, values } => {
+            keys.iter()
+                .all(|k| k.is_some_and(|k| inert(t, records, builders, k, false)))
+                && values
+                    .iter()
+                    .all(|v| inert(t, records, builders, *v, stored))
+        }
+        K::Call {
+            func,
+            args,
+            keywords,
+        } => {
+            let inner = match t.kind(*func) {
+                K::Name { id, .. } if records.contains(id) => stored,
+                K::Name { id, .. } if builders.contains(id.as_str()) => false,
+                _ => return false,
+            };
+            args.iter()
+                .all(|a| not_starred(a) && inert(t, records, builders, *a, inner))
+                && keywords.iter().all(|&k| match t.kind(k) {
+                    K::Keyword {
+                        arg: Some(_),
+                        value,
+                    } => inert(t, records, builders, *value, inner),
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+/// `_lib_reached`: the nodes importing the module runs when its importers use `used`: its
+/// top-level statements but its `__main__` guard's body and the inert values no reached node
+/// names, and the definitions and values `used` or a reached node names, transitively.
 fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<Id>> {
     let mut defs: IndexMap<String, Vec<Id>> = IndexMap::new();
     for &stmt in t.body() {
@@ -336,17 +466,28 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
     if defs.contains_key("__getattr__") {
         return None;
     }
+    let values = inert_bindings(t);
+    let deferred: HashSet<Id> = values.values().flatten().copied().collect();
     let mut roots: Vec<Id> = Vec::new();
     let mut named: HashSet<String> = HashSet::new();
     let enter = |name: &str, roots: &mut Vec<Id>, named: &mut HashSet<String>| {
-        let Some(found) = defs.get(name) else { return };
-        if !named.insert(name.to_string()) {
+        if named.contains(name) || (!defs.contains_key(name) && !values.contains_key(name)) {
             return;
         }
-        for &d in found {
+        named.insert(name.to_string());
+        for &d in defs.get(name).into_iter().flatten() {
             match t.kind(d) {
                 K::ClassDef { body, .. } => roots.extend(body.iter().filter(|&&s| is_def(t, s))),
                 K::FunctionDef { body, .. } => roots.extend(body),
+                _ => {}
+            }
+        }
+        for &s in values.get(name).into_iter().flatten() {
+            match t.kind(s) {
+                K::Assign { value, .. }
+                | K::AnnAssign {
+                    value: Some(value), ..
+                } => roots.push(*value),
                 _ => {}
             }
         }
@@ -369,6 +510,10 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
                 roots.push(*test);
                 roots.extend(orelse);
             }
+            // Loading the module evaluates an annotation (unless it postpones them) and the inert
+            // value, which reads nothing; the value's strings wait for a reader.
+            K::AnnAssign { annotation, .. } if deferred.contains(&stmt) => roots.push(*annotation),
+            _ if deferred.contains(&stmt) => {}
             _ => roots.push(stmt),
         }
     }
@@ -936,6 +1081,58 @@ pub(crate) mod tests {
             assert_eq!(got.cargo, vec![("build".to_string(), None)], "{rebound}");
         }
         assert!(python_refs("def f(:\n", None, None).is_none());
+    }
+
+    #[test]
+    fn pyrefs_inert_tables_wait_for_their_readers() {
+        let tabled = "from typing import NamedTuple\n\n\nclass Row(NamedTuple):\n    path: str\n\n\nROWS = {(\"a\", \"b\"): Row(\"scripts/run-ci.sh\"), \"c\": (Row(path=\"deploy/table.json\"), KIND)}\nNAMES: frozenset[str] = frozenset({\"docs/other.md\"})\nKIND = \"k\"\n\n\ndef parse(text):\n    return text.split()\n\n\ndef check():\n    return [r for r in ROWS.values()] + list(NAMES)\n";
+        let read_by = |text: &str, used: &[&str]| -> Option<BTreeSet<String>> {
+            python_refs(text, None, Some(&set(used))).map(|r| {
+                r.found
+                    .iter()
+                    .filter(|(f, _)| f.contains('/'))
+                    .map(|(f, _)| f.clone())
+                    .collect()
+            })
+        };
+        // Red if inert_bindings stops leaving a table of literals for its readers, or leaves out
+        // one a used definition or an importer reads.
+        assert_eq!(
+            read_by(tabled, &["parse"]),
+            Some(BTreeSet::new()),
+            "an import that uses no reader of an inert table reads none of what it names"
+        );
+        assert_eq!(
+            read_by(tabled, &["check"]),
+            Some(set(&[
+                "scripts/run-ci.sh",
+                "deploy/table.json",
+                "docs/other.md"
+            ])),
+            "a definition that reads an inert table reaches what it names"
+        );
+        assert_eq!(
+            read_by(tabled, &["ROWS"]),
+            Some(set(&["scripts/run-ci.sh", "deploy/table.json"])),
+            "an importer that reads the table itself reaches what it names"
+        );
+        for shape in [
+            "ROWS = load(\"scripts/run-ci.sh\")\n",
+            "class Other(tuple):\n    pass\n\n\nROWS = Other([\"scripts/run-ci.sh\"])\n",
+            "frozenset = list\nROWS = frozenset({\"scripts/run-ci.sh\"})\n",
+            "ROWS = {KEY: \"scripts/run-ci.sh\"}\n",
+            "ROWS = {**BASE, \"k\": \"scripts/run-ci.sh\"}\n",
+            "ROWS = (\"scripts/run-ci.sh\", OTHER.attr)\n",
+        ] {
+            let text = format!("import os\n\n{shape}\n\ndef parse(text):\n    return text\n");
+            // Red if a value whose evaluation may run code of the tree waits for a reader.
+            assert!(
+                read_by(&text, &["parse"])
+                    .unwrap_or_default()
+                    .contains("scripts/run-ci.sh"),
+                "a top-level value that may run code is read by every import ({shape:?})"
+            );
+        }
     }
 
     #[test]

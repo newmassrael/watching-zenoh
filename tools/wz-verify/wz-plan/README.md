@@ -6,6 +6,15 @@ and base, it prints the same plan and computes the same digests as
 are selected nor how a digest is defined. Whether `scripts/run-ci.sh` should stay an input of
 every lane is a later owner decision, not this port's.
 
+The parity target is the Python on `origin/main` together with its commit "Leave a module's
+inert tables to the code that reads them" (Change-Id I49a76b77). That commit adds three rules,
+and all three are ported:
+
+- A module's inert top-level tables are inputs only for code that reads them.
+- A function name containing `:`, `.` or `-` is followed.
+- A computed call (`eval`, `compgen`, `declare -f`/`-F`, or an expansion glued to the start of a
+  function name) puts the lane on the whole of `run-ci.sh`.
+
 ## Entry points
 
 `scripts/verify-once.sh` calls `python3 -I scripts/lib/gate_ledger.py <cmd> ...`. The binary

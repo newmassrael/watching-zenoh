@@ -509,6 +509,90 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &helper, "C") && !moved(&mut dg, &helper, "G"),
         "a function the lane calls moves it"
     );
+    let every = ["C", "G", "O", "W", "B", "P", "R", "A"];
+    let movers = |dg: &mut Digester, pair: &(String, String)| -> Vec<String> {
+        let mut out: Vec<String> = every
+            .iter()
+            .filter(|l| moved(dg, pair, l))
+            .map(|l| l.to_string())
+            .collect();
+        out.sort();
+        out
+    };
+    // O and P are opaque and A reads the whole file (below): an edit of run-ci.sh moves them all.
+    let shared_text = runci_text
+        .replace(
+            "_fixture_helper() {",
+            "_fixture_shared() {\n    echo shared\n}\n_fixture_helper() {",
+        )
+        .replace(
+            "    _fixture_helper\n",
+            "    _fixture_helper\n    _fixture_shared\n",
+        )
+        .replace(
+            "layer_b_build() {\n",
+            "layer_b_build() {\n    _fixture_shared\n",
+        );
+    h.step(&[(RUNCI, Some(shared_text.as_str()))], &[]);
+    let shared_moved = shared_text.replace("echo shared", "echo shared2");
+    let shared = h.step(&[(RUNCI, Some(shared_moved.as_str()))], &[]);
+    // Red if `function_closure` stops following a call, or follows one no lane makes.
+    assert!(
+        shared_text.matches("_fixture_shared").count() == 3
+            && movers(&mut dg, &shared) == ["A", "B", "C", "O", "P"],
+        "a helper two lanes call moves exactly those two of the lanes that run definitions: {:?}",
+        movers(&mut dg, &shared)
+    );
+    let own_text = shared_moved.replace(
+        "    (cd crates && cargo test --workspace)",
+        "    echo \"log_${FIXTURE_N:-0}s\"\n    (cd crates && cargo test --workspace)",
+    );
+    let own = h.step(&[(RUNCI, Some(own_text.as_str()))], &[]);
+    // Red if a lane's key holds another lane's function, or an expansion glued to a word that
+    // starts no function's name is read as a computed call.
+    let own_w = dg
+        .record(&own.1, "W", Some(reader), None)
+        .expect("a record");
+    assert!(
+        own_text != shared_text
+            && movers(&mut dg, &own) == ["A", "O", "P", "W"]
+            && runci_of(&own_w).get("unit").and_then(J::as_str) == Some("definitions"),
+        "a lane's own function moves that lane alone of the lanes that run definitions: {:?}",
+        movers(&mut dg, &own)
+    );
+    for (construct, says) in [
+        ("\"_fixture_${FIXTURE_KIND:-shared}\"", "(_fixture_"),
+        ("eval \"$FIXTURE_CMD\"", "(eval)"),
+        ("declare -F", "(declare -F)"),
+        ("compgen -A function", "(compgen)"),
+    ] {
+        let text = own_text.replace(
+            "    echo \"log_",
+            &format!("    {construct}\n    echo \"log_"),
+        );
+        let computed = h.step(&[(RUNCI, Some(text.as_str()))], &[]);
+        let held_w = runci_of(
+            &dg.record(&computed.1, "W", Some(reader), None)
+                .expect("a record"),
+        );
+        let held_c = runci_of(
+            &dg.record(&computed.1, "C", Some(reader), None)
+                .expect("a record"),
+        );
+        let whys: Vec<String> = match held_w.get("why") {
+            Some(J::List(items)) => items.iter().map(|w| py::py_str(Some(w))).collect(),
+            _ => vec![],
+        };
+        // Red if a call by a name no text spells leaves the lane on its definitions: an edit of
+        // the function it reaches would move no lane.
+        assert!(
+            held_w.get("unit").and_then(J::as_str) == Some("file")
+                && whys.iter().any(|w| w.starts_with("layer_w_workspace may call") && w.contains(says))
+                && held_c.get("unit").and_then(J::as_str) == Some("definitions"),
+            "a lane that may call a function by a name it does not spell holds the file whole ({construct}): {held_w:?}"
+        );
+    }
+    h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
     // Every lane's run_layer runs reader.py --read; lane A alone runs its --audit, which reads
     // run-ci.sh. Red if `call_modes` or the reach of a mode stop narrowing.
     let held = dg

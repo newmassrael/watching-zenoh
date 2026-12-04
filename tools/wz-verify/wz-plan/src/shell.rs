@@ -544,6 +544,64 @@ pub fn executed(text: &str) -> String {
         .join("\n")
 }
 
+/// A whole word in the shape a function's name takes (`header_re`).
+fn function_word_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(r"(?<![\w:.-])[A-Za-z_][\w:.-]*", pyre::NONE))
+}
+
+/// What lists the functions or runs a computed command: `eval`, `compgen`, and `declare` or
+/// `typeset` with `-f` or `-F` and no name after it.
+fn computed_call_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r"(?<![\w./-])(?:eval|compgen)(?![\w./-])|(?<![\w./-])(?:declare|typeset)[ \t]+-[A-Za-z]*[fF][A-Za-z]*(?=[ \t]*(?:$|[;&|)<>]))",
+            pyre::M,
+        )
+    })
+}
+
+/// The name characters a word holds right before an expansion (a quote between them is no break).
+fn glued_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| {
+        Re::new(
+            r#"(?<![\w:.-])([A-Za-z_][\w:.-]*)["']?(?=\$[{(A-Za-z_0-9@*#?!$-])"#,
+            pyre::NONE,
+        )
+    })
+}
+
+/// `spelled`: the names a shell text spells: each identifier, and each word a function name may
+/// be, so a call of `a-b` names `a-b` and not only `a`.
+pub fn spelled(text: &str) -> BTreeSet<String> {
+    let body = executed(text);
+    word_re()
+        .findall(&body)
+        .into_iter()
+        .chain(function_word_re().findall(&body))
+        .collect()
+}
+
+/// `computed_calls`: the constructs of a shell text that can call a function by a name the text
+/// does not spell, each as it is written. `function_closure` reads names, so a lane whose texts
+/// hold one is keyed by the whole script.
+pub fn computed_calls(text: &str, funcs: &IndexMap<String, String>) -> Vec<String> {
+    let body = executed(text);
+    let mut found: Vec<String> = computed_call_re()
+        .finditer(&body)
+        .iter()
+        .map(|m| py::split_ws(m.whole()).join(" "))
+        .collect();
+    for m in glued_re().finditer(&body) {
+        if funcs.keys().any(|name| name.starts_with(m.g(1))) {
+            found.push(m.whole().to_string());
+        }
+    }
+    found
+}
+
 /// Every function the seeds name, and every function those name, transitively; sorted.
 pub fn function_closure<'s>(
     funcs: &IndexMap<String, String>,
@@ -559,9 +617,8 @@ pub fn function_closure<'s>(
         if out.contains(&name) {
             continue;
         }
-        let body = executed(&funcs[&name]);
+        let words = spelled(&funcs[&name]);
         out.insert(name);
-        let words: BTreeSet<String> = word_re().findall(&body).into_iter().collect();
         stack.extend(
             words
                 .into_iter()
@@ -624,5 +681,27 @@ mod tests {
         assert_eq!(function_closure(&defs.funcs, ["a"]), ["a", "b", "d"]);
         assert_eq!(function_closure(&defs.funcs, ["zz"]), Vec::<String>::new());
         assert_eq!(executed("a \\\nb\n  # c\nd"), "a   b\nd");
+    }
+
+    #[test]
+    fn shell_spelled_names_and_computed_calls() {
+        // Red if spelled reads only identifiers: a call of a function whose name holds a - would
+        // leave the closure.
+        let funcs: IndexMap<String, String> = [("a", "a() { a-b x; }"), ("a-b", "a-b() { :; }")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(
+            function_closure(&funcs, ["a"]).contains(&"a-b".to_string()),
+            "a function whose name holds a - is followed"
+        );
+        let layers: IndexMap<String, String> = [("layer_x", "")]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(
+            computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n", &layers),
+            ["eval", "declare -F", "compgen", "\"layer_"]
+        );
     }
 }
