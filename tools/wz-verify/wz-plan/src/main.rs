@@ -221,7 +221,17 @@ fn ledger_command(root: &Path, cmd: &str, given: &Given) -> Result<i32, Error> {
                 std::fs::write(&path, plan.to_run().join(","))
                     .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
             }
-            Ok(if plan.to_run().is_empty() { 0 } else { 1 })
+            if let Some(path) = get(given, "--flaky-out").filter(|p| !p.is_empty()) {
+                std::fs::write(&path, plan.flaky().join(","))
+                    .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?;
+            }
+            Ok(if !plan.to_run().is_empty() {
+                1
+            } else if !plan.flaky().is_empty() {
+                4
+            } else {
+                0
+            })
         }
         "units" => {
             let head = get(given, "--head").unwrap_or_else(|| "HEAD".into());
@@ -282,6 +292,7 @@ const LEDGER_PLAN: &[Opt] = &[
         required: false,
     },
     value("--ids-out"),
+    value("--flaky-out"),
 ];
 const LEDGER_UNITS: &[Opt] = &[value("--head"), needed("--ids")];
 const LEDGER_RECORD: &[Opt] = &[

@@ -57,7 +57,12 @@ already judged here, and nothing that admits a candidate to main reads them.
 
 An S lane (a statistic) is never run or reused here; it is printed as deferred to
 its post-merge sample. A failure is never reused: a lane whose latest receipt at its
-digest failed runs again.
+digest failed runs again. A digest that holds a pass and a fail is FLAKY
+(`standing`): never inherited and not run again, since no run at the same inputs
+can clear it; a plan prints it as `flaky` and `plan` exits 4 when nothing else is
+to run, `record` fails a pass that leaves its digest flaky, and only a change of
+the lane's inputs (a new digest) leaves the state. `postsubmit.py` reads a key
+with the same two functions.
 
 ## The tiers (`docs/design/two-tier-verification.md`)
 
@@ -326,6 +331,23 @@ def latest_verdict(root: Path, lane_id: str, digest: str) -> dict | None:
     return measured[-1] if measured else None
 
 
+def verdicts_of(recs: list[dict]) -> list[str]:
+    """The measured verdicts of one key's receipts, oldest first; an unmeasured run is none."""
+    return [str(r["verdict"]) for r in recs if r.get("verdict") in ("pass", "fail")]
+
+
+def standing(verdicts: list[str]) -> str | None:
+    """What one key's verdicts say together: None when there is none, "flaky" when it holds a pass
+    and a fail (the same inputs judged both ways, whichever came last), else the one verdict it
+    holds. A flaky key is never a pass: neither a plan here nor the postsubmit runner
+    (`postsubmit.py`) inherits it, and a run at it cannot clear it; a change of the inputs can."""
+    if not verdicts:
+        return None
+    if "pass" in verdicts and "fail" in verdicts:
+        return "flaky"
+    return verdicts[-1]
+
+
 def clone_id(root: Path) -> str:
     """A random id for this clone, made once; it names no host, path or person."""
     path = store_root(root) / CLONE_ID
@@ -354,7 +376,7 @@ class Row:
     def __init__(self, lane: dict, state: str, digest: str = "", last: dict | None = None) -> None:
         self.lane = lane
         self.id = lane["id"]
-        self.state = state  # run | inherited | unchanged | deferred | postsubmit
+        self.state = state  # run | inherited | unchanged | deferred | postsubmit | flaky
         self.digest = digest
         self.last = last
 
@@ -371,6 +393,9 @@ class Plan:
 
     def to_run(self) -> list[str]:
         return [r.id for r in self.rows if r.state == "run"]
+
+    def flaky(self) -> list[str]:
+        return [r.id for r in self.rows if r.state == "flaky"]
 
 
 def held_by(lane: dict, tier: str | None) -> bool:
@@ -407,20 +432,26 @@ def make_plan(root: Path, provider, mode: str, base: str, head: str,
             continue
         held = held_by(lane, tier)
         digest = provider.digest(head_sha, lane_id)
-        last = latest_verdict(root, lane_id, digest)
+        measured = [r for r in receipts(root, lane_id, digest) if r.get("verdict") in ("pass", "fail")]
+        last = measured[-1] if measured else None
+        stands = standing(verdicts_of(measured))
         if mode == "all":
             state = "run"
         elif mode == "only-red":
-            if last is None or last.get("verdict") != "fail":
+            if stands not in ("fail", "flaky"):
                 continue
-            state = "run"
+            state = "run" if stands == "fail" else "flaky"
         elif lane_id in base_lanes and provider.digest(base_sha, lane_id, decls_from=head_sha) == digest:
             state = "unchanged"
-        elif last is not None and last.get("verdict") == "pass":
+        elif stands == "flaky":
+            state = "flaky"
+        elif stands == "pass":
             state = "inherited"
         else:
             state = "run"
-        rows.append(Row(lane, "postsubmit" if state == "run" and not held else state, digest, last))
+        if not held and state in ("run", "flaky"):
+            state = "postsubmit"
+        rows.append(Row(lane, state, digest, last))
     refused = mode == "all" and not reason and any(
         receipts(root, r.id, r.digest) for r in rows if r.state == "run"
     )
@@ -433,6 +464,8 @@ def describe(row: Row) -> str:
         return f"  deferred   {row.id}  class S: judged by its sample after the merge, not here"
     if row.state == "postsubmit":
         return f"  postsubmit {row.id}  tier postsubmit: judged on main after the landing, not here"
+    if row.state == "flaky":
+        return f"  flaky      {row.id}  passed and failed at digest {row.digest[:12]}; not run again here"
     if row.state == "unchanged":
         return f"  unchanged  {row.id}  same inputs as the base; judged when the base was admitted"
     if row.state == "inherited" and last is not None:
@@ -537,7 +570,12 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
         }
         write_receipt(root, receipt)
         print(f"  {verdict:10} {lane_id}" + (f" (exit {exit_status})" if is_exit(exit_status) else ""))
-        if verdict != "pass":
+        if verdict == "pass" and standing(verdicts_of(receipts(root, lane_id, receipt["digest"]))) == "flaky":
+            # A pass where these inputs also failed is a flake, not a repair (`standing`).
+            print(f"  flaky      {lane_id}  passed and failed at digest {receipt['digest'][:12]}; "
+                  f"change its inputs to clear it")
+            failed += 1
+        elif verdict != "pass":
             failed += 1
     return 1 if failed else 0
 
@@ -551,7 +589,7 @@ def summary_lines(root: Path, provider, base: str, head: str) -> list[str]:
         if r.state in ("unchanged", "deferred"):
             continue
         last = r.last
-        verdict = last.get("verdict") if last else "none"
+        verdict = "flaky" if r.state == "flaky" else (last.get("verdict") if last else "none")
         executor = (last.get("executor") or {}).get("kind") if last else "-"
         out.append(f"{r.id} {r.digest} {verdict} {executor}")
     return out
@@ -691,9 +729,21 @@ def selftest() -> int:
         expect("an unmeasured run is recorded", judge("changed", c2, [("A", None)]) == 1)
         got = states(make_plan(root, lanes, "only-red", base, c2))
         expect("an unmeasured run is no verdict: the fail still stands", got == {"A": "run"}, str(got))
-        judge("changed", c2, [("A", 0)])
-        expect("--only-red has nothing once that lane passed",
-               make_plan(root, lanes, "only-red", base, c2).rows == [])
+        # Red when a pass at inputs that also failed is read as a repair: the fail would be hidden.
+        expect("a pass where the same inputs failed is recorded as a flake, not a repair",
+               judge("changed", c2, [("A", 0)]) == 1)
+        plan = make_plan(root, lanes, "only-red", base, c2)
+        expect("a digest that passed and failed is flaky: shown, and not run again",
+               states(plan) == {"A": "flaky"} and plan.to_run() == [] and plan.flaky() == ["A"],
+               str(states(plan)))
+        got = states(make_plan(root, lanes, "changed", base, c2))
+        expect("a changed plan does not inherit a flaky digest", got.get("A") == "flaky", str(got))
+        line = describe(next(r for r in make_plan(root, lanes, "changed", base, c2).rows if r.id == "A"))
+        expect("a flaky row says so", line.startswith("  flaky      A  passed and failed"), line)
+        # Red when `standing` lets the last verdict decide a key that holds both.
+        expect("a key's standing is flaky when it holds both verdicts, in either order",
+               [standing(v) for v in ([], ["pass"], ["fail", "fail"], ["fail", "pass"], ["pass", "fail"])]
+               == [None, "pass", "fail", "flaky", "flaky"])
 
         # Red when two writers of one digest overwrite each other, or publication replaces.
         digest = lanes.digest(c2, "A")
@@ -837,6 +887,7 @@ def main() -> int:
     p.add_argument("--tier", choices=TIERS,
                    help="presubmit: run only the presubmit lanes; postsubmit or none: every tier")
     p.add_argument("--ids-out", help="write the ids of the lanes to run here, comma-separated")
+    p.add_argument("--flaky-out", help="write the ids of the flaky lanes here, comma-separated")
     p = sub.add_parser("units")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--ids", required=True)
@@ -868,7 +919,9 @@ def main() -> int:
                 return 3
             if args.ids_out:
                 Path(args.ids_out).write_text(",".join(plan.to_run()), encoding="utf-8")
-            return 1 if plan.to_run() else 0
+            if args.flaky_out:
+                Path(args.flaky_out).write_text(",".join(plan.flaky()), encoding="utf-8")
+            return 1 if plan.to_run() else (4 if plan.flaky() else 0)
         if args.cmd == "units":
             ids = [i for i in args.ids.split(",") if i]
             for unit in units_for_root(REPO_ROOT, provider, args.head, ids):

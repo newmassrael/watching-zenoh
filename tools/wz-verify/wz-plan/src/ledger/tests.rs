@@ -304,13 +304,48 @@ fn ledger_plans_reuse_a_pass_and_never_a_failure() {
         pairs(&[("A", "run")]),
         "an unmeasured run is no verdict: the fail still stands"
     );
-    repo.judge(&mut lanes, "changed", &c2, &[("A", J::Int(0))], None);
+    // Red when a pass at inputs that also failed is read as a repair: the fail would be hidden.
+    assert_eq!(
+        repo.judge(&mut lanes, "changed", &c2, &[("A", J::Int(0))], None),
+        1,
+        "a pass where the same inputs failed is recorded as a flake, not a repair"
+    );
+    let plan = make_plan(&root, &mut lanes, "only-red", &base, &c2, None).expect("a plan");
     assert!(
-        make_plan(&root, &mut lanes, "only-red", &base, &c2, None)
-            .expect("a plan")
-            .rows
-            .is_empty(),
-        "--only-red has nothing once that lane passed"
+        states(&plan) == pairs(&[("A", "flaky")])
+            && plan.to_run().is_empty()
+            && plan.flaky() == ["A"],
+        "a digest that passed and failed is flaky: shown, and not run again: {:?}",
+        states(&plan)
+    );
+    let plan = make_plan(&root, &mut lanes, "changed", &base, &c2, None).expect("a plan");
+    assert_eq!(
+        state(&plan, "A"),
+        Some("flaky"),
+        "a changed plan does not inherit a flaky digest"
+    );
+    let row = plan.rows.iter().find(|r| r.id == "A").expect("row A");
+    assert!(
+        describe(row).starts_with("  flaky      A  passed and failed"),
+        "a flaky row says so"
+    );
+    let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        [
+            standing(&v(&[])),
+            standing(&v(&["pass"])),
+            standing(&v(&["fail", "fail"])),
+            standing(&v(&["fail", "pass"])),
+            standing(&v(&["pass", "fail"])),
+        ],
+        [
+            None,
+            Some("pass"),
+            Some("fail"),
+            Some("flaky"),
+            Some("flaky")
+        ],
+        "a key's standing is flaky when it holds both verdicts, in either order"
     );
 
     // Red when two writers of one digest overwrite each other, or publication replaces.
