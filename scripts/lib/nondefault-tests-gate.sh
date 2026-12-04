@@ -3147,14 +3147,13 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
     # into the counters the holder attached, as the socket takes or hands in each datagram. The
     # stage's replies join it (`group_drive::stage::tests`): a reply handed or written as its parts
     # is `codec-response`'s, with its final beside it as a group's reply always has, and a token's
-    # `liveliness-token`'s; and `resource-snapshot` is the meter the receives are spaced on. The
-    # heap set made the census list those tests, which no row built before.
+    # `liveliness-token`'s. The heap set made the census list those tests, which no row built
+    # before.
     "wz-session-mcu|hook|\
         codec-push,\
         codec-response,\
         codec-response-final,\
         liveliness-token,\
-        resource-snapshot,\
         transport-multicast,\
         transport-stats\
         |group_drive::"
@@ -3983,6 +3982,55 @@ leg_all_features_check() {
     fi
 }
 
+# The feature names of a row that its package does not declare refuse the gate. Cargo refuses such
+# a build before it compiles anything, so a leg whose feature was renamed or removed under it fails
+# for the row, not for the code, and only when it runs; this says so for every row, a deferred one
+# too. A name is declared when the package's `[features]` table names it or an optional dependency
+# gives it; `<dep>/<feature>` is another package's feature and is not looked up here.
+leg_feature_check() {
+    local pkg="$1" feats="$2" manifest="" m f
+    local -a parts=()
+    local -A declared=()
+    # A package's directory is not always its name (`crates/wz-zenoh` is `zenoh`).
+    for m in "$repo/crates/$pkg/Cargo.toml" "$repo"/crates/*/Cargo.toml; do
+        [[ -f "$m" ]] || continue
+        if [[ "$(awk '/^\[/ { p = ($0 == "[package]"); next }
+                p && /^name *=/ { gsub(/^name *= *"|"$/, ""); print; exit }' "$m")" == "$pkg" ]]; then
+            manifest="$m"
+            break
+        fi
+    done
+    if [[ -z "$manifest" ]]; then
+        echo "nondefault-tests: FAIL -- leg '$pkg' names no package of crates/*/Cargo.toml." >&2
+        exit 1
+    fi
+    while IFS= read -r f; do
+        [[ -n "$f" ]] && declared["$f"]=1
+    done < <(awk '
+        /^\[/ {
+            infeat = ($0 == "[features]")
+            dep = ""
+            if (match($0, /dependencies\.[A-Za-z0-9_-]+\]$/)) {
+                dep = substr($0, RSTART + 13, RLENGTH - 14)
+            }
+            next
+        }
+        infeat && /^[A-Za-z0-9_-]+ *=/ { sub(/ *=.*/, ""); print; next }
+        /^[A-Za-z0-9_-]+ *= *\{.*optional *= *true/ { sub(/ *=.*/, ""); print; next }
+        dep != "" && /^optional *= *true/ { print dep }
+    ' "$manifest")
+    IFS=',' read -r -a parts <<<"$feats"
+    for f in "${parts[@]}"; do
+        [[ -z "$f" || "$f" == "-default" || "$f" == @env:* || "$f" == */* ]] && continue
+        if [[ -z "${declared[$f]+x}" ]]; then
+            echo "nondefault-tests: FAIL -- leg '$pkg' builds with feature '$f', which" >&2
+            echo "  ${manifest#"$repo"/} does not declare: cargo refuses the leg before it" >&2
+            echo "  compiles anything. Drop or rename the feature in the row." >&2
+            exit 1
+        fi
+    done
+}
+
 # The `--skip` arguments of a leg, in the array `LEG_SKIP_ARGS`.
 leg_skip_args() {
     local pkg="$1" handoff="$2" row sp spath h
@@ -4031,6 +4079,7 @@ emit_leg_records() {
             exit 1
         fi
         leg_filter_check "$pkg" "$filter"
+        leg_feature_check "$pkg" "$feats"
         if [[ $all -eq 0 && "$scope" != "hook" ]]; then
             deferred+=("$pkg ${filter:-<whole crate>}")
             continue

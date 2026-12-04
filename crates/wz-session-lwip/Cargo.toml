@@ -450,9 +450,12 @@ required-features = [
 name = "link_state_allocations"
 required-features = ["session-unicast-open", "session-unicast-accept", "pubsub-put"]
 
+# The slot profile's session counted, beside the heap its application layer is
+# made on: the growable observer behind a boxed sink the pair dispatches to.
 [[test]]
 name = "session_slot_allocations"
 required-features = [
+    "alloc",
     "session-unicast-open",
     "session-unicast-accept",
     "pubsub-put",
@@ -466,10 +469,13 @@ required-features = [
 # set, from the runtime's making to the last task's end. The same features, for
 # the same reason: a pair needs both handshake halves, the Put arm, the
 # keep-alive and Close encoders, and the lend-only send and in-place receive the
-# slot profile is made of.
+# slot profile is made of. Beside them the heap: the application layer the pair
+# dispatches to is the growable observer behind a boxed sink, which a build
+# without `alloc` does not have.
 [[test]]
 name = "session_pump_allocations"
 required-features = [
+    "alloc",
     "session-unicast-open",
     "session-unicast-accept",
     "pubsub-put",
