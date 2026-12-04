@@ -26,12 +26,12 @@
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell, UnsafeCell};
+use core::cell::{Cell, RefCell};
 use core::net::{IpAddr, SocketAddr};
 
 use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
-use wz_runtime_coop::link_storage::{TxLender, TxStore};
+use wz_runtime_coop::link_storage::TxRegion;
 use wz_runtime_coop::session_drive::{
     LinkOpenError, LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
 };
@@ -58,39 +58,6 @@ type Queues = BTreeMap<SocketAddr, VecDeque<Waiting>>;
 /// How many outbound slots an end lends: a batching session holds one open while it encodes the
 /// next message that does not join it into another.
 const TX_SLOTS: usize = 2;
-
-/// The bytes of an end's outbound storage: its slots, each of the default link bound.
-const TX_BYTES: usize = TX_SLOTS * DEFAULT_LINK_MTU;
-
-/// An end's outbound storage: [`TX_SLOTS`] slots of the default link bound, allocated with the end.
-/// Each slot is the whole frame the end advertises it carries (`link_mtu`), so no frame the session
-/// may build is refused for want of room.
-struct MemoryTx(Vec<UnsafeCell<u8>>);
-
-impl MemoryTx {
-    fn new() -> Self {
-        Self((0..TX_BYTES).map(|_| UnsafeCell::new(0)).collect())
-    }
-}
-
-impl TxStore for MemoryTx {
-    fn slots(&self) -> usize {
-        TX_SLOTS
-    }
-
-    fn slot_len(&self) -> usize {
-        DEFAULT_LINK_MTU
-    }
-
-    fn slot_base(&self, slot: usize) -> *mut u8 {
-        // `UnsafeCell<u8>` is a `u8`, and a pointer to a cell may be written through.
-        self.0
-            .as_ptr()
-            .cast::<u8>()
-            .cast_mut()
-            .wrapping_add(slot.saturating_mul(DEFAULT_LINK_MTU))
-    }
-}
 
 /// A network of in-memory ends. Shared by `Rc`: every end holds the network it
 /// was bound on.
@@ -159,7 +126,7 @@ impl MemoryNetwork {
                 Some(peer) => PeerBinding::dialled(peer),
                 None => PeerBinding::accepting(),
             },
-            tx: TxLender::new(MemoryTx::new()),
+            tx: TxRegion::heap(TX_SLOTS, DEFAULT_LINK_MTU),
         };
         cell.made(|at| at.write(end))
             .ok_or(LinkOpenError::Exhausted)
@@ -195,7 +162,10 @@ pub struct MemoryEnd {
     net: Rc<MemoryNetwork>,
     local: SocketAddr,
     binding: PeerBinding<SocketAddr>,
-    tx: TxLender<MemoryTx>,
+    /// The end's outbound storage, allocated with it: each slot is the whole frame the end
+    /// advertises it carries (`link_mtu`), so no frame the session may build is refused for want
+    /// of room.
+    tx: TxRegion,
 }
 
 impl MemoryEnd {

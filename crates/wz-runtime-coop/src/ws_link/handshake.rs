@@ -14,7 +14,6 @@ use wz_session_core::ws_link::{
 };
 
 use super::WsSource;
-use crate::link_storage::RxStore;
 use crate::session_drive::LinkOpenError;
 use crate::stream_link::StreamSocket;
 
@@ -62,12 +61,13 @@ pub(crate) fn send_request<P: StreamSocket>(
         .map_err(|_| LinkOpenError::Refused)
 }
 
-/// Read the server's answer to the request made with `key` into `rx`, behind the `filled` bytes
-/// read before, without waiting: once it upgraded the connection, how many bytes followed its head
-/// (moved to the front of `rx`); `None` while it has not all arrived.
-pub(crate) fn read_answer<P: StreamSocket, B: RxStore>(
+/// Read the server's answer to the request made with `key` into `rx`, the link's receive buffer
+/// (`None` where a pool had none free), behind the `filled` bytes read before, without waiting:
+/// once it upgraded the connection, how many bytes followed its head (moved to the front of
+/// `rx`); `None` while it has not all arrived.
+pub(crate) fn read_answer<P: StreamSocket>(
     stream: &P,
-    rx: &mut B,
+    rx: Option<&mut [u8]>,
     filled: &mut usize,
     key: &[u8; KEY_LEN],
 ) -> Option<Result<usize, LinkOpenError>> {
@@ -82,9 +82,9 @@ pub(crate) fn read_answer<P: StreamSocket, B: RxStore>(
 /// Read a client's opening request into `rx`, behind the `filled` bytes read before, without
 /// waiting, and answer it on `stream` once it is whole: how many bytes followed its head (moved to
 /// the front of `rx`); `None` while it has not all arrived.
-pub(crate) fn answer_request<P: StreamSocket, B: RxStore>(
+pub(crate) fn answer_request<P: StreamSocket>(
     stream: &P,
-    rx: &mut B,
+    rx: Option<&mut [u8]>,
     filled: &mut usize,
 ) -> Option<Result<usize, LinkOpenError>> {
     let read = read_handshake(stream, rx, filled, |held| match read_request(held) {
@@ -107,13 +107,13 @@ pub(crate) fn answer_request<P: StreamSocket, B: RxStore>(
 /// it has, what `head` made of it with what followed the head moved to the front of the buffer,
 /// and how many bytes that is. A stream that ended or failed, a buffer the head does not fit, or
 /// a head `head` refuses is `Err`.
-fn read_handshake<P: StreamSocket, B: RxStore, A>(
+fn read_handshake<P: StreamSocket, A>(
     stream: &P,
-    rx: &mut B,
+    rx: Option<&mut [u8]>,
     filled: &mut usize,
     head: impl Fn(&[u8]) -> Option<Result<(usize, A), ()>>,
 ) -> Option<Result<(A, usize), LinkOpenError>> {
-    let Some(bytes) = rx.bytes() else {
+    let Some(bytes) = rx else {
         return Some(Err(LinkOpenError::Exhausted));
     };
     loop {

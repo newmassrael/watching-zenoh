@@ -63,7 +63,7 @@ use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
 use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
-use crate::link_storage::{RxRegion, RxStore, TxRegion};
+use crate::link_storage::{RxRegion, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
 use crate::session_drive::{LinkOpenError, LinkProto, PostedRead, SessionDatagramLink};
@@ -971,7 +971,7 @@ mod tx_half {
     #[cfg(feature = "tx-stream-owed")]
     use super::OwedQueue;
     use crate::atomic::{AtomicBool, Ordering};
-    use crate::link_storage::{TxLender, TxRegion};
+    use crate::link_storage::TxRegion;
     use wz_session_core::byte_cells::CellFlag;
 
     /// The memory the session encodes its frames into and what of it the stream still owes. A
@@ -985,7 +985,7 @@ mod tx_half {
         /// Whether a [`TxHold`] of the half stands.
         held: AtomicBool,
         /// The memory the session encodes its frames into, and which of it is out.
-        lender: TxLender<TxRegion<C>>,
+        region: TxRegion<C>,
         /// Whether the stream took the last write whole without waiting
         /// ([`super::StreamSocket::WRITES_NOW`]): the next frame is then not preceded by a
         /// question of its room, the write itself being the question. `false` before the first
@@ -1005,7 +1005,7 @@ mod tx_half {
         pub(super) fn new(tx: TxRegion<C>) -> Self {
             Self {
                 held: AtomicBool::new(false),
-                lender: TxLender::new(tx),
+                region: tx,
                 #[cfg(feature = "tx-stream-owed")]
                 room_known: Cell::new(false),
                 #[cfg(feature = "tx-stream-owed")]
@@ -1037,17 +1037,17 @@ mod tx_half {
 
         /// Whether there is storage to lend: a fact of the store, which no hold changes.
         pub(super) fn lends(&self) -> bool {
-            self.lender.lends()
+            self.region.lends()
         }
 
         /// The length of every slot.
         pub(super) fn slot_len(&self) -> usize {
-            self.lender.slot_len()
+            self.region.slot_len()
         }
 
         /// How many slots the link lends.
         pub(super) fn slots(&self) -> usize {
-            self.lender.slots()
+            self.region.slots()
         }
 
         // The three below read what a slot of a pool the link holds, which a service of the link
@@ -1056,20 +1056,20 @@ mod tx_half {
 
         /// The first byte of `slot` and its whole length, for the holder of its grant to write.
         pub(super) fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-            self.hold().lender().storage(slot)
+            self.hold().region().storage(slot)
         }
 
         /// Whether a slot the link holds may stay held past the call that holds it.
         #[cfg(feature = "session-unicast-accept")]
         pub(super) fn spare(&self) -> bool {
-            self.hold().lender().spare()
+            self.hold().region().spare()
         }
 
         /// Whether the store has the memory for a slot now, as far as a pool goes
-        /// ([`TxLender::claimable`]).
+        /// ([`TxRegion::claimable`]).
         #[cfg(any(feature = "tx-stream-owed", feature = "session-unicast-accept"))]
         pub(super) fn claimable(&self) -> bool {
-            self.hold().lender().claimable()
+            self.hold().region().claimable()
         }
     }
 
@@ -1081,8 +1081,8 @@ mod tx_half {
 
     impl<C: CellFlag> TxHold<'_, C> {
         /// The book of the link's slots.
-        pub(super) fn lender(&self) -> &TxLender<TxRegion<C>> {
-            &self.half.lender
+        pub(super) fn region(&self) -> &TxRegion<C> {
+            &self.half.region
         }
 
         /// Whether the stream took the last write whole without waiting.
@@ -1566,7 +1566,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
         // does a buffer a read is posted into, which the stack may still write.
-        if buf.pooled() && start == held && !self.read_is_posted() {
+        if buf.is_pooled() && start == held && !self.read_is_posted() {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
@@ -1677,7 +1677,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             };
             // SAFETY: the slot is held by the link, out of its pool until the pop below or
             // `drop_owed` gives it back, so nothing writes it.
-            let rest = unsafe { tx.lender().held(front.slot, front.from, front.end) };
+            let rest = unsafe { tx.region().held(front.slot, front.from, front.end) };
             let want = rest.len();
             match self.socket.write(rest) {
                 Ok(taken) if taken < want => {
@@ -1686,7 +1686,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 }
                 Ok(_) => {
                     if let Some(done) = owed.pop() {
-                        tx.lender().release(done.slot);
+                        tx.region().release(done.slot);
                     }
                 }
                 Err(e) => {
@@ -1709,7 +1709,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // so the queue is free here; a holder up the stack would keep its slots to release.
         if let Ok(mut owed) = tx.owed().try_borrow_mut() {
             while let Some(done) = owed.pop() {
-                tx.lender().release(done.slot);
+                tx.region().release(done.slot);
             }
         }
         tx.room_known().set(false);
@@ -1759,14 +1759,14 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             (from, 0)
         } else {
             if self.lost.get().is_some() {
-                tx.lender().release(slot);
+                tx.region().release(slot);
                 return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
             }
             // SAFETY: the session handed the slot over and the link holds it: nothing writes it.
-            let frame = unsafe { tx.lender().held(slot, from, end) };
+            let frame = unsafe { tx.region().held(slot, from, end) };
             match self.socket.write(frame) {
                 Ok(taken) if taken >= frame.len() => {
-                    tx.lender().release(slot);
+                    tx.region().release(slot);
                     // A write that waited took the frame whole and says nothing of the room left.
                     tx.room_known().set(self.socket.writes_now());
                     return LinkSendOutcome::Sent;
@@ -1776,7 +1776,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                     (from.saturating_add(taken), taken)
                 }
                 Err(e) => {
-                    tx.lender().release(slot);
+                    tx.region().release(slot);
                     self.fail(tx, e);
                     return LinkSendOutcome::Dropped(LinkDropCause::WriterGone);
                 }
@@ -1802,10 +1802,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         } else {
             // SAFETY: the session handed the slot over and the link holds it until the release
             // below, after the last read of the frame: nothing writes it meanwhile.
-            let frame = unsafe { tx.lender().held(slot, from, end) };
+            let frame = unsafe { tx.region().held(slot, from, end) };
             Some(self.write_whole(frame))
         };
-        tx.lender().release(slot);
+        tx.region().release(slot);
         match written {
             Some(Ok(())) => LinkSendOutcome::Sent,
             Some(Err(e)) => {
@@ -1894,7 +1894,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         match refused {
             Ok(()) => LinkSendOutcome::Sent,
             Err(owed) => {
-                tx.lender().release(owed.slot);
+                tx.region().release(owed.slot);
                 self.cannot_owe(tx, skip)
             }
         }
@@ -1973,7 +1973,7 @@ impl<P, C: CellFlag> BoxedLinkDriver for StreamFlow<P, C> {
         } else {
             Some(self.tx.hold())
         };
-        if tx.is_some_and(|held| held.lender().claimable()) {
+        if tx.is_some_and(|held| held.region().claimable()) {
             RoomAnswer::at_once(LinkRoom::Free)
         } else {
             RoomAnswer::at_once(LinkRoom::Congested)
@@ -1994,12 +1994,12 @@ impl<P, C: CellFlag> BoxedLinkDriver for StreamFlow<P, C> {
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
         let tx = self.tx.hold();
-        if let Some(grant) = tx.lender().acquire(self.framing.headroom()) {
+        if let Some(grant) = tx.region().acquire(self.framing.headroom()) {
             return Some(grant);
         }
         #[cfg(feature = "tx-stream-owed")]
         if self.owes_stream && self.owes_held(&tx) && self.write_owed(&tx) {
-            return tx.lender().acquire(self.framing.headroom());
+            return tx.region().acquire(self.framing.headroom());
         }
         None
     }
@@ -2021,12 +2021,12 @@ impl<P, C: CellFlag> BoxedLinkDriver for StreamFlow<P, C> {
         // The framing seals the batch in the slot: its head written into the headroom and, for a
         // framing that masks, the batch masked where it lies.
         let tx = self.tx.hold();
-        match tx.lender().seal(slot, start, len, |bytes, at, end| {
+        match tx.region().seal(slot, start, len, |bytes, at, end| {
             self.framing.seal(bytes, at, end)
         }) {
             Some((from, end)) => self.send(&tx, slot, from, end),
             None => {
-                tx.lender().release(slot);
+                tx.region().release(slot);
                 LinkSendOutcome::Dropped(LinkDropCause::Oversize)
             }
         }
@@ -2034,7 +2034,7 @@ impl<P, C: CellFlag> BoxedLinkDriver for StreamFlow<P, C> {
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.hold().lender().release(slot);
+        self.tx.hold().region().release(slot);
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2836,7 +2836,7 @@ mod tests {
     /// into another buffer of the pool, its part carried there whole, and the kept bytes stay as
     /// they lie; the shared buffer goes back to the pool when the share goes. CONTROL: with no
     /// share the part is moved to the front of the same buffer. Turned red by a receive that
-    /// moves the part to the front of a shared buffer (`RxStore::shared` not asked), which writes
+    /// moves the part to the front of a shared buffer (`RxRegion::bytes_watched` not asked), which writes
     /// over the kept bytes, or a switch that loses the part (`RxRegion`'s `leave` not carrying it).
     #[cfg(feature = "session-unicast-accept")]
     #[test]
