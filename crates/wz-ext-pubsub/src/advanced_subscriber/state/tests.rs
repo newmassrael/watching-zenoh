@@ -252,6 +252,7 @@ fn a_lent_listener_alone_makes_no_map_and_is_heard_first() {
 /// so a field `State::write_in` left unwritten (the span samples are held back in, above all) is
 /// read as it was left. Turned red by a field written at another value than the builder's.
 #[cfg(feature = "engine-host")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_state_written_in_its_place_is_the_one_the_builder_makes() {
     let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -683,6 +684,7 @@ fn beacon_machine(contract: crate::advanced_contract::AdvancedContract, global: 
 /// makes the source's row, so the source's next beacon, the history get still out, is a met
 /// source's and asks.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 1);
@@ -701,6 +703,7 @@ fn a_beacon_under_the_history_keeps_the_row_of_a_source_not_met_under_zenoh() {
 /// so every beacon until the history get ends is skipped alike; after its end the source is met
 /// by its beacon and asked.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 1);
@@ -721,6 +724,7 @@ fn a_beacon_under_the_history_makes_no_row_under_zenoh_pico() {
 /// Under zenoh a source nothing of which was delivered asks once per get: a beacon with its get
 /// out asks nothing. Something delivered, the rule is the same in both contracts.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::Zenoh, 0);
@@ -736,6 +740,7 @@ fn a_beacon_of_a_source_with_nothing_delivered_waits_for_its_get_under_zenoh() {
 /// out or not, each ask one more get counted; once something of it is delivered, a beacon with
 /// a get out asks nothing, as under zenoh.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_beacon_of_a_source_with_nothing_delivered_asks_with_its_get_out_under_zenoh_pico() {
     let mut state = beacon_machine(crate::advanced_contract::AdvancedContract::ZenohPico, 0);

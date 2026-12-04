@@ -802,6 +802,7 @@ fn a_heartbeat_payload_is_the_last_number_as_the_serializer_writes_it() {
 /// only when the counter moved past the last beacon. Turned red by the sporadic test read the
 /// other way, or a beacon before the first sample.
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
     use crate::advanced_contract::AdvancedContract::Zenoh;
@@ -820,6 +821,7 @@ fn a_heartbeat_is_due_as_the_mode_and_the_counter_say() {
 /// too, with the number before the counter's, wrapping; a sporadic one as zenoh's. Turned red by
 /// the zenoh-pico arm taking zenoh's payload (no beacon before the first sample).
 #[cfg(feature = "ext-pubsub-sample-miss-detection")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_periodic_beacon_runs_before_the_first_sample_with_the_wrapped_number() {
     use crate::advanced_contract::AdvancedContract::ZenohPico;

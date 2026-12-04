@@ -110,20 +110,30 @@ mod tests {
         }
     }
 
-    /// A build that links one contract alone refuses, where debug assertions are on, a value of
-    /// the other: no door of the image hands one, and a rule given one would read it as the
-    /// contract linked. Turned red by `linked` reading such a value as handed.
+    /// An image of zenoh-pico's contract alone refuses, in a debug build, a value of zenoh's: no
+    /// door of it hands one, and a rule given one would read it as zenoh-pico's. Turned red by
+    /// `linked` reading such a value as handed.
+    #[cfg(all(
+        feature = "contract-zenoh-pico",
+        not(feature = "contract-zenoh"),
+        debug_assertions
+    ))]
     #[test]
-    fn a_contract_the_image_does_not_link_is_refused() {
-        let other = match (
-            cfg!(feature = "contract-zenoh"),
-            cfg!(feature = "contract-zenoh-pico"),
-        ) {
-            (true, false) => ZenohPico,
-            (false, true) => Zenoh,
-            _ => return,
-        };
-        let refused = std::panic::catch_unwind(|| other.linked()).is_err();
-        assert_eq!(refused, cfg!(debug_assertions));
+    #[should_panic(expected = "no door of this image hands this advanced contract")]
+    fn an_image_of_zenoh_picos_contract_refuses_zenohs() {
+        let _ = Zenoh.linked();
+    }
+
+    /// An image of zenoh's contract alone refuses, in a debug build, a value of zenoh-pico's.
+    /// Turned red by `linked` reading such a value as handed.
+    #[cfg(all(
+        feature = "contract-zenoh",
+        not(feature = "contract-zenoh-pico"),
+        debug_assertions
+    ))]
+    #[test]
+    #[should_panic(expected = "no door of this image hands this advanced contract")]
+    fn an_image_of_zenohs_contract_refuses_zenoh_picos() {
+        let _ = ZenohPico.linked();
     }
 }

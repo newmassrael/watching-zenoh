@@ -991,43 +991,51 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     drop(subscriber);
 }
 
-/// Each contract's gets carry the parameters in its upstream's text: zenoh-pico's open with the
-/// flag, which the host writes and the get then does not append again, and write the history's age
-/// as `%.17f` of its milliseconds in seconds; zenoh's have the get append the flag after them and
-/// write the age as the seconds it is. Turned red by a zenoh-pico get with the flag last or twice,
-/// by its age in zenoh's text, or by zenoh's gets in zenoh-pico's.
+/// The gets a subscriber of `contract` asks, its history and the recovery a gap asks, carry
+/// `history` and `recovery` as their parameters.
+fn the_gets_of(contract: AdvancedContract, history: &str, recovery: &str) {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
+        .with_get_locality(Locality::SessionLocal)
+        .with_contract(contract);
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10));
+    callback(&sample(3, 13));
+    assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
+    let gets = script.gets.lock().unwrap();
+    let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
+    assert_eq!(sent, [history, recovery], "{contract:?}");
+    drop(gets);
+    drop(subscriber);
+}
+
+/// zenoh-pico's gets open with the flag, which the host writes and the get then does not append
+/// again, and write the history's age as `%.17f` of its milliseconds in seconds. Turned red by a
+/// zenoh-pico get with the flag last or twice, or by its age in zenoh's text.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does() {
-    for (contract, history, recovery) in [
-        (
-            AdvancedContract::ZenohPico,
-            "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
-            "_anyke;_sn=1..",
-        ),
-        (
-            AdvancedContract::Zenoh,
-            "_max=4;_time=[now(-0.1s)..];_anyke",
-            "_sn=1..;_anyke",
-        ),
-    ] {
-        let script = Script::new(1);
-        let options = AdvancedSubscriberOptions::new()
-            .with_recovery(RecoveryConfig::new())
-            .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
-            .with_get_locality(Locality::SessionLocal)
-            .with_contract(contract);
-        let (subscriber, delivered, _misses) = recording(&script, options);
-        script.end_leg(0, 0);
-        let mut callback = script.callback(0);
-        callback(&sample(0, 10));
-        callback(&sample(3, 13));
-        assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
-        let gets = script.gets.lock().unwrap();
-        let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
-        assert_eq!(sent, [history, recovery], "{contract:?}");
-        drop(gets);
-        drop(subscriber);
-    }
+    the_gets_of(
+        AdvancedContract::ZenohPico,
+        "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
+        "_anyke;_sn=1..",
+    );
+}
+
+/// zenoh's gets have the get append the flag after the parameters and write the age as the
+/// seconds it is. Turned red by zenoh's gets in zenoh-pico's text.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn a_zenoh_get_appends_anyke_and_writes_the_age_as_its_seconds() {
+    the_gets_of(
+        AdvancedContract::Zenoh,
+        "_max=4;_time=[now(-0.1s)..];_anyke",
+        "_sn=1..;_anyke",
+    );
 }
 
 /// A reply keyed outside the subscription is refused here, though `_anyke` invited it.
@@ -1739,6 +1747,7 @@ fn wide_publisher_hex() -> String {
 /// followed the source's last sample, not while the source's get is out, and the teardown stops
 /// every one. Turned red by a job started at the declaration, a second job for a source met
 /// again, or a job the teardown leaves running.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
     let script = Script::new(1);
@@ -1797,6 +1806,7 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 /// A source first met while the history get is out has no job until the history is in, and has
 /// one then, as zenoh-pico starts none while its history query is pending and starts each
 /// source's at its end. Turned red by a job started while the history is out, or none at its end.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
     let script = Script::new(1);
@@ -1826,6 +1836,7 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
 /// its job at once, and every period of it asks for what followed its last delivered sample,
 /// whatever is out: the history get and the source's own gets. Turned red by a job held back for
 /// the history, or a period that waits for a get in flight.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
     let script = Script::new(1);
@@ -1857,6 +1868,7 @@ fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
 /// Under zenoh's contract the history get's end starts every sequenced source's job again, the
 /// one it had stopped, so the job's period counts from the end. Turned red by a history end that
 /// leaves a running job as it was, as zenoh-pico's does.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_history_end_starts_every_zenoh_source_job_again() {
     let script = Script::new(1);
@@ -1890,6 +1902,7 @@ fn the_history_end_starts_every_zenoh_source_job_again() {
 /// A source first met by its publisher's token has its job, and asks from no first number while
 /// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
 /// token's source left without a job, or a first number asked of a source that has none.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
     let script = Script::new(1);
@@ -1925,6 +1938,7 @@ fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
 /// A subscriber of one job for each source on an engine that runs none stands, and its sources
 /// go unasked, as zenoh-pico ignores a refused spawn. Turned red by the declaration refused, or a
 /// sample left undelivered because its source's job was refused.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_refused_source_job_leaves_the_subscriber_standing() {
     let script = Script::new(1);
@@ -1946,6 +1960,7 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
 /// A source's job whose row a source of the other kind took stops at its next run: the row names
 /// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
 /// source.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_source_job_whose_row_was_taken_stops_itself() {
     let script = Script::new(1);
@@ -1982,6 +1997,7 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
 /// A source the sweep lets go of has its job stopped with it. Turned red by the sweep leaving the
 /// job of a source it let go of running.
 #[cfg(feature = "advanced-retention")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
     let script = Script::new(1);
@@ -2163,6 +2179,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
 /// and the zid of zero bytes ask nothing in either arm, and zenoh-pico's text asks in each, the
 /// get's key spelling the zid in 32 digits. Turned red by an arm that reads with zenoh's reader
 /// under this contract, or a get key written in zenoh's text.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
     let script = Script::new(1);
@@ -2963,6 +2980,7 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
 /// history end starts it, as each upstream's history end spawns the job of a source that has
 /// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
 /// job as running (`start_job`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     let script = Script::new(1);
@@ -3007,6 +3025,7 @@ fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
 /// The parameters of a history get are written where the caller keeps them and lent to the get's
 /// options with the reply-keyexpr-any flag, which the get writes after them: nothing is allocated,
 /// and the get sends the selector the owned spelling builds.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     let script = Script::new(1);
@@ -3052,6 +3071,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
 
 /// The keys of a history get and of a source's get are written where the issuer keeps them: no
 /// memory is taken, and each is the text the owned spelling builds.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let before = allocations();
@@ -3084,6 +3104,7 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
 /// # Control
 ///
 /// An arm of `ask` that writes another arm's key, or that drops the parameters, reds the list.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn every_get_is_asked_on_the_key_its_data_names() {
     let script = Script::new(1);
@@ -3123,6 +3144,7 @@ fn every_get_is_asked_on_the_key_its_data_names() {
 
 /// A subscription whose history key is longer than any key a session stores asks no get: the
 /// get is over before it starts, which hands on what the history held back.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let script = Script::new(1);

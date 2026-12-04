@@ -351,6 +351,7 @@ mod tests {
     /// The written keys are the owned spellings' texts, for a zid whose hex drops a leading zero
     /// and for one that keeps every digit; a buffer too short for the key reports it and hands no
     /// text cut short.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     #[test]
     fn the_written_get_keys_are_the_owned_ones() {
         for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
@@ -389,38 +390,49 @@ mod tests {
         assert!(short.finish().is_err(), "a key past the buffer is refused");
     }
 
-    /// Under zenoh-pico's contract every key a door writes spells the zid as zenoh-pico does, 32
-    /// digits with the leading zeros, and under zenoh's as zenoh does. Turned red by a writer that
-    /// takes zenoh's text whatever the contract.
-    #[test]
-    fn each_contract_writes_the_zid_in_its_own_text() {
+    /// Every key a door of `contract` writes for the zid `[0x02]` spells it `text`.
+    fn keys_spell_the_zid(contract: AdvancedContract, text: &str) {
         let zid = [0x02];
-        let wide = "00000000000000000000000000000002";
-        for (contract, text) in [
-            (AdvancedContract::Zenoh, "2"),
-            (AdvancedContract::ZenohPico, wide),
-        ] {
-            let mut written: FixedText<128> = FixedText::new();
-            write_entity_adv_ke(
-                &mut written,
-                contract,
-                "demo",
-                KE_ADV_PUB,
-                &zid,
-                Some(7),
-                None,
-            );
-            assert_eq!(
-                written.finish(),
-                Ok(publisher_adv_ke("demo", text, "7", None).as_str())
-            );
-            let mut written: FixedText<128> = FixedText::new();
-            write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
-            assert_eq!(
-                written.finish(),
-                Ok(recovery_get_ke("demo", text, 7).as_str())
-            );
-        }
+        let mut written: FixedText<128> = FixedText::new();
+        write_entity_adv_ke(
+            &mut written,
+            contract,
+            "demo",
+            KE_ADV_PUB,
+            &zid,
+            Some(7),
+            None,
+        );
+        assert_eq!(
+            written.finish(),
+            Ok(publisher_adv_ke("demo", text, "7", None).as_str())
+        );
+        let mut written: FixedText<128> = FixedText::new();
+        write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
+        assert_eq!(
+            written.finish(),
+            Ok(recovery_get_ke("demo", text, 7).as_str())
+        );
+    }
+
+    /// Under zenoh's contract every key a door writes spells the zid as zenoh does, its leading
+    /// zeros left out. Turned red by a writer that takes zenoh-pico's text for zenoh's contract.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+    #[test]
+    fn zenohs_keys_spell_the_zid_in_zenohs_text() {
+        keys_spell_the_zid(AdvancedContract::Zenoh, "2");
+    }
+
+    /// Under zenoh-pico's contract every key a door writes spells the zid as zenoh-pico does, 32
+    /// digits with the leading zeros. Turned red by a writer that takes zenoh's text whatever the
+    /// contract.
+    #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+    #[test]
+    fn zenoh_picos_keys_spell_the_zid_in_32_digits() {
+        keys_spell_the_zid(
+            AdvancedContract::ZenohPico,
+            "00000000000000000000000000000002",
+        );
     }
 
     /// R311y544 — this test used to assert the OPPOSITE, and pinned the

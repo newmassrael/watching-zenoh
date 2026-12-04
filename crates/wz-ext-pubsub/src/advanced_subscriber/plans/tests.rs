@@ -6,7 +6,10 @@
 #[cfg(feature = "advanced-recovery")]
 use super::*;
 #[cfg(feature = "advanced-recovery")]
-use crate::advanced_contract::AdvancedContract::{Zenoh, ZenohPico};
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+use crate::advanced_contract::AdvancedContract::Zenoh;
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+use crate::advanced_contract::AdvancedContract::ZenohPico;
 #[cfg(feature = "advanced-recovery")]
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
@@ -24,6 +27,7 @@ fn held(bytes: &[u8]) -> TimestampZid {
 /// A malformed discriminator (`xx`) must still be `None`, or "timestamped"
 /// would become the catch-all that swallows real parse failures.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
     let zid = vec![0x09u8, 0xAB];
@@ -68,6 +72,7 @@ fn parse_heartbeat_source_round_trips_and_rejects_malformed() {
 /// parse needs is no token: the walk stops where the key does. Turned red by a parse that reads
 /// from a later `@adv` than the first, or past the key's end.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_heartbeat_key_is_read_from_its_first_adv_chunk_and_ends_with_the_key() {
     let first = zid_to_zenoh_hex(&[0x09, 0xAB]);
@@ -104,6 +109,7 @@ fn a_heartbeat_key_is_read_from_its_first_adv_chunk_and_ends_with_the_key() {
 /// zid with fewer digits is one. Turned red by the zenoh-pico arm reading forward, keeping
 /// zenoh's unidentified arm, or taking the id 0.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest() {
     let wide = "000000000000000000000000000009ab";
@@ -150,10 +156,20 @@ fn zenoh_picos_reader_takes_five_chunks_from_the_back_and_drops_the_rest() {
     }
     // The kind is not read.
     assert!(parse_heartbeat_source(ZenohPico, &format!("demo/@adv/sub/{wide}/7/_")).is_some());
-    // zenoh's reader keeps its own reading of the same keys.
+}
+
+/// zenoh's reader keeps its own reading of zenoh's text of a zid, which zenoh-pico's drops.
+/// Turned red by zenoh's arm reading the key as zenoh-pico's does.
+#[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn zenohs_reader_takes_the_zid_text_zenoh_picos_drops() {
     assert_eq!(
         parse_heartbeat_source(Zenoh, "demo/@adv/pub/9ab/7/_"),
-        Some(AdvPublisherSource::Sequenced { zid, eid: 7 })
+        Some(AdvPublisherSource::Sequenced {
+            zid: held(&[0xAB, 0x09]),
+            eid: 7
+        })
     );
 }
 
@@ -188,6 +204,7 @@ fn an_id_is_read_as_strtoul_reads_it() {
 /// fails here (previously the publisher consts + the subscriber inline literals could
 /// diverge silently).
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn publisher_adv_ke_round_trips_through_parse() {
     let zid = vec![0x09u8, 0xAB];
@@ -280,6 +297,7 @@ fn history_selector_emits_max_and_time() {
 /// than a millisecond is written to the nanosecond. Turned red by a fraction written with its
 /// trailing zeros, without its leading zeros, or rounded.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn an_age_is_written_as_the_seconds_it_is() {
     for ms in [
@@ -317,6 +335,7 @@ fn an_age_is_written_as_the_seconds_it_is() {
 /// seconds: the two texts resolve to one range. Turned red by an age written in another unit or
 /// value than the one asked for.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
     use crate::time_range::{ntp64_to_system_time, of_parameters};
@@ -346,6 +365,7 @@ fn a_cache_reads_the_age_as_the_range_the_seconds_named() {
 /// which the get writes after them; the longest `usize` and age fit the bound, so no part is
 /// ever left out. Turned red by a bound under the longest age text.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn get_parameters_write_the_selector_and_the_longest_values_fit() {
     assert_eq!(GetParameters::history(Zenoh, None, None).as_bytes(), b"");
@@ -395,6 +415,7 @@ fn get_parameters_write_the_selector_and_the_longest_values_fit() {
 /// red by the flag written after the parameters or not at all, a zero bound written, or the age
 /// written in zenoh's text.
 #[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() {
     let history = |depth, age| GetParameters::history(ZenohPico, depth, age);
@@ -425,6 +446,14 @@ fn zenoh_picos_parameters_open_with_the_flag_and_write_the_age_as_printf_does() 
         ),
         "the longest values are written whole"
     );
+}
+
+/// Under zenoh's contract the parameters leave the flag to the get and write the age as the
+/// seconds it is. Turned red by zenoh's parameters written in zenoh-pico's text.
+#[cfg(feature = "advanced-history")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn zenohs_parameters_leave_the_flag_to_the_get_and_write_the_age_as_its_seconds() {
     assert!(
         !GetParameters::recovery(Zenoh, Some(7), None).carries_anyke(),
         "under zenoh's contract the get writes the flag"
@@ -562,6 +591,7 @@ fn a_heartbeat_number_is_read_as_the_serializer_writes_it() {
 ///
 /// A parse that copies the zid to the heap (`zenoh_hex_to_zid`) counts an allocation.
 #[cfg(feature = "advanced-recovery")]
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_token_key_is_read_with_its_zid_held_in_place() {
     let ke = format!("demo/data/@adv/pub/{}/7/_", zid_to_zenoh_hex(&[0x09, 0xAB]));
