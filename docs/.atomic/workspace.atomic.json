@@ -13743,6 +13743,24 @@
       "carry_forward_bullets": [
         "The two legs have no row in c1bnl_leg_weights.tsv yet; the plan places them at the median until a hosted run measures them."
       ]
+    },
+    "Round 4957": {
+      "decision_summary": "- Layer C1j has been red since 2026-12-01 on r83_observer_reads_framepayload_messages_through_reference in the handshake-only subset. Before that, compile errors in the same lane hid it. That build carries no codec-declare, so the record walk has no reader for a Declare and steps over it; the test asserted a lent Declare in every build. It is now gated on codec-declare, the feature that makes a Declare a record the walk lends.",
+      "changes_bullets": [
+        "crates/wz-runtime-tokio/tests/it/files/session_fsm_drive_session.rs: r83_observer_reads_framepayload_messages_through_reference is cfg(feature = \"codec-declare\"), and its RecordKind import moves into the test."
+      ],
+      "verification_bullets": [
+        "The handshake-only build (cargo test -p wz-runtime-tokio --no-default-features --test it r83_observer...) failed with \"observer must read the frame's one Declare once; got []\" before the change.",
+        "bash scripts/run-ci.sh --layer C1j through bx: Layer C1j pass over all ten subsets.",
+        "The default build runs the test: 1 passed.",
+        "cargo clippy -p wz-runtime-tokio --all-targets -D warnings: clean. cargo fmt --check: passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Hosted run 47300885672 (ebab13ef90) reds were re-measured on main. Already repaid on main: the QueryRef keyexpr build error, the one-byte Refusal assertion (bd027a3eea), the ObserverApp queryables field (0fccf8b419). The C0 silent-skip and barrier-needle gates pass on main. Still to be read on a run of the current head: Qz stack chains, C1cs, C1am, C1g, the session_tables test, Layer E, F, C1cc and C1bzr."
+      ]
     }
   },
   "inventory_entries": {
