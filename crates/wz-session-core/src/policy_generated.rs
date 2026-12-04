@@ -1135,6 +1135,7 @@ impl Original {
 /// Each policy whose value in an original's own build is not its declared default: the
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
+    ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
     ("local-subscriber", Original::ZenohC, "on"),
     ("local-subscriber", Original::Zenoh, "on"),
@@ -1488,6 +1489,7 @@ impl SessionPolicy {
     /// environment states none (the policy's `of_original`), else the build default.
     pub const fn of_original(original: Original) -> Self {
         Self {
+            tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
@@ -2557,6 +2559,27 @@ impl PolicyValue for TxExpiryKeepsSession {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl TxExpiryKeepsSession {
+    /// Whether the build's environment states `tx-expiry-keeps-session` (`WZ_POLICY_TX_EXPIRY_KEEPS_SESSION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
     }
 }
 

@@ -918,6 +918,7 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// Each policy whose value in an original's own build is not its declared default: its
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
+    ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),

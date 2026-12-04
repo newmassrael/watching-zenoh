@@ -6516,6 +6516,16 @@ messages in a row, when that limit is not 0. A multicast group never closes
 either way.
 '''
 
+[policy.original_default]
+# zenoh-pico's blocking put waits on its transmit lock with no deadline
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), a failed
+# write returns its error to the caller, and no path of its send closes the session: its lease
+# alone does. The off value is zenoh's, which closes the transport
+# (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+# `"Unable to push non droppable network message to {}. Closing transport!"`).
+zenoh-pico = "on"
+
 [[policy]]
 id = "declaration-sync-pacing"
 kind = "bool"
