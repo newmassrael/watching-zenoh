@@ -599,6 +599,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-coop/src/join_handle.rs` | S5 | |
 | `crates/wz-runtime-coop/src/kept.rs` | S5 | |
 | `crates/wz-runtime-coop/src/lib.rs` | S5, S10, S12 | |
+| `crates/wz-runtime-coop/src/link_body.rs` | S5 | |
+| `crates/wz-runtime-coop/src/link_body/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-runtime-coop/src/link_cells.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_region.rs` | S5 | |
 | `crates/wz-runtime-coop/src/link_storage.rs` | S5 | |
@@ -651,6 +653,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/multicast.rs` | S9 | |
 | `crates/wz-runtime-posix/src/net.rs` | S9 | |
+| `crates/wz-runtime-posix/src/net/multicast.rs` | S9 | |
+| `crates/wz-runtime-posix/src/net/scouting.rs` | S9 | |
 | `crates/wz-runtime-posix/src/raweth.rs` | S9 | |
 | `crates/wz-runtime-posix/src/resolve.rs` | S9 | |
 | `crates/wz-runtime-posix/src/scouting.rs` | S9 | |

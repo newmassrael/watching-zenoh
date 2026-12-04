@@ -68,7 +68,7 @@ use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceSnapshot;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
 use wz_session_core::WhatAmI;
 
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             identity,
         });
         let sink = QueryableSink::shared(
-            move |query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
                 answerer.answer(query, out)
             },
         );
@@ -221,7 +221,7 @@ fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQuerya
     let key = wz_session_core::wz_root::snapshot_key(zid);
     let declared = key.clone();
     let sink = QueryableSink::shared(
-        move |_query: &dyn QueryView, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
+        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
             // The queryable is declared on this one key, so every query it is handed reaches it.
             if let Some(body) = crate::snapshot::latest_json() {
                 let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
@@ -304,7 +304,7 @@ struct Answerer {
 }
 
 impl Answerer {
-    fn answer(&self, query: &dyn QueryView, out: &mut dyn ReplyOut) {
+    fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
         // A session that is gone answers nothing, as pico drops the query of a
         // closed session.
         let Some(engine) = self.session.upgrade() else {
@@ -316,7 +316,7 @@ impl Answerer {
             .into_iter()
             .filter(|face| !face.is_multicast)
             .collect();
-        for (key, body) in replies(&self.identity, &faces, query.keyexpr()) {
+        for (key, body) in replies(&self.identity, &faces, query.keyexpr) {
             // Every key intersects the query, so a refusal is a full reply
             // stage, which pico logs and moves past to the next reply.
             let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(

@@ -30,7 +30,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
@@ -744,8 +744,8 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
+                |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                    out.send(AnswerParts::keyed(query.keyexpr, b"a"))
                         .expect("a reply on the query's key");
                 },
             ),
@@ -796,8 +796,8 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                        out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
+                    |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                        out.send(AnswerParts::keyed(query.keyexpr, b"a"))
                             .expect("a reply on the query's key");
                     },
                 ),
@@ -1527,11 +1527,11 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
+                        move |query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             asked.fetch_add(1, Ordering::SeqCst);
-                            out.send(AnswerParts::keyed(query.keyexpr(), b"b"))
+                            out.send(AnswerParts::keyed(query.keyexpr, b"b"))
                                 .expect("a reply on the query's key");
                         },
                     ),
@@ -1601,11 +1601,11 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         asked.fetch_add(1, Ordering::SeqCst);
-                        out.send(AnswerParts::keyed(query.keyexpr(), b"k"))
+                        out.send(AnswerParts::keyed(query.keyexpr, b"k"))
                             .expect("a reply on the query's key");
                     },
                 ),

@@ -6,7 +6,7 @@
 //!
 //! A platform supplies a [`StreamDial`], which opens a connection, and the [`StreamSocket`] it
 //! yields: write, wait, read what is queued. Everything above the socket is here:
-//! [`StreamDriver`] is the session's outbound [`BoxedLinkDriver`] and the drive loop's
+//! [`StreamFlow`] is the session's outbound [`BoxedLinkDriver`] and the drive loop's
 //! [`SessionDatagramLink`] over one connection.
 //!
 //! ## The framing
@@ -28,7 +28,7 @@
 //! not take: a send never waits for its stream, the part of a frame the stream did not take is owed
 //! in the frame's slot and written by the next step that finds the stream room, and a question of
 //! room waits for the stream within the message's own wait, as zenoh's queue does. A link does so
-//! unless the stack that makes it is told otherwise (`StreamDriver::owe_stream`): a session of
+//! unless the stack that makes it is told otherwise (`StreamFlow::owe_stream`): a session of
 //! the pico ABI tells it the `tx-stream-owed` policy it opened with. A link that does not, and
 //! every link of a build without it (the zenoh-pico preset's), writes its frame whole, waiting for
 //! the stream whenever it takes nothing, as zenoh-pico's link write does, and has room whenever it
@@ -282,7 +282,7 @@ pub trait StreamDial {
 /// How a stack takes the connections that arrive on a port it listens on: the other half of
 /// [`StreamDial`], and for the same reason a value the stack holds. What it yields is a
 /// [`StreamSocket`] like a dial's, because a connection is the same thing from either end: the
-/// [`StreamDriver`] over it has no binding to make, since "the peer is the other end of the
+/// [`StreamFlow`] over it has no binding to make, since "the peer is the other end of the
 /// connection", so nothing above the socket knows which end opened it.
 pub trait StreamListen {
     /// The stream an accept yields.
@@ -445,27 +445,27 @@ impl<'a> StreamEnds<'a> {
 
 /// The link a stack holds over the connected `socket`, receiving into `rx` and building its
 /// frames in `tx`.
-pub fn link_over<S, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamDriver<C>
+pub fn link_over<S, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamFlow<C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
 {
-    StreamDriver::framed(socket, rx, 0, tx, StreamFraming::LengthPrefix)
+    StreamFlow::framed(socket, rx, 0, tx, StreamFraming::LengthPrefix)
 }
 
 /// [`link_over`] written in `place`, where the link stays, and lent
-/// ([`StreamDriver::framed_in`]).
+/// ([`StreamFlow::framed_in`]).
 pub fn link_over_in<S, C>(
-    place: &mut MaybeUninit<StreamDriver<C>>,
+    place: &mut MaybeUninit<StreamFlow<C>>,
     socket: S,
     rx: RxRegion<C>,
     tx: TxRegion<C>,
-) -> &mut StreamDriver<C>
+) -> &mut StreamFlow<C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
 {
-    StreamDriver::framed_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
+    StreamFlow::framed_in(place, socket, rx, 0, tx, StreamFraming::LengthPrefix)
 }
 
 /// The dial of a stream protocol a stack does not carry: an image with no secure channel names
@@ -705,7 +705,7 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 
 /// What a stream link owes its stream: bytes `from .. end` of a slot of the link's, held out of
 /// its pool until they are written. The rest of a frame the stream took only in part, or a frame
-/// handed over behind one ([`StreamDriver::write_owed`]). Every frame a stream link writes lies in
+/// handed over behind one ([`StreamFlow::write_owed`]). Every frame a stream link writes lies in
 /// a slot it lent, a frame handed over as bytes included (`copied_send`), so what it owes is never
 /// kept anywhere else, and only the oldest is ever written in part.
 #[cfg(feature = "tx-stream-owed")]
@@ -806,8 +806,8 @@ fn front(held: &[u8], capacity: usize) -> Front {
 
 /// The session's link over one connected stream socket, held as an [`ErasedSocket`] whatever its
 /// platform, with its receive buffer and its outbound frames in regions of flags `C`: regions of
-/// the heap on the heap profile, of the image's byte tables on the fixed one
-/// ([`FixedStreamDriver`]).
+/// the heap on the heap profile, of the image's byte tables on the fixed one. A session reads it
+/// as the stream flow of its link ([`LinkBody::Stream`](crate::link_body::LinkBody::Stream)).
 ///
 /// The peer is the other end of the connection, so the link has no binding to make: what arrives
 /// is the peer's. The receive buffer bounds the batch the link takes, and so the batch the session
@@ -816,7 +816,7 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// Who waits for the link's input is a fact of the link, set where the stack made it
 /// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
 /// writes what it owes and nothing else.
-pub struct StreamDriver<C: CellFlag = Cell<bool>> {
+pub struct StreamFlow<C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
     socket: ErasedSocket<SOCKET_WORDS, C>,
@@ -840,7 +840,7 @@ pub struct StreamDriver<C: CellFlag = Cell<bool>> {
     owes_stream: bool,
 }
 
-/// The half of a [`StreamDriver`] a receive reaches: the buffer the stream is read into and what
+/// The half of a [`StreamFlow`] a receive reaches: the buffer the stream is read into and what
 /// of it was handed to the session. Nothing that sends reaches it, so a receive that holds it lends
 /// a batch from it while a send runs beside the lend; the one way the receive reaches the send half
 /// is the write of what the link owes before it answers the peer's end inside the framing.
@@ -896,7 +896,7 @@ enum Behind {
 
 use tx_half::{TxHalf, TxHold};
 
-/// The half of a [`StreamDriver`] a send reaches, apart in a module of its own so that what it
+/// The half of a [`StreamFlow`] a send reaches, apart in a module of its own so that what it
 /// keeps is reached only through a hold of it ([`TxHold`]).
 mod tx_half {
     #[cfg(feature = "tx-stream-owed")]
@@ -1116,12 +1116,8 @@ impl<E: Copy> FirstError<E> {
     }
 }
 
-/// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
-/// are each lent by a table the image declares.
-pub type FixedStreamDriver = StreamDriver;
-
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl StreamDriver {
+impl StreamFlow {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1133,7 +1129,7 @@ impl StreamDriver {
     }
 }
 
-impl<C: CellFlag> StreamDriver<C> {
+impl<C: CellFlag> StreamFlow<C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1182,7 +1178,7 @@ impl<C: CellFlag> StreamDriver<C> {
     pub fn framed_in<S: StreamSocket + 'static>(
         place: &mut MaybeUninit<Self>,
         socket: S,
-        mut rx_buf: RxRegion<C>,
+        rx_buf: RxRegion<C>,
         held: usize,
         tx: TxRegion<C>,
         framing: StreamFraming,
@@ -1190,6 +1186,26 @@ impl<C: CellFlag> StreamDriver<C> {
     where
         C: HoldsSocket<S>,
     {
+        Self::erased_in(
+            place,
+            ErasedSocket::stream(socket),
+            rx_buf,
+            held,
+            tx,
+            framing,
+        )
+    }
+
+    /// [`Self::framed_in`] over a stream already held as a link holds its socket: written by no
+    /// type of the stream's, so a stack's open over several stream types is one body.
+    pub(crate) fn erased_in(
+        place: &mut MaybeUninit<Self>,
+        socket: ErasedSocket<SOCKET_WORDS, C>,
+        mut rx_buf: RxRegion<C>,
+        held: usize,
+        tx: TxRegion<C>,
+        framing: StreamFraming,
+    ) -> &mut Self {
         // A field added to the driver and not written below would be read uninitialised. This
         // names every field with no `..`, so adding one without naming it here (and so without
         // writing it below) does not compile.
@@ -1211,7 +1227,7 @@ impl<C: CellFlag> StreamDriver<C> {
         // SAFETY: `at` is the place, aligned for the driver and this call's alone; each field is
         // written once, in place, and then the driver is whole.
         unsafe {
-            core::ptr::addr_of_mut!((*at).socket).write(ErasedSocket::stream(socket));
+            core::ptr::addr_of_mut!((*at).socket).write(socket);
             core::ptr::addr_of_mut!((*at).framing).write(framing);
             core::ptr::addr_of_mut!((*at).rx).write(RxHalf {
                 buf: RefCell::new(rx_buf),
@@ -1321,7 +1337,7 @@ impl<C: CellFlag> StreamDriver<C> {
             // straight to this read again, moves nothing (nothing lies before the part) and hands it
             // the same room of the same buffer, which it neither gives back while the read is
             // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
-            // buffer is dropped after the stream (the field order of `StreamDriver`), and the
+            // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
             unsafe { self.socket.read_posted(room) }
@@ -1344,6 +1360,10 @@ impl<C: CellFlag> StreamDriver<C> {
     /// as zenoh-pico compacts its buffer only before such a read
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `_z_zbuf_set_rpos(&ztu->_common._zbuf, _z_zbuf_get_rpos(&ztu->_common._zbuf) - _Z_MSG_LEN_ENC_SIZE);`).
+    // Out of line: the session's turn reaches it through one arm of the link's tag, and the copy
+    // the compiler inlines there is larger than this body and a call (measured on the twin and
+    // the client, size ledger, about 700 B each).
+    #[inline(never)]
     fn receive(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         if self.lost.get().is_some() {
             return false;
@@ -1366,21 +1386,15 @@ impl<C: CellFlag> StreamDriver<C> {
         // batch the last receive found there is what a reading would find again, nothing having
         // been read since, so this receive reads the stream for the rest first.
         let mut lent = false;
-        let mut part_known = self.rx.behind.get() == Behind::Part;
+        // The front is read at the end of a turn, so a receive that knows nothing of it starts as
+        // past a unit of no bytes. A flag the first turn clears instead, false from the second
+        // turn on, has the compiler copy the whole loop for the first.
+        let mut unit = if self.rx.behind.get() == Behind::Part {
+            Front::Partial
+        } else {
+            Front::Skip(0)
+        };
         let behind = loop {
-            // `start` and `held` are places of the buffer, `start` the earlier, and a batch `front`
-            // answered lies whole between them: the sums below stay inside it.
-            let unit = if core::mem::take(&mut part_known) {
-                Front::Partial
-            } else {
-                #[cfg(test)]
-                self.rx.fronts.set(self.rx.fronts.get() + 1);
-                self.framing.front(
-                    bytes.get_mut(start..held).unwrap_or_default(),
-                    self.rx.len,
-                    !lent,
-                )
-            };
             match unit {
                 Front::Batch { .. } | Front::Skip(_) if lent => break Behind::Whole,
                 Front::Partial if lent => break Behind::Part,
@@ -1474,6 +1488,7 @@ impl<C: CellFlag> StreamDriver<C> {
                     }
                 }
             }
+            unit = self.front_of(bytes, start, held, !lent);
         };
         self.rx.spent.set(start);
         self.rx.held.set(held);
@@ -1488,6 +1503,20 @@ impl<C: CellFlag> StreamDriver<C> {
             buf.idle();
         }
         lent
+    }
+
+    /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
+    /// it ([`StreamFraming::front`], `consume` as there). `start` and `held` are places of the
+    /// buffer, `start` the earlier, and a batch it answers lies whole between them, so the sums the
+    /// receive makes of it stay inside them.
+    fn front_of(&self, bytes: &mut [u8], start: usize, held: usize, consume: bool) -> Front {
+        #[cfg(test)]
+        self.rx.fronts.set(self.rx.fronts.get() + 1);
+        self.framing.front(
+            bytes.get_mut(start..held).unwrap_or_default(),
+            self.rx.len,
+            consume,
+        )
     }
 
     /// Whether the link owes the stream anything (a frame or the rest of one, or a unit of the
@@ -1820,7 +1849,7 @@ impl<C: CellFlag> StreamDriver<C> {
 // entries directly while this driver's table holds them too (the copying send reads four of them,
 // `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
 // there, so the test calls the body the table holds and copies none of it in.
-impl<C: CellFlag> BoxedLinkDriver for StreamDriver<C> {
+impl<C: CellFlag> BoxedLinkDriver for StreamFlow<C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -2005,7 +2034,7 @@ impl<C: CellFlag> BoxedLinkDriver for StreamDriver<C> {
     }
 }
 
-impl<C: CellFlag> SessionDatagramLink for StreamDriver<C> {
+impl<C: CellFlag> SessionDatagramLink for StreamFlow<C> {
     fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -2421,7 +2450,7 @@ mod tests {
         }
 
         /// The link a stack makes over a fresh stream.
-        fn made() -> StreamDriver {
+        fn made() -> StreamFlow {
             link_over(Named(Pipe::default()), buffer(), slots())
         }
 
@@ -2490,7 +2519,7 @@ mod tests {
             }
         }
 
-        let link: StreamDriver = link_over(Named(Pipe::default()), buffer(), slots());
+        let link: StreamFlow = link_over(Named(Pipe::default()), buffer(), slots());
         assert_eq!(link.room_wait(), Some(WaitOn::Socket(PIPE_HANDLE)));
         assert_eq!(
             link.input_wait(),
@@ -2537,7 +2566,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl StreamDriver<Cell<bool>> {
+    impl StreamFlow<Cell<bool>> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -2553,11 +2582,11 @@ mod tests {
         }
     }
 
-    type Link = StreamDriver;
+    type Link = StreamFlow;
 
     /// A link whose buffer takes a batch of 32 bytes behind its length.
     fn link() -> Link {
-        StreamDriver::over(Pipe::<false>::default(), buffer(), slots())
+        StreamFlow::over(Pipe::<false>::default(), buffer(), slots())
     }
 
     /// A link written where it lies, as a stack opens one in a cell, is the link a value is: it
@@ -2610,11 +2639,11 @@ mod tests {
     }
 
     /// A link of [`Link`]'s buffers over a stream that writes without waiting.
-    type Trying = StreamDriver;
+    type Trying = StreamFlow;
 
     /// A link as [`link`] makes one, over a stream that writes without waiting.
     fn trying() -> Trying {
-        StreamDriver::over(Pipe::<true>::default(), buffer(), slots())
+        StreamFlow::over(Pipe::<true>::default(), buffer(), slots())
     }
 
     /// [`trying`]'s link writing each frame whole: told the `tx-stream-owed` policy off, as every
@@ -2655,11 +2684,11 @@ mod tests {
         out
     }
 
-    fn queue(link: &StreamDriver, piece: &[u8]) {
+    fn queue(link: &StreamFlow, piece: &[u8]) {
         link.pipe().pieces.borrow_mut().push_back(piece.to_vec());
     }
 
-    fn received(link: &StreamDriver) -> Option<Vec<u8>> {
+    fn received(link: &StreamFlow) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
@@ -2667,7 +2696,7 @@ mod tests {
 
     /// A link that reads into a pool of receive buffers its session's links share.
     #[cfg(feature = "session-unicast-accept")]
-    type Pooled = StreamDriver;
+    type Pooled = StreamFlow;
 
     /// The length of each receive buffer of a test's pool (`pool`).
     #[cfg(feature = "session-unicast-accept")]
@@ -2702,7 +2731,7 @@ mod tests {
 
     #[cfg(feature = "session-unicast-accept")]
     fn pooled(pool: wz_session_core::byte_cells::CountedByteCells) -> Pooled {
-        StreamDriver::over(Pipe::<false>::default(), RxRegion::pooled(pool), slots())
+        StreamFlow::over(Pipe::<false>::default(), RxRegion::pooled(pool), slots())
     }
 
     /// Read the first batch of what `link` holds and take a share of its buffer, as a payload a
@@ -3012,11 +3041,11 @@ mod tests {
 
     /// A link over [`Posting`] whose buffer, of a table, takes a batch of 32 bytes behind its
     /// length.
-    fn posting() -> StreamDriver {
-        StreamDriver::over(Posting::default(), buffer(), slots())
+    fn posting() -> StreamFlow {
+        StreamFlow::over(Posting::default(), buffer(), slots())
     }
 
-    fn posting_received(link: &StreamDriver) -> Option<Vec<u8>> {
+    fn posting_received(link: &StreamFlow) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
@@ -3119,8 +3148,8 @@ mod tests {
             "CONTROL: nothing posted, the buffer went back"
         );
 
-        let link: StreamDriver =
-            StreamDriver::over(Posting::default(), RxRegion::pooled(pool), slots());
+        let link: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
         assert_eq!(posting_received(&link), None);
         assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
         assert_eq!(pool.in_use(), 1, "the buffer a read is posted into is held");
@@ -3640,7 +3669,7 @@ mod tests {
     /// writes nothing of what is owed, and answers that the link owes, so the read never takes a
     /// debt for paid that the send beside it is paying; once the hold goes, the next service
     /// writes it. Turned red by a service that writes what is owed without holding the half
-    /// (`StreamDriver::service` past a `TxHalf::try_hold` that found it held), or by `owes`
+    /// (`StreamFlow::service` past a `TxHalf::try_hold` that found it held), or by `owes`
     /// reading the queue another holder has.
     #[cfg(feature = "tx-stream-owed")]
     #[test]
@@ -3669,7 +3698,7 @@ mod tests {
     /// A link whose send half another holder has answers a wait as owing, and a teller of what its
     /// writes left nothing: the holder tells it as it lets go. Once the half is free both answer
     /// what the link owes. Turned red by an answer to a teller that reads a held half as owing
-    /// (`StreamDriver::owes_write_if_free` as `owes`), which the teller would count as a write
+    /// (`StreamFlow::owes_write_if_free` as `owes`), which the teller would count as a write
     /// left owed past the mark the holder drains to (`faces::SiteFacts::read_wrote`).
     #[test]
     fn a_held_send_half_is_owing_to_a_wait_and_untold_to_a_teller() {
@@ -3812,7 +3841,7 @@ mod tests {
             )),
             ..PipeState::default()
         }));
-        let link = StreamDriver::over(pipe, buffer(), slots());
+        let link = StreamFlow::over(pipe, buffer(), slots());
         let ends = link.link_endpoints().expect("known from the connection");
         assert_eq!(ends.src.as_str(), "tcp/[fe80::2%2]:40000");
         assert_eq!(ends.dst.as_str(), "tcp/[::1]:7447");
@@ -3899,7 +3928,7 @@ mod tests {
     #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_stream_that_takes_each_write_whole_is_asked_for_room_once() {
-        fn frames(link: &StreamDriver) {
+        fn frames(link: &StreamFlow) {
             for _ in 0..3 {
                 assert_eq!(
                     link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
@@ -4054,7 +4083,7 @@ mod tests {
     fn pooled_tx_links(
         places: usize,
         slots: usize,
-    ) -> (crate::link_storage::LinkTables, std::vec::Vec<StreamDriver>) {
+    ) -> (crate::link_storage::LinkTables, std::vec::Vec<StreamFlow>) {
         use wz_session_core::bounded::{Arena, ARENA_ALIGN};
 
         #[derive(Clone, Copy)]
@@ -4085,14 +4114,14 @@ mod tests {
         let links = (0..places)
             .map(|_| {
                 let (_, tx) = tables.claim().expect("a place");
-                StreamDriver::over(Pipe::<true>::default(), buffer(), tx)
+                StreamFlow::over(Pipe::<true>::default(), buffer(), tx)
             })
             .collect();
         (tables, links)
     }
 
     /// Hand `link` a frame of `bytes` in a slot it lends, the stream taking `takes` of it.
-    fn send_lent(link: &StreamDriver, bytes: &[u8], takes: Option<usize>) -> LinkSendOutcome {
+    fn send_lent(link: &StreamFlow, bytes: &[u8], takes: Option<usize>) -> LinkSendOutcome {
         let grant = link
             .tx_slot_acquire(16, Priority::DEFAULT)
             .expect("a free slot");
@@ -4198,7 +4227,7 @@ mod tests {
         use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use core::time::Duration;
 
-        type Link = StreamDriver;
+        type Link = StreamFlow;
 
         /// The link, handed to the thread that asks it.
         struct Asked<'a>(&'a Link);
@@ -4490,8 +4519,8 @@ mod tests {
     #[cfg(feature = "tx-stream-owed")]
     #[test]
     fn a_link_whose_every_slot_is_owed_refuses_the_next_frame_and_goes_on() {
-        let link: StreamDriver =
-            StreamDriver::over(Pipe::<true>::default(), buffer(), slotted(OWED, 32));
+        let link: StreamFlow =
+            StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(OWED, 32));
         link.pipe().takes.set(Some(3));
         assert_eq!(
             link.send_blocking(b"first", Reliability::Reliable),
@@ -4623,8 +4652,7 @@ mod tests {
     /// and has the session drop a blocking message and settle its expiry.
     #[test]
     fn a_link_whose_one_slot_holds_its_sessions_open_batch_has_room_without_owed_frames() {
-        let link: StreamDriver =
-            StreamDriver::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
+        let link: StreamFlow = StreamFlow::over(Pipe::<true>::default(), buffer(), slotted(1, 32));
         #[cfg(feature = "tx-stream-owed")]
         let link = {
             let mut link = link;
@@ -4752,7 +4780,7 @@ mod tests {
         use crate::link_storage::TxRegion;
         use crate::owned_session::{owned_actions, OwnedLinkParts};
         use crate::session_runtime::SessionHandle;
-        use crate::stream_link::{StreamDriver, STREAM_RX_CAPACITY};
+        use crate::stream_link::{StreamFlow, STREAM_RX_CAPACITY};
         use crate::sync::Shared;
         use crate::time::{ClockSource, CoopTime};
         use crate::CoopRuntime;
@@ -4770,7 +4798,7 @@ mod tests {
             }
         }
 
-        type Heap = StreamDriver;
+        type Heap = StreamFlow;
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
@@ -4807,7 +4835,7 @@ mod tests {
         /// A link that keeps what its stream did not take, as one no stack tells otherwise is.
         #[cfg(feature = "tx-stream-owed")]
         fn link() -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
+            crate::link_cells::CellRc::try_boxed(StreamFlow::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
@@ -4818,7 +4846,7 @@ mod tests {
         /// [`link`]'s link writing each frame whole: told the `tx-stream-owed` policy off, as
         /// every link of a build without it is.
         fn whole_link() -> crate::link_cells::CellRc<Heap> {
-            let driver = StreamDriver::with_buffers(
+            let driver = StreamFlow::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
@@ -5022,7 +5050,7 @@ mod tests {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = owned(
-                crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
+                crate::link_cells::CellRc::try_boxed(StreamFlow::with_buffers(
                     Pipe::<false>::default(),
                     STREAM_RX_CAPACITY,
                     TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),

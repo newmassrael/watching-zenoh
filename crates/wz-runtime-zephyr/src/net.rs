@@ -851,9 +851,9 @@ impl DatagramSocket for ZephyrUdpSocket {
 /// The session's link over one [`ZephyrUdpSocket`], held as every platform's socket is, with its
 /// receive buffer and its outbound frames in regions of the heap on the heap profile
 /// (`ZephyrUdpDriver`) and of the image's byte tables on the fixed one ([`FixedUdpDriver`]). The
-/// driver is `wz_runtime_coop::udp_link::UdpDriver`; its constructors and its behaviour are
+/// driver is `wz_runtime_coop::udp_link::DatagramFlow`; its constructors and its behaviour are
 /// documented there.
-pub type UdpDriver = wz_runtime_coop::udp_link::UdpDriver;
+pub type UdpDriver = wz_runtime_coop::udp_link::DatagramFlow;
 
 wz_runtime_coop::with_heap_link_seams! {
     /// The heap profile's driver: its receive buffer is an [`RxRegion`] of the capacity the link

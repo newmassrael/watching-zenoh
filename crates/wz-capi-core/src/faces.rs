@@ -99,7 +99,7 @@ use wz_runtime_tokio::node_clock::NodeHlc;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 #[cfg(feature = "group")]
 use wz_runtime_tokio::qos::Priority;
-use wz_runtime_tokio::query_sink::{QueryView, ReplyOut};
+use wz_runtime_tokio::query_sink::{QueryRef, ReplyOut};
 use wz_runtime_tokio::reply::ReplyHandle;
 use wz_runtime_tokio::reply_sink::ReplyView;
 use wz_runtime_tokio::runtime_impl::{TokioRuntime, TokioTime};
@@ -380,7 +380,7 @@ impl SinkRelease {
 /// group face's session is a multicast one, and a query that came over the group escapes on
 /// the group (open-debt item 913).
 pub type QueryableSink = Arc<
-    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send + 'static>
+    dyn Fn(&TokioQueryHolder) -> Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send + 'static>
         + Send
         + Sync,
 >;

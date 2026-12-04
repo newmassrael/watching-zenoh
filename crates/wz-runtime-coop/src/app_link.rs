@@ -94,10 +94,10 @@ use crate::session_drive::{
     OpenedLink, PendingDial, PortOpen, SessionLinks, StackWake, WaitOn,
 };
 use crate::stream_link::{
-    stream_ends_fit, StreamDial, StreamDriver, StreamEnds, StreamListen, StreamSocket,
+    stream_ends_fit, StreamDial, StreamEnds, StreamFlow, StreamListen, StreamSocket,
     STREAM_RX_CAPACITY,
 };
-use crate::udp_link::{datagram_ends_fit, DatagramSocket, Received, UdpDriver, UDP_RX_CAPACITY};
+use crate::udp_link::{datagram_ends_fit, DatagramFlow, DatagramSocket, Received, UDP_RX_CAPACITY};
 
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
@@ -1076,7 +1076,7 @@ pub struct AppDial<N: CountKind = OneTask>(AppDialing<N>);
 pub type AppPump<N> = OwnedLink<dyn crate::session_drive::SessionDatagramLink, N>;
 
 /// Where an [`AppDial`] stands.
-// Held by value in its face's row of the dials, as `ip_stack::IpDial` is: not boxed.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
 #[allow(clippy::large_enum_variant)]
 enum AppDialing<N: CountKind> {
     Made(Dialled<AppPump<N>, N>),
@@ -1682,7 +1682,7 @@ impl LinkMaking {
     };
 
     /// A stream link as the links open it, set where it lies.
-    fn stream<C: CellFlag>(self, link: &mut StreamDriver<C>) -> &mut StreamDriver<C> {
+    fn stream<C: CellFlag>(self, link: &mut StreamFlow<C>) -> &mut StreamFlow<C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
@@ -1692,7 +1692,7 @@ impl LinkMaking {
     }
 
     /// A datagram link as the links open it, set where it lies.
-    fn datagram<C: CellFlag>(self, link: &mut UdpDriver<C>) -> &mut UdpDriver<C> {
+    fn datagram<C: CellFlag>(self, link: &mut DatagramFlow<C>) -> &mut DatagramFlow<C> {
         if self.owner_waits {
             link.wait_by_owner();
         }
@@ -1716,7 +1716,7 @@ impl LinkMaking {
     {
         let link =
             heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
-                self.datagram(place.write(UdpDriver::initiator_in(socket, peer, rx, tx)))
+                self.datagram(place.write(DatagramFlow::initiator_in(socket, peer, rx, tx)))
             })?;
         Ok(owned_open_opened(link))
     }
@@ -1735,7 +1735,7 @@ impl LinkMaking {
         N::Flag: HoldsSocket<AppStreamSocket>,
     {
         let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
-            .made(|place| self.stream(StreamDriver::over_in(place, stream, rx, tx)))?;
+            .made(|place| self.stream(StreamFlow::over_in(place, stream, rx, tx)))?;
         Ok(owned_open_opened(link))
     }
 }
@@ -1949,8 +1949,8 @@ where
 
     /// The larger cell of these links' two: a datagram link's and a stream link's.
     const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<UdpDriver<<N as CountKind>::Flag>>::cell_bytes(),
-        CellRc::<StreamDriver<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<DatagramFlow<<N as CountKind>::Flag>>::cell_bytes(),
+        CellRc::<StreamFlow<<N as CountKind>::Flag>>::cell_bytes(),
     );
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
@@ -2467,14 +2467,14 @@ mod tests {
     }
 
     /// What the stream link's loss is told as when its write meets the end: the write's error,
-    /// read as `StreamDriver` reads a failed write.
+    /// read as `StreamFlow` reads a failed write.
     fn told_by_write(stream: &AppStreamSocket) -> LostCause {
         let error = stream.write(b"late").expect_err("the link has ended");
         AppStreamSocket::lost_cause_of(&error)
     }
 
     /// What the stream link's loss is told as when its read meets the end, read as
-    /// `StreamDriver`'s receive reads it: the stream's own end as the peer's close, an error by
+    /// `StreamFlow`'s receive reads it: the stream's own end as the peer's close, an error by
     /// its cause.
     fn told_by_read(stream: &AppStreamSocket) -> LostCause {
         let mut buf = [0u8; 8];

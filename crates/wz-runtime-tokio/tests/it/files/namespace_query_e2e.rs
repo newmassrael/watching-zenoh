@@ -38,7 +38,7 @@ use wz_runtime_tokio::session_open::{
 use wz_runtime_tokio_test_support::fixture_params_with_zid;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::locator::parse_any_locator;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_timeouts::SessionTimeouts;
 
@@ -108,7 +108,7 @@ async fn query_reply_round_trips_under_shared_namespace() {
         .declare_queryable(
             KEYEXPR,
             QueryableOptions::default(),
-            |_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            |_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let _ = out.send(wz_session_core::query_sink::AnswerParts::put(REPLY_PAYLOAD));
             },
         )

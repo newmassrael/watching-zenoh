@@ -141,7 +141,7 @@ fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
 #[test]
 fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let_go_of_after_the_end(
         "demo/ended/q",
@@ -150,9 +150,7 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                move |_query: &dyn QueryView,
-                      _out: &mut dyn ReplyOut,
-                      _holder: &dyn QueryHolder| {
+                move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                     let _held = &guard;
                 },
             ),
@@ -330,7 +328,7 @@ fn keeping(
     key: &str,
 ) -> Arc<std::sync::Mutex<Option<wz_capi_port::HeldQueryId>>> {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let kept = Arc::new(std::sync::Mutex::new(None));
     let slot = kept.clone();
@@ -342,7 +340,7 @@ fn keeping(
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                move |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                move |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
                     *slot.lock().unwrap() =
                         holder.keep_query(query).expect("room to keep the query");
                 },
