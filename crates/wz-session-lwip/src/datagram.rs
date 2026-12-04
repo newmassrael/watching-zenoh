@@ -18,8 +18,10 @@
 //! lwIP copies a datagram into a buffer of its own as it is sent, so a slot a link lends its
 //! session is back at the send. A heap link lends one ([`LWIP_LINK_TX_SLOTS`]), as zenoh-pico's
 //! session encodes into its one write buffer and sends it with `_z_link_send_wbuf`
-//! (`vendor/zenoh-pico/src/transport/common/tx.c:88`), whose lwIP write is `sendto`
-//! (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c:131`), which copies it into a pbuf.
+//! (`vendor/zenoh-pico/src/transport/common/tx.c` @
+//! `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`), whose lwIP write is
+//! `sendto` (`vendor/zenoh-pico/src/link/transport/udp/udp_lwip.c` @
+//! `return (size_t)sendto(_z_lwip_socket_get(sock), ptr, len, 0,`), which copies it into a pbuf.
 //!
 //! ## One socket, read by every session a listener admitted
 //!

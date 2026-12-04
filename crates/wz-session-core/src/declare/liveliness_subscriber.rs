@@ -1777,7 +1777,8 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, PeerTokens<P>> {
     /// (`zenoh/src/api/session.rs`
     /// @ `let known_tokens = if history {`), and zenoh-pico's
     /// `_z_liveliness_subscription_trigger_history` walks `zn->_remote_tokens`
-    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c:133-166`).
+    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c`
+    /// @ `z_result_t _z_liveliness_subscription_trigger_history(`).
     ///
     /// The peer's CURRENT reply is NOT a substitute for this, which is why it
     /// is not merely a latency optimisation: a zenoh router suppresses
@@ -2488,7 +2489,8 @@ impl<P: Storage> PeerTokens<P> {
     /// (`zenoh/src/api/session.rs`
     /// @ `let known_tokens = if history {`), and zenoh-pico's
     /// `_z_liveliness_subscription_trigger_history` walks `zn->_remote_tokens`
-    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c:133-166`).
+    /// and does the same (`vendor/zenoh-pico/src/net/liveliness.c`
+    /// @ `z_result_t _z_liveliness_subscription_trigger_history(`).
     ///
     /// The peer's CURRENT reply is NOT a substitute for this, which is why it
     /// is not merely a latency optimisation: a zenoh router suppresses

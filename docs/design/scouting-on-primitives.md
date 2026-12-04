@@ -53,11 +53,11 @@ Bytes are whole bodies of the explain above (every owner inside each). zenoh-pic
 | `z_scout` (`src/api/api.c:810`) and its string template | 533 | `z_scout` (`crates/wz-capi-pico/src/scout.rs`), with `scout_for`, `run_scout`, `window::run`, `lend_hello`, `lend_locators` and `HelloTable::deliver_in_upstream_order` inlined | 1,279 | D6, D7 |
 | `_z_scout` (`src/net/primitives.c:79`) | 139 | (in `z_scout`: the delivery, 331 of it) | - | |
 | `_z_locators_by_scout` (`src/net/session.c:50`), session job | - | `locators_by_scout`, `window::first`, `scout_first` inlined into `open_request` | 587 | D8 |
-| `_z_scout_inner` (`scout.c:314`) with `_z_scout_init` (140), `_z_scout_init_links` (91), `_z_scout_add_link` (77), `_z_scout_open_link` (48), `_z_scout_send` (165), `_z_scout_read` (297), `_z_scout_recv` (277), `_z_scout_clear` (181) inlined, and the vector, bit vector, intmap, string and iobuf templates | 2,977 | `window_hellos` (`crates/wz-capi-coop/src/scout.rs`): `ScoutMembers::open`, the interface walk, `ScoutWindow::run`, `HelloTable::clear` | 1,807 | D1, D5 |
+| `_z_scout_inner` (`vendor/zenoh-pico/src/session/scout.c` @ `_z_hello_slist_t *_z_scout_inner(`) with `_z_scout_init` (140), `_z_scout_init_links` (91), `_z_scout_add_link` (77), `_z_scout_open_link` (48), `_z_scout_send` (165), `_z_scout_read` (297), `_z_scout_recv` (277), `_z_scout_clear` (181) inlined, and the vector, bit vector, intmap, string and iobuf templates | 2,977 | `window_hellos` (`crates/wz-capi-coop/src/scout.rs`): `ScoutMembers::open`, the interface walk, `ScoutWindow::run`, `HelloTable::clear` | 1,807 | D1, D5 |
 | (in `_z_scout_read`/`_z_scout_recv`) | - | `<HostIo as ScoutIo>::drain` (`ScoutMembers::drain`) | 690 | D5 |
-| the four `_z_scout_wait_readable_*` callbacks (`scout.c:193-218`) | 188 | (`wait_readable_among`, inlined into `window_hellos`) | 19 | |
+| the four `_z_scout_wait_readable_*` callbacks (`vendor/zenoh-pico/src/session/scout.c` @ `static void _z_scout_wait_readable_reset(`) | 188 | (`wait_readable_among`, inlined into `window_hellos`) | 19 | |
 | - | - | `ScoutingCompiled::process_event`, `process_event_with`, `ScoutWindow::run::{closure#1}` | 683 | D1 |
-| `_z_scout_process_hello` (`scout.c:241`) | 309 | `HelloTable::stage` and `commit` (`crates/wz-session-core/src/scouting_host/hello_table.rs`) | 384 | D3 |
+| `_z_scout_process_hello` (`vendor/zenoh-pico/src/session/scout.c` @ `z_result_t _z_scout_process_hello(`) | 309 | `HelloTable::stage` and `commit` (`crates/wz-session-core/src/scouting_host/hello_table.rs`) | 384 | D3 |
 | `_z_scouting_message_decode_na`, `_z_hello_decode_na`, `_z_whatami_decode` (`src/protocol/codec/`) | 462 | `read_hello` (`crates/wz-session-core/src/scouting_host.rs`), the chain admission inside it (158) | 768 | D9 |
 | - | - | `TableHello::read` | 368 | D3 |
 | - | - | `window::hold_table` and the claim's `release` | 434 | D4 |
@@ -123,7 +123,7 @@ it removes comes back.
 | unit | what | zenoh-pico counterpart | target (api) |
 |---|---|---|---:|
 | SC1 | the kept hello holds nothing to drop: its hello and its array are lent forms of its own text, so their owned forms' drop is not linked for it | `_z_hello_free` / `_z_hello_clear` (`src/net/memory.c:19`) | -190 B |
-| SC2 | members read as zenoh-pico reads its links: one datagram per ready member per wait, a failed member's entry ignored by the wait, no cursor and no removal | `_z_scout_read` (`scout.c:297`) | -350 to -450 B |
+| SC2 | members read as zenoh-pico reads its links: one datagram per ready member per wait, a failed member's entry ignored by the wait, no cursor and no removal | `_z_scout_read` (`vendor/zenoh-pico/src/session/scout.c` @ `static z_result_t _z_scout_read(`) | -350 to -450 B |
 | SC3 | folded: a kept hello of the Hello's datagram would refuse a clone of a Hello with more locators than it keeps, which `_z_hello_copy` (`src/protocol/core.c:99`) copies whole, and a host without the datagram would keep a second path | `_z_hello_copy` | 0 |
 | SC4 | one prologue for `z_scout` and the open's lookup (config, group, ask, clock, claim), out of line | `z_scout` / `_z_locators_by_scout` | -250 to -400 B |
 
