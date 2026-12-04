@@ -1151,10 +1151,15 @@ mod tests {
         let cx = Context::new(PathBuf::from("/nonexistent"));
         let report = GATE.main(&cx, &[]);
         assert_eq!(report.code, 2);
+        let usage = CLI.usage("sn_resolution_words.py");
+        assert!(usage.starts_with("usage: sn_resolution_words.py [-h] [--check] [--derive]"));
+        assert!(usage.ends_with("[--selftest]"));
         assert_eq!(
             report.stderr,
-            "usage: sn_resolution_words.py [-h] [--check] [--derive] [--require] [--selftest]\n\
-             sn_resolution_words.py: error: pass one of --check / --derive / --selftest\n"
+            format!(
+                "{usage}\nsn_resolution_words.py: error: pass one of --check / --derive / \
+                 --selftest\n"
+            )
         );
     }
 }

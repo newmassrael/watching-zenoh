@@ -10,4 +10,6 @@
 #![allow(dead_code)]
 
 pub mod artifact_root;
+pub mod feature_closure;
+pub mod inventory_kinds;
 pub mod test_sources;
