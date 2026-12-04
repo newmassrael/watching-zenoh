@@ -11,16 +11,13 @@
 //! One difference: under `A | I` the engines fold case by Unicode's rules, where Python folds
 //! only ASCII letters (`k` matches KELVIN SIGN here, not in Python).
 //!
-//! No `\b` runs on the backtracking VM where it can be helped. A pattern the regex crate can
-//! write (no lookaround, no backreference) runs there with the crate's own `\b` on a text whose
-//! characters the crate calls word characters exactly where Python's `\w` does, which is every
-//! ASCII text; on any other text a pattern that starts with a literal beside a `\b` is searched
-//! by each place the literal occurs, its boundaries checked with Python's `\w`, the rest
-//! anchored there on the crate. No look-behind runs on the VM where it can be helped either: a
-//! pattern whose top-level branches the crate can write once a fixed-width look-behind that
-//! opens one of them is taken off is searched branch by branch, each look-behind checked on the
-//! characters before the place the crate found. A `$` outside MULTILINE is `\z` to the crate on
-//! a text that does not end in a newline. What remains runs on fancy_regex's VM and fails closed.
+//! A pattern the regex crate's syntax can read (no lookaround, no backreference) runs on its
+//! automata, built from its syntax tree with Python's `\b`, `\B` and `$` written out with no
+//! look-around (`bound`), so no text sends it anywhere else. A pattern whose top-level branches
+//! the crate can read once a fixed-width look-behind that opens one of them is taken off is
+//! searched branch by branch, each look-behind checked on the characters before the place the
+//! automata found. What remains (a lookaround the crate cannot state, a backreference, a
+//! boundary `bound` cannot place) runs on fancy_regex's VM.
 //!
 //! A search fails closed. An engine that cannot complete a search (fancy_regex's backtracking
 //! VM past its limit) is never read as "no match": each `try_` method hands the error back,
@@ -33,7 +30,13 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use fancy_regex::Regex;
-use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind};
+use regex_automata::util::captures::Captures;
+use regex_automata::{meta, Anchored, Input};
+use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look};
+
+use bound::{Bounds, Ctx};
+
+mod bound;
 
 use crate::tree::{Error, Result};
 
@@ -142,60 +145,215 @@ pub const NONE: Flags = Flags::of(false, false, false, false, false);
 #[derive(Debug)]
 pub struct Re {
     pattern: String,
-    flags: Flags,
     search: Regex,
     anchored: Regex,
     full: Regex,
     groups: usize,
-    /// The pattern as the regex crate writes it, with its own `\b` and `\B` and `$` as `\z`;
-    /// none when it needs the backtracking VM (a lookaround, a backreference).
+    /// The pattern on the regex crate's automata; none when it needs the backtracking VM (a
+    /// lookaround, a backreference, a boundary `bound` cannot place).
     native: Option<Native>,
-    /// Whether the pattern has a `\b` or `\B`.
-    bounds: bool,
-    /// Whether the pattern has a `$` outside MULTILINE.
-    dollar: bool,
-    /// A pattern that starts with a literal a `\b` stands beside, searched by that literal.
-    literal: Option<Literal>,
-    /// A pattern the regex crate cannot write whole because a top-level branch opens with a
+    /// A pattern the regex crate cannot read whole because a top-level branch opens with a
     /// fixed-width look-behind: each branch on the crate, its look-behind checked by hand.
     branches: Option<Vec<Branch>>,
 }
 
-/// A pattern on the regex crate: a search, and its match and fullmatch.
+/// Group 0 and the numbered groups of a match, each a span or none.
+type Spans = Vec<Option<(usize, usize)>>;
+
+/// A pattern on the regex crate's automata, built from its syntax tree with each group written
+/// as two empty groups that mark it and Python's `\b`, `\B` and `$` written out (`bound`).
 #[derive(Debug)]
 struct Native {
-    search: regex::Regex,
-    anchored: regex::Regex,
-    full: regex::Regex,
+    groups: usize,
+    /// The match on an empty text, where CPython 3.12's `\B` never holds.
+    on_empty: Option<Spans>,
+    search: Reads,
+    full: meta::Regex,
+    longer: Longer,
+}
+
+/// A pattern compiled for a search from any place.
+#[derive(Debug)]
+struct Reads {
+    /// The pattern after the start of the text, or after any character when it reads none
+    /// before its match.
+    at_start: meta::Regex,
+    /// When it reads the character before its match: behind a lead that consumes it.
+    lead: Option<Lead>,
+}
+
+/// A pattern behind a lead: a word character, another, or (from the start) the start itself,
+/// then the empty group that marks where its match starts.
+#[derive(Debug)]
+struct Lead {
+    from_start: meta::Regex,
+    /// The lead without the start of the text, for a search from a later place.
+    later: meta::Regex,
+}
+
+/// Where Python's finditer looks after an empty match: a match at the same place that
+/// consumes.
+#[derive(Debug)]
+enum Longer {
+    /// The pattern tries its empty paths last, so there is none.
+    Nothing,
+    /// The pattern's paths that consume.
+    Consuming(Box<Reads>),
+    /// Paths the rewrite cannot write apart.
+    Unwritten,
+}
+
+fn build(hir: &Hir) -> Option<meta::Regex> {
+    meta::Regex::builder().build_from_hir(hir).ok()
+}
+
+/// The match of `re` from `from` (`anchored`: the one that starts there).
+fn run(re: &meta::Regex, text: &str, from: usize, anchored: bool) -> Option<Captures> {
+    let input = Input::new(text)
+        .span(from..text.len())
+        .anchored(if anchored {
+            Anchored::Yes
+        } else {
+            Anchored::No
+        });
+    let mut found = re.create_captures();
+    re.search_captures(&input, &mut found);
+    found.is_match().then_some(found)
+}
+
+/// The pattern's source as the regex crate's syntax reads it, when it can.
+fn syntax_tree(source: &str, flags: Flags) -> Option<Hir> {
+    regex_syntax::parse(&translate(source, flags, true)).ok()
 }
 
 impl Native {
-    fn new(rust: &str) -> Option<Native> {
-        let build = |p: String| regex::Regex::new(&p).ok();
+    fn new(tree: &Hir, ascii: bool) -> Option<Native> {
+        let groups = tree.properties().explicit_captures_len();
+        let marks = u32::try_from(groups).ok()?;
+        let tree = bound::marked(tree, marks);
+        // Group `i` opens at mark `i` and closes at `marks + i`; then the match's start and end.
+        let (start, end) = (2 * marks + 1, 2 * marks + 2);
+        let bounds = Bounds::new(word_class(ascii), end);
+        let full = bounds.rewrite(&tree, false, Ctx::End)?;
+        let full = Hir::concat(vec![Hir::look(Look::Start), full, Hir::look(Look::End)]);
+        let empty = bounds.rewrite(&bound::on_empty_text(&tree), false, Ctx::End)?;
+        let on_empty = run(&build(&empty)?, "", 0, true).and_then(|found| spans(groups, &found));
+        let longer = if bound::empty_last(&tree) {
+            Longer::Nothing
+        } else {
+            bounds
+                .consuming(&tree)
+                .and_then(|consuming| Reads::new(&bounds, &consuming, start))
+                .map_or(Longer::Unwritten, |reads| {
+                    Longer::Consuming(Box::new(reads))
+                })
+        };
         Some(Native {
-            search: build(rust.to_string())?,
-            anchored: build(format!(r"\A(?:{rust})"))?,
-            full: build(format!(r"\A(?:{rust})\z"))?,
+            groups,
+            on_empty,
+            search: Reads::new(&bounds, &tree, start)?,
+            full: build(&full)?,
+            longer,
         })
     }
 
-    fn regex(&self, anchor: Anchor) -> &regex::Regex {
-        match anchor {
-            Anchor::Search => &self.search,
-            Anchor::Start => &self.anchored,
-            Anchor::Full => &self.full,
+    /// The match of `anchor` from `at`, with Python's groups.
+    fn find(&self, anchor: Anchor, text: &str, at: usize) -> Option<Spans> {
+        if text.is_empty() {
+            return self.on_empty.clone();
         }
+        let found = match anchor {
+            Anchor::Search => self.search.find(text, at, false),
+            Anchor::Start => self.search.find(text, at, true),
+            Anchor::Full => run(&self.full, text, at, true),
+        }?;
+        self.spans(&found)
+    }
+
+    /// The first path at `at` that consumes, `matched` saying the pattern's own first match
+    /// there was empty; none when it cannot be written.
+    fn longer(&self, text: &str, at: usize, matched: bool) -> Option<Option<Spans>> {
+        match &self.longer {
+            Longer::Nothing if matched => Some(None),
+            Longer::Nothing => Some(
+                self.find(Anchor::Start, text, at)
+                    .filter(|spans| spans[0].is_some_and(|(start, end)| end > start)),
+            ),
+            Longer::Consuming(reads) => Some(
+                reads
+                    .find(text, at, true)
+                    .and_then(|found| self.spans(&found)),
+            ),
+            Longer::Unwritten => None,
+        }
+    }
+
+    fn spans(&self, found: &Captures) -> Option<Spans> {
+        spans(self.groups, found)
     }
 }
 
-/// `[\b] LIT [\b] REST`: each place `LIT` occurs is a candidate, its boundaries are checked
-/// with Python's `\w`, and `LIT REST` runs on the regex crate from there.
-#[derive(Debug)]
-struct Literal {
-    lit: String,
-    lead: bool,
-    trail: bool,
-    rest: Native,
+/// Python's spans of a match the automata found for a pattern of `groups` groups: the match
+/// from its start mark to its end mark where it has them, each group from where it opens to
+/// where it closes.
+fn spans(groups: usize, found: &Captures) -> Option<Spans> {
+    let whole = found.get_match()?;
+    let start = found
+        .get_group(2 * groups + 1)
+        .map_or(whole.start(), |mark| mark.start);
+    let end = found
+        .get_group(2 * groups + 2)
+        .map_or(whole.end(), |mark| mark.start);
+    let mut spans = vec![Some((start, end))];
+    spans.extend((1..=groups).map(|i| {
+        let open = found.get_group(i)?;
+        let close = found.get_group(groups + i)?;
+        Some((open.start, close.start))
+    }));
+    Some(spans)
+}
+
+impl Reads {
+    fn new(bounds: &Bounds, tree: &Hir, start: u32) -> Option<Reads> {
+        let other = bounds.rewrite(tree, false, Ctx::Outside)?;
+        let word = bounds.rewrite(tree, true, Ctx::Outside)?;
+        let at_start = build(&other)?;
+        if other == word {
+            return Some(Reads {
+                at_start,
+                lead: None,
+            });
+        }
+        let behind =
+            |lead: bool, body: Hir| Hir::concat(vec![bounds.class(lead), bound::mark(start), body]);
+        let after_other = behind(false, other.clone());
+        let after_word = behind(true, word);
+        let from_start = Hir::alternation(vec![
+            Hir::concat(vec![Hir::look(Look::Start), other]),
+            after_other.clone(),
+            after_word.clone(),
+        ]);
+        Some(Reads {
+            at_start,
+            lead: Some(Lead {
+                from_start: build(&from_start)?,
+                later: build(&Hir::alternation(vec![after_other, after_word]))?,
+            }),
+        })
+    }
+
+    /// The first match from `at` (`anchored`: the one that starts at `at`). A lead reads the
+    /// character before `at`, so a later search starts there and the lead consumes it.
+    fn find(&self, text: &str, at: usize, anchored: bool) -> Option<Captures> {
+        match &self.lead {
+            Some(lead) if at > 0 => {
+                let back = text[..at].chars().next_back().map_or(0, char::len_utf8);
+                run(&lead.later, text, at - back, anchored)
+            }
+            Some(lead) if !anchored => run(&lead.from_start, text, 0, false),
+            _ => run(&self.at_start, text, at, anchored),
+        }
+    }
 }
 
 /// One top-level branch of a pattern: an optional look-behind that opens it and the rest of it,
@@ -207,9 +365,15 @@ struct Branch {
     /// The number of groups of the branches before this one: its group `i` is the pattern's
     /// group `offset + i`.
     offset: usize,
-    /// Whether the rest has a `\b` or `\B`, which is the crate's and Python's alike only on a
-    /// text whose words agree.
-    bounds: bool,
+}
+
+impl Branch {
+    /// Whether the branch's look-behind, if it has one, holds at byte `at` of `text`.
+    fn holds(&self, text: &str, at: usize) -> bool {
+        self.behind
+            .as_ref()
+            .is_none_or(|behind| behind.holds(text, at))
+    }
 }
 
 /// `(?<=X)` or `(?<!X)`, with `X` a run of atoms of one character each.
@@ -224,7 +388,7 @@ struct Behind {
 
 impl Behind {
     fn new(negative: bool, inner: &str, width: usize, flags: Flags) -> Option<Behind> {
-        let (rust, _) = translate(inner, flags, true);
+        let rust = translate(inner, flags, true);
         Some(Behind {
             negative,
             width,
@@ -254,12 +418,12 @@ enum Anchor {
     Full,
 }
 
-/// How one text is searched: on the regex crate, by a literal, branch by branch past a
+/// How a pattern is searched: on the regex crate's automata, branch by branch past a
 /// look-behind, or on the backtracking VM.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Plan {
     Native,
-    Literal,
     Branches,
     Fancy,
 }
@@ -340,42 +504,6 @@ fn in_class(class: &ClassUnicode, c: char) -> bool {
         .is_ok()
 }
 
-/// Whether `c` is a word character to Python's `\w` (ASCII only under `re.ASCII`).
-fn is_word(c: char, ascii: bool) -> bool {
-    in_class(word_class(ascii), c)
-}
-
-/// Whether Python's `\b` holds at byte `at` of `text`.
-fn boundary(text: &str, at: usize, ascii: bool) -> bool {
-    let before = text[..at]
-        .chars()
-        .next_back()
-        .is_some_and(|c| is_word(c, ascii));
-    let after = text[at..].chars().next().is_some_and(|c| is_word(c, ascii));
-    before != after
-}
-
-/// Whether every character of `text` is a word character to the regex crate's `\w` exactly
-/// when it is one to Python's, so the crate's `\b` is Python's on it.
-fn words_agree(text: &str, ascii: bool) -> bool {
-    static UNICODE: OnceLock<regex::Regex> = OnceLock::new();
-    static ASCII: OnceLock<regex::Regex> = OnceLock::new();
-    if text.is_ascii() {
-        return true;
-    }
-    let differ = if ascii {
-        ASCII.get_or_init(|| {
-            regex::Regex::new(&format!(r"[\w--{ASCII_WORD}]")).expect("a fixed class compiles")
-        })
-    } else {
-        UNICODE.get_or_init(|| {
-            regex::Regex::new(&format!(r"[\w--{WORD}]|[{WORD}--\w]"))
-                .expect("a fixed class compiles")
-        })
-    };
-    !differ.is_match(text)
-}
-
 thread_local! {
     /// The file a search of this thread reads, when its caller said ([`reading`]).
     static SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -405,9 +533,7 @@ impl Re {
 
     fn compile(pattern: &str, flags: Flags, backtrack_limit: Option<usize>) -> Re {
         let (body, flags) = leading_flags(pattern, flags);
-        let (rust, _) = translate(body, flags, false);
-        let (native, dollar) = translate(body, flags, true);
-        let bounds = has_bound(body);
+        let rust = translate(body, flags, false);
         let build = |p: String| {
             let mut builder = fancy_regex::RegexBuilder::new(&p);
             if let Some(limit) = backtrack_limit {
@@ -419,7 +545,7 @@ impl Re {
         };
         let search = build(rust.clone());
         let groups = search.captures_len() - 1;
-        let native = Native::new(&native);
+        let native = syntax_tree(body, flags).and_then(|tree| Native::new(&tree, flags.ascii));
         let branches = if native.is_none() {
             branch_plan(body, flags)
         } else {
@@ -427,46 +553,25 @@ impl Re {
         };
         Re {
             pattern: pattern.to_string(),
-            flags,
             anchored: build(format!(r"\A(?:{rust})")),
             full: build(format!(r"\A(?:{rust})\z")),
             search,
             groups,
             native,
-            bounds,
-            dollar,
-            literal: if bounds {
-                literal_plan(body, flags)
-            } else {
-                None
-            },
             branches,
         }
     }
 
-    /// How `text` is searched. The regex crate's `\b` is Python's on a text whose characters
-    /// it calls word characters exactly where Python does, and `$` is `\z` on a text that does
-    /// not end in a newline; elsewhere a pattern that starts with a literal beside a `\b` is
-    /// searched by that literal; a pattern whose branches open with a look-behind is searched
-    /// branch by branch when the crate can run each branch's rest on the text; any other runs
-    /// on the backtracking VM.
-    fn plan(&self, text: &str) -> Plan {
-        if self.dollar && text.ends_with('\n') {
-            return Plan::Fancy;
+    /// How the pattern is searched; the text never changes it.
+    #[cfg(test)]
+    fn plan(&self) -> Plan {
+        if self.native.is_some() {
+            Plan::Native
+        } else if self.branches.is_some() {
+            Plan::Branches
+        } else {
+            Plan::Fancy
         }
-        let agree = || words_agree(text, self.flags.ascii);
-        if self.native.is_some() && (!self.bounds || agree()) {
-            return Plan::Native;
-        }
-        if let Some(branches) = &self.branches {
-            if branches.iter().all(|branch| !branch.bounds) || agree() {
-                return Plan::Branches;
-            }
-        }
-        if self.literal.is_some() {
-            return Plan::Literal;
-        }
-        Plan::Fancy
     }
 
     /// The pattern as it was written.
@@ -490,13 +595,6 @@ impl Re {
         result.unwrap_or_else(|e| panic!("pyre: {e}"))
     }
 
-    fn found<'t>(text: &'t str, found: &regex::Captures) -> Caps<'t> {
-        let spans = (0..found.len())
-            .map(|i| found.get(i).map(|m| (m.start(), m.end())))
-            .collect();
-        Caps { spans, text }
-    }
-
     fn fancy<'t>(&self, anchor: Anchor, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
         let re = match anchor {
             Anchor::Search => &self.search,
@@ -514,48 +612,6 @@ impl Re {
         }))
     }
 
-    /// The match of `LIT REST` at the first place from `at` where `LIT` occurs with its
-    /// boundaries and `LIT REST` matches.
-    fn by_literal<'t>(
-        &self,
-        plan: &Literal,
-        anchor: Anchor,
-        text: &'t str,
-        at: usize,
-    ) -> Option<Caps<'t>> {
-        let ascii = self.flags.ascii;
-        let holds = |pos: usize| {
-            (!plan.lead || boundary(text, pos, ascii))
-                && (!plan.trail || boundary(text, pos + plan.lit.len(), ascii))
-        };
-        if anchor != Anchor::Search {
-            if !text.starts_with(&plan.lit) || !holds(0) {
-                return None;
-            }
-            return plan
-                .rest
-                .regex(anchor)
-                .captures(text)
-                .map(|c| Re::found(text, &c));
-        }
-        let mut from = at;
-        while from <= text.len() {
-            let pos = from + text[from..].find(&plan.lit)?;
-            if !holds(pos) {
-                from = pos + text[pos..].chars().next().map_or(1, char::len_utf8);
-                continue;
-            }
-            // Leftmost-first: no match of `LIT REST` starts before the one found from here.
-            let found = plan.rest.search.captures_at(text, pos)?;
-            let start = found.get(0).map_or(pos, |m| m.start());
-            if start == pos {
-                return Some(Re::found(text, &found));
-            }
-            from = start;
-        }
-        None
-    }
-
     /// The match Python's leftmost-first search gives over the branches: the leftmost place
     /// where a branch matches with its look-behind holding, the first such branch in order
     /// there. A place where the rest matches and the look-behind fails is no match of the
@@ -567,41 +623,26 @@ impl Re {
         text: &'t str,
         at: usize,
     ) -> Option<Caps<'t>> {
-        let caps = |branch: &Branch, found: &regex::Captures| {
-            let mut spans = vec![None; self.groups + 1];
-            spans[0] = found.get(0).map(|m| (m.start(), m.end()));
-            let slots = spans[branch.offset + 1..].iter_mut();
-            for (slot, group) in slots.zip(found.iter().skip(1)) {
-                *slot = group.map(|m| (m.start(), m.end()));
-            }
-            Caps { spans, text }
-        };
-        let holds = |branch: &Branch, pos: usize| {
-            branch
-                .behind
-                .as_ref()
-                .is_none_or(|behind| behind.holds(text, pos))
-        };
         if anchor != Anchor::Search {
             return branches.iter().find_map(|branch| {
-                if !holds(branch, 0) {
+                if !branch.holds(text, at) {
                     return None;
                 }
-                let found = branch.rest.regex(anchor).captures(text)?;
-                Some(caps(branch, &found))
+                let found = branch.rest.find(anchor, text, at)?;
+                Some(self.branch_caps(branch, found, text))
             });
         }
         let mut best: Option<Caps<'t>> = None;
         for branch in branches {
             let mut from = at;
             while from <= text.len() {
-                let Some(found) = branch.rest.search.captures_at(text, from) else {
+                let Some(found) = branch.rest.find(Anchor::Search, text, from) else {
                     break;
                 };
-                let start = found.get(0).map_or(from, |m| m.start());
-                if holds(branch, start) {
+                let start = found[0].map_or(from, |(start, _)| start);
+                if branch.holds(text, start) {
                     if best.as_ref().is_none_or(|b| start < b.start()) {
-                        best = Some(caps(branch, &found));
+                        best = Some(self.branch_caps(branch, found, text));
                     }
                     break;
                 }
@@ -611,30 +652,59 @@ impl Re {
         best
     }
 
-    fn find<'t>(
-        &self,
-        plan: Plan,
-        anchor: Anchor,
-        text: &'t str,
-        at: usize,
-    ) -> Result<Option<Caps<'t>>> {
-        match (plan, &self.native, &self.literal) {
-            (Plan::Native, Some(native), _) => Ok(native
-                .regex(anchor)
-                .captures_at(text, at)
-                .map(|c| Re::found(text, &c))),
-            (Plan::Literal, _, Some(literal)) => Ok(self.by_literal(literal, anchor, text, at)),
-            (Plan::Branches, ..) => match &self.branches {
-                Some(branches) => Ok(self.by_branches(branches, anchor, text, at)),
-                None => self.fancy(anchor, text, at),
-            },
-            _ => self.fancy(anchor, text, at),
+    /// A branch's match as the pattern's: the branch's group `i` is the pattern's group
+    /// `offset + i`.
+    fn branch_caps<'t>(&self, branch: &Branch, found: Spans, text: &'t str) -> Caps<'t> {
+        let mut spans = vec![None; self.groups + 1];
+        spans[0] = found[0];
+        let slots = spans[branch.offset + 1..].iter_mut();
+        for (slot, group) in slots.zip(found.into_iter().skip(1)) {
+            *slot = group;
         }
+        Caps { spans, text }
+    }
+
+    fn find<'t>(&self, anchor: Anchor, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
+        if let Some(native) = &self.native {
+            return Ok(native
+                .find(anchor, text, at)
+                .map(|spans| Caps { spans, text }));
+        }
+        if let Some(branches) = &self.branches {
+            return Ok(self.by_branches(branches, anchor, text, at));
+        }
+        self.fancy(anchor, text, at)
+    }
+
+    /// After an empty match at `at`, the match Python's finditer takes at the same place: the
+    /// first of the pattern's paths there that consumes, or none. The backtracking VM cannot
+    /// read one, and a pattern on it moves one character on, which is Python's answer whenever
+    /// its empty paths come last.
+    fn longer<'t>(&self, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
+        let unwritten = || {
+            self.refusal(
+                text,
+                "the match finditer takes after an empty one cannot be written for the automata",
+            )
+        };
+        if let Some(native) = &self.native {
+            let found = native.longer(text, at, true).ok_or_else(unwritten)?;
+            return Ok(found.map(|spans| Caps { spans, text }));
+        }
+        for branch in self.branches.iter().flatten() {
+            if !branch.holds(text, at) {
+                continue;
+            }
+            if let Some(found) = branch.rest.longer(text, at, false).ok_or_else(unwritten)? {
+                return Ok(Some(self.branch_caps(branch, found, text)));
+            }
+        }
+        Ok(None)
     }
 
     /// `re.search`; an error when the engine cannot complete it.
     pub fn try_search<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.find(self.plan(text), Anchor::Search, text, 0)
+        self.find(Anchor::Search, text, 0)
     }
 
     /// `pattern.search(text, pos, endpos)` with byte offsets on character boundaries: the text
@@ -651,35 +721,42 @@ impl Re {
         if pos > text.len() {
             return Ok(None);
         }
-        self.find(self.plan(text), Anchor::Search, text, pos)
+        self.find(Anchor::Search, text, pos)
     }
 
     /// `re.match`; an error when the engine cannot complete it.
     pub fn try_match<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.find(self.plan(text), Anchor::Start, text, 0)
+        self.find(Anchor::Start, text, 0)
     }
 
     /// `re.fullmatch`; an error when the engine cannot complete it.
     pub fn try_fullmatch<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
-        self.find(self.plan(text), Anchor::Full, text, 0)
+        self.find(Anchor::Full, text, 0)
     }
 
-    /// `re.finditer`: an empty match moves the search one character on; an error when the
-    /// engine cannot complete it.
+    /// `re.finditer`: a search starts where the match before it ends; after an empty match,
+    /// a match at the same place must consume, else the search moves one character on. An
+    /// error when the engine cannot complete it.
     pub fn try_finditer<'t>(&self, text: &'t str) -> Result<Vec<Caps<'t>>> {
-        let plan = self.plan(text);
         let mut out = Vec::new();
         let mut at = 0;
+        let mut empty = false;
         while at <= text.len() {
-            let Some(m) = self.find(plan, Anchor::Search, text, at)? else {
+            let mut found = if empty { self.longer(text, at)? } else { None };
+            if found.is_none() {
+                if empty {
+                    at += text[at..].chars().next().map_or(1, char::len_utf8);
+                    if at > text.len() {
+                        break;
+                    }
+                }
+                found = self.find(Anchor::Search, text, at)?;
+            }
+            let Some(m) = found else {
                 break;
             };
-            let (s, e) = (m.start(), m.end());
-            at = if e == s {
-                e + text[e..].chars().next().map(char::len_utf8).unwrap_or(1)
-            } else {
-                e
-            };
+            empty = m.start() == m.end();
+            at = m.end();
             out.push(m);
         }
         Ok(out)
@@ -823,11 +900,11 @@ fn repetition(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
-/// The pattern as the engines write it. `native` writes it for the regex crate: `\b` and `\B` as
-/// its own, and a `$` outside MULTILINE as `\z`; the second value says whether there was one.
-fn translate(pattern: &str, flags: Flags, native: bool) -> (String, bool) {
+/// The pattern as the engines write it. `native` writes it for the regex crate's syntax tree,
+/// which `bound` rewrites: `\b` and `\B` as the crate's, and a `$` outside MULTILINE as the
+/// crate's CRLF `$`, which no Python pattern states.
+fn translate(pattern: &str, flags: Flags, native: bool) -> String {
     let chars: Vec<char> = pattern.chars().collect();
-    let mut dollar = false;
     let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
     let mut out = String::new();
     if flags.ignorecase {
@@ -880,8 +957,7 @@ fn translate(pattern: &str, flags: Flags, native: bool) -> (String, bool) {
                 out.push_str(if flags.multiline {
                     "(?m:$)"
                 } else if native {
-                    dollar = true;
-                    r"\z"
+                    "(?mR:$)"
                 } else {
                     r"(?=\n?\z)"
                 });
@@ -915,7 +991,7 @@ fn translate(pattern: &str, flags: Flags, native: bool) -> (String, bool) {
             }
         }
     }
-    (out, dollar)
+    out
 }
 
 /// The index after the escape, class or character at `i` of a pattern's source.
@@ -938,89 +1014,6 @@ fn skip_atom(chars: &[char], i: usize) -> usize {
         }
         _ => i + 1,
     }
-}
-
-/// Whether the source has a `\b` or `\B` outside a class.
-fn has_bound(pattern: &str) -> bool {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' && matches!(chars.get(i + 1), Some('b' | 'B')) {
-            return true;
-        }
-        i = skip_atom(&chars, i);
-    }
-    false
-}
-
-/// `[\b] LIT [\b] REST` read from a pattern's source, with at least one `\b`: `LIT` the longest
-/// run of literal characters no quantifier applies to, `REST` free of `\b`, `\B` and a top-level
-/// `|`, and `LIT REST` written for the regex crate. None for any other pattern, and under
-/// IGNORECASE or VERBOSE, where the literal is not the text it matches.
-fn literal_plan(pattern: &str, flags: Flags) -> Option<Literal> {
-    if flags.ignorecase || flags.verbose {
-        return None;
-    }
-    let chars: Vec<char> = pattern.chars().collect();
-    let bound = |i: usize| chars.get(i) == Some(&'\\') && chars.get(i + 1) == Some(&'b');
-    let lead = bound(0);
-    let mut i = if lead { 2 } else { 0 };
-    // Each literal character, and where its source starts.
-    let mut lit: Vec<(char, usize)> = Vec::new();
-    while i < chars.len() {
-        match chars[i] {
-            '.' | '^' | '$' | '*' | '+' | '?' | '{' | '}' | '[' | ']' | '|' | '(' | ')' => break,
-            '\\' => match chars.get(i + 1) {
-                Some(&n) if n.is_ascii() && !n.is_ascii_alphanumeric() => {
-                    lit.push((n, i));
-                    i += 2;
-                }
-                _ => break,
-            },
-            c => {
-                lit.push((c, i));
-                i += 1;
-            }
-        }
-    }
-    let quantified = match chars.get(i) {
-        Some('*' | '+' | '?') => true,
-        Some('{') => repetition(&chars, i).is_some(),
-        _ => false,
-    };
-    if quantified {
-        i = lit.pop()?.1;
-    }
-    if lit.is_empty() {
-        return None;
-    }
-    let trail = !quantified && bound(i);
-    if !lead && !trail {
-        return None;
-    }
-    let rest_at = if trail { i + 2 } else { i };
-    let rest: String = chars[rest_at..].iter().collect();
-    let rest_chars: Vec<char> = rest.chars().collect();
-    let mut depth = 0usize;
-    let mut j = 0;
-    while j < rest_chars.len() {
-        match rest_chars[j] {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '|' if depth == 0 => return None,
-            '\\' if matches!(rest_chars.get(j + 1), Some('b' | 'B')) => return None,
-            _ => {}
-        }
-        j = skip_atom(&rest_chars, j);
-    }
-    let lit: String = lit.into_iter().map(|(c, _)| c).collect();
-    let (rust, _) = translate(&format!("{}{rest}", escape(&lit)), flags, true);
-    Some(Literal {
-        lit,
-        lead,
-        trail,
-        rest: Native::new(&rust)?,
-    })
 }
 
 /// A VERBOSE pattern's source without the whitespace and the `#` comments `sre_parse` skips:
@@ -1126,12 +1119,11 @@ fn branch_plan(body: &str, flags: Flags) -> Option<Vec<Branch>> {
             }
             None => (None, alternative.as_str()),
         };
-        let native = Native::new(&translate(rest, flags, true).0)?;
-        let groups = native.search.captures_len() - 1;
+        let rest = Native::new(&syntax_tree(rest, flags)?, flags.ascii)?;
+        let groups = rest.groups;
         branches.push(Branch {
             behind,
-            bounds: has_bound(rest),
-            rest: native,
+            rest,
             offset,
         });
         offset += groups;
@@ -1279,7 +1271,7 @@ mod tests {
         };
         for c in (0..=0x10FFFF).filter_map(char::from_u32) {
             let code = u32::from(c);
-            assert_eq!(is_word(c, false), listed(code), "U+{code:04X}");
+            assert_eq!(in_class(word_class(false), c), listed(code), "U+{code:04X}");
             assert_eq!(unicode_alnum(c), c != '_' && listed(code), "U+{code:04X}");
         }
         assert_eq!(
@@ -1422,14 +1414,12 @@ mod tests {
         let re = Re::new(r"\bfn\s+(\w+)", NONE);
         let ascii = past_two_megabytes("let x = 1; // xfn _fn notfn\n");
         assert!(ascii.len() > 2 * 1024 * 1024);
-        assert_eq!(re.plan(&ascii), Plan::Native);
+        assert_eq!(re.plan(), Plan::Native);
         let found = re.try_search(&ascii).unwrap().expect("found");
         assert_eq!(found.g(1), "found_it");
         assert_eq!(re.try_finditer(&ascii).unwrap().len(), 1);
-        // A combining mark is a word character to the regex crate and not to Python, so this
-        // text is searched by the literal.
+        // A combining mark is a word character to the regex crate and not to Python.
         let marked = past_two_megabytes("let x\u{301} = 1; // xfn _fn\n");
-        assert_eq!(re.plan(&marked), Plan::Literal);
         let found = re.try_search(&marked).unwrap().expect("found");
         assert_eq!(found.g(1), "found_it");
         assert_eq!(re.try_finditer(&marked).unwrap().len(), 1);
@@ -1448,26 +1438,30 @@ mod tests {
         assert_eq!(konst.search("notconst; const").map(|m| m.start()), Some(10));
         // Python's \w and the regex crate's disagree on these: U+0301 is no word character to
         // Python, SUPERSCRIPT TWO is one.
-        assert_eq!(fun.plan("\u{301}fn"), Plan::Literal);
+        assert_eq!(fun.plan(), Plan::Native);
         assert_eq!(fun.search("\u{301}fn").map(|m| m.start()), Some(2));
         assert!(fun.search("\u{b2}fn").is_none());
         assert!(fun.match_("fn x").is_some());
         assert!(fun.match_("fnx").is_none());
         assert!(fun.fullmatch("fn").is_some());
-        // No literal to search by: the backtracking VM, which reads Python's \w.
         let after = Re::new(r"\w\b", NONE);
-        assert_eq!(after.plan("a\u{301}"), Plan::Fancy);
+        assert_eq!(after.plan(), Plan::Native);
         assert_eq!(after.search("a\u{301}").map(|m| m.end()), Some(1));
-        assert_eq!(after.plan("ab"), Plan::Native);
+        assert_eq!(
+            after.search("a\u{b2}").map(|m| (m.start(), m.end())),
+            Some((1, 3))
+        );
     }
 
     #[test]
-    fn pyre_a_dollar_and_a_literal_plan_keep_pythons_answers() {
+    fn pyre_a_dollar_and_a_leading_boundary_keep_pythons_answers() {
         let end = Re::new(r"\bfn$", NONE);
-        assert_eq!(end.plan("a fn"), Plan::Native);
+        assert_eq!(end.plan(), Plan::Native);
         assert!(end.search("a fn").is_some());
-        assert_eq!(end.plan("a fn\n"), Plan::Fancy);
-        assert!(end.search("a fn\n").is_some());
+        assert_eq!(
+            end.search("a fn\n").map(|m| (m.start(), m.end())),
+            Some((2, 4))
+        );
         assert!(end.search("a fn\nb").is_none());
         // A quantifier takes the literal's last character: `fo` is the literal of `\bfoo?`.
         let opt = Re::new(r"\bfoo?x", NONE);
@@ -1476,10 +1470,168 @@ mod tests {
         // Overlapping occurrences: the leftmost match wins, as Python's search gives it.
         let rep = Re::new(r"\baa+b", NONE);
         assert_eq!(rep.search("\u{301} aaab").map(|m| m.start()), Some(3));
-        // A top-level alternative is no literal plan.
         let alt = Re::new(r"\bfn|x", NONE);
-        assert!(alt.literal.is_none());
+        assert_eq!(alt.plan(), Plan::Native);
         assert_eq!(alt.search("\u{301}yx").map(|m| m.whole()), Some("x"));
+    }
+
+    /// Each match of `finditer` as `start-end` of every group, `-` for a group that took no
+    /// part, the matches apart by a space.
+    fn found(re: &Re, text: &str) -> String {
+        let spans = |m: &Caps| {
+            let groups = m
+                .spans
+                .iter()
+                .map(|span| span.map_or("-".to_string(), |(start, end)| format!("{start}-{end}")));
+            groups.collect::<Vec<_>>().join(",")
+        };
+        re.finditer(text)
+            .iter()
+            .map(spans)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    // Each expected value is CPython 3.12's finditer of the same pattern over the same text, in
+    // byte offsets. U+0301 and U+203F are word characters to the regex crate and not to Python,
+    // U+00B2 the reverse, U+1C89 a letter CPython 3.12 does not know.
+    #[test]
+    fn pyre_a_boundary_and_a_dollar_run_on_the_automata_with_pythons_answers() {
+        let cases: &[(&str, Flags, &str, &str)] = &[
+            (r"\bfoo\b", NONE, "foo foo foo_ _foo foo2 2foo xfoo foox", "0-3 4-7"),
+            (r"\bfoo\b", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "3-6 13-16 28-31 38-41 42-45"),
+            (r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b", NONE, "WZ_A_REQUIRE=1 cargo x\u{301}WZ_REQUIRE_B=1  cargo\u{b2} WZ_REQUIRE=1 cargo\u{301} \u{b2}WZ_REQUIRE=1 cargo", "0-20,0-12 48-66,48-58"),
+            (r"\b", NONE, "ab c\u{301}d \u{e9}e\n", "0-0 2-2 3-3 4-4 6-6 7-7 8-8 11-11"),
+            (r"\b", NONE, "", ""),
+            (r"\b", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "0-0 1-1 3-3 6-6 7-7 12-12 13-13 16-16 19-19 24-24 28-28 31-31 38-38 41-41 42-42 45-45 49-49 54-54"),
+            (r"\B", NONE, "ab c\u{301}d \u{e9}e\n", "1-1 10-10 12-12"),
+            (r"\B", NONE, "", ""),
+            (r"\b\w+\b", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "0-1 3-6 7-12 13-16 19-24 28-31 38-41 42-45 49-54"),
+            (r"\b\w+\b", NONE, "ab c\u{301}d \u{e9}e\n", "0-2 3-4 6-7 8-11"),
+            (r"\w+\b", NONE, "ab c\u{301}d \u{e9}e\n", "0-2 3-4 6-7 8-11"),
+            (r"(foo\b)", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "3-6,3-6 9-12,9-12 13-16,13-16 28-31,28-31 38-41,38-41 42-45,42-45 51-54,51-54"),
+            (r"[^ ]*\bfoo\b", NONE, "foo foo foo_ _foo foo2 2foo xfoo foox", "0-3 4-7"),
+            (r"[^ ]*\bfoo\b", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "0-6 13-16 25-31 35-41 42-45"),
+            (r"\bcase\b.*\bin\s*$", M, "case \"$x\" in\nesac\ncase y\u{301} in  \n", "0-12 18-32"),
+            (r"\bcase\b.*\bin\s*$", NONE, "case \"$x\" in\nesac\ncase y\u{301} in  \n", "18-32"),
+            (r"--version\b|--help\b|\bcommand\s+-v\b", NONE, "--version --helpx command  -v \u{301}command -v", "0-9 18-29 32-42"),
+            (r"(?i)0x0?[fF]\b", NONE, "x=0x0F y=0xfz z=0Xf\u{301}", "2-6 16-19"),
+            (r"\bfoo", A, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "3-6 9-12 13-16 19-22 28-31 38-41 42-45 51-54"),
+            (r"\bfoo", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "3-6 13-16 19-22 28-31 38-41 42-45"),
+            (r"o\Bo|\Bf", NONE, "foo foo foo_ _foo foo2 2foo xfoo foox", "1-3 5-7 9-11 14-15 15-17 19-21 24-25 25-27 29-30 30-32 34-36"),
+            (r".\b.", NONE, "ab c\u{301}d \u{e9}e\n", "1-3 3-6 6-8"),
+            (r".\b.", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "0-3 5-7 11-13 15-18 18-20 22-25 25-29 30-34 35-39 40-42 44-48 48-51"),
+            (r"$", NONE, "ab c\u{301}d \u{e9}e\n", "11-11 12-12"),
+            (r"$", NONE, "", "0-0"),
+            (r"\w+$", NONE, "ab c\u{301}d \u{e9}e\n", "8-11"),
+            (r"(\w+)$", M, "ab c\u{301}d \u{e9}e\n", "8-11,8-11"),
+            (r"x*\b", NONE, "xx x\u{301}x", "0-2 2-2 3-4 4-4 6-7 7-7"),
+            (r"(?:^|[;&|]|\bif\s+!?\s*|\bthen\s+)echo", NONE, "if echo;echo then  echo xif echo", "0-7 7-12 13-23"),
+            (r"\b(?:a|bc)\b", NONE, "a bc abc bca a\u{301}", "0-1 2-4 13-14"),
+            (r"(\w)?\b", NONE, "ab c", "0-0,- 1-2,1-2 2-2,- 3-4,3-4 4-4,-"),
+            (r"(\w)?\b", NONE, "ab c\u{301}d \u{e9}e\n", "0-0,- 1-2,1-2 2-2,- 3-4,3-4 4-4,- 6-7,6-7 7-7,- 8-8,- 10-11,10-11 11-11,-"),
+            (r"(?:\w+|\s)\b", NONE, "ab c\u{301}d \u{e9}e\n", "0-2 2-3 3-4 6-7 7-8 8-11"),
+            (r"\B\w*", NONE, "ab c\u{301}d \u{e9}e\n", "1-2 10-11 12-12"),
+            (r"foo\b|foo", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "3-6 9-12 13-16 19-22 28-31 38-41 42-45 51-54"),
+            (r"(?:(f)|(o))\b", NONE, "x\u{301}foo \u{b2}foo foo\u{301} foo\u{b2} \u{203f}foo\u{203f} \u{1c89}foo foo\u{1c89} \u{e9}foo", "5-6,-,5-6 11-12,-,11-12 15-16,-,15-16 30-31,-,30-31 40-41,-,40-41 44-45,-,44-45 53-54,-,53-54"),
+        ];
+        for &(pattern, flags, text, python) in cases {
+            let re = Re::new(pattern, flags);
+            assert_eq!(re.plan(), Plan::Native, "{pattern}");
+            assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
+        }
+        // A boundary the rewrite cannot place: the VM, whatever the text.
+        assert_eq!(Re::new(r"(?:a?)*\b", NONE).plan(), Plan::Fancy);
+    }
+
+    // CPython 3.12's answers: after an empty match, finditer takes a match at the same place
+    // that consumes before it moves on.
+    #[test]
+    fn pyre_finditer_after_an_empty_match_takes_a_longer_one_there() {
+        let cases: &[(&str, Flags, &str, &str)] = &[
+            (r"^|\w+", NONE, "foo bar", "0-0 0-3 4-7"),
+            (r"\w*?", NONE, "ab c", "0-0 0-1 1-1 1-2 2-2 3-3 3-4 4-4"),
+            (r"a??", NONE, "aa", "0-0 0-1 1-1 1-2 2-2"),
+            (r"\b|\w+", NONE, "ab c", "0-0 0-2 2-2 3-3 3-4 4-4"),
+            (r"x*", NONE, "axxb", "0-0 1-3 3-3 4-4"),
+            (r"(?m)^", NONE, "a\nb", "0-0 2-2"),
+            (
+                r"(|a)b?",
+                NONE,
+                "aab b",
+                "0-0,0-0 0-1,0-1 1-1,1-1 1-3,1-2 3-3,3-3 4-5,4-4 5-5,5-5",
+            ),
+            (
+                r"(?:|\bx)y?",
+                NONE,
+                "x xy\u{301}x",
+                "0-0 0-1 1-1 2-2 2-4 4-4 6-6 6-7 7-7",
+            ),
+            (r"$|\n", NONE, "a\n", "1-1 1-2 2-2"),
+            (r"\B|b", NONE, "ab b", "1-1 1-2 3-4"),
+        ];
+        for &(pattern, flags, text, python) in cases {
+            let re = Re::new(pattern, flags);
+            assert_eq!(re.plan(), Plan::Native, "{pattern}");
+            assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
+        }
+        let branches = Re::new(r"(?<!x)\B|b", NONE);
+        assert_eq!(branches.plan(), Plan::Branches);
+        assert_eq!(found(&branches, "ab xb"), "1-1 1-2 4-5");
+    }
+
+    // CPython 3.12's answers.
+    #[test]
+    fn pyre_a_boundary_reads_the_text_before_pos_and_anchors_as_python_does() {
+        let span = |m: Option<Caps>| m.map(|m| (m.start(), m.end()));
+        let lead = Re::new(r"\bfoo", NONE);
+        assert_eq!(span(lead.search_in("xfoo foo", 1, 8)), Some((5, 8)));
+        assert_eq!(span(lead.search_in("foo foo", 4, 7)), Some((4, 7)));
+        let trail = Re::new(r"foo\b", NONE);
+        assert_eq!(span(trail.match_("foo bar")), Some((0, 3)));
+        assert!(trail.match_("foobar").is_none());
+        assert_eq!(span(trail.fullmatch("foo")), Some((0, 3)));
+        // CPython 3.12's `\B` never holds on an empty text.
+        let not = Re::new(r"\B", NONE);
+        assert!(not.search("").is_none() && not.fullmatch("").is_none());
+        assert_eq!(span(Re::new(r"\B|", NONE).search("")), Some((0, 0)));
+        assert!(not.search_in("ab", 1, 1).is_none());
+        assert_eq!(span(not.search_in("ab", 1, 2)), Some((1, 1)));
+        let end = Re::new(r"\bfoo$", NONE);
+        assert!(end.fullmatch("foo\n").is_none());
+        assert_eq!(span(end.search("foo\n")), Some((0, 3)));
+        assert_eq!(
+            span(Re::new(r"(?:x|\Bfoo)", NONE).search("afoo foo")),
+            Some((1, 4))
+        );
+    }
+
+    #[test]
+    fn pyre_a_boundary_past_two_megabytes_never_reaches_the_vm() {
+        // A backtrack limit of 1 makes any search the VM ran an error.
+        let arming = r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+cargo\b";
+        let any = r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+(\S+)";
+        let nested = r"\b(WZ_[A-Z0-9_]*REQUIRE[A-Z0-9_]*)=1\s+bash\s+scripts/run-ci\.sh";
+        // CPython 3.12 finds one arming in each chunk, at bytes 29..47: SUPERSCRIPT TWO after
+        // the first `cargo` is a word character to Python, U+0301 before the second `WZ_` is not.
+        let chunk = "x\u{301} WZ_A_REQUIRE=1 cargo\u{b2} \u{301}WZ_REQUIRE=1 cargo\n";
+        assert_eq!(chunk.len(), 48);
+        let text = chunk.repeat(2 * 1024 * 1024 / chunk.len() + 1);
+        let re = Re::with_backtrack_limit(arming, NONE, 1);
+        assert_eq!(re.plan(), Plan::Native);
+        let found = re.try_finditer(&text).unwrap();
+        assert_eq!(found.len(), text.len() / chunk.len());
+        for (i, m) in found.iter().enumerate() {
+            let at = i * chunk.len();
+            assert_eq!(
+                (m.start(), m.end(), m.g(1)),
+                (at + 29, at + 47, "WZ_REQUIRE")
+            );
+        }
+        let any = Re::with_backtrack_limit(any, NONE, 1);
+        assert_eq!(any.try_finditer(&text).unwrap().len(), 2 * found.len());
+        let nested = Re::with_backtrack_limit(nested, NONE, 1);
+        assert!(nested.try_search(&text).unwrap().is_none());
     }
 
     fn starts(re: &Re, texts: &[&str]) -> Vec<Option<usize>> {
@@ -1494,7 +1646,7 @@ mod tests {
     fn pyre_a_leading_look_behind_is_searched_branch_by_branch() {
         let grown = Re::new(r"(?<![A-Za-z0-9_.])sent\s*\.\s*(?:push|pop)\s*\(", NONE);
         let text = "state.sent.push(1);\nsent .push(2);\n";
-        assert_eq!(grown.plan(text), Plan::Branches);
+        assert_eq!(grown.plan(), Plan::Branches);
         assert_eq!(
             grown.search(text).map(|m| (m.start(), m.end())),
             Some((20, 31))
@@ -1512,7 +1664,7 @@ mod tests {
             Some((0, 2))
         );
         let two = Re::new(r"(?<=\.\w)x", NONE);
-        assert_eq!(two.plan("a.bx"), Plan::Branches);
+        assert_eq!(two.plan(), Plan::Branches);
         assert_eq!(
             starts(&two, &["a.bx", "abx", "x", ".bx"]),
             [Some(3), None, None, Some(2)]
@@ -1551,7 +1703,7 @@ mod tests {
     "#,
             NONE,
         );
-        assert_eq!(id_read.plan("a.ext_id(h)"), Plan::Branches);
+        assert_eq!(id_read.plan(), Plan::Branches);
         let texts = [
             "e.ext_id()",
             "a::ext_id(h)",
@@ -1593,7 +1745,7 @@ mod tests {
         assert!(text.len() > 2 * 1024 * 1024);
         assert!(re.try_search(&text).unwrap().is_none());
         text.push_str("fn found_it(x: u8) {}\n");
-        assert_eq!(re.plan(&text), Plan::Branches);
+        assert_eq!(re.plan(), Plan::Branches);
         let found = re.try_search(&text).unwrap().expect("found");
         assert_eq!(found.start(), text.len() - 19);
         assert_eq!(re.try_finditer(&text).unwrap().len(), 1);

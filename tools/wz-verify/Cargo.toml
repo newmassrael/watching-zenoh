@@ -37,6 +37,9 @@ regex = "=1.13.2"
 # The regex crate's own syntax tree (wz-corpus's pyre): Python's \w and \d as classes of the
 # Unicode version CPython reads. Pinned exactly, at the version regex 1.13.2 builds on.
 regex-syntax = "=0.8.12"
+# The automata pyre builds from that tree, with Python's \b, \B and $ written out. Pinned
+# exactly, at the version regex 1.13.2 builds on.
+regex-automata = { version = "=0.4.19", default-features = false, features = ["std", "meta", "perf", "hybrid", "dfa-onepass", "nfa-backtrack"] }
 sha1_smol = "1.0.1"
 toml = "0.9.12"
 # Python's semantics where an output depends on them (wz-corpus's pyre, py, yaml, pytok): `re`
