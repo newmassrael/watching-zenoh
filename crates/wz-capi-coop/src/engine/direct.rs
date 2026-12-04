@@ -4909,6 +4909,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             self.end_wait(&mut own.room, wait, told);
             return read;
         }
+        // A publish dropped behind a send on one face and kept for the others leaves here where no
+        // publish held the session since to send it (`CoopEngine::hand_off`).
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        self.send_handed_owed();
         // What the faces' and the groups' records left to hand out, handed out once for the
         // read rather than once a face and once a run of Pushes, with no slot held but the one
         // kept across the wait; a callback's read reads nothing inside the delivery
@@ -8185,7 +8189,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// is (`super::send_through`), and the publish marked at the row's place. On the one thread
     /// of the form no other holder has a row's place while this one holds the session. Nothing is
     /// sent to a group whose session ended, nor to one `reach` does not take the put to
-    /// (`Core::groups_reached`). What the last group that failed came to, else `Ok(0)`.
+    /// (`Core::groups_reached`), nor to one a kept publish's `skip` passes over. What the last
+    /// group that failed came to, else `Ok(0)`.
     #[cfg(all(
         wz_one_send_place,
         feature = "group",
@@ -8196,11 +8201,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         core: &Core<L, C>,
         put: GroupPut<'_>,
         reach: Reach<'_>,
+        skip: Option<&DroppedOn>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         let reached = core.groups_reached(reach);
         for (at, row) in self.direct.group_rows() {
-            if let sent @ Err(_) = self.group_row_held(core, row, at, put, reached) {
+            if let sent @ Err(_) = self.group_row_held(core, row, at, put, reached, skip) {
                 outcome = sent;
             }
         }
@@ -8221,18 +8227,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         core: &Core<L, C>,
         put: GroupPut<'_>,
         reach: Reach<'_>,
+        skip: Option<&DroppedOn>,
     ) -> Result<usize, FanoutError> {
         let at = super::GROUP_PLACE;
         let Some(row) = self.direct.get(at) else {
             return Ok(0);
         };
-        self.group_row_held(core, row, at, put, core.groups_reached(reach))
+        self.group_row_held(core, row, at, put, core.groups_reached(reach), skip)
     }
 
     /// `put` on the group whose row `row` lies at place `at`, with the session's lock held
     /// (`core`): the row's send place lent by a try, as each face's link is
     /// (`super::send_through`), and the publish marked at the row's place. Nothing is sent to a
-    /// group whose session ended, nor to one `reached` leaves out (`Core::groups_reached`). What
+    /// group whose session ended, nor to one `reached` leaves out (`Core::groups_reached`), nor to
+    /// one a kept publish dropped on, or that joined after the drop, passes over (`skip`). What
     /// the send came to, else `Ok(0)`.
     #[cfg(all(wz_one_send_place, feature = "group"))]
     fn group_row_held(
@@ -8242,6 +8250,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         at: usize,
         put: GroupPut<'_>,
         reached: Option<super::filter_scope::GroupPlaces>,
+        skip: Option<&DroppedOn>,
     ) -> Result<usize, FanoutError> {
         if group_at(&core.session.faces, &core.engine.groups, at)
             .is_none_or(|joined| joined.has_ended())
@@ -8249,6 +8258,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         {
             return Ok(0);
         }
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        if skip.is_some_and(|dropped| self.rooms.skips(dropped, at)) {
+            return Ok(0);
+        }
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        let _ = skip;
         let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
         let lent = row.site.try_lend(|parts| {
             // SAFETY: the publish reaches the send part only as a shared borrow of the lend,
@@ -8438,6 +8453,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 groups: self,
             },
         ))
+    }
+
+    /// The hold of every face a holder of the session's lock sends through outside a publish's
+    /// leg, where the faces share one send place: the send of the publishes kept for the session's
+    /// other faces (`CoopEngine::send_handed_now`), each face's link lent by a try of its place.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    pub(super) fn every_face(&self) -> LinkTxOf<'_, C, L> {
+        FaceTx {
+            every: PhantomData,
+            #[cfg(feature = "group")]
+            groups: self,
+        }
     }
 
     /// A publish's one leg where the faces share one send place: `leg` takes the session's lock

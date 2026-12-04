@@ -1089,6 +1089,103 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
     });
 }
 
+/// In the one-lock form, a droppable put made on another thread while a send on one client's face
+/// holds the session is dropped on that face alone and its caller told, under the pico profile the
+/// tests' sessions open with, and kept for the other face (`held-publish-drop = held-faces`,
+/// `CoopEngine::hand_off`): the listener's next read sends it there, though no publish came since.
+/// The CONTROL opens the listener under `every-face`, where the same put is dropped on both faces
+/// and nothing is kept. Turned red by a held put dropped on every face under `held-faces` (the
+/// `DropSet::Face` arm of `CoopEngine::live_to_publish`), by a kept put no read sends
+/// (`CoopEngine::send_handed_owed` in the read's pass), or by one kept under `every-face`
+/// (`CoopEngine::handed_limits`). Run under each seed of `SEEDS`, every session handed to the
+/// world.
+#[cfg(all(feature = "std", wz_one_lock))]
+#[test]
+fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::session_init_params::HeldDrop;
+
+    assert_eq!(
+        client_config().tx_queue.held_drop,
+        HeldDrop::DropAtOnce,
+        "CONTROL: the tests' sessions drop at once"
+    );
+    for (value, kept) in [
+        (HeldPublishDrop::HeldFaces, true),
+        (HeldPublishDrop::EveryFace, false),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| config.max_faces = 2,
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_held_publish_drop(value)
+                        .expect("the build's domain holds both values");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let first = world_client(&sim, &endpoint, 3, 0xc1);
+            let second = world_client(&sim, &endpoint, 4, 0xc2);
+            let heard = [
+                counting(&first, "demo/kept/**"),
+                counting(&second, "demo/kept/**"),
+            ];
+            sim.turns_until("both faces", || listener.faces_up() == 2);
+            sim.turns_to_rest();
+            // What each client heard, the fewer first: which client the first place past the dial
+            // role's holds is the world's to pick.
+            let heard_each = || {
+                let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+                each.sort_unstable();
+                each
+            };
+            let mut dropped = None;
+            let session: &IpEngine = &listener;
+            std::thread::scope(|scope| {
+                session.holding_as_a_send_on(1, || {
+                    let put = scope.spawn(move || {
+                        session.publish_on_wire_all(
+                            "demo/kept/x",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(CongestionControl::Drop),
+                        )
+                    });
+                    dropped = Some(put.join().expect("the put returns"));
+                });
+            });
+            assert_eq!(
+                dropped,
+                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
+                "{value:?}: dropped on the held face and told"
+            );
+            assert_eq!(
+                (listener.handed_owed(), heard_each()),
+                (kept, vec![0, 0]),
+                "{value:?}: kept for the other face, and sent to none yet"
+            );
+            if kept {
+                sim.turns_until("the other client to hear the put", || {
+                    heard_each() == [0, 1]
+                });
+            }
+            sim.turns_to_rest();
+            assert_eq!(
+                (listener.handed_owed(), heard_each()),
+                (false, if kept { vec![0, 1] } else { vec![0, 0] }),
+                "{value:?}: the held face was sent nothing"
+            );
+        });
+    }
+}
+
 /// The take that decides a publisher's first bare put at a send epoch plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
 /// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face

@@ -79,6 +79,13 @@
 //!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
 //!   `face_chains`, and a buffer the allocator refuses is refused and counted as one the table had
 //!   none free for (`OwnStaging` of `wz_session_core::chain_staging`);
+//! - with `listen` or `group`, the places of the droppable publishes the session keeps for the
+//!   faces they were not dropped on while a send holds it (`HANDED_LEG_BYTES`, under the build's),
+//!   each a link's batch long, with their flags and a row beside each for the rest of the
+//!   publish (`wz_session_core::handed`), lent with the links' tables. Where the tables take their
+//!   memory on use none of them is laid out: the rows are the table's own, counted to the same
+//!   and taken at its first publish, and each place a link's batch of its own, taken as it is
+//!   first needed (`wz_session_core::handed::OwnPlaces`);
 //! - the session's one table set, each declaration it announces and announces again over a new
 //!   link a row of it ([`EntityRows`]): the key expressions it declares
 //!   (`MAX_DECLARED_KEYEXPRS`), the write filters of its publishers (`MAX_PUBLISHERS`) and
@@ -169,6 +176,8 @@ use wz_session_core::limits::SessionLimits;
 #[cfg(not(wz_on_use))]
 use wz_session_core::locator_directory::LocatorText;
 use wz_session_core::peer_tables::{PeerPoolRows, PeerRows, KEEPS_INTEREST_ROWS, SHARES_ROWS};
+use wz_session_core::policy::HeldPublishDrop;
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
@@ -263,6 +272,9 @@ pub enum ArenaPart {
     LinkRooms,
     ReassemblyFlags,
     ReassemblyBuffers,
+    HandedLegFlags,
+    HandedLegPlaces,
+    HandedLegs,
     PeerTables,
     FaceRows,
     FacePeers,
@@ -338,6 +350,9 @@ impl ArenaPart {
             Self::LinkRooms => ("link rooms", ""),
             Self::ReassemblyFlags => ("reassembly flags", "REASSEMBLY_CHAINS"),
             Self::ReassemblyBuffers => ("reassembly buffers", "REASSEMBLY_CHAINS"),
+            Self::HandedLegFlags => ("handed leg flags", "HANDED_LEG_BYTES"),
+            Self::HandedLegPlaces => ("handed leg places", "HANDED_LEG_BYTES"),
+            Self::HandedLegs => ("handed legs", "HANDED_LEG_BYTES"),
             Self::PeerTables => ("peer tables", "MAX_PENDING_DECLARES + MAX_PENDING_FINALS"),
             Self::FaceRows => ("face rows", "MAX_FACES + 1"),
             Self::FacePeers => ("face peers", "MAX_TASKS * MAX_GROUP_MEMBERS"),
@@ -438,6 +453,15 @@ const GROUP_REPLY_ROWS: usize = 2 * cfg!(all(feature = "group", not(wz_on_use)))
 /// rows of the peers the ports took and of the datagrams sorted for them (`udp-listen`): none
 /// where the tables take their memory on use, whose ports take theirs of the heap.
 const PORT_RX_ROWS: usize = 4 * cfg!(all(feature = "udp-listen", not(wz_on_use))) as usize;
+/// The places of the publishes the session keeps for its other faces, their flags and the rows
+/// beside them (`listen` or `group`, in the one-lock form, `wz_one_lock`): a build of the dial
+/// face alone owes no other face, nor does one that sends each face under its own lock. None where
+/// the tables take their memory on use, whose table takes its own as publishes are kept.
+const HANDED_ROWS: usize = 3 * cfg!(all(
+    wz_one_lock,
+    any(feature = "listen", feature = "group"),
+    not(wz_on_use)
+)) as usize;
 /// The faces' rooms, laid out at the open ([`ArenaPlan::holding_rooms`]); the region holds each
 /// set's place of its room.
 const ROOM_ROWS: usize = 1;
@@ -519,6 +543,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + GROUP_ROW_ROWS
     + GROUP_REPLY_ROWS
     + PORT_RX_ROWS
+    + HANDED_ROWS
     + ROOM_ROWS
     + PEER_ROWS
     + FACE_TABLE_ROWS
@@ -1449,6 +1474,10 @@ pub struct TransportRows {
     /// The bytes of the cell each link's driver is placed in, `0` where the plan holds no table
     /// of them ([`ArenaPlan::holding_cells`]).
     cell_bytes: usize,
+    /// How many publishes the session keeps for its other faces at once, each in a place of a
+    /// link's batch (`HANDED_LEG_BYTES`).
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    handed_legs: usize,
     /// The receive buffers of the groups the session may join: how many, and the bytes of each.
     #[cfg(feature = "group")]
     group_rx: (usize, usize),
@@ -1505,6 +1534,10 @@ pub(crate) struct TransportTables {
     /// The rows of the endpoints' texts, none written: lent, or, where the tables take their
     /// memory on use, counted to the endpoints the config names and taken at the first written.
     pub(crate) endpoints: EndpointTexts<crate::StatePolicy>,
+    /// The places of the publishes the session keeps for its other faces: lent, or, where the
+    /// tables take their memory on use, its own, counted to the plan's.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    pub(crate) handed: HandedTable,
 }
 
 impl TransportRows {
@@ -1521,6 +1554,8 @@ impl TransportRows {
         face_chains: 0,
         endpoint_rows: (0, 0),
         cell_bytes: 0,
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        handed_legs: 0,
         #[cfg(feature = "group")]
         group_rx: (0, 0),
         #[cfg(feature = "group")]
@@ -1548,6 +1583,11 @@ impl TransportRows {
                 self.face_chains,
             ),
             endpoints: EndpointTexts::over(lend.table(dials), lend.table(listens)),
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            handed: HandedTable::over(
+                lend.byte_cells(self.link_bytes, self.handed_legs),
+                lend.table(self.handed_legs),
+            ),
         }
     }
 
@@ -1576,6 +1616,8 @@ impl TransportRows {
             groups: self.groups_sized(),
             reassembly,
             endpoints: EndpointTexts::counted(dials, listens),
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            handed: HandedTable::counted(self.link_bytes, self.handed_legs),
         })
     }
 
@@ -2096,6 +2138,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             face_chains: 0,
             endpoint_rows: (shape.dials, shape.listens),
             cell_bytes: 0,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            handed_legs: 0,
             #[cfg(feature = "group")]
             group_rx: (0, 0),
             #[cfg(feature = "group")]
@@ -2281,6 +2325,33 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             self.transport.reassembly_chains,
             self.transport.reassembly_bytes,
         );
+        // The publishes the session keeps for its other faces while a send holds it, each in a
+        // place of a link's batch: a publish longer than one is dropped on every face, as one
+        // that finds every place held is. Under `every-face` a publish that finds the session
+        // held is dropped on every face, and the session reserves no place for one.
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        {
+            let bytes = self.lent_to::<{ caps::HANDED_LEG_BYTES }>(
+                ArenaLimit::HandedLegBytes,
+                Quota::at_most(limits.handed_leg_bytes()),
+            );
+            let legs = match (shape.keeps_handed, bytes.checked_div(link_bytes)) {
+                (true, Some(legs)) => legs,
+                _ => 0,
+            };
+            self.transport.handed_legs = legs;
+            // Counted in both forms; laid out only where the arena lends them.
+            #[cfg(not(wz_on_use))]
+            {
+                self.put_table(
+                    [ArenaPart::HandedLegFlags, ArenaPart::HandedLegPlaces],
+                    legs,
+                    link_bytes,
+                );
+                let rows = self.sized(Arena::table_bytes::<Handed>(legs));
+                self.put(ArenaPart::HandedLegs, 1, rows);
+            }
+        }
         // The rows of the session's own declarations, read once: the registries' rows below and
         // the declaration tables after them count the same limits.
         self.session.entities = match entity_rows(limits) {
@@ -3461,6 +3532,20 @@ pub(crate) const FACE_SLOT_WORDS: usize = MAX_FACE_SETS.div_ceil(u64::BITS as us
 /// The faces a droppable publish that found the session held was dropped on.
 pub(crate) type DroppedOn = wz_session_core::handed::FaceSlots<FACE_SLOT_WORDS>;
 
+/// The publishes a session keeps for the faces they were not dropped on, of the storage of the
+/// session's state (`crate::StatePolicy`): lent from its arena, or taken on use.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+pub(crate) type HandedTable =
+    wz_session_core::handed::HandedLegs<FACE_SLOT_WORDS, crate::StatePolicy>;
+
+/// One publish a session keeps for its other faces, in a row its arena lends.
+#[cfg(all(
+    wz_one_lock,
+    any(feature = "listen", feature = "group"),
+    not(wz_on_use)
+))]
+pub(crate) type Handed = wz_session_core::handed::HandedLeg<FACE_SLOT_WORDS>;
+
 /// The groups a session's plan counts at most: none in a build that joins no group; one, the
 /// session's transport, in a build whose session holds one group or its links, as zenoh-pico's
 /// holds one transport (docs/design/d2-multicast-one-transport.md); and as many as its task cells
@@ -3554,10 +3639,14 @@ pub struct PlanShape {
     /// The largest batch a group it joins sends, `0` for none.
     #[cfg(feature = "group")]
     pub group_batch: usize,
+    /// Whether its policy keeps a publish that found the session held for the faces it was not
+    /// dropped on (`held-faces`), which a place of the arena then holds.
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    pub keeps_handed: bool,
 }
 
 impl PlanShape {
-    /// The numbers of `config`.
+    /// The numbers of `config`, under the policy its open resolves.
     pub fn of<E: EndpointList>(config: &CoopConfig<E>) -> Self {
         Self {
             dials: config.endpoints.count(),
@@ -3575,12 +3664,22 @@ impl PlanShape {
                 .map(|join| usize::from(join.profile.batch_size))
                 .max()
                 .unwrap_or(0),
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
         }
     }
 
     /// A session that dials `dials` endpoints, advertises `batch`, listens on nothing, joins no
-    /// group and admits no face besides its dial: what a client of an ABI holds.
-    pub const fn dial_only(dials: usize, batch: u16) -> Self {
+    /// group and admits no face besides its dial, under `policy`: what a client of an ABI holds.
+    /// The policy is the creator's, as [`Self::of`] takes the one its open resolves; a build that
+    /// states no policy hands the build's.
+    pub const fn dial_only(
+        dials: usize,
+        batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        let _ = policy;
         Self {
             dials,
             listens: 0,
@@ -3592,36 +3691,62 @@ impl PlanShape {
             batch,
             #[cfg(feature = "group")]
             group_batch: 0,
+            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+            keeps_handed: keeps_handed(policy.held_publish_drop()),
+        }
+    }
+
+    /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
+    /// shape reads ([`Self::of`]); a build whose sessions keep no publish for the faces it was not
+    /// dropped on reads none, and the shape is this one.
+    pub const fn under_held_publish_drop(self, value: HeldPublishDrop) -> Self {
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        return Self {
+            keeps_handed: keeps_handed(value),
+            ..self
+        };
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        {
+            let _ = value;
+            self
         }
     }
 
     /// A session that dials `dials` endpoints, each a peer of its own (`DialSet::Every`), admitting
     /// `max_faces` faces besides its dial role's for those it dials besides the first, advertising
-    /// `batch`, listening on nothing and joining no group: what a peer of an ABI
+    /// A session that dials `dials` endpoints, each a peer of its own (`DialSet::Every`), admitting
+    /// `max_faces` faces besides its dial role's for those it dials besides the first, advertising
+    /// `batch`, listening on nothing and joining no group, under `policy`: what a peer of an ABI
     /// that dials several endpoints and listens on none holds.
     #[cfg(feature = "listen")]
-    pub const fn dialling(dials: usize, max_faces: usize, batch: u16) -> Self {
+    pub const fn dialling(
+        dials: usize,
+        max_faces: usize,
+        batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         Self {
             max_faces,
-            ..Self::dial_only(dials, batch)
+            ..Self::dial_only(dials, batch, policy)
         }
     }
 
     /// A session that listens on one stream endpoint, admitting `max_faces` faces besides its dial
     /// role's and `accept_pending` handshakes at once, and dials `dials` endpoints, advertising
-    /// `batch`, joining no group: what a peer of an ABI that listens holds.
+    /// `batch`, joining no group, under `policy`: what a peer of an ABI that listens holds.
     /// `Self::over_udp` makes the endpoint a `udp/` one.
     pub const fn listening(
         dials: usize,
         max_faces: usize,
         accept_pending: usize,
         batch: u16,
+        policy: &wz_session_core::policy::SessionPolicy,
     ) -> Self {
         Self {
             listens: 1,
             max_faces,
             accept_pending,
-            ..Self::dial_only(dials, batch)
+            ..Self::dial_only(dials, batch, policy)
         }
     }
 
@@ -3635,14 +3760,18 @@ impl PlanShape {
     }
 
     /// A session that joins one group whose largest batch is `group_batch`, advertising `batch`,
-    /// dialling and listening on nothing and admitting no face besides the group's: what a member
-    /// of a group of an ABI holds.
+    /// dialling and listening on nothing and admitting no face besides the group's, under
+    /// `policy`: what a member of a group of an ABI holds.
     #[cfg(feature = "group")]
-    pub const fn joining(batch: u16, group_batch: usize) -> Self {
+    pub const fn joining(
+        batch: u16,
+        group_batch: usize,
+        policy: &wz_session_core::policy::SessionPolicy,
+    ) -> Self {
         Self {
             groups: 1,
             group_batch,
-            ..Self::dial_only(0, batch)
+            ..Self::dial_only(0, batch, policy)
         }
     }
 
@@ -3673,6 +3802,66 @@ impl PlanShape {
             self.accept_pending,
         )
     }
+}
+
+/// Whether `held-publish-drop` at `value` keeps a publish that found the session held for the
+/// faces it was not dropped on.
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+const fn keeps_handed(value: HeldPublishDrop) -> bool {
+    matches!(value, HeldPublishDrop::HeldFaces)
+}
+
+/// How many layouts of each shape a build lays its regions out in when its config may select
+/// `held-publish-drop` and its opens walk no plan of their own: one for each value the build
+/// allows where a shape reads the policy ([`PlanShape::under_held_publish_drop`]), else one
+/// ([`under_each_held_publish_drop`]).
+pub const HELD_PUBLISH_DROP_LAYOUTS: usize =
+    if cfg!(all(wz_one_lock, any(feature = "listen", feature = "group"))) {
+        <HeldPublishDrop as PolicyValue>::DOMAIN.len()
+    } else {
+        1
+    };
+
+/// `shapes`, made under a policy whose `held-publish-drop` is `laid_under`, and after them the same
+/// shapes under each other value of it the build allows, in the policy's order: the shapes of the
+/// regions of a build whose config may select the policy and whose opens walk no plan, so a session
+/// of any value it may select opens by a region. A shape refused is handed on refused. `M` is the
+/// shapes times [`HELD_PUBLISH_DROP_LAYOUTS`]; a place past the values left is refused as past the
+/// address space, and a value past the places is laid out in none.
+pub const fn under_each_held_publish_drop<const N: usize, const M: usize>(
+    shapes: [Result<PlanShape, ArenaRefused>; N],
+    laid_under: HeldPublishDrop,
+) -> [Result<PlanShape, ArenaRefused>; M] {
+    let mut laid = [const { Err(ArenaRefused::TooLarge) }; M];
+    let mut at = 0;
+    let mut under = Some(laid_under);
+    let mut next = 0;
+    while let Some(value) = under {
+        let mut shape_at = 0;
+        while let (Some((_, [stated, ..])), Some((_, [place, ..]))) = (
+            shapes.split_at_checked(shape_at),
+            laid.split_at_mut_checked(at),
+        ) {
+            *place = match *stated {
+                Ok(shape) => Ok(shape.under_held_publish_drop(value)),
+                Err(refused) => Err(refused),
+            };
+            shape_at = shape_at.saturating_add(1);
+            at = at.saturating_add(1);
+        }
+        under = None;
+        while let Some((_, [value, ..])) =
+            <HeldPublishDrop as PolicyValue>::ALL.split_at_checked(next)
+        {
+            let allowed = <HeldPublishDrop as PolicyValue>::DOMAIN.contains_index(next);
+            next = next.saturating_add(1);
+            if allowed && *value as usize != laid_under as usize {
+                under = Some(*value);
+                break;
+            }
+        }
+    }
+    laid
 }
 
 /// A row of a plan not laid out: what a plan holds past the rows it laid out.
@@ -4314,6 +4503,55 @@ mod tests {
 
     fn empty_plan() -> ArenaPlan {
         ArenaPlan::vacant()
+    }
+
+    /// A build's shapes laid out under each value of `held-publish-drop` its domain allows: the
+    /// shapes as made first, then each under every other value, a refused shape handed on
+    /// refused, every place filled; a value moves a shape only where the shape reads the policy.
+    /// Turned red by a value laid out twice, the made value not first, a value the domain refuses
+    /// laid out, or a place left unfilled.
+    #[test]
+    fn each_shape_is_laid_out_under_each_held_publish_drop_the_build_allows() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let made = PlanShape::dial_only(1, 2048, &policy);
+        let refused = ArenaRefused::NoMemory { bytes: 7 };
+        let shapes = [Ok(made), Err(refused)];
+        let laid: [_; 2 * HELD_PUBLISH_DROP_LAYOUTS] =
+            under_each_held_publish_drop(shapes, policy.held_publish_drop());
+        let domain = <HeldPublishDrop as PolicyValue>::DOMAIN;
+        let reads = cfg!(all(wz_one_lock, any(feature = "listen", feature = "group")));
+        assert_eq!(
+            HELD_PUBLISH_DROP_LAYOUTS,
+            if reads { domain.len() } else { 1 }
+        );
+        let values = core::iter::once(policy.held_publish_drop())
+            .chain(
+                <HeldPublishDrop as PolicyValue>::ALL
+                    .iter()
+                    .copied()
+                    .filter(move |value| domain.contains(*value))
+                    .filter(move |value| *value != policy.held_publish_drop()),
+            )
+            .take(HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(values.clone().count(), HELD_PUBLISH_DROP_LAYOUTS);
+        assert_eq!(laid[..2], shapes, "the shapes as made come first");
+        for (pair, value) in laid.chunks(2).zip(values) {
+            assert_eq!(
+                pair,
+                [Ok(made.under_held_publish_drop(value)), Err(refused)]
+            );
+        }
+        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            assert_eq!(
+                made.under_held_publish_drop(*value).keeps_handed,
+                *value == HeldPublishDrop::HeldFaces
+            );
+        }
+        #[cfg(not(all(wz_one_lock, any(feature = "listen", feature = "group"))))]
+        for value in <HeldPublishDrop as PolicyValue>::ALL {
+            assert_eq!(made.under_held_publish_drop(*value), made);
+        }
     }
 
     /// The allocator, its reservations written over with a byte that is not zero.

@@ -55,6 +55,7 @@ mod tests {
     use wz_session_core::on_use::KeyBudget;
     #[cfg(any(feature = "listen", feature = "group"))]
     use wz_session_core::peer_tables::PeerRows;
+    use wz_session_core::policy::SessionPolicy;
 
     /// A registry of the on-use form, counted at the open, holds the application's tables at the
     /// rows the plan of the build's client counts and its dial face's one set, counted from the
@@ -68,7 +69,7 @@ mod tests {
     #[test]
     fn an_on_use_registry_holds_the_plans_rows_and_has_taken_none() {
         let limits = SessionLimits::BUILD;
-        let shape = PlanShape::dial_only(0, 1024);
+        let shape = PlanShape::dial_only(0, 1024, &SessionPolicy::defaults());
         let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
         let budget = KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held());
         // SAFETY: the budget outlives the session's parts, which are dropped first, and every
