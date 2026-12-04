@@ -36,8 +36,8 @@
 # refused too.
 #
 # Exit codes: 0 every shape compiled, or no lane is to run; 1 a shape failed, or (--check) a lane
-# is not derived; 2 usage, a dirty tree, no bx, or no plan; 3 no shape failed and one was not
-# measured.
+# is not derived; 2 usage, a dirty tree, no bx, no plan, or a plan bx refused before it ran a
+# shape; 3 no shape failed and one was not measured.
 set -euo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -175,9 +175,22 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 2
 fi
 count="$(grep -c . "$work/units.jsonl" || true)"
+if [[ "$count" -eq 0 ]]; then
+    echo "preflight-shapes: the lanes make no cargo build; no shape"
+    exit 0
+fi
 echo "preflight-shapes: $count shape(s) in one \`bx --checks preflight\` call"
 bx_rc=0
 "$bx_bin" --checks preflight --results "$work/results.jsonl" -- cat "$work/units.jsonl" || bx_rc=$?
+# bx writes its results once it has run the set; none means it refused the plan or the call before
+# any shape ran. Read as "every shape unmeasured" that would let the lanes start with the preflight
+# silently off, so a planner's fault would pass for a machine's miss.
+if [[ ! -s "$work/results.jsonl" ]]; then
+    echo "preflight-shapes: bx --checks ended $bx_rc and ran no shape: it refused the plan or the" >&2
+    echo "                  call (its sentence is above). That is a fault of this plan or call, not" >&2
+    echo "                  a machine's miss, so it is not read as unmeasured." >&2
+    exit 2
+fi
 echo "preflight-shapes: bx --checks ended $bx_rc; one line a shape, a failure first"
 report_rc=0
 python3 -I scripts/lib/preflight_shapes.py report --units "$work/units.jsonl" \

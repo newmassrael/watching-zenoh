@@ -235,7 +235,8 @@ if [[ $preflight -eq 1 ]]; then
         exit 1
         ;;
     *)
-        echo "verify-once: the build shapes could not be run (exit $preflight_rc, above)" >&2
+        echo "verify-once: the build shapes could not be run (exit $preflight_rc, above): a refused" >&2
+        echo "             plan or call is a fault to fix, not an unmeasured shape; no lane runs" >&2
         exit 2
         ;;
     esac
