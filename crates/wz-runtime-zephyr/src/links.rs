@@ -58,7 +58,7 @@ mod tests {
 
     /// What the session shell holds of a stack: its links, each the heap stack's one type, held by
     /// its session's sink.
-    fn shell_links<L, P>(_: &L)
+    fn shell_links<L, P: 'static>(_: &L)
     where
         L: SessionLinks<Pump = wz_runtime_coop::ip_stack::IpPump<OneTask, P>>,
     {
