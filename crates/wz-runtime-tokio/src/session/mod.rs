@@ -10484,6 +10484,43 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
         on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
     ) -> Result<u64, LivelinessGetError> {
+        self.liveliness_get_on_wire(None, keyexpr.into(), options, on_reply, on_final)
+    }
+
+    /// [`Self::liveliness_get`] whose Interest names the key by the declaration `mapping_id`
+    /// this session sent the peer, and `inline_suffix` after it, as zenoh-pico's liveliness get
+    /// names a declared key (`vendor/zenoh-pico/src/net/liveliness.c` @
+    /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`).
+    /// `keyexpr` is the literal the pair names, which the tokens the snapshot hands on are
+    /// read against; the caller states it, as [`Self::query_aliased`]'s does.
+    pub fn liveliness_get_aliased(
+        &self,
+        mapping_id: wz_session_core::wire_id::ExprId,
+        inline_suffix: Option<&str>,
+        keyexpr: impl Into<String>,
+        options: LivelinessGetOptions,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
+        on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+    ) -> Result<u64, LivelinessGetError> {
+        self.liveliness_get_on_wire(
+            Some((mapping_id, inline_suffix)),
+            keyexpr.into(),
+            options,
+            on_reply,
+            on_final,
+        )
+    }
+
+    /// The one issue of a liveliness get: its Interest names `keyexpr` whole, or by `aliased`,
+    /// a declaration of this session's and the suffix after it.
+    fn liveliness_get_on_wire(
+        &self,
+        aliased: Option<(wz_session_core::wire_id::ExprId, Option<&str>)>,
+        keyexpr_string: String,
+        options: LivelinessGetOptions,
+        on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
+        on_final: impl FnMut(wz_session_core::wire_id::RequestId) + Send + 'static,
+    ) -> Result<u64, LivelinessGetError> {
         #[cfg(feature = "liveliness-get")]
         {
             // R311nf — `liveliness_get` lives on `impl Session<R, T, Unicast>`,
@@ -10498,7 +10535,6 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             if !actions.is_established() {
                 return Err(LivelinessGetError::NotEstablished);
             }
-            let keyexpr_string = keyexpr.into();
             let interest_id = u64::from(
                 actions
                     .alloc_next_interest_id()
@@ -10575,15 +10611,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // the seam emits the wire Interest only.
             // A4 — record for post-reconnect replay and send through the seam, as one step (reuses
             // the `actions` bound above).
-            let emit = actions.declare_get_interest_recorded(
-                interest_id,
-                /*keyexpr_mapping_id=*/ 0,
-                Some(&keyexpr_string),
-                || {
+            let (mapping_id, suffix) = aliased.unwrap_or((0, Some(keyexpr_string.as_str())));
+            let emit =
+                actions.declare_get_interest_recorded(interest_id, mapping_id, suffix, || {
                     wz_session_core::interest_build::build_interest_liveliness_get(
                         interest_id,
-                        /*keyexpr_mapping_id=*/ 0,
-                        Some(&keyexpr_string),
+                        mapping_id,
+                        suffix,
                     )
                     .map_err(SendWireError::Codec)
                     .and_then(|interest| {
@@ -10593,8 +10627,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
                             /*express=*/ false,
                         )
                     })
-                },
-            );
+                });
             if let Err(e) = emit {
                 R::with_mutex_mut(&self.observer, |observer| {
                     observer.face().liveliness_gets.unregister(interest_id);
@@ -10613,7 +10646,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         }
         #[cfg(not(feature = "liveliness-get"))]
         {
-            let _ = (keyexpr, options, on_reply, on_final);
+            let _ = (aliased, keyexpr_string, options, on_reply, on_final);
             Err(LivelinessGetError::FeatureDisabled)
         }
     }

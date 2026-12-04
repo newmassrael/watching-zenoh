@@ -1782,7 +1782,7 @@ impl Engine {
                 let (shared, links) = (&state.shared, request.links);
                 tokio_engine::ask_liveliness(
                     request,
-                    Box::new(move |key, _wire, timeout_ms, token, reply| {
+                    Box::new(move |key, wire, timeout_ms, token, reply| {
                         // The registry's door is handed the query's fan, registered on its token
                         // before any leg is asked, as the port's is, and held by the query's one
                         // callback, after it. Each face's leg holds a count of that callback.
@@ -1795,6 +1795,7 @@ impl Engine {
                         let mut leg = || shared.face_leg(&reply);
                         Ok(shared.liveliness_get_on_links(
                             key,
+                            wire,
                             timeout_ms,
                             wz_session_core::reply_sink::DeadlineTold::Reply,
                             links,

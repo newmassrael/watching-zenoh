@@ -895,8 +895,8 @@ impl SessionEngine for SharedSession {
         self.kept_queries.release(row);
     }
     // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
-    // snapshot get always fanned, asked by the literal key, which the runtime's liveliness get has
-    // no other form of, so the ask's `wire` is not read for them.
+    // snapshot get always fanned. Each leg names the key as its face's link names it in the ask's
+    // `wire` form.
     #[cfg(feature = "query")]
     fn get(
         &self,
@@ -1126,9 +1126,14 @@ impl SessionEngine for SharedSession {
         callback: wz_capi_port::ReplyCallback,
     ) -> Result<usize, Refusal> {
         match ask.of {
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
-                self.liveliness_get_on_port(ask.keyexpr, (timeout_ms, told), links, token, callback)
-            }
+            wz_capi_port::GetOf::Tokens { timeout_ms, told } => self.liveliness_get_on_port(
+                ask.keyexpr,
+                ask.wire,
+                (timeout_ms, told),
+                links,
+                token,
+                callback,
+            ),
             wz_capi_port::GetOf::Query(_) => {
                 wz_capi_port::LinksNotHonoured::unless_unrestricted(links)?;
                 SessionEngine::get(self, ask, token, callback)
@@ -1156,6 +1161,7 @@ impl SharedSession {
             wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
                 return self.liveliness_get_on_port(
                     keyexpr,
+                    wire,
                     (timeout_ms, told),
                     LinkRestriction::Any,
                     token,
@@ -1246,6 +1252,7 @@ impl SharedSession {
     fn liveliness_get_on_port(
         &self,
         keyexpr: &str,
+        wire: &WireKey,
         (timeout_ms, told): (u32, wz_session_core::reply_sink::DeadlineTold),
         links: LinkRestriction,
         token: Option<wz_capi_port::cancellation::TokenRef>,
@@ -1268,7 +1275,7 @@ impl SharedSession {
             _place: place,
         });
         let mut leg = || self.face_leg(&callback);
-        Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
+        Ok(self.liveliness_get_on_links(keyexpr, wire, timeout_ms, told, links, fan, &mut leg))
     }
 }
 

@@ -13745,6 +13745,134 @@ fn liveliness_get_rolls_back_pending_on_wire_emit_failure() {
     assert_eq!(driver.frame_count(), 0, "gated emit leaves no wire bytes");
 }
 
+/// A liveliness get asked by a declaration of the session's names its key on the wire by that
+/// declaration and the suffix after it, as zenoh-pico's does, and reads the tokens it hands on
+/// against the literal it was given; the literal get names the key whole. Turned red by an
+/// aliased get that sends the literal or drops the suffix, or by one whose zenoh-pico reading
+/// gates the tokens on anything but the literal.
+#[cfg(feature = "liveliness-get")]
+#[tokio::test]
+async fn an_aliased_liveliness_get_names_its_key_by_the_declaration() {
+    use wz_session_core::interest_build::build_interest_liveliness_get;
+    use wz_session_core::reply_acceptance::ReplyKeyDialect;
+    let encode = |interest: wz_codecs::interest::InterestOwned<sce_forge_runtime::codec::Heap>| {
+        interest
+            .try_as_borrowed()
+            .expect("test: <=N exts by construction")
+            .encode_to_vec()
+    };
+    let carries =
+        |frame: &[u8], id: u64, mapping_id: wz_session_core::wire_id::ExprId, suffix: &str| {
+            let wanted = encode(
+                build_interest_liveliness_get(id, mapping_id, Some(suffix))
+                    .expect("the Interest builds"),
+            );
+            frame.windows(wanted.len()).any(|w| w == wanted)
+        };
+
+    let (session, driver) = build_session();
+    let session = session.with_reply_keys(ReplyKeyDialect::Pico);
+    mark_session_established(&session);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let got = seen.clone();
+    let aliased = session
+        .liveliness_get_aliased(
+            7,
+            Some("/sensor"),
+            "live/dev7/sensor",
+            LivelinessGetOptions::default(),
+            move |reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
+                got.lock().unwrap().push(reply.keyexpr.to_owned());
+            },
+            |_| {},
+        )
+        .expect("an established session asks");
+    let frame = driver.frame_bytes(driver.frame_count() - 1);
+    assert!(
+        carries(&frame, aliased, 7, "/sensor"),
+        "the Interest names the declaration and the suffix; frame was {frame:02x?}"
+    );
+    assert!(
+        !carries(&frame, aliased, 0, "live/dev7/sensor"),
+        "the literal form is not what went out"
+    );
+    {
+        let obs = session.observer();
+        let mut obs = obs.lock().unwrap();
+        for token in ["live/dev7/sensor", "live/dev7/other"] {
+            obs.face()
+                .liveliness_gets
+                .dispatch_reply_borrowed(aliased, token);
+        }
+    }
+    session.drain_deferred_fires();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["live/dev7/sensor"],
+        "the tokens are read against the literal the declaration names"
+    );
+
+    let literal = session
+        .liveliness_get(
+            "live/dev7/sensor",
+            LivelinessGetOptions::default(),
+            |_| {},
+            |_| {},
+        )
+        .expect("an established session asks");
+    let frame = driver.frame_bytes(driver.frame_count() - 1);
+    assert!(
+        carries(&frame, literal, 0, "live/dev7/sensor"),
+        "CONTROL: the literal get names its key whole; frame was {frame:02x?}"
+    );
+}
+
+/// An aliased liveliness get on a session not yet established is refused as the literal one is:
+/// nothing is registered and no Interest goes out.
+#[cfg(feature = "liveliness-get")]
+#[test]
+fn an_aliased_liveliness_get_before_establishment_is_refused() {
+    let (session, driver) = build_session();
+    let refused = session.liveliness_get_aliased(
+        7,
+        None,
+        "live/dev7",
+        LivelinessGetOptions::default(),
+        |_| {},
+        |_| {},
+    );
+    assert_eq!(refused, Err(LivelinessGetError::NotEstablished));
+    assert_eq!(
+        session
+            .observer()
+            .lock()
+            .unwrap()
+            .face_ref()
+            .liveliness_gets
+            .len(),
+        0,
+        "no pending entry is left"
+    );
+    assert_eq!(driver.frame_count(), 0, "no Interest is emitted");
+}
+
+/// A build without `liveliness-get` refuses the aliased get by the feature, as the literal one.
+#[cfg(not(feature = "liveliness-get"))]
+#[test]
+fn an_aliased_liveliness_get_without_the_feature_is_refused() {
+    let (session, driver) = build_session();
+    let refused = session.liveliness_get_aliased(
+        7,
+        None,
+        "live/dev7",
+        LivelinessGetOptions::default(),
+        |_| {},
+        |_| {},
+    );
+    assert_eq!(refused, Err(LivelinessGetError::FeatureDisabled));
+    assert_eq!(driver.frame_count(), 0, "no Interest is emitted");
+}
+
 /// R311ln (Finding B sibling) — a wire-emit FAILURE on `Session::query`
 /// must roll the pending entry back, not leave it as a deadline-sweep
 /// orphan firing `on_final` for a query the caller got an `Err` from.
