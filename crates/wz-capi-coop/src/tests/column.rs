@@ -5,8 +5,9 @@
 //! The column's place goes once, after the last of the engine's reaches of it: its row, and each
 //! get and job it owns.
 //!
-//! Each test runs in the simulated world (`tests::sim`): the router stand-in answers on the
-//! test's own thread, and the world's clock moves only as the test moves it.
+//! Each test runs in the simulated world (`tests::sim`): the router stand-ins answer on the
+//! test's own thread, and the world's clock moves only as the test moves it. The join of the
+//! let-goes made on another thread while a step lets a place go is `tests::joins_host`'s.
 
 #[cfg(feature = "ticker")]
 use std::sync::atomic::AtomicPtr;
@@ -26,6 +27,12 @@ const SEED: u64 = 0x5eed_c01a;
 
 /// The engine of these tests: a session of the simulated world.
 type Engine = SimEngine;
+
+/// Where the second stand-in listens, the router of a test's second session.
+const OTHER_AT: std::net::SocketAddr = std::net::SocketAddr::new(
+    std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 4)),
+    7447,
+);
 
 /// A machine that keeps the payload of each sample of its own row it is walked with and hands
 /// them on in order, and records what its side rows were walked with.
@@ -390,129 +397,6 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
     );
 }
 
-/// A let-go that tells it began, waits for its release, then counts its run.
-#[cfg(all(feature = "ticker", feature = "threads"))]
-struct SlowLetGo {
-    entered: Mutex<std::sync::mpsc::Sender<()>>,
-    release: Mutex<std::sync::mpsc::Receiver<()>>,
-    runs: AtomicUsize,
-}
-
-/// [`SlowLetGo`]'s let-go.
-#[cfg(all(feature = "ticker", feature = "threads"))]
-unsafe fn slow_let_go(at: *mut core::ffi::c_void) {
-    // SAFETY: the node names a `SlowLetGo` the test leaked.
-    let slow = unsafe { &*at.cast::<SlowLetGo>() };
-    let _ = slow.entered.lock().unwrap().send(());
-    let _ = slow
-        .release
-        .lock()
-        .unwrap()
-        .recv_timeout(std::time::Duration::from_secs(5));
-    slow.runs.fetch_add(1, Ordering::SeqCst);
-}
-
-/// An owned job that ends itself at its first run, so its runner lets it go.
-#[cfg(all(feature = "ticker", feature = "threads"))]
-unsafe fn ends_at_its_first_run(_owner: *mut core::ffi::c_void) -> bool {
-    false
-}
-
-/// A column's place that a job it owns holds past the subscriber's row goes where the job's runner
-/// lets the job go, on the thread that steps the session; the engine's join of its let-goes, made
-/// on another thread as a teardown makes it after its retractions, returns once that let-go ran.
-/// The CONTROL is the undeclaration of the row, which returns with the place standing. Turned red
-/// by a join that waits for no let-go a runner owes (`Owing` not taken around the job's let-go,
-/// or `join_let_gos` left to the port's answer).
-#[cfg(all(feature = "ticker", feature = "threads"))]
-#[test]
-fn the_join_of_the_let_goes_waits_for_a_place_a_jobs_runner_lets_go_on_another_thread() {
-    use std::sync::mpsc::{channel, RecvTimeoutError};
-    use std::time::Duration;
-
-    let router = super::Router::start(CatchAll::None);
-    let engine = super::open(&router);
-    let (entered, inside) = channel::<()>();
-    let (release, released) = channel::<()>();
-    let slow: &'static SlowLetGo = Box::leak(Box::new(SlowLetGo {
-        entered: Mutex::new(entered),
-        release: Mutex::new(released),
-        runs: AtomicUsize::new(0),
-    }));
-    // SAFETY: the let-go's place is leaked, and `slow_let_go` admits any thread.
-    let life = unsafe {
-        wz_capi_port::column::ColumnLife::new(
-            slow_let_go,
-            core::ptr::from_ref(slow)
-                .cast_mut()
-                .cast::<core::ffi::c_void>(),
-        )
-    };
-    let life = core::ptr::NonNull::from(Box::leak(Box::new(life)));
-    let row = engine
-        .declare_entity_on_wire(
-            "demo/joined/job/sub",
-            WireKey::literal(),
-            None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
-        )
-        .expect("the session declares the subscriber")
-        .id;
-    let column = leaked_column();
-    // SAFETY: the machine and the life are leaked.
-    unsafe { engine.attach_column(row, column, life) }
-        .expect("a subscriber of the session holds a column");
-    // SAFETY: the run reads nothing of the owner, the column's place, which the job holds.
-    let tick =
-        unsafe { wz_capi_port::Tick::of_owner(ends_at_its_first_run, column.at().cast_mut()) };
-    let id = wz_capi_port::Tickers::start_ticker(&*engine, 1, tick).expect("a job starts");
-    engine.undeclare_entity(row);
-    assert_eq!(
-        slow.runs.load(Ordering::SeqCst),
-        0,
-        "CONTROL: the job holds the place past its row"
-    );
-    let stepping = {
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            while slow.runs.load(Ordering::SeqCst) == 0 {
-                let _ = wz_capi_port::SessionDrive::read(&*engine, false);
-            }
-        })
-    };
-    inside
-        .recv_timeout(Duration::from_secs(5))
-        .expect("the job's runner lets the place go");
-    let (returned, joined) = channel::<usize>();
-    let joining = {
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            wz_capi_port::Tickers::stop_ticker(&*engine, id);
-            engine.join_let_gos();
-            let _ = returned.send(slow.runs.load(Ordering::SeqCst));
-        })
-    };
-    assert_eq!(
-        joined.recv_timeout(Duration::from_millis(200)),
-        Err(RecvTimeoutError::Timeout),
-        "the join waits while the let-go runs on the runner's thread"
-    );
-    release.send(()).expect("the let-go waits for its release");
-    assert_eq!(
-        joined
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the let-go's end woke the join"),
-        1,
-        "the place went before the join returned"
-    );
-    joining.join().expect("the join returns");
-    stepping.join().expect("the step returns");
-    wz_capi_port::SessionDrive::close(&*engine);
-}
-
 /// A side subscription's sample is walked through the column of the subscriber its route names, as
 /// that side, by the route's row where the engine hands the call. It is no entry of the
 /// subscriber's own, and nothing is handed the side row itself. Turned red by a side delivery that
@@ -626,8 +510,8 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
 /// session and another, what each hand-out saw of their deliveries, and the column of the other
 /// session a hand-out walks from inside itself, once.
 struct Seen {
-    mine: *const super::Engine,
-    other: *const super::Engine,
+    mine: *const Engine,
+    other: *const Engine,
     saw: Mutex<Vec<(bool, bool)>>,
     nested: Mutex<Option<EntityRow>>,
 }
@@ -668,18 +552,21 @@ unsafe fn hand_seen(at: *mut core::ffi::c_void, _lent: Option<&SampleRef<'_>>) {
 fn a_columns_hand_out_is_a_delivery_of_its_session_alone() {
     use wz_capi_port::EngineDeliveries;
 
-    let (router, other_router) = (
-        super::Router::start(CatchAll::None),
-        super::Router::start(CatchAll::None),
-    );
-    let (first, second) = (super::open(&router), super::open(&other_router));
+    let sim = Sim::new(SEED);
+    let _router = sim.stand_in(CatchAll::None);
+    let _other_router = sim.stand_in_as(OTHER_AT, 0xc6, CatchAll::None);
+    let first = sim.open(sim.config());
+    let second = sim.open(crate::CoopConfig {
+        endpoints: vec![format!("udp/{OTHER_AT}")],
+        ..sim.config()
+    });
     let (first_row, second_row) = (
         declared(&first, "demo/d/one"),
         declared(&second, "demo/d/two"),
     );
     let (first_at, second_at) = (
-        core::ptr::from_ref::<super::Engine>(&first),
-        core::ptr::from_ref::<super::Engine>(&second),
+        core::ptr::from_ref::<Engine>(&first),
+        core::ptr::from_ref::<Engine>(&second),
     );
     let outer: &'static Seen = Box::leak(Box::new(Seen {
         mine: first_at,

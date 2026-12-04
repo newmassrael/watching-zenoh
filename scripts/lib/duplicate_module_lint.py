@@ -56,9 +56,62 @@ DECL = re.compile(
 SKIP_PARTS = ("target", "vendor", "third-party", ".git", ".claude")
 
 
+def code_only(text: str) -> str:
+    """`text` with every comment and every string, byte-string and char literal blanked to spaces,
+    its newlines kept, so a line keeps its number.
+
+    A gate's selftest holds Rust sources as string fixtures, each of which may open a
+    `mod tests {` at column zero of its own: read as code, every such fixture was a second
+    declaration of the gate's own `tests`. A char literal is read as one, so a `'"'` opens no
+    string; a `'` that closes nothing two places on is a lifetime or a label, and stays.
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+
+    def blank(j: int) -> int:
+        out.append("".join(c if c == "\n" else " " for c in text[i:j]))
+        return j
+
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            j = text.find("\n", i)
+            i = blank(n if j < 0 else j)
+        elif c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            i = blank(n if j < 0 else j + 2)
+        elif c == "r" and nxt in ('#', '"'):
+            k = i + 1
+            while k < n and text[k] == "#":
+                k += 1
+            if k < n and text[k] == '"':
+                close = '"' + "#" * (k - i - 1)
+                j = text.find(close, k + 1)
+                i = blank(n if j < 0 else j + len(close))
+            else:
+                out.append(c)
+                i += 1
+        elif c == '"':
+            j = i + 1
+            while j < n and text[j] != '"':
+                j += 2 if text[j] == "\\" else 1
+            i = blank(min(j + 1, n))
+        elif c == "'" and nxt == "\\":
+            j = text.find("'", i + 3)
+            i = blank(n if j < 0 else j + 1)
+        elif c == "'" and i + 2 < n and text[i + 2] == "'":
+            i = blank(i + 3)
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def declarations(text: str) -> list[tuple[str, int]]:
-    """Every file-scope module name in `text`, with its 1-based line."""
-    return [(m.group(1), text.count("\n", 0, m.start()) + 1) for m in DECL.finditer(text)]
+    """Every file-scope module name in `text`'s code, with its 1-based line."""
+    code = code_only(text)
+    return [(m.group(1), code.count("\n", 0, m.start()) + 1) for m in DECL.finditer(code)]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
