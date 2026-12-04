@@ -1390,7 +1390,7 @@ fn a_link_a_step_ends_is_looked_at_in_that_turn() {
 /// pass, while the callback holds the task. Turned red by a give-back that rings no wake
 /// (`CoopEngine::give_back`), which leaves the program's read asleep for its bound, or by a wait
 /// on the lent face, whose input ends it at once and again.
-#[cfg(feature = "concurrent-reads")]
+#[cfg(wz_leaders)]
 #[test]
 fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
     let (listener, endpoint) = listening(|config| {
@@ -1466,7 +1466,7 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
 /// CONTROL: the read task waits in a quiet read, so it sits in the seat. Turned red by a read that
 /// waits on the links beside the task (`seat_refusals` unmoved, `readers_most` past one), or one
 /// that waits for the seat (its bound, which is long).
-#[cfg(not(feature = "concurrent-reads"))]
+#[cfg(not(wz_leaders))]
 #[test]
 fn a_program_read_beside_the_read_task_reads_nothing_and_answers_at_once() {
     const BOUND_MS: u32 = 5_000;
@@ -1554,9 +1554,9 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
         )
         .expect("the listener declares the subscriber");
     let count = || heard.lock().unwrap().len();
-    #[cfg(not(feature = "concurrent-reads"))]
+    #[cfg(not(wz_leaders))]
     let found_taken = || listener.takes.seat_refusals.load(Ordering::SeqCst);
-    #[cfg(not(feature = "concurrent-reads"))]
+    #[cfg(not(wz_leaders))]
     let refused = found_taken();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let reads = std::thread::scope(|scope| {
@@ -1604,12 +1604,12 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
             "thread {reader}'s read outlived the bound of {BOUND_MS} ms ({longest:?})"
         );
     }
-    #[cfg(not(feature = "concurrent-reads"))]
+    #[cfg(not(wz_leaders))]
     assert!(
         found_taken() > refused,
         "CONTROL: a read found the seat taken"
     );
-    #[cfg(feature = "concurrent-reads")]
+    #[cfg(wz_leaders)]
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
         0,
@@ -1643,7 +1643,7 @@ fn two_program_threads_read_a_two_link_session_one_reader_at_a_time() {
 /// a read that steps the faces it claimed while it sits in the seat (`CoopEngine::lead`), whose
 /// callbacks then run one after the other, each waiting out its bound, or by a face stepped by two
 /// reads at once (`Takes::rows_stepped_twice`).
-#[cfg(feature = "concurrent-reads")]
+#[cfg(wz_leaders)]
 #[test]
 fn two_faces_are_processed_in_parallel() {
     const BOUND_MS: u32 = 200;
@@ -2082,7 +2082,7 @@ fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
 /// put after it is heard by that step. CONTROL: the put before the stop is heard by the read task.
 /// Turned red by a task that keeps the seat past its run (`ReaderBody::run`), whose step after the
 /// stop is refused the seat (`seat_refusals` moved) and waits on no link.
-#[cfg(not(feature = "concurrent-reads"))]
+#[cfg(not(wz_leaders))]
 #[test]
 fn a_step_after_the_read_task_stops_takes_the_seat() {
     let (listener, endpoint) = listening(|config| {
