@@ -34,10 +34,15 @@ A lane is its function in the dispatch script and every function it calls. The t
 tokenizes it (quotes, `$(...)`, `${...}`, heredocs, comments, a function defined inside another) and
 evaluated in the order it is written, with the values the text itself gives:
 
-  * a variable bound to literal words (`x=a`, `local -a xs=(a b)`, `xs+=(c)`) holds them, and a `for`
-    over literal words gives one call per word; `read` and `mapfile` hold what they read when the
-    text gives it (a here-string, `< <(cmd)`; `read` splits it at `IFS`), and every other binding
+  * a variable bound to literal words (`x=a`, `local -a xs=(a b)`, `xs+=(c)`) holds them, and an
+    element whose index the text computes (`${xs[next]}`) is any of them; `read` and `mapfile`
+    hold what they read when the text gives it (a here-string, `< <(cmd)` of a command whose output
+    it has, `printf`'s with its format applied; `read` splits it at `IFS`), and every other binding
     makes the variable unknown;
+  * a `for` over words the text gives, and a `while read` of lines it gives, is read once an
+    iteration (at most `MAX_ITERATIONS`), so the values its variables take together stay together:
+    `while IFS=$'\\t' read -r name feats` builds each name with its own features, not every name
+    with every feature. Any other loop is read once, every value its variable takes at once;
   * a variable no text binds is unset where the lane runs, under the environment of its hosted job:
     `${X:-d}` is `d` and `${X:+w}` is empty;
   * `$(python3 x.py ...)` of a program of the tree, with words the text gives, is what it prints:
@@ -74,13 +79,21 @@ maps, which move no compile.
 
 A call the reader cannot read, a flag it does not know, and a script a lane runs that runs cargo
 itself (`lane_digest.analyse` names every script a lane runs) are UNDERIVED, each with its lane and
-its reason. A lane is DERIVED (every build it makes is a shape), PARTIAL, UNDERIVED, or NO-BUILD (it
-makes none). `plan` prints every shape and every UNDERIVED line; `check` fails while one is left. A
+its reason. A python program of the tree states its own builds instead: one that declares
+`--print-cargo-argv` (the option, spelled in its source) prints, given the words the lane passes
+and that option, one JSON object `{"cwd", "env", "argv"}` a line for each cargo command that run
+makes, and runs none; each is a call of the lane (`Evaluator.printed_cargo`). A word the text does
+not give is passed as `@UNKNOWN@`, and the program refuses a run whose builds such a word decides
+(a directory `mktemp` made, where a run writes, decides none); a run it refuses, or one it cannot
+be asked about, is read from its code. A lane is DERIVED (every build it makes is a shape), PARTIAL,
+UNDERIVED, or NO-BUILD (it makes none). `plan` prints every shape and every UNDERIVED line; `check` fails while one is left. A
 lane whose builds a planner of its own decides is read through that planner (`PROVIDERS`): the LEGS
 rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.py` gives Layer C1bf.
 
-    preflight_shapes.py plan [--lanes L,M]  the shapes, each lane's reading, the programs run, the
-                                            NEGATIVE and UNDERIVED lines
+    preflight_shapes.py plan [--lanes L,M] [--history H]
+                                            the shapes, each lane's reading, the programs run, the
+                                            NEGATIVE and UNDERIVED lines; with H, the time the
+                                            shapes are expected to take, by workspace (TIME lines)
     preflight_shapes.py units [--lanes L,M] the plan of [checks.preflight] (JSON Lines, bx reads it)
     preflight_shapes.py check [--lanes L,M] the plan; exit 1 while a lane is PARTIAL or UNDERIVED
     preflight_shapes.py run-shape --cwd D [--env K=V]... -- cargo ...
@@ -89,6 +102,9 @@ rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.
                                             no standard library for the shape's target
     preflight_shapes.py report --units U --results R
                                             one line a shape from bx's results, a failure first
+    preflight_shapes.py record --results R --history H
+                                            append each shape's seconds of that run to H, the
+                                            machine-local history `plan --history` reads
     preflight_shapes.py --selftest
 
 Exit: 0 done; 1 a shape failed, or (check) a lane is not derived; 2 usage, or no plan could be made;
@@ -149,6 +165,17 @@ CARGO_ENV_NOT_COMPILE = re.compile(
 MAX_EXPANSIONS = 512
 #: The longest a program the plan runs for a value a lane captures may take (`Queries`).
 QUERY_SECONDS = 120
+#: The mode a python program of the tree declares, by spelling it, when it prints the cargo
+#: commands a run of it makes, one JSON object `{"cwd", "env", "argv"}` a line, and runs none
+#: (`Evaluator.printed_cargo`).
+PRINT_CARGO_ARGV = "--print-cargo-argv"
+#: What such a program is given for a word the text does not give (a directory `mktemp` made): it
+#: refuses a run whose builds the word decides, so a word that only names where a run writes does
+#: not keep its builds from being read.
+UNKNOWN_WORD = "@UNKNOWN@"
+#: At most this many iterations of a loop are read one at a time (`Evaluator.replay`); a longer
+#: one is read once, every value at once.
+MAX_ITERATIONS = 128
 #: How deep a function call is followed.
 MAX_DEPTH = 8
 #: The exit status of a unit whose machine has no standard library for its target: bx reads it as
@@ -1038,6 +1065,9 @@ class Evaluator:
         #: for each command being read, outermost first, whether it runs for certain where the
         #: walk that reads it runs (`command`)
         self.sure: list[bool] = []
+        #: how many loop bodies read once an iteration (`replay`) are open: a `return` in one
+        #: ends nothing, since the reader does not know which iteration reaches it
+        self.no_return = 0
 
     def fork(self) -> "Evaluator":
         """A copy that starts where this one stands: its globals, functions and directory."""
@@ -1166,7 +1196,7 @@ class Evaluator:
         return self.lookup(name)
 
     def parameter(self, body: str) -> list:
-        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(\[(@|\*|[0-9]+)\])?(.*)", body, re.S)
+        m = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*|[0-9@*])(\[([^\]]*)\])?(.*)", body, re.S)
         if m is None:
             return [Unknown("${" + body + "}")]
         name, index, op = m.group(1), m.group(3), m.group(4)
@@ -1180,6 +1210,17 @@ class Evaluator:
         elif index is None:
             base = [b[0] if isinstance(b, tuple) and b else ("" if isinstance(b, tuple) else b)
                     for b in base]
+        elif index not in ("@", "*"):
+            # An element the text computes the index of (`${xs[next]}`) is any of them: each
+            # is a value the command may be given, one form each.
+            picked: list = []
+            for b in base:
+                if isinstance(b, tuple):
+                    elements = list(b) if b else [Unknown(name)]
+                else:
+                    elements = [b]
+                picked = _distinct(picked + elements)
+            base = picked
         if not op:
             return base
         out: list = []
@@ -1260,8 +1301,9 @@ class Evaluator:
             head = cmds[0].words[0]
             if head in MACHINE_FUNCTIONS:
                 return [MACHINE_FUNCTIONS[head]]
-        saved = (self.cwd, [f.copy() for f in self.frames], self.capture, self.args)
+        saved = (self.cwd, [f.copy() for f in self.frames], self.capture, self.args, self.no_return)
         self.capture = []
+        self.no_return = 0
         try:
             try:
                 self.run(items)
@@ -1269,7 +1311,7 @@ class Evaluator:
                 pass
             got = self.capture
         finally:
-            self.cwd, self.frames, self.capture, self.args = saved
+            self.cwd, self.frames, self.capture, self.args, self.no_return = saved
         if got and all(isinstance(g, str) for g in got):
             return ["\n".join(g.rstrip("\n") for g in got)]
         named = next((g for g in got if isinstance(g, Unknown)), None)
@@ -1353,11 +1395,13 @@ class Evaluator:
         items = self.items_of(name)
         if items is None:
             return
-        saved = (self.args, self.where)
+        saved = (self.args, self.where, self.no_return)
         self.stack.append(name)
         self.frames.append(Frame({}, level=len(self.sure)))
         self.args = list(args)
         self.where = name
+        # A function's `return` ends the function, wherever the loop that calls it is read.
+        self.no_return = 0
         try:
             self.run(items, depth)
         except _Return:
@@ -1365,7 +1409,7 @@ class Evaluator:
         finally:
             self.frames.pop()
             self.stack.pop()
-            self.args, self.where = saved
+            self.args, self.where, self.no_return = saved
 
     # -- the walk
 
@@ -1378,7 +1422,10 @@ class Evaluator:
         blocks: list[_Block] = []
         loops_at = len(self.loops)
         self.last_test = None
-        for k, item in enumerate(items):
+        k = 0
+        while k < len(items):
+            item = items[k]
+            k += 1
             live = not blocks or blocks[-1].live()
             if item == "(":
                 subshells.append((self.cwd, [f.copy() for f in self.frames]))
@@ -1400,7 +1447,9 @@ class Evaluator:
                     self._builds.clear()
                     self._wrapper.pop(item.name, None)
             else:
-                self.command(item, depth, blocks, items, k, bool(subshells), loops_at)
+                after = self.command(item, depth, blocks, items, k - 1, bool(subshells), loops_at)
+                if after is not None:
+                    k = after
 
     def guard(self, after: str) -> bool | None:
         """Whether a command behind `after` runs: decided by the test before it, None when that
@@ -1412,13 +1461,17 @@ class Evaluator:
         return True
 
     def command(self, cmd: Cmd, depth: int, blocks: list | None = None, items: list | None = None,
-                k: int = 0, in_subshell: bool = False, loops_at: int = 0) -> None:
+                k: int = 0, in_subshell: bool = False, loops_at: int = 0) -> int | None:
+        """Read one command; the index of the item to read next when it read past itself (a loop
+        read once an iteration, `replay`), else None."""
         blocks = [] if blocks is None else blocks
         words = list(cmd.words)
         condition = False
+        opened = None
         while words and words[0] in KEYWORDS:
             head = words.pop(0)
             condition = head in ("if", "elif")
+            opened = head if head in ("while", "until") else opened
             live = not blocks or blocks[-1].live()
             if head == "if":
                 block = _Block("if", live, not blocks or blocks[-1].certain(), phase="cond",
@@ -1443,14 +1496,14 @@ class Evaluator:
                 self.end_loop()
         live = not blocks or blocks[-1].live()
         if not words:
-            return
+            return None
         head = words[0]
         runs = self.guard(cmd.after) if live else False
         if runs is False:
             # A `for` that does not run still closes with its `done`.
             if head == "for":
                 self.loops.append(None)
-            return
+            return None
         test = self.test_value(words)
         if blocks and blocks[-1].kind == "if" and blocks[-1].phase == "cond":
             # A test of more than one command (`if [[ a ]] && b; then`) is not this reader's to decide.
@@ -1459,12 +1512,23 @@ class Evaluator:
         if words[0] == "!":
             words = words[1:]
             if not words:
-                return
+                return None
         here = runs is True and (not blocks or blocks[-1].certain()) and len(self.loops) == loops_at
         if words[0] in ("return", "exit"):
-            if here and not in_subshell and self.probe is None:
+            if here and not in_subshell and self.probe is None and not self.no_return:
                 raise _Return()
-            return
+            return None
+        if items is not None and (words[0] == "for" or opened == "while") and self.probe is None:
+            # The `while` this command opens is already on `self.loops`; its body runs where the
+            # header does.
+            certain = here or (opened == "while" and runs is True and (not blocks or blocks[-1].certain())
+                               and len(self.loops) - 1 == loops_at)
+            end = self.replay(cmd, words, depth, items, k, certain)
+            if end is not None:
+                if opened == "while":
+                    self.loops.pop()
+                self.last_test = None
+                return end
         self.sure.append(here)
         try:
             self.simple(cmd, words, depth)
@@ -1472,6 +1536,7 @@ class Evaluator:
             self.sure.pop()
         # A function or substitution the command ran read commands of its own.
         self.last_test = test
+        return None
 
     def test_value(self, words: list[str]) -> bool | None:
         """The value of a test command (`[[ ... ]]`, `! [[ ... ]]`) when this reader decides it."""
@@ -1723,9 +1788,47 @@ class Evaluator:
             self.calls.extend(calls)
             self.unread.extend(unread)
             return
-        self.python.append((here, path, None, rest[i + 1:]))
+        if not self.printed_cargo(here, cwd, env, argv, path):
+            self.python.append((here, path, None, rest[i + 1:]))
         if self.capture is not None:
             self.capture.append(self.ask(cwd, env, argv, path, name))
+
+    def printed_cargo(self, here: str, cwd: str | None, env: list[str], argv: list[str], path: str) -> bool:
+        """The cargo commands a program of the tree says this run of it makes, when it declares
+        `PRINT_CARGO_ARGV` (its owner states its builds, so no reading of its code guesses them):
+        each a call of the lane. False when it does not declare it, or that run cannot be asked (a
+        word of its environment the text does not give; the program refuses the run, or fails)."""
+        text = self.tree.text(path)
+        if text is None or PRINT_CARGO_ARGV not in text:
+            return False
+        # A word the text does not give is passed as UNKNOWN_WORD: a program that declares the mode
+        # refuses a run whose builds that word decides, and one it prints in a command is said.
+        words = [UNKNOWN_WORD if unknowns(w) else w for w in argv]
+        got = self.ask(cwd, env, [*words, PRINT_CARGO_ARGV], path, path)
+        if isinstance(got, Unknown):
+            return False
+        calls: list[Call] = []
+        for line in got.splitlines():
+            if not line.strip():
+                continue
+            try:
+                doc = json.loads(line)
+                command = [str(w) for w in doc["argv"]]
+                given = [f"{k}={v}" for k, v in dict(doc["env"]).items()]
+                where = "" if str(doc["cwd"]) in ("", ".") else _join_dir("", str(doc["cwd"]))
+            except (ValueError, KeyError, TypeError):
+                self.unread.append(Unread(here, f"{path} {PRINT_CARGO_ARGV} printed {line[:80]!r}, not a command"))
+                return True
+            if not command or command[0] != "cargo":
+                self.unread.append(Unread(here, f"{path} {PRINT_CARGO_ARGV} printed a command of {command[:1]}"))
+                return True
+            if UNKNOWN_WORD in line:
+                self.unread.append(Unread(here, f"{path} builds with a word the text does not give: "
+                                                f"{' '.join(command)[:80]}"))
+                return True
+            calls.append(Call(here, where, [*env, *given], command[1:], self.exported_words(), self.negative))
+        self.calls.extend(calls)
+        return True
 
     def ask(self, cwd: str | None, env: list[str], argv: list[str], path: str, name: str) -> str | Unknown:
         """What a python program of the tree prints, run by `query` with the words the lane gives it;
@@ -1856,9 +1959,10 @@ class Evaluator:
                 # A name declared without a value is empty, as bash makes it.
                 self.assign(raw, [()] if is_array else [""], local, export)
 
-    def reading(self, head: str, raws: list[str], cmd: Cmd, env_words: list[str]) -> None:
-        """`read`, `mapfile`: what they read when the command says (a here-string, `< <(cmd)`
-        of a value this reader has), else unknown."""
+    def read_spec(self, head: str, raws: list[str], env_words: list[str]
+                  ) -> tuple[list[str], bool, str]:
+        """The names a `read` or `mapfile` assigns, whether it reads into one array, and the `IFS`
+        it splits at."""
         names: list[str] = []
         skip = False
         array = head != "read"
@@ -1881,42 +1985,105 @@ class Evaluator:
                 names.append(r)
         if head != "read" and not names:
             names = ["MAPFILE"]
-        text = self.input_of(cmd)
-        if text is None:
-            for name in names:
-                self.forget(name)
-            return
-        lines = text.split("\n")
-        if text.endswith("\n"):
-            lines.pop()
-        if head != "read":
-            self.assign(names[-1], [tuple(lines)])
-            return
+        if head == "read" and not names:
+            names = ["REPLY"]
         ifs = " \t\n"
         for raw in env_words:
             if raw.startswith("IFS="):
                 got = self.scalar(raw[len("IFS="):])
                 ifs = got[0] if len(got) == 1 and isinstance(got[0], str) else ifs
-        line = lines[0] if lines else ""
+        return names, array, ifs
+
+    def fields_of_line(self, line: str, names: list[str], array: bool, ifs: str) -> list[Value]:
+        """The value each name of a `read` takes from one line."""
         fields = _ifs_split(line, ifs, None if array else len(names))
         if array:
-            self.assign(names[-1] if names else "REPLY", [tuple(fields)])
-            return
-        for k, name in enumerate(names):
-            self.assign(name, [fields[k] if k < len(fields) else ""])
+            return [[tuple(fields)]]
+        return [[fields[k] if k < len(fields) else ""] for k in range(len(names))]
 
-    def input_of(self, cmd: Cmd) -> str | None:
-        """What a command reads, when its text gives it: the word of a here-string with the newline
-        bash adds, or what the command of `< <(cmd)` prints."""
+    def reading(self, head: str, raws: list[str], cmd: Cmd, env_words: list[str]) -> None:
+        """`read`, `mapfile`: what they read when the command says (a here-string, `< <(cmd)`
+        of a value this reader has; each of its forms a value the names may take), else unknown."""
+        names, array, ifs = self.read_spec(head, raws, env_words)
+        texts = self.inputs_of(cmd)
+        if texts is None:
+            for name in names:
+                self.forget(name)
+            return
+        if head != "read":
+            self.assign(names[-1], _distinct([tuple(_lines(t)) for t in texts]))
+            return
+        got: list[list] = [[] for _ in (names[-1:] if array else names)]
+        for t in texts:
+            lines = _lines(t)
+            for k, value in enumerate(self.fields_of_line(lines[0] if lines else "", names, array, ifs)):
+                got[k] = _distinct(got[k] + value)
+        for name, value in zip(names[-1:] if array else names, got):
+            self.assign(name, value)
+
+    def inputs_of(self, cmd: Cmd) -> list[str] | None:
+        """What a command reads, when its text gives it, one text a form: the word of a here-string
+        with the newline bash adds, or what the command of `< <(cmd)` prints."""
         if cmd.feed is not None:
             got = self.substitution(cmd.feed)
-            return got[0] + "\n" if len(got) == 1 and isinstance(got[0], str) else None
+            return [got[0] + "\n"] if len(got) == 1 and isinstance(got[0], str) else None
         if cmd.stdin is not None:
-            forms = self.expand(cmd.stdin, split=False)
-            if len(forms) == 1 and len(forms[0]) <= 1:
-                word = forms[0][0] if forms[0] else ""
-                return None if unknowns(word) else word + "\n"
+            texts: list[str] = []
+            for fields in self.expand(cmd.stdin, split=False):
+                word = fields[0] if fields else ""
+                if len(fields) > 1 or unknowns(word):
+                    return None
+                texts.append(word + "\n")
+            return texts or None
         return None
+
+    def replay(self, cmd: Cmd, words: list[str], depth: int, items: list, k: int, here: bool) -> int | None:
+        """A `for` over words the text gives, or a `while read` of lines it gives, read once an
+        iteration (the loop's variables take one value each time, so what they decide together stays
+        together); the index of the item after its `done`, or None when the loop is not one of those
+        (it is then read once, every value at once)."""
+        end = _loop_end(items, k)
+        if end is None:
+            return None
+        rounds: list[list[tuple[str, Value]]] = []
+        if words[0] == "for":
+            name = words[1] if len(words) > 1 else ""
+            if not _NAME.fullmatch(name) or len(words) < 3 or words[2] != "in":
+                return None
+            forms = self.expand_words(words[3:])
+            if len(forms) != 1 or not forms[0] or len(forms[0]) > MAX_ITERATIONS \
+                    or any(unknowns(v) for v in forms[0]):
+                return None
+            rounds = [[(name, [v])] for v in forms[0]]
+        else:
+            env_words = list(itertools.takewhile(lambda w: _ASSIGN.match(w) is not None, words))
+            rest = words[len(env_words):]
+            if not rest or rest[0] != "read":
+                return None
+            done = items[end]
+            source = cmd if cmd.stdin is not None or cmd.feed is not None else done
+            texts = self.inputs_of(source)
+            if texts is None:
+                return None
+            names, array, ifs = self.read_spec("read", rest[1:], env_words)
+            lines = _distinct([line for t in texts for line in _lines(t)])
+            if len(lines) > MAX_ITERATIONS:
+                return None
+            for line in lines:
+                values = self.fields_of_line(line, names, array, ifs)
+                rounds.append(list(zip(names[-1:] if array else names, values)))
+        body = items[k + 1:end]
+        self.sure.append(here)
+        self.no_return += 1
+        try:
+            for assigned in rounds:
+                for name, value in assigned:
+                    self.assign(name, value)
+                self.run(body, depth)
+        finally:
+            self.no_return -= 1
+            self.sure.pop()
+        return end + 1
 
     def start_for(self, words: list[str]) -> None:
         name = words[1] if len(words) > 1 else ""
@@ -2039,6 +2206,45 @@ def _path_word(fields: list[str], cwd: str | None):
 _REFERENCES = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 
 
+def _lines(text: str) -> list[str]:
+    """The lines of what a command reads, the newline that ends the last one no line of its own."""
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    return lines
+
+
+def _distinct(values: list) -> list:
+    """`values` in order, each once."""
+    out: list = []
+    for v in values:
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _loop_end(items: list, k: int) -> int | None:
+    """The index of the `done` that closes the loop whose header is `items[k]`, or None when the
+    text closes it some other way (`done` with more words, no `done`)."""
+    depth = 0
+    for j in range(k + 1, len(items)):
+        item = items[j]
+        if not isinstance(item, Cmd):
+            continue
+        words = list(item.words)
+        while words and words[0] in KEYWORDS:
+            head = words.pop(0)
+            if head in ("while", "until"):
+                depth += 1
+            elif head == "done":
+                if depth == 0:
+                    return j if not words else None
+                depth -= 1
+        if words and words[0] == "for":
+            depth += 1
+    return None
+
+
 def _ifs_split(line: str, ifs: str, count: int | None) -> list[str]:
     """The fields `read` makes of a line: at most `count` (the last keeps the rest), split at any
     character of `ifs`; blanks of it around a field are no field."""
@@ -2062,15 +2268,64 @@ def _only_arrays(word: str) -> bool:
 
 
 def _echoed(fields: list[str]) -> str | None:
-    """What `echo ...` or `printf '%s' ...` prints, or None for a form this reader does not read."""
+    """What `echo ...` or `printf FORMAT ARGS...` prints, or None for a form this reader does not
+    read (a `printf` directive other than `%s`, `printf -v`)."""
     if fields[0] == "echo":
         rest = fields[1:]
         while rest and rest[0] in ("-n", "-e", "-E"):
             rest = rest[1:]
         return " ".join(rest)
-    if len(fields) >= 2 and fields[1] in ("%s", "%s\\n", "%s\n"):
-        return " ".join(fields[2:])
-    return None
+    rest = fields[1:]
+    if rest[:1] == ["--"]:
+        rest = rest[1:]
+    if not rest or rest[0].startswith("-"):
+        return None
+    return _printed(rest[0], rest[1:])
+
+
+_PRINTF_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'"}
+
+
+def _printed(fmt: str, args: list[str]) -> str | None:
+    """What `printf fmt args...` prints, its format of text, `%s`, `%%` and the escapes `\\n`,
+    `\\t`: the format again for each set of arguments it takes, as bash does."""
+    parts: list[str | None] = []
+    text: list[str] = []
+    i = 0
+    while i < len(fmt):
+        c = fmt[i]
+        if c == "\\" and i + 1 < len(fmt):
+            if fmt[i + 1] not in _PRINTF_ESCAPES:
+                return None
+            text.append(_PRINTF_ESCAPES[fmt[i + 1]])
+            i += 2
+        elif c == "%" and fmt[i + 1:i + 2] == "%":
+            text.append("%")
+            i += 2
+        elif c == "%" and fmt[i + 1:i + 2] == "s":
+            parts += ["".join(text), None]
+            text = []
+            i += 2
+        elif c == "%":
+            return None
+        else:
+            text.append(c)
+            i += 1
+    parts.append("".join(text))
+    slots = parts.count(None)
+    if slots == 0:
+        return "".join(p for p in parts if p is not None)
+    out: list[str] = []
+    k = 0
+    while True:
+        for p in parts:
+            if p is None:
+                out.append(args[k] if k < len(args) else "")
+                k += 1
+            else:
+                out.append(p)
+        if k >= len(args):
+            return "".join(out)
 
 
 def _join_dir(cwd: str | None, path: str) -> str | None:
@@ -2838,6 +3093,77 @@ def plan_lines(plan: Plan) -> list[str]:
     return out
 
 
+#: Of a shape's past runs, the last this many give the time it is expected to take.
+HISTORY_RUNS = 5
+
+
+def read_history(text: str) -> dict[str, list[float]]:
+    """The seconds each shape (by its unit name) took in the runs `record` wrote, oldest first.
+    A run that did not compile it (no standard library for its target) took no compile time."""
+    out: dict[str, list[float]] = {}
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        secs, status = row.get("secs"), row.get("exit")
+        if (isinstance(secs, (int, float)) and not isinstance(secs, bool) and secs >= 0
+                and isinstance(status, int) and not isinstance(status, bool) and status != NO_TARGET):
+            out.setdefault(str(row.get("name")), []).append(float(secs))
+    return out
+
+
+def history_rows(results_text: str, at: str) -> list[str]:
+    """The lines `record` appends for one `bx --checks --results` file: each unit's name, seconds,
+    exit and host, and when it ran."""
+    out: list[str] = []
+    for line in results_text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and "name" in row:
+            out.append(json.dumps({"name": row.get("name"), "secs": row.get("secs"), "exit": row.get("exit"),
+                                   "host": row.get("host"), "at": at}, separators=(",", ":")))
+    return out
+
+
+def _median(values: list[float]) -> float:
+    s = sorted(values)
+    mid = len(s) // 2
+    return s[mid] if len(s) % 2 else (s[mid - 1] + s[mid]) / 2
+
+
+def timing_lines(shapes: Iterable[Shape], workspace: Callable[[Shape], str],
+                 history: dict[str, list[float]]) -> list[str]:
+    """The time the shapes are expected to take, by the workspace each builds in: the shapes of one
+    workspace share its target directory, so bx runs them one at a time (`unit`'s exclusive key)
+    and their times add; the workspaces run beside each other, so the longest bounds the wall time
+    from below. A shape's time is the median of its last `HISTORY_RUNS` runs; a shape never run
+    is counted, not guessed."""
+    groups: dict[str, list[Shape]] = {}
+    for s in shapes:
+        groups.setdefault(workspace(s), []).append(s)
+    out: list[str] = []
+    total = longest = 0.0
+    unmeasured = 0
+    for ws, members in sorted(groups.items()):
+        times = [_median(history[s.name()][-HISTORY_RUNS:]) for s in members if history.get(s.name())]
+        known = sum(times)
+        missing = len(members) - len(times)
+        total += known
+        longest = max(longest, known)
+        unmeasured += missing
+        out.append(f"TIME {ws}: {len(members)} shape(s), one at a time; {len(times)} with a past run, "
+                   f"expected {known:.0f} s" + (f"; {missing} never run" if missing else ""))
+    out.insert(0, f"{SAY} expected compile time {total:.0f} s of shapes with a past run, at least "
+                  f"{longest:.0f} s wall (the longest workspace, its shapes one at a time); "
+                  f"{unmeasured} shape(s) never run")
+    return out
+
+
 def units(plan: Plan, tree: Tree) -> list[dict]:
     return [unit(s, workspace_of(tree, s)) for s in order(plan.shapes)]
 
@@ -3126,11 +3452,40 @@ layer_e() {
         fail=1
     fi
 }
+_f_subsets() {
+    local base=x
+    printf '%s\t%s\n' one "$base,a" two "$base"
+}
+layer_f() {
+    local -a targets=(thumbv7m-none-eabi thumbv6m-none-eabi)
+    local -a runnable=()
+    local t name feats next=1 plane pn pv
+    for t in "${targets[@]}"; do
+        runnable+=("$t")
+    done
+    t="${runnable[next]}"
+    cargo build -p wz-f --target "$t"
+    while IFS=$'\t' read -r name feats; do
+        (cd crates && cargo build -p "wz-$name" --features "$feats")
+    done < <(_f_subsets)
+    for plane in g:ga h:hb; do
+        IFS=':' read -r pn pv <<< "$plane"
+        cargo build -p "wz-$pn" --features "$pv"
+        [[ "$pn" == g ]] || return 1
+    done
+    python3 -I scripts/lib/p.py --build --bundle b1
+}
+layer_g() {
+    python3 -I scripts/lib/p.py --build --out "$(mktemp -d)"
+    python3 -I scripts/lib/p.py --build --bundle "$(mktemp -d)"
+}
 run_layer A layer_a || overall=1
 run_layer B layer_b || overall=1
 run_layer C layer_c || overall=1
 run_layer D layer_d || overall=1
 run_layer E layer_e || overall=1
+run_layer F layer_f || overall=1
+run_layer G layer_g || overall=1
 '''
 
 _FIXTURE_FILES = {
@@ -3150,6 +3505,7 @@ _FIXTURE_FILES = {
         "    args = ap.parse_args()\n    if args.apply:\n        build()\n\n\nmain()\n"
     ),
     "scripts/lib/q.py": "print()\n",
+    "scripts/lib/p.py": "import subprocess\n# --print-cargo-argv\nsubprocess.run([\"cargo\", \"build\"])\n",
     "crates/Cargo.lock": "",
     "crates/wz-a/tests/it/files/merged_file.rs": "",
     "crates/wz-a/tests/own.rs": "",
@@ -3199,14 +3555,18 @@ def selftest() -> int:
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
     names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
     answers = {("scripts/lib/q.py", "--values", "thumbv7m-none-eabi"): "WZ_LIMIT_X=4\nOTHER=1\n",
-               ("scripts/lib/q.py", "--flags"): "--remap-path-prefix=@ROOT@=/wz --remap-path-prefix /x=/y\n"}
+               ("scripts/lib/q.py", "--flags"): "--remap-path-prefix=@ROOT@=/wz --remap-path-prefix /x=/y\n",
+               ("scripts/lib/p.py", "--build", "--bundle", "b1", PRINT_CARGO_ARGV):
+                   '{"cwd":"crates","env":{"WZ_LIMIT_X":"7"},"argv":["cargo","build","-p","wz-p"]}\n',
+               ("scripts/lib/p.py", "--build", "--out", UNKNOWN_WORD, PRINT_CARGO_ARGV):
+                   '{"cwd":".","env":{},"argv":["cargo","build","-p","wz-g2"]}\n'}
 
     def query(cwd: str, env: list[str], argv: list[str]) -> str | int:
         return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
 
     readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
-    expect("lanes in the table's order, a commented line none", list(readings) == ["A", "B", "C", "D", "E"],
-           list(readings))
+    expect("lanes in the table's order, a commented line none",
+           list(readings) == ["A", "B", "C", "D", "E", "F", "G"], list(readings))
     expect("no top finding", top == [], top)
 
     a = readings["A"]
@@ -3258,6 +3618,49 @@ def selftest() -> int:
            (shown_e, e.unread))
     expect("lane E: a build whose success the lane refuses is no shape, and is said",
            [command for _, command in e.negative] == ["cargo check -p wz-refused --features both"], e.negative)
+    f = readings["F"]
+    shown_f = sorted(s.shown() for s, _ in f.shapes)
+    targets_f = sorted(x.split("--target ")[1].split()[0] for x in shown_f if "-p wz-f " in x)
+    expect("lane F: an element of a computed index is any element, one shape each",
+           targets_f == ["thumbv6m-none-eabi", "thumbv7m-none-eabi"], shown_f)
+    pairs_f = sorted((x.split("-p ")[1].split()[0], x.split("--features ")[1].split()[0])
+                     for x in shown_f if "--features " in x)
+    expect("lane F: a while-read of printf's lines and a for's here-string read, one iteration at a "
+           "time: each name keeps its own features", pairs_f == [
+               ("wz-g", "ga"), ("wz-h", "hb"), ("wz-one", "x,a"), ("wz-two", "x")], pairs_f)
+    expect("lane F: the builds a program prints for this run of it are the lane's",
+           any(x.startswith("cd crates") and "-p wz-p " in x and "WZ_LIMIT_X=7" in x for x in shown_f)
+           and f.status() == "DERIVED", (shown_f, [(u.where, u.why) for u in f.unread]))
+    g = readings["G"]
+    shown_g = [s.shown() for s, _ in g.shapes]
+    expect("lane G: a word the lane computes that decides nothing of a program's builds leaves them "
+           "read; one it refuses for is read from its code",
+           len(shown_g) == 1 and "-p wz-g2 " in shown_g[0] and g.status() == "PARTIAL"
+           and any("p.py spawns cargo" in u.why for u in g.unread), (shown_g, [u.why for u in g.unread]))
+    expect("printf: the format again for each set of its arguments, its escapes, %%",
+           _printed("%s\\t%s\\n", ["a", "b", "c"]) == "a\tb\nc\t\n" and _printed("x%%", []) == "x%"
+           and _printed("%d", ["1"]) is None and _echoed(["printf", "-v", "v", "%s", "a"]) is None,
+           _printed("%s\\t%s\\n", ["a", "b", "c"]))
+
+    class _Named:
+        def __init__(self, n: str) -> None:
+            self.n = n
+
+        def name(self) -> str:
+            return self.n
+
+    rows = history_rows('{"name":"a","secs":12.5,"exit":0,"host":"h"}\n{"name":"b","secs":3,"exit":3}\nx\n',
+                        "2026-01-01T00:00:00Z")
+    expect("a run's times recorded, a shape with no standard library for its target no time",
+           len(rows) == 2 and read_history("\n".join(rows)) == {"a": [12.5]}, rows)
+    timed = timing_lines([_Named("a"), _Named("b"), _Named("c")],  # type: ignore[list-item]
+                         lambda s: "deploy/d" if s.name() == "c" else "crates",
+                         {"a": [10.0, 30.0, 20.0], "c": [5.0]})
+    expect("the expected time: a median a shape, added in a workspace, the longest workspace the wall",
+           timed == [f"{SAY} expected compile time 25 s of shapes with a past run, at least 20 s wall "
+                     "(the longest workspace, its shapes one at a time); 1 shape(s) never run",
+                     "TIME crates: 2 shape(s), one at a time; 1 with a past run, expected 20 s; 1 never run",
+                     "TIME deploy/d: 1 shape(s), one at a time; 1 with a past run, expected 5 s"], timed)
     try:
         read_lanes(_FIXTURE_RUNCI, tree, only=["Z"], providers={})
     except ValueError:
@@ -3404,10 +3807,25 @@ def main(argv: list[str] | None = None) -> int:
         sp.add_argument("--lanes", default=None,
                         help="the lanes to read, comma-separated, a part (`C1h:2`) as its lane "
                              "(default: every lane)")
+        if name != "units":
+            sp.add_argument("--history", default=None,
+                            help="the shapes' past times (`record`); the plan says the time the shapes "
+                                 "are expected to take")
     rp = sub.add_parser("report")
     rp.add_argument("--units", required=True)
     rp.add_argument("--results", required=True)
+    hp = sub.add_parser("record")
+    hp.add_argument("--results", required=True)
+    hp.add_argument("--history", required=True)
     ns = ap.parse_args(args)
+    if ns.cmd == "record":
+        results = Path(ns.results)
+        rows = history_rows(results.read_text(encoding="utf-8") if results.is_file() else "",
+                            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        with open(ns.history, "a", encoding="utf-8") as fh:
+            fh.writelines(row + "\n" for row in rows)
+        print(f"{SAY} {len(rows)} shape time(s) recorded in {ns.history}")
+        return 0
     if ns.cmd == "report":
         lines, rc = report(Path(ns.units).read_text(encoding="utf-8"),
                            Path(ns.results).read_text(encoding="utf-8") if Path(ns.results).is_file() else "")
@@ -3428,6 +3846,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(u, separators=(",", ":")))
         return 0
     lines = plan_lines(plan)
+    if ns.history is not None:
+        from git_tree import GitTree
+
+        tree = GitTree(root, "HEAD")
+        past = Path(ns.history)
+        history = read_history(past.read_text(encoding="utf-8") if past.is_file() else "")
+        lines[1:1] = timing_lines(order(plan.shapes), lambda s: workspace_of(tree, s), history)
     if ns.cmd == "check":
         lines = [line for line in lines if not line.startswith(("SHAPE ", "LANE "))]
     print("\n".join(lines))
