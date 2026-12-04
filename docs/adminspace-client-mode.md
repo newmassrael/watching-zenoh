@@ -146,7 +146,7 @@ into one config seeded with the operator's permits and `metadata`. Its
 transport, the router. The router-tier legs are not declared by a client, which
 is what upstream's client answers with too.
 
-Beyond upstream, every wz host answers a `config` GET leg and `wz/surface`;
+Beyond upstream, every wz host answers a `config` GET leg and `zext/surface`;
 both sit under the same root.
 
 ### Residuals

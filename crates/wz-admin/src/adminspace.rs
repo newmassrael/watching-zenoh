@@ -53,7 +53,7 @@
 //! that does not exist answers nothing at all, so a GET addressed to either also
 //! ends in the Final alone. On the wire the three are one observation, and no key of
 //! this space can separate them: a node that sends nothing cannot say why. That is a
-//! property of every in-band surface, the surface document (`wz/surface`)
+//! property of every in-band surface, the surface document (`zext/surface`)
 //! included, and no key is added to it for this. Whether a node is present is read
 //! from discovery instead: scouting, or the admin root of another node, whose
 //! `sessions` lists the peers it holds a session with.
@@ -1276,20 +1276,26 @@ pub fn admin_config_key(zid_hex: &str, whatami: &str) -> String {
 pub const METRICS_ENCODING: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
 /// R2413 (open-debt item 676) — the admin SURFACE keyexpr
-/// `@/<zid>/<whatami>/wz/surface`: the key under which this node describes its own
+/// `@/<zid>/<whatami>/zext/surface`: the key under which this node describes its own
 /// adminspace.
 ///
 /// BEYOND-ZENOH, and named so rather than presented as parity: the pin (zenoh
 /// 1.10.0 `zenoh/src/net/runtime/adminspace.rs` @ `macro_rules! add_handler`)
 /// registers no handler of this kind, so a
-/// consumer that finds this key has learned it is talking to wz. The `wz/` chunk
-/// exists for exactly that reason — every other admin key this module answers
-/// carries a name upstream also uses, so a wz-native leg needs a namespace of its
-/// own or it becomes a name upstream can later collide with.
+/// consumer that finds this key has learned it is talking to wz. Its first chunk is
+/// the root of wz's interfaces ([`wz_session_core::wz_root::ADMIN_SURFACE_LEG`])
+/// for exactly that reason — every other admin key this module answers carries a
+/// name upstream also uses, so a wz-native leg needs a namespace of its own or it
+/// becomes a name upstream can later collide with.
 #[cfg(feature = "alloc")]
 pub fn admin_surface_key(zid_hex: &str, whatami: &str) -> String {
     let mut s = String::new();
-    write_admin_leg_key(&mut s, zid_hex, whatami, "wz/surface");
+    write_admin_leg_key(
+        &mut s,
+        zid_hex,
+        whatami,
+        wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+    );
     s
 }
 
@@ -1546,7 +1552,12 @@ pub fn visit_admin_legs<K: AdminBuffer>(
     // cannot find in the manifest is exactly the ambiguity this document exists to
     // remove — including when that leg is this one.
     leg(key, visit, Json, Single, |k| {
-        write_admin_leg_key(k, zid_hex, whatami, "wz/surface")
+        write_admin_leg_key(
+            k,
+            zid_hex,
+            whatami,
+            wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+        )
     })?;
     // `linkstate/<region>`: one leg per region of a peer or a router hat, so a
     // peer lists it as a router does (`fn linkstate_data`, which filters the hats
@@ -3261,7 +3272,7 @@ where
         }
     }
 
-    // `wz/surface` (`@/<zid>/<whatami>/wz/surface`) — the node's description of
+    // `zext/surface` (`@/<zid>/<whatami>/zext/surface`) — the node's description of
     // its OWN adminspace: which keys this build answers, in which encoding, and
     // what every `local_data` null means, silence or answer. R2413
     // (open-debt item 676). Ungated within `adminspace-core`, deliberately: a
@@ -3271,7 +3282,14 @@ where
     // reading upstream's fan-out expects.
     run.serve(
         AdminLegEncoding::Json,
-        |k| write_admin_leg_key(k, zid_hex, whatami, "wz/surface"),
+        |k| {
+            write_admin_leg_key(
+                k,
+                zid_hex,
+                whatami,
+                wz_session_core::wz_root::ADMIN_SURFACE_LEG,
+            )
+        },
         |b, k| write_admin_surface_json(b, k, zid_hex, whatami),
     );
     run.report

@@ -73,7 +73,7 @@ use crate::limits::{
 };
 use crate::policy::{KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
 use crate::policy_binding::{
-    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueSet,
+    Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueNames, ValueSet,
 };
 use crate::zid_derivation::OwnedAddressRefused;
 
@@ -95,11 +95,6 @@ macro_rules! ext_member {
 /// The member of a document's top-level object that holds the extension statements. Every ABI's
 /// reader of a document reads this one name, so one document states the same to each of them.
 pub const EXT_MEMBER: &str = crate::ext_member!();
-
-/// The name the extension member had before [`EXT_MEMBER`]. A document that states it is refused
-/// ([`Reason::RetiredMember`]): statements under it are not dropped unread, and the refusal names
-/// the member that is read.
-pub const RETIRED_MEMBER: &str = "wz";
 
 /// The version of the document's format this build reads, which `zext/version` may state; a
 /// document that states another is refused ([`Reason::UnsupportedVersion`]), so a document
@@ -243,11 +238,11 @@ impl PolicySet {
         let Some((entry, held)) = POLICIES
             .iter()
             .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.id() == policy)
+            .find(|(entry, _)| entry.is_named(policy))
         else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
-        let place = entry.values().iter().position(|known| *known == value);
+        let place = entry.values().position(value);
         match place.and_then(|place| u8::try_from(place.checked_add(1)?).ok()) {
             Some(place) => {
                 *held = place;
@@ -266,7 +261,7 @@ impl PolicySet {
         POLICIES
             .iter()
             .zip(self.values.iter())
-            .any(|(entry, held)| *held != 0 && entry.id() == policy)
+            .any(|(entry, held)| *held != 0 && entry.is_named(policy))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
@@ -275,9 +270,9 @@ impl PolicySet {
         let (entry, held) = POLICIES
             .iter()
             .zip(self.values.iter())
-            .find(|(entry, _)| entry.id() == policy)?;
+            .find(|(entry, _)| entry.is_named(policy))?;
         let place = usize::from(*held).checked_sub(1)?;
-        entry.values().get(place).copied()
+        entry.values().get(place)
     }
 
     /// Whether the set states nothing.
@@ -286,8 +281,102 @@ impl PolicySet {
     }
 
     /// How many policies the set states.
-    pub fn len(&self) -> usize {
-        self.values.iter().filter(|held| **held != 0).count()
+    pub const fn len(&self) -> usize {
+        let mut count: usize = 0;
+        let mut rest: &[u8] = &self.values;
+        while let [held, tail @ ..] = rest {
+            if *held != 0 {
+                count = count.saturating_add(1);
+            }
+            rest = tail;
+        }
+        count
+    }
+
+    /// The set `statements` state, by the ids of [`POLICIES`], for a table the declaration states
+    /// and the build evaluates when it is compiled (a profile's): the set holds a byte a policy and
+    /// none of the ids. A statement whose policy or value the build does not have is not held, nor
+    /// is the second of a policy stated twice, so a table that compares [`Self::len`] with the count
+    /// of its statements in a constant refuses the build on either; [`Self::state`] is the reading
+    /// that tells which.
+    pub const fn declared(statements: &[Statement<'_>]) -> Self {
+        let mut set = Self::new();
+        let mut rest = statements;
+        while let [statement, tail @ ..] = rest {
+            set.declare(statement);
+            rest = tail;
+        }
+        set
+    }
+
+    /// Holds `statement` when the build has its policy and value and the set states no value of
+    /// the policy yet.
+    const fn declare(&mut self, statement: &Statement<'_>) {
+        let mut entries: &[PolicyEntry] = &POLICIES;
+        let mut held: &mut [u8] = &mut self.values;
+        while let ([entry, entries_rest @ ..], [byte, held_rest @ ..]) = (entries, held) {
+            if entry.is_named(statement.policy) {
+                if let (0, Some(place)) = (*byte, held_place(entry.values(), statement.value)) {
+                    *byte = place;
+                }
+                return;
+            }
+            entries = entries_rest;
+            held = held_rest;
+        }
+    }
+
+    /// Each statement the set holds, in the order of [`POLICIES`].
+    pub fn iter(&self) -> SetStatements {
+        SetStatements {
+            set: *self,
+            next: 0,
+        }
+    }
+}
+
+/// One more than the place of `word` among `values`, the byte a [`PolicySet`] holds for it; none
+/// for a word `values` does not have, or one past the places a byte holds.
+const fn held_place(values: ValueNames, word: &str) -> Option<u8> {
+    match values.place_of(word) {
+        Some(place) if place < u8::MAX as usize => (place as u8).checked_add(1),
+        _ => None,
+    }
+}
+
+impl IntoIterator for PolicySet {
+    type Item = Statement<'static>;
+    type IntoIter = SetStatements;
+
+    fn into_iter(self) -> SetStatements {
+        self.iter()
+    }
+}
+
+/// The statements a [`PolicySet`] holds, by the ids of [`POLICIES`], in its order.
+#[derive(Clone, Debug)]
+pub struct SetStatements {
+    set: PolicySet,
+    /// The place in [`POLICIES`] of the next policy to look at.
+    next: usize,
+}
+
+impl Iterator for SetStatements {
+    type Item = Statement<'static>;
+
+    fn next(&mut self) -> Option<Statement<'static>> {
+        while let (Some(entry), Some(held)) =
+            (POLICIES.get(self.next), self.set.values.get(self.next))
+        {
+            self.next = self.next.saturating_add(1);
+            let value = usize::from(*held)
+                .checked_sub(1)
+                .and_then(|place| entry.values().get(place));
+            if let Some(value) = value {
+                return Some(Statement::new(entry.id(), value));
+            }
+        }
+        None
     }
 }
 
@@ -501,8 +590,8 @@ impl From<SessionPolicy> for Base {
 pub struct Profile {
     /// The profile's id, as a document names it.
     pub id: &'static str,
-    /// The values the profile states.
-    pub statements: &'static [Statement<'static>],
+    /// The values the profile states, by the build's table ([`PolicySet::declared`]).
+    pub statements: PolicySet,
 }
 
 impl Profile {
@@ -512,10 +601,10 @@ impl Profile {
     }
 
     /// The profile as a layer, whose values take [`Origin::Profile`].
-    pub const fn layer(&self) -> Layer<'static, 'static> {
+    pub const fn layer(&'static self) -> Layer<'static, 'static> {
         Layer {
             origin: Origin::Profile(self.id),
-            statements: Stated::Read(self.statements),
+            statements: Stated::Set(&self.statements),
         }
     }
 }
@@ -540,7 +629,7 @@ impl Provenance {
         POLICIES
             .iter()
             .zip(self.origins)
-            .find(|(entry, _)| entry.id() == policy)
+            .find(|(entry, _)| entry.is_named(policy))
             .map(|(_, origin)| origin)
     }
 
@@ -694,7 +783,7 @@ pub enum Reason<'a> {
         /// The value stated.
         value: &'a str,
         /// The values the policy has.
-        values: &'static [&'static str],
+        values: ValueNames,
     },
     /// The build's domain of the policy leaves the value out: the field's `select_*` refused it.
     OutsideDomain {
@@ -741,9 +830,6 @@ pub enum Reason<'a> {
         /// The member's key.
         member: &'a str,
     },
-    /// The document states [`RETIRED_MEMBER`], the name the extension member had before
-    /// [`EXT_MEMBER`].
-    RetiredMember,
     /// `zext/version` states a version of the document's format other than
     /// [`DOCUMENT_VERSION`].
     UnsupportedVersion {
@@ -1021,7 +1107,7 @@ impl fmt::Display for KeyIdsReason<'_> {
                     "states the key-wire form `{form}` for `{locator}`, and `{FORM}` has no \
                      value `{form}` (its values: "
                 )?;
-                write_ids(f, <KeyWireForm as PolicyValue>::IDS.iter().copied())?;
+                write_ids(f, PolicyEntry::of::<KeyWireForm>().values())?;
                 f.write_str(")")
             }
             Self::FormOutsideDomain { locator, form } => write!(
@@ -1065,7 +1151,7 @@ impl fmt::Display for Refusal<'_> {
                     "{layer} states `{policy}` = `{value}`, and `{policy}` has no value `{value}` \
                      (its values: "
                 )?;
-                write_ids(f, values.iter().copied())?;
+                write_ids(f, values.iter())?;
                 f.write_str(")")
             }
             Reason::OutsideDomain {
@@ -1131,11 +1217,6 @@ impl fmt::Display for Refusal<'_> {
                 f,
                 "{layer} states `{EXT_MEMBER}/transport` = `application`, and the open is handed \
                  no transport of the program's to open its links on"
-            ),
-            Reason::RetiredMember => write!(
-                f,
-                "{layer} states the member `{RETIRED_MEMBER}`, which is not read: the statements \
-                 it holds belong in the member `{EXT_MEMBER}`"
             ),
             Reason::MemberStatedTwice { member } => {
                 write!(f, "{layer} states `{member}` more than once")
@@ -1361,7 +1442,7 @@ fn select_policy<'a>(
     let Some((index, entry)) = table
         .iter()
         .enumerate()
-        .find(|(_, entry)| entry.id() == policy)
+        .find(|(_, entry)| entry.is_named(policy))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
     };
@@ -1919,7 +2000,7 @@ mod from_json5 {
     use super::{
         compose_document, Base, DocumentLayers, DocumentTransport, LimitStatement, Origin,
         Overrides, Reason, Refusal, Refusals, Resolved, Stated, StatedLimits, Statement,
-        DOCUMENT_VERSION, EXT_MEMBER, RETIRED_MEMBER,
+        DOCUMENT_VERSION, EXT_MEMBER,
     };
     use crate::json5::{number_as_u64, Json5Value};
     use crate::limit_binding::{LimitValue, UNBOUNDED};
@@ -1959,8 +2040,7 @@ mod from_json5 {
     /// `zext` other than `version`, `profile`, `policies`, `limits`, `key-ids`, `owned-address`
     /// and `transport`, a member stated twice, every refusal of `zext/key-ids`
     /// ([`super::KeyIdsReason`]), a `zext/owned-address` that is not a string or names no IPv4
-    /// address of a node, and a member under [`RETIRED_MEMBER`](super::RETIRED_MEMBER). A
-    /// document with no `zext` member states nothing. Whether the policies, the limits, the
+    /// address of a node. A document with no `zext` member states nothing. Whether the policies, the limits, the
     /// values and the profile exist, and whether the open carries the transport stated, is for
     /// [`resolve_document`].
     // The refusals are held inline because the core has no heap to box them in.
@@ -2071,8 +2151,7 @@ mod from_json5 {
         });
     }
 
-    /// Every `zext` member of `tree` read, each refusal of its shape pushed onto `refusals`, and
-    /// each member under the retired name refused whatever it holds.
+    /// Every `zext` member of `tree` read, each refusal of its shape pushed onto `refusals`.
     fn read_ext_member<'a>(
         tree: &'a Json5Value,
         refusals: &mut Refusals<'a>,
@@ -2083,10 +2162,6 @@ mod from_json5 {
         };
         let mut seen = Seen::default();
         for (key, member) in members {
-            if key == RETIRED_MEMBER {
-                refuse(refusals, Reason::RetiredMember);
-                continue;
-            }
             if key != EXT_MEMBER {
                 continue;
             }
@@ -2364,6 +2439,7 @@ mod tests {
 
     impl PolicyValue for Pinned {
         const POLICY: &'static str = "test-pinned";
+        const NAMES: &'static str = "test-pinned\0off\0on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, true]);
@@ -2400,6 +2476,7 @@ mod tests {
 
     impl PolicyValue for BuildOnly {
         const POLICY: &'static str = "test-build-only";
+        const NAMES: &'static str = "test-build-only\0off\0on";
         const ALL: &'static [Self] = &[Self::Off, Self::On];
         const IDS: &'static [&'static str] = &["off", "on"];
         const DOMAIN: Domain<Self> = Domain::from_allowed(&[true, true]);
@@ -2658,7 +2735,7 @@ mod tests {
             Reason::UnknownValue {
                 policy: "subscriber-overload",
                 value: "sometimes",
-                values: <SubscriberOverload as PolicyValue>::IDS,
+                values: PolicyEntry::of::<SubscriberOverload>().values(),
             }
         );
         assert_eq!(
@@ -2921,7 +2998,7 @@ mod tests {
                 entry.id()
             );
             let held = entry.value_in(&defaults);
-            assert!(entry.values().contains(&held), "{}", entry.id());
+            assert!(entry.values().contains(held), "{}", entry.id());
             assert!(entry.domain().contains(held), "{}", entry.id());
             let mut policy = defaults;
             assert_eq!(entry.select(&mut policy, held), Ok(()), "{}", entry.id());
@@ -2950,7 +3027,7 @@ mod tests {
         assert_eq!(standard.statements.len(), POLICY_COUNT);
         for (statement, entry) in standard.statements.iter().zip(POLICIES.iter()) {
             assert_eq!(statement.policy, entry.id());
-            assert!(entry.values().contains(&statement.value), "{statement:?}");
+            assert!(entry.values().contains(statement.value), "{statement:?}");
         }
         assert_eq!(
             standard.layer().origin,
@@ -2958,6 +3035,47 @@ mod tests {
             "a profile's values take its origin"
         );
         assert_eq!(Profile::find("no-such-profile"), None);
+    }
+
+    /// A declared set holds a statement whose policy and value the build has, the first of a
+    /// policy stated twice, and none whose policy or value the build does not have; its
+    /// statements come back in the order of `POLICIES`, whatever the order they were stated in.
+    #[test]
+    fn a_declared_set_holds_only_what_the_build_has_once_in_table_order() {
+        let (Some(first), Some(last)) = (POLICIES.first(), POLICIES.last()) else {
+            return;
+        };
+        let names = first.values();
+        let (value, other) = (names.get(0).unwrap(), names.get(names.len() - 1).unwrap());
+        let one = PolicySet::declared(&[Statement::new(first.id(), value)]);
+        assert_eq!(one.len(), 1);
+        let mut read = one.iter();
+        assert_eq!(read.next(), Some(Statement::new(first.id(), value)));
+        assert_eq!(read.next(), None);
+        let twice = PolicySet::declared(&[
+            Statement::new(first.id(), value),
+            Statement::new(first.id(), other),
+        ]);
+        assert_eq!(
+            twice.into_iter().collect::<Vec<_>>(),
+            [Statement::new(first.id(), value)]
+        );
+        assert!(PolicySet::declared(&[Statement::new("no-such-policy", value)]).is_empty());
+        assert!(PolicySet::declared(&[Statement::new(first.id(), "no-such-value")]).is_empty());
+        if POLICY_COUNT > 1 {
+            let last_value = last.values().get(0).unwrap();
+            let both = PolicySet::declared(&[
+                Statement::new(last.id(), last_value),
+                Statement::new(first.id(), value),
+            ]);
+            assert_eq!(
+                both.iter().collect::<Vec<_>>(),
+                [
+                    Statement::new(first.id(), value),
+                    Statement::new(last.id(), last_value)
+                ]
+            );
+        }
     }
 
     /// The values `fixed-keys` states apart from `standard`, each argued in
@@ -2988,7 +3106,7 @@ mod tests {
         for ((statement, base), entry) in rows {
             assert_eq!(statement.policy, entry.id());
             assert_eq!(base.policy, entry.id());
-            assert!(entry.values().contains(&statement.value), "{statement:?}");
+            assert!(entry.values().contains(statement.value), "{statement:?}");
             let apart = FIXED_KEYS_APART
                 .iter()
                 .find(|(policy, _)| *policy == statement.policy);
@@ -3016,6 +3134,7 @@ mod tests {
 
         impl PolicyValue for Nothing {
             const POLICY: &'static str = "test-nothing";
+            const NAMES: &'static str = "test-nothing\0off\0on";
             const ALL: &'static [Self] = &[Self::Off, Self::On];
             const IDS: &'static [&'static str] = &["off", "on"];
             const DOMAIN: Domain<Self> = Domain::from_allowed(&[false, false]);
@@ -4509,32 +4628,6 @@ mod tests {
             let tree = parse(r#"{ zext: { policies: { "key-set": "open" } } }"#).unwrap();
             let read = statements_from_json5(&tree).unwrap();
             assert_eq!(read.statements, [Statement::new("key-set", "open")]);
-        }
-
-        /// A document that states the member under its retired name is refused whatever that
-        /// member holds, `null` and an empty object too, beside a `zext` member as well, and the
-        /// refusal names the member that is read. Turned red by a reader that skips the retired
-        /// name as a key of zenoh's, or reads it as the extension member.
-        #[test]
-        fn the_retired_member_is_refused_by_the_name_of_the_one_read() {
-            assert_eq!(RETIRED_MEMBER, "wz");
-            for document in [
-                r#"{ wz: { policies: { "key-set": "open" } } }"#,
-                r#"{ wz: {} }"#,
-                r#"{ wz: null }"#,
-                r#"{ zext: { policies: { "key-set": "open" } }, wz: {} }"#,
-            ] {
-                let tree = parse(document).unwrap();
-                let refusals = resolve_document(SessionPolicy::defaults(), &tree).unwrap_err();
-                let refusal = only(&refusals);
-                assert_eq!(refusal.reason, Reason::RetiredMember, "{document}");
-                assert_eq!(
-                    format!("{refusal}"),
-                    "the document states the member `wz`, which is not read: the statements it \
-                     holds belong in the member `zext`",
-                    "{document}"
-                );
-            }
         }
 
         /// A refusal of the document's shape and one of its statements are both reported.
