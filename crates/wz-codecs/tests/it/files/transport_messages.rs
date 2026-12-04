@@ -70,7 +70,7 @@ macro_rules! chain_headers {
     ($view:expr) => {
         $view
             .extensions
-            .as_ref()
+            .as_option()
             .map(|list| list.inner().iter())
             .into_iter()
             .flatten()
@@ -127,8 +127,8 @@ fn an_init_ack_with_a_cookie_and_a_chain_reads_and_writes_as_upstream_lays_it_ou
     assert_eq!(
         view.body
             .cookie
-            .as_ref()
-            .map(|cookie| cookie.as_bytes().into_inner()),
+            .as_option()
+            .map(|cookie| cookie.as_bytes().into_inner().as_slice()),
         Some(&[0x01, 0x02, 0x03][..]),
         "A is set, so the cookie is read"
     );
@@ -150,8 +150,8 @@ fn an_open_syn_reads_its_cookie_and_keeps_the_lease_unit_flag() {
     assert_eq!(
         view.body
             .cookie
-            .as_ref()
-            .map(|cookie| cookie.as_bytes().into_inner()),
+            .as_option()
+            .map(|cookie| cookie.as_bytes().into_inner().as_slice()),
         Some(&[0xC0, 0xFF, 0xEE][..]),
         "A is clear, so the cookie is read"
     );

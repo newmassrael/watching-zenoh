@@ -56,7 +56,10 @@ fn value_is_sliced(wire: &[u8]) -> bool {
     let mut cursor = SceCursor::new(wire);
     let decoded = Query::decode(&mut cursor).expect("the Query decodes");
     assert_eq!(cursor.remaining(), 0, "the Query consumed every byte");
-    let entries = decoded.extensions.as_ref().expect("the chain is present");
+    let entries = decoded
+        .extensions
+        .as_option()
+        .expect("the chain is present");
     let last = entries.last().expect("the chain has an entry");
     assert_eq!(last.header, 0x43, "the last entry is the value extension");
     let QueryExtEntryVariant::CodecZenohQueryValueZbuf(value) = &last.body else {
