@@ -1908,8 +1908,8 @@ pub(crate) fn fan_get(
 ///
 /// The get's end is told through the door's half `ext` names, when it names one: an engine that
 /// keeps no end of a get refuses it with `ZEXT_ERR_UNSUPPORTED` before it takes a place, and the
-/// place made keeps how the end reaches the program (`crate::get_end::ToldEnd`), which the door
-/// is told of.
+/// place made keeps how the end reaches the program (`crate::get_end::ToldEnd`), told by the
+/// place's callback as the engine lets it go, the door telling nothing of it after.
 ///
 /// An engine issues its legs with none of its locks held across a leg: a leg can
 /// stage work whose drain fires a C callback, and a pico callback is explicitly
@@ -1967,15 +1967,11 @@ pub(crate) fn fan_get_told(
                     program: core::mem::ManuallyDrop::new(GetPlace {
                         callback,
                         #[cfg(feature = "get-options")]
-                        told: door.map(crate::get_end::DoorTold::told_end),
+                        told: door.map(crate::get_end::DoorTold::placed_end),
                     }),
                 });
             })
         };
-        #[cfg(feature = "get-options")]
-        if let Some(door) = door {
-            door.placed(place);
-        }
         // SAFETY: the place was filled just above, and its one callback is made here.
         issue(keyexpr, token, unsafe { get_callback(place) })
     };
@@ -2022,13 +2018,15 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     unsafe fn told(context: *mut c_void, end: wz_capi_port::GetOutcome) {
         // SAFETY: the caller's: the place stands while the callback holds it.
         if let Some(told) = unsafe { told_of(context.cast::<GetRecord>()) } {
-            told.note(end);
+            // SAFETY: the port tells the end once, as the callback is let go of, before its drop
+            // (`end_get`) runs the closure's.
+            unsafe { told.tell(end) };
         }
     }
     // SAFETY: the caller's: the place stands until `end_get` gives it back. `call` reads the
     // get's callback through a shared borrow, which it admits from any thread
-    // ([`reply_callback`]), and `end_get` runs once, after the last call. `told` reads
-    // an atomic of the place alone, from any thread, under the engine's locks.
+    // ([`reply_callback`]), and `end_get` runs once, after the last call. `told` runs once,
+    // as the callback is let go of, before `end_get`.
     #[cfg(feature = "get-options")]
     if unsafe { told_of(place) }.is_some() {
         return unsafe {
@@ -2050,16 +2048,14 @@ unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
 #[inline(never)]
 unsafe fn end_get(context: *mut c_void) {
     let place = context.cast::<GetRecord>();
-    // A told get's place is held by the door as well while it runs: the hold let go of last
-    // tells the end, before the closure and its registration go.
+    // A told get's end was told as its callback was let go of, just before this: the closure's
+    // drop, which the door took off it, runs now, before the rest of the record goes.
     #[cfg(feature = "get-options")]
-    // SAFETY: the caller's: the place stands until the last hold is let go of.
+    // SAFETY: the caller's: the place stands until it is given back below.
     if let Some(told) = unsafe { told_of(place) } {
-        if !told.let_go() {
-            return;
-        }
-        // SAFETY: the last hold was let go of just above.
-        unsafe { told.tell() };
+        // SAFETY: the port told the end once, before this drop of the callback; this is the
+        // closure's one drop.
+        unsafe { told.drop_closure() };
     }
     // SAFETY: the caller's: the row was written with the program's record, dropped once, here,
     // and the place given back after it.
@@ -2078,23 +2074,6 @@ unsafe fn told_of<'a>(place: *mut GetRecord) -> Option<&'a crate::get_end::ToldE
     // SAFETY: the caller's.
     let program: &'a GetPlace = unsafe { &(*place).program };
     program.told.as_ref()
-}
-
-/// The door of a told get lets go of its hold on the get's place `place`, its call having
-/// answered `code` (`crate::get_end::DoorTold`): an error settles the get's end, and the hold let
-/// go of last tells it and gives the place back ([`end_get`]).
-///
-/// # Safety
-/// `place` holds a filled record of a told get whose door's hold is not let go of yet; not read
-/// after this call.
-#[cfg(feature = "get-options")]
-pub(crate) unsafe fn door_lets_go(place: *mut GetRecord, code: ZResult) {
-    // SAFETY: the caller's: the door's hold keeps the place.
-    if let Some(told) = unsafe { told_of(place) } {
-        told.settle(code);
-    }
-    // SAFETY: the caller's: this is the door's one letting go.
-    unsafe { end_get(place.cast::<c_void>()) };
 }
 
 /// Send a distributed query (pico `z_get`). Consumes the moved closure and the

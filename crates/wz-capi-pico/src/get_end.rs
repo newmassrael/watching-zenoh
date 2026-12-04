@@ -17,16 +17,19 @@
 //! session's close ended. A program that states `ended` has it called once, with the closure's
 //! context and the get's end, before the closure's drop, on every path the closure is consumed on.
 //!
-//! The end is the engine's, noted as it retires the get's row
-//! (`wz_capi_port::ReplyCallback::note_end`), unless the call answered an error: then the get was
-//! refused, or cancelled for a token cancelled before the call, whatever became of a row the engine
-//! had begun for it. A get that reached nobody, of which the engine notes nothing, is answered. An
+//! The end is the engine's, told as it lets the get's callback go: what it made of the get, one of
+//! a closed set (`wz_capi_port::ReplyCallback::accept`, `refuse`, `note_end`). A get the call
+//! answers an error for is refused, or cancelled for a token cancelled before the call, whatever
+//! became of a row the engine had begun for it, since the engine marks the refusal in the hold that
+//! decides it; a get that reached nobody is answered; any other is told the end its row noted. An
 //! engine that keeps no end of a get (`wz_capi_port::SessionEngine::tells_get_ends`) is refused
 //! with `ZEXT_ERR_UNSUPPORTED`, the get not asked.
 //!
-//! While the door runs, the get's place is held twice: by the engine's callback and by the door,
-//! which reads the call's answer. Whichever lets go last tells the end and runs the drop
-//! (`ToldEnd`), so the end the door settles is never told late, nor the drop run before it.
+//! The door tells the end itself only of a get refused before it was placed, whose callback no
+//! engine was handed. It reads nothing of a placed get after the call: the engine may have ended
+//! the get and given its place back before it returns, as zenoh-pico unregisters a query whose
+//! send failed within the call (`vendor/zenoh-pico/src/net/primitives.c` @
+//! `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
 
 #[cfg(feature = "get-options")]
 use crate::result::Z_ERR_CANCELLED;
@@ -38,6 +41,8 @@ use crate::result::Z_ERR_CANCELLED;
 use crate::result::{ZResult, Z_OK};
 
 #[cfg(feature = "get-options")]
+use crate::pubsub::z_closure_drop_callback_t;
+#[cfg(feature = "get-options")]
 use core::cell::Cell;
 #[cfg(any(
     feature = "get-options",
@@ -45,13 +50,6 @@ use core::cell::Cell;
     feature = "switch-doors"
 ))]
 use core::ffi::c_void;
-#[cfg(feature = "get-options")]
-use core::sync::atomic::{AtomicU8, Ordering};
-
-#[cfg(feature = "get-options")]
-use crate::get_row::GetRecord;
-#[cfg(feature = "get-options")]
-use crate::pubsub::z_closure_drop_callback_t;
 
 /// How a get ended, as `ended` is told it. A later release may add an end: a program reads one it
 /// does not know as an end it cannot name.
@@ -316,80 +314,62 @@ fn end_code(end: wz_capi_port::GetOutcome) -> zext_get_end_t {
         wz_capi_port::GetOutcome::TimedOut => ZEXT_GET_TIMED_OUT,
         wz_capi_port::GetOutcome::Cancelled => ZEXT_GET_CANCELLED,
         wz_capi_port::GetOutcome::Closed => ZEXT_GET_CLOSED,
+        wz_capi_port::GetOutcome::Refused => ZEXT_GET_REFUSED,
     }
 }
 
 /// The door's half of a told get, on its frame for the call: the program's `ended`, the closure's
-/// context and drop, which the door took off the closure before it handed it on, and the get's
-/// place once the get's one body made it.
+/// context and drop, which the door took off the closure before it handed it on, and whether the
+/// get's one body placed the get, which then tells its own end.
 #[cfg(feature = "get-options")]
 pub(crate) struct DoorTold {
     ended: zext_get_end_fn,
     context: *mut c_void,
     drop: z_closure_drop_callback_t,
-    place: Cell<*mut GetRecord>,
+    placed: Cell<bool>,
 }
 
 #[cfg(feature = "get-options")]
 impl DoorTold {
-    /// The end told through this door, as the get's place keeps it.
-    pub(crate) fn told_end(&self) -> ToldEnd {
+    /// The end told through this door, handed to the get's place, whose callback tells it and runs
+    /// the drop from here.
+    pub(crate) fn placed_end(&self) -> ToldEnd {
+        self.placed.set(true);
         ToldEnd {
             ended: self.ended,
             context: self.context,
             drop: self.drop,
-            end: AtomicU8::new(UNNOTED),
-            holds: AtomicU8::new(2),
         }
     }
 
-    /// The get's place, made by the get's one body, which the door lets go of as it settles.
-    pub(crate) fn placed(&self, place: *mut GetRecord) {
-        self.place.set(place);
-    }
-
-    /// Settle the get with the call's answer `code` and let go of the door's hold: the end told
-    /// here when the place's callback was let go of already, or when no place was made, which is a
-    /// get refused before it was placed.
+    /// The call answered `code`: a get refused before it was placed is told so here, and its drop
+    /// run; a placed one is its callback's to tell, and nothing of it is read.
     ///
     /// # Safety
-    /// Called once, after the call; the place, when made, holds the door's hold.
+    /// Called once, after the call.
     unsafe fn settle(&self, code: ZResult) {
-        let place = self.place.get();
-        if place.is_null() {
-            let end = settled_end(code).unwrap_or(ZEXT_GET_ANSWERED);
-            // SAFETY: the program's contract: `ended` and `drop` with their context, once each,
-            // the end before the drop.
-            unsafe {
-                (self.ended)(end, self.context);
-                if let Some(drop) = self.drop {
-                    drop(self.context);
-                }
-            }
+        if self.placed.get() {
             return;
         }
-        // SAFETY: the caller's: the place holds the door's hold, let go of here, once.
-        unsafe { crate::get::door_lets_go(place, code) };
+        let end = settled_end(code).unwrap_or(ZEXT_GET_ANSWERED);
+        // SAFETY: the program's contract: `ended` and `drop` with their context, once each, the
+        // end before the drop.
+        unsafe {
+            (self.ended)(end, self.context);
+            if let Some(drop) = self.drop {
+                drop(self.context);
+            }
+        }
     }
 }
 
-/// No end noted yet.
-#[cfg(feature = "get-options")]
-const UNNOTED: u8 = 0x7f;
-/// Set beside the end the door's call settled, which no engine's note replaces.
-#[cfg(feature = "get-options")]
-const SETTLED: u8 = 0x80;
-
-/// How a told get's end reaches its program, kept in the get's place: the program's `ended`, the
-/// closure's context and drop, the end noted so far, and the two holds of the place, the engine's
-/// callback's and the door's. The last of them let go of tells the end and runs the drop.
+/// How a told get's end reaches its program, kept in the get's place: the program's `ended`, and
+/// the closure's context and drop, run after it.
 #[cfg(feature = "get-options")]
 pub(crate) struct ToldEnd {
     ended: zext_get_end_fn,
     context: *mut c_void,
     drop: z_closure_drop_callback_t,
-    end: AtomicU8,
-    holds: AtomicU8,
 }
 
 // SAFETY: the context is the program's closure's, which the closure's own argument hands to any
@@ -402,44 +382,23 @@ unsafe impl Sync for ToldEnd {}
 
 #[cfg(feature = "get-options")]
 impl ToldEnd {
-    /// The end an engine noted as it retired the get; none replaces an end the door settled.
-    pub(crate) fn note(&self, end: wz_capi_port::GetOutcome) {
-        let code = end_code(end);
-        let _ = self
-            .end
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                (held & SETTLED == 0).then_some(code)
-            });
-    }
-
-    /// The call answered `code`: an error is the get's end, whatever the engine noted or notes.
-    pub(crate) fn settle(&self, code: ZResult) {
-        if let Some(end) = settled_end(code) {
-            self.end.store(end | SETTLED, Ordering::Release);
-        }
-    }
-
-    /// Let go of one of the two holds: whether it was the last, whose letting go tells the end.
-    pub(crate) fn let_go(&self) -> bool {
-        self.holds.fetch_sub(1, Ordering::AcqRel) == 1
-    }
-
-    /// Tell the end and run the closure's drop, by the hold let go of last.
+    /// Tell the program the end the engine made of the get, as the engine lets its callback go.
     ///
     /// # Safety
-    /// Called once, after the last hold was let go of.
-    pub(crate) unsafe fn tell(&self) {
-        let end = match self.end.load(Ordering::Acquire) & !SETTLED {
-            UNNOTED => ZEXT_GET_ANSWERED,
-            end => end,
-        };
-        // SAFETY: the program's contract: `ended` and `drop` with their context, once each, the
-        // end before the drop.
-        unsafe {
-            (self.ended)(end, self.context);
-            if let Some(drop) = self.drop {
-                drop(self.context);
-            }
+    /// Called once, before [`Self::drop_closure`].
+    pub(crate) unsafe fn tell(&self, end: wz_capi_port::GetOutcome) {
+        // SAFETY: the program's contract: `ended` with its context, once, before the drop.
+        unsafe { (self.ended)(end_code(end), self.context) };
+    }
+
+    /// Run the closure's drop, after its end was told.
+    ///
+    /// # Safety
+    /// Called once, after [`Self::tell`].
+    pub(crate) unsafe fn drop_closure(&self) {
+        if let Some(drop) = self.drop {
+            // SAFETY: the program's contract: `drop` with its context, once, after the end.
+            unsafe { drop(self.context) };
         }
     }
 }
@@ -470,7 +429,7 @@ unsafe fn told_door(
         ended,
         context: moved._this.context,
         drop: moved._this.drop.take(),
-        place: Cell::new(core::ptr::null_mut()),
+        placed: Cell::new(false),
     };
     let code = body(GetExt { door: &door, ..ext });
     // SAFETY: once, after the call.
@@ -802,7 +761,7 @@ mod tests {
     use super::*;
     use crate::get::{z_moved_closure_reply_t, z_owned_closure_reply_t};
     use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL};
-    use core::sync::atomic::AtomicUsize;
+    use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
     /// What one get's program saw: each end it was told, and its drops, with whether an end came
     /// after a drop.
@@ -864,62 +823,48 @@ mod tests {
             ended: seen_ended,
             context: seen.context(),
             drop: Some(seen_drop),
-            place: Cell::new(core::ptr::null_mut()),
+            placed: Cell::new(false),
         }
     }
 
-    /// An end the call settles is the get's whatever the engine noted before or notes after, an
-    /// engine's note is the end of a get the call answered `Z_OK` for, and a get noted nothing is
-    /// answered; the end is told once, by the hold let go of last, before the drop. Turned red by a
-    /// note that replaces a settled end (`ToldEnd::note`), a settle that keeps the engine's end
-    /// for an error, or a hold that tells the end before the other is let go of.
+    /// A door whose get was not placed tells the call's answer, before the drop: an error refused,
+    /// a token cancelled before the call cancelled; a door whose get was placed tells nothing,
+    /// the place's callback telling the end the engine made of the get, once, before the drop.
+    /// Turned red by a door that tells or drops a placed get (`DoorTold::settle`), or a place
+    /// that tells after the drop (`ToldEnd`).
     #[test]
-    fn the_end_told_is_the_calls_refusal_else_the_engines_note() {
-        let cases: [(
-            Option<wz_capi_port::GetOutcome>,
-            ZResult,
-            Option<wz_capi_port::GetOutcome>,
-            u8,
-        ); 5] = [
-            (
-                Some(wz_capi_port::GetOutcome::TimedOut),
-                Z_OK,
-                None,
-                ZEXT_GET_TIMED_OUT,
-            ),
-            (None, Z_OK, None, ZEXT_GET_ANSWERED),
-            (
-                Some(wz_capi_port::GetOutcome::Answered),
-                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-                Some(wz_capi_port::GetOutcome::Closed),
-                ZEXT_GET_REFUSED,
-            ),
-            (None, Z_ERR_CANCELLED, None, ZEXT_GET_CANCELLED),
-            (
-                None,
-                Z_OK,
-                Some(wz_capi_port::GetOutcome::Closed),
-                ZEXT_GET_CLOSED,
-            ),
-        ];
-        for (before, code, after, told) in cases {
+    fn a_door_tells_a_get_it_did_not_place_and_its_place_tells_the_engines_end() {
+        for (code, told) in [
+            (crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY, ZEXT_GET_REFUSED),
+            (Z_ERR_CANCELLED, ZEXT_GET_CANCELLED),
+        ] {
             let seen = Seen::leaked();
-            let end = door(seen).told_end();
-            if let Some(noted) = before {
-                end.note(noted);
-            }
-            end.settle(code);
-            assert!(!end.let_go(), "the first hold let go of tells nothing");
-            if let Some(noted) = after {
-                end.note(noted);
-            }
-            assert_eq!(seen.told(), 0, "nothing told while a hold stands");
-            assert!(end.let_go(), "the second hold is the last");
-            // SAFETY: the last hold was let go of just above.
-            unsafe { end.tell() };
+            // SAFETY: once, after the call the door stands for.
+            unsafe { door(seen).settle(code) };
             assert_eq!((seen.told(), seen.end(), seen.dropped()), (1, told, 1));
             assert_eq!(seen.told_after_drop.load(Ordering::SeqCst), 0);
         }
+
+        let seen = Seen::leaked();
+        let placed = door(seen);
+        let end = placed.placed_end();
+        // SAFETY: as above.
+        unsafe { placed.settle(crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY) };
+        assert_eq!(
+            (seen.told(), seen.dropped()),
+            (0, 0),
+            "the placed get is its callback's to tell"
+        );
+        // SAFETY: told once, then dropped once.
+        unsafe {
+            end.tell(wz_capi_port::GetOutcome::TimedOut);
+            end.drop_closure();
+        }
+        assert_eq!(
+            (seen.told(), seen.end(), seen.dropped()),
+            (1, ZEXT_GET_TIMED_OUT, 1)
+        );
+        assert_eq!(seen.told_after_drop.load(Ordering::SeqCst), 0);
     }
 
     /// A door refused before the get was placed tells the refusal itself, before the drop, and
@@ -1098,17 +1043,17 @@ mod tests {
         );
     }
 
-    /// A told get on the cooperative engine, through the one body every get shares: the end the
-    /// engine notes is told when its callback is let go of after the door returned; an error the
-    /// call answers is told as refused though the engine noted an end and let go of its callback
-    /// later; a get the engine let go of within the call is told by the door; a get the engine
-    /// refused for a token cancelled before the call is told as cancelled; each place goes back
-    /// once. Turned red by a door that
-    /// tells before the engine lets go (`ToldEnd::let_go`), by an engine note that replaces the
-    /// call's refusal, or by a place given back twice or never.
+    /// A told get on the cooperative engine, through the one body every get shares, is told what
+    /// the engine made of it as the engine lets its callback go, whenever that is: the end it
+    /// noted, after the door returned; its refusal, made before the call answered an error, though
+    /// the engine let go of the callback later; the end of a get let go of within the call; a get
+    /// cancelled for a token cancelled before the call; and a get the engine let go of without
+    /// taking it, refused. Each place goes back once, and nothing is told after the drop. Turned
+    /// red by a door that tells or reads a placed get after the call (`DoorTold::settle`), or by
+    /// a place given back twice or never (`crate::get::end_get`).
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
     #[test]
-    fn a_told_get_is_told_by_whichever_of_door_and_engine_lets_go_last() {
+    fn a_told_get_is_told_what_its_engine_made_of_it_as_its_callback_goes() {
         use crate::object_slot::{Kind, Slot};
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
@@ -1176,6 +1121,8 @@ mod tests {
 
         let seen = Seen::leaked();
         let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, callback| {
+            callback.accept();
+            callback.refuse();
             callback.note_end(GetOutcome::Answered);
             held = Some(callback);
             Err(Refusal::TableFull)
@@ -1210,12 +1157,28 @@ mod tests {
             seen,
             Some(TokenRef::shared(token.clone())),
             Kind::Get,
-            &mut |_, _, _| Err(Refusal::Cancelled),
+            &mut |_, _, callback| {
+                callback.accept();
+                callback.note_end(GetOutcome::Cancelled);
+                Err(Refusal::Cancelled)
+            },
         );
         assert_eq!(code, Z_ERR_CANCELLED);
         assert_eq!(
             (seen.told(), seen.end(), seen.dropped()),
             (1, ZEXT_GET_CANCELLED, 1)
+        );
+        assert_eq!(free(&engine), places);
+
+        let seen = Seen::leaked();
+        let code = ask(&engine, seen, None, Kind::Get, &mut |_, _, _| {
+            Err(Refusal::TableFull)
+        });
+        assert_ne!(code, Z_OK);
+        assert_eq!(
+            (seen.told(), seen.end(), seen.dropped()),
+            (1, ZEXT_GET_REFUSED, 1),
+            "a get no engine took"
         );
         assert_eq!(free(&engine), places);
         assert_eq!(seen.told_after_drop.load(Ordering::SeqCst), 0);

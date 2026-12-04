@@ -483,7 +483,7 @@ use {
     wz_session_core::registry_error::RegisterError,
     wz_session_core::reply_acceptance::ReplyAcceptance,
     wz_session_core::reply_sink::{DeadlineTold, ReplyRef},
-    wz_session_core::session_tables::{GetEnd, GetKind, PendingGetAsk, PendingGetHandle},
+    wz_session_core::session_tables::{GetEnd, GetKind, LegEnded, PendingGetAsk, PendingGetHandle},
     wz_session_core::slot_map::Removal,
 };
 
@@ -2280,6 +2280,11 @@ pub(crate) struct Takes {
     /// The groups' rows whose send place a publish's leg to the group held as it sent (`direct`).
     #[cfg(feature = "group")]
     pub(crate) group_places_held: core::sync::atomic::AtomicUsize,
+    /// Set by a test: a get's issue hands the ended gets out after each hold that may end the get
+    /// and before its return, as another thread's step may in that window
+    /// (`CoopEngine::hand_out_mid_issue`).
+    #[cfg(feature = "query")]
+    pub(crate) hands_out_mid_issue: core::sync::atomic::AtomicBool,
     /// The steps of a group's session that owe its beacon, each of which waited for the group's
     /// row's send place for its own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -6765,10 +6770,36 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
 /// The leg of the get `get` held at place `at` of its column, whose request or Interest did not go
 /// out: what it owed is taken back from the get's row. That count took the asker's own where the
 /// leg was the get's last, which then ends the get; any other leaves the asker's own leg keeping
-/// the get standing.
+/// the get standing. Whether that ended the get.
 #[cfg(feature = "query")]
-fn forget_unsent_leg<Rec: 'static>(hand: Dispatch<'_, Rec>, get: PendingGetHandle, at: usize) {
-    let _ = tables_mut(&mut hand.state.app).unsent_leg(get, at);
+fn forget_unsent_leg<Rec: 'static>(
+    hand: Dispatch<'_, Rec>,
+    get: PendingGetHandle,
+    at: usize,
+) -> bool {
+    tables_mut(&mut hand.state.app).unsent_leg(get, at) == Some(LegEnded::Over)
+}
+
+/// Whether a get the call answers `outcome` for is refused: an error other than its token's cancel,
+/// which ended it cancelled, as zenoh-pico's get answers the error of its send or registration
+/// with its pending query unregistered (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
+#[cfg(feature = "query")]
+fn refuses(outcome: &Result<usize, Declined>) -> bool {
+    matches!(outcome, Err(why) if *why != Declined::Cancelled)
+}
+
+/// Refuse the get `get` names under the hold of the session whose application half is `app`:
+/// the call that asked it answers an error, so its callback hands nothing and is told it was
+/// refused, whatever end a delivery that retires its row notes after (`get::ReplyRow::refuse`).
+/// Called in the hold that decides the error, before any delivery can retire the row.
+#[cfg(feature = "query")]
+fn refuse_get_in(app: &App, get: PendingGetHandle) {
+    if let Some((_, row)) =
+        tables(app).pending_get(wz_session_core::session_tables::request_of(get))
+    {
+        row.callback().refuse();
+    }
 }
 
 /// What came of holding a leg of a get pending (`CoopEngine::hold_leg`).
@@ -14784,7 +14815,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         );
         if issue.asker.is_some() {
             if let Some(mut core) = self.live() {
-                self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended);
+                let refused = refuses(&issued);
+                self.end_asker_in(&mut core.0, &mut issue.asker, &issue.ended, refused);
             }
         }
         // What the issue ended it hands out itself, with no lock held.
@@ -14981,11 +15013,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     LegHeld::Held { rid, get, .. } => {
                         match query::OwnFinalHold::take(&self.plane, rid) {
                             Some(hold) => own = Some(hold),
+                            // Refused whole, as zenoh-pico refuses a get its own queryables
+                            // could not be handed: told so, not cancelled.
                             None => {
                                 *ask.get = None;
                                 if let Some((Removal::Taken(row), _)) =
                                     cancel_get_in(Dispatch::over(&mut core.session), get, false)
                                 {
+                                    row.refuse();
                                     unbegun = Some(row);
                                 }
                                 refused = true;
@@ -15076,21 +15111,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         if took == Some(false) {
                             core.exclude_refused_now(at);
                         }
-                        forget_unsent_leg(core.hand(), get, at);
-                        self.note_ended_gets(&core.session, ended);
+                        let over = forget_unsent_leg(core.hand(), get, at);
                         // A face whose link ended under it is not asked where the session passes
                         // over such a face, as one whose link went before the walk is not: no
                         // refusal.
                         if !send.ended.get().owes(at) {
                             unsent = Some(unsent_refusal(took.and_then(|_| send.refused.get())));
                         }
+                        // A get its forget ended in this hold had no leg go out: no other leg
+                        // stands, and none of this hold's is answered within it. Refused when the
+                        // call will answer an error, in this hold, so no delivery tells it an end.
+                        if over && refuses(&get_outcome(0, unheld, unsent)) {
+                            refuse_get_in(&core.session.app, get);
+                        }
+                        self.note_ended_gets(&core.session, ended);
                     }
                 }
             }
+            // The asker's own leg ends the get here only when no leg of it is held, so none went
+            // out.
             if links_last {
-                self.end_asker_in(core, &mut *ask.get, ended);
+                let refused = refuses(&get_outcome(0, unheld, unsent));
+                self.end_asker_in(core, &mut *ask.get, ended, refused);
             }
         });
+        #[cfg(test)]
+        self.hand_out_mid_issue();
         if refused {
             return Err(Declined::TableFull);
         }
@@ -15123,14 +15169,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // as one whose link went before the walk is not: no refusal of its is the get's.
             let link_ended = send.ended.get();
             let mut refused_by_a_link = false;
+            let mut over = false;
             for at in (0..registry::LEG_FACES).filter(|&at| untaken.owes(at)) {
-                forget_unsent_leg(core.hand(), get, at);
+                over |= forget_unsent_leg(core.hand(), get, at);
                 refused_by_a_link |= !link_ended.owes(at);
             }
             if refused_by_a_link {
                 unsent = Some(unsent_refusal(send.refused.get()));
             }
+            // A get these forgets ended has every leg it will have over: refused in this hold when
+            // the call will answer an error.
+            if over && refuses(&get_outcome(issued, unheld, unsent)) {
+                refuse_get_in(&core.session.app, get);
+            }
             self.note_ended_gets(&core.session, ended);
+            drop(guard);
+            #[cfg(test)]
+            self.hand_out_mid_issue();
         }
         // A fan cancelled while the legs are issued stops the issuing.
         // SAFETY: the issue has not cut the get short, so its row stands.
@@ -15244,7 +15299,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 let Some(mut guard) = self.live() else {
                     return issued_so_far(issued);
                 };
-                self.end_asker_in(&mut guard.0, &mut *ask.get, ended);
+                let refused = refuses(&get_outcome(issued, unheld, unsent));
+                self.end_asker_in(&mut guard.0, &mut *ask.get, ended, refused);
+                drop(guard);
+                #[cfg(test)]
+                self.hand_out_mid_issue();
             }
         }
         // And the session's own queryables, which a query alone asks, their leg held under the first
@@ -15275,7 +15334,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // SAFETY: the issue has not cut the get short, so its row stands.
         self.attach_after_issue(unsafe { ask.row_fan() }, *ask.get);
         drop(unbegun);
-        get_outcome(issued, unheld, unsent)
+        let outcome = get_outcome(issued, unheld, unsent);
+        // A get that reached nobody took no row: its callback, let go of with the issue, is told
+        // it was answered, as zenoh-pico ends a get with no peer at once
+        // (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_drop_handler_execute(dropper, arg);`).
+        if let (Ok(0), Some(callback)) = (outcome, ask.callback.as_ref()) {
+            callback.note_end(wz_capi_port::GetOutcome::Answered);
+        }
+        outcome
     }
 
     /// Hold one leg of a get pending under `entry`: the get's row begun at its first leg (its gate,
@@ -15344,6 +15410,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 );
                 match begun {
                     Ok(begun) => {
+                        // The engine took the get: its callback, let go of with no end noted
+                        // from here, is told closed.
+                        if let Some((_, row)) = tables(&hand.state.app).pending_get(begun.request) {
+                            row.callback().sink.accept();
+                        }
                         ledger.owe_leg_due(deadline_ms);
                         if let Some(token) = token {
                             // Registered where the row lies, before any leg is asked, as zenoh-pico
@@ -15415,15 +15486,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// issue, or in that of a last leg that was not held, so the issue takes no hold of its own to
     /// end it; a last leg that was held took the asker's own leg, and `get` names none.
     #[cfg(feature = "query")]
+    ///
+    /// A get this end ends with no leg that went out is refused in this same hold when the call
+    /// answers an error (`refused`), before any delivery can retire it.
     fn end_asker_in(
         &self,
         core: &mut Core<L, C>,
         get: &mut Option<PendingGetHandle>,
         ended: &core::cell::Cell<bool>,
+        refused: bool,
     ) {
-        if let Some(get) = get.take() {
-            let _ = tables_mut(&mut core.session.app).end_leg(get);
-            self.note_ended_gets(&core.session, ended);
+        let Some(get) = get.take() else {
+            return;
+        };
+        let over = tables_mut(&mut core.session.app).end_leg(get) == Some(LegEnded::Over);
+        if over && refused {
+            refuse_get_in(&core.session.app, get);
+        }
+        self.note_ended_gets(&core.session, ended);
+    }
+
+    /// [`Takes::hands_out_mid_issue`]: the ended gets handed out here, with no lock held, when a
+    /// test asks for it.
+    #[cfg(all(test, feature = "query"))]
+    fn hand_out_mid_issue(&self) {
+        if self.takes.hands_out_mid_issue.load(Ordering::SeqCst) {
+            self.hand_ended_gets();
         }
     }
 

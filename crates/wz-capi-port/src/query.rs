@@ -248,14 +248,68 @@ pub struct SharedReplyCallback {
 }
 
 /// The parts of a C program's closure an engine calls ([`ReplyCallback::Raw`]).
-#[derive(Clone, Copy)]
 pub struct RawReplyCallback {
     call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
+    /// What the engine made of the get so far, for a callback told its end ([`ToldState`]).
+    state: ToldState,
     /// Whom the get was asked for ([`ReplyCallback::asked_for`]), null for none.
     owner: *const core::ffi::c_void,
+}
+
+/// What an engine that tells a get's end made of the get, one of a closed set: not taken yet,
+/// taken (its row stands), refused (the call that asked it answers an error), or ended with an
+/// end ([`GetOutcome`]). A refusal is sticky: no end noted after it replaces it, so a get the call
+/// answers an error for is told it was refused whatever became of the row the engine had begun.
+/// The engine writes it under its own lock, so the reads and writes are never concurrent with one
+/// another; it is atomic because the drop that tells it runs on any thread.
+pub struct ToldState(core::sync::atomic::AtomicU8);
+
+/// [`ToldState`]: no engine took the get.
+const UNACCEPTED: u8 = 0xfe;
+/// [`ToldState`]: the engine took the get, which has not ended.
+const ACCEPTED: u8 = 0xfd;
+
+impl ToldState {
+    const fn new() -> Self {
+        Self(core::sync::atomic::AtomicU8::new(UNACCEPTED))
+    }
+
+    fn read(&self) -> u8 {
+        self.0.load(core::sync::atomic::Ordering::Acquire)
+    }
+
+    fn write(&self, state: u8) {
+        self.0.store(state, core::sync::atomic::Ordering::Release);
+    }
+
+    /// The engine took the get: one not taken is taken; any other is as it was.
+    fn accept(&self) {
+        if self.read() == UNACCEPTED {
+            self.write(ACCEPTED);
+        }
+    }
+
+    /// The get ended `end`, unless it was refused.
+    fn end(&self, end: GetOutcome) {
+        if self.read() != GetOutcome::Refused as u8 {
+            self.write(end as u8);
+        }
+    }
+
+    /// The end told at the callback's drop: the end noted, or the refusal; a get taken and let go
+    /// of with no end is told closed, as upstream's close lets go of the gets it still holds; one
+    /// no engine took, and noted no end of, is refused, as the call that let it go answers an
+    /// error.
+    fn told(&self) -> GetOutcome {
+        match self.read() {
+            UNACCEPTED => GetOutcome::Refused,
+            ACCEPTED => GetOutcome::Closed,
+            state => GetOutcome::of(state).unwrap_or(GetOutcome::Closed),
+        }
+    }
 }
 
 /// How a C program's reply closure held by its ABI is called ([`ReplyCallback::c`]): with its
@@ -287,6 +341,23 @@ pub enum GetOutcome {
     Cancelled = 2,
     /// Its session closed under it.
     Closed = 3,
+    /// The call that asked it answered an error: it was refused, whatever became of a row the
+    /// engine had begun for it ([`ReplyCallback::refuse`]).
+    Refused = 4,
+}
+
+impl GetOutcome {
+    /// The end `code` names (`end as u8`), if any.
+    const fn of(code: u8) -> Option<Self> {
+        Some(match code {
+            0 => Self::Answered,
+            1 => Self::TimedOut,
+            2 => Self::Cancelled,
+            3 => Self::Closed,
+            4 => Self::Refused,
+            _ => return None,
+        })
+    }
 }
 
 /// The parts of an owner's get an engine calls ([`ReplyCallback::Owned`]): the owner, which a
@@ -323,16 +394,18 @@ impl ReplyCallback {
             context,
             drop,
             told: None,
+            state: ToldState::new(),
             owner: core::ptr::null(),
         })
     }
 
-    /// [`Self::raw`], told how its get ended: `told` with `context` and the end, by an engine
-    /// that keeps how each get ended ([`crate::SessionEngine::tells_get_ends`]), before `drop`.
+    /// [`Self::raw`], told how its get ended: `told` with `context` and the end, once, as the
+    /// callback is let go of and before `drop`, by an engine that keeps how each get ended
+    /// ([`crate::SessionEngine::tells_get_ends`]): what the engine made of the get
+    /// ([`Self::accept`], [`Self::refuse`], [`Self::note_end`]).
     ///
     /// # Safety
-    /// As [`Self::raw`]'s; `told` may be called from any thread with the engine's locks held, so
-    /// it reaches nothing of the session.
+    /// As [`Self::raw`]'s; `told` is called where the callback is let go of, as `drop` is.
     pub unsafe fn raw_told(
         call: unsafe fn(context: *mut core::ffi::c_void, reply: &ReplyRef<'_>),
         context: *mut core::ffi::c_void,
@@ -344,6 +417,7 @@ impl ReplyCallback {
             context,
             drop,
             told: Some(told),
+            state: ToldState::new(),
             owner: core::ptr::null(),
         })
     }
@@ -427,17 +501,42 @@ impl ReplyCallback {
         }
     }
 
-    /// Tell the callback how its get ended ([`Self::raw_told`]); nothing for one told no end.
-    /// The engine calls it as it retires the get, once, before the callback is let go of.
+    /// The engine took the get: its row stands, so a callback let go of with no end noted is
+    /// told closed. Called under the engine's lock as the row is begun; nothing for a callback
+    /// told no end ([`Self::raw_told`]).
+    pub fn accept(&self) {
+        if let Some(state) = self.told_state() {
+            state.accept();
+        }
+    }
+
+    /// The get is refused: the call that asked it answers an error. Sticky: no end noted after it
+    /// replaces it. Called under the engine's lock, in the hold that decides the error, so no
+    /// delivery that retires the get tells it another end.
+    pub fn refuse(&self) {
+        if let Some(state) = self.told_state() {
+            state.write(GetOutcome::Refused as u8);
+        }
+    }
+
+    /// Note how the get ended ([`Self::raw_told`]), told as the callback is let go of; nothing
+    /// for one told no end, or one refused. The engine notes it under its lock as it retires the
+    /// get, before the callback is let go of.
     pub fn note_end(&self, end: GetOutcome) {
-        if let Self::Raw(RawReplyCallback {
-            context,
-            told: Some(told),
-            ..
-        }) = *self
-        {
-            // SAFETY: `Self::raw_told`'s contract: `told` may be called from here, now.
-            unsafe { told(context, end) };
+        if let Some(state) = self.told_state() {
+            state.end(end);
+        }
+    }
+
+    /// What a callback told its end keeps of the get ([`Self::raw_told`]).
+    fn told_state(&self) -> Option<&ToldState> {
+        match self {
+            Self::Raw(RawReplyCallback {
+                told: Some(_),
+                state,
+                ..
+            }) => Some(state),
+            _ => None,
         }
     }
 
@@ -461,15 +560,16 @@ impl Drop for ReplyCallback {
     #[inline(never)]
     fn drop(&mut self) {
         match self {
-            Self::Raw(RawReplyCallback {
-                context,
-                drop: Some(drop),
-                ..
-            }) => {
-                // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
-                unsafe { drop(*context) };
+            Self::Raw(raw) => {
+                if let Some(told) = raw.told {
+                    // SAFETY: `Self::raw_told`'s contract: told once, here, before the drop.
+                    unsafe { told(raw.context, raw.state.told()) };
+                }
+                if let Some(drop) = raw.drop {
+                    // SAFETY: `Self::raw`'s contract: this is its one drop, at the get's end.
+                    unsafe { drop(raw.context) };
+                }
             }
-            Self::Raw(_) => {}
             // SAFETY: the parts are held in no other place and let go of here alone, once, as the
             // callback is; nothing reads them after.
             Self::C(c) => unsafe { ManuallyDrop::drop(c) },
@@ -627,9 +727,9 @@ mod tests {
         counts.calls.store(end as usize + 1, Ordering::SeqCst);
     }
 
-    /// A callback made told is handed the end its engine notes, before its drop; one made plain,
-    /// and a Rust program's, are told nothing. Turned red by `note_end` not calling `told`, or by
-    /// `raw` making a callback that is told.
+    /// A callback made told is handed the end its engine notes, once, as it is let go of and
+    /// before its drop; one made plain, and a Rust program's, are told nothing. Turned red by
+    /// the drop not calling `told` with the noted end, or by `raw` making a callback that is told.
     #[test]
     fn a_reply_callback_made_told_is_handed_the_end_its_engine_notes() {
         let told = Counts::default();
@@ -637,18 +737,25 @@ mod tests {
         // SAFETY: `told` outlives the callback, and its counters may be touched from anywhere.
         let callback =
             unsafe { ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told) };
+        callback.accept();
         callback.note_end(GetOutcome::TimedOut);
+        assert_eq!(
+            told.calls.load(Ordering::SeqCst),
+            0,
+            "CONTROL: the end is told as the callback is let go of"
+        );
+        drop(callback);
         assert_eq!(
             told.calls.load(Ordering::SeqCst),
             GetOutcome::TimedOut as usize + 1
         );
-        drop(callback);
         assert_eq!(told.drops.load(Ordering::SeqCst), 1);
 
         let plain = Counts::default();
         let context = &plain as *const Counts as *mut c_void;
         // SAFETY: as above.
         let callback = unsafe { ReplyCallback::raw(ignore_reply, context, Some(count_drop)) };
+        callback.accept();
         callback.note_end(GetOutcome::Cancelled);
         drop(callback);
         assert_eq!(
@@ -658,6 +765,61 @@ mod tests {
         );
         assert_eq!(plain.drops.load(Ordering::SeqCst), 1);
         ReplyCallback::shared(|_| {}).note_end(GetOutcome::Closed);
+    }
+
+    /// The end a told callback is handed: what the engine made of its get, one of a closed set. A
+    /// refusal outlives any end noted after it; a get taken and let go of with no end is told
+    /// closed; one never taken, and noted no end of, is told it was refused, as the call that let it
+    /// go answered an error. Turned red by `ToldState::end` replacing a refusal, or
+    /// `ToldState::told` reading a taken get with no end as anything but closed, or an untaken one
+    /// as anything but refused.
+    #[test]
+    fn a_told_callback_is_handed_its_refusal_or_its_end_or_closed() {
+        let told_after = |make: &dyn Fn(&ReplyCallback)| {
+            let told = Counts::default();
+            let context = &told as *const Counts as *mut c_void;
+            // SAFETY: `told` outlives the callback, and its counters may be touched from anywhere.
+            let callback = unsafe {
+                ReplyCallback::raw_told(ignore_reply, context, Some(count_drop), note_told)
+            };
+            make(&callback);
+            drop(callback);
+            assert_eq!(told.drops.load(Ordering::SeqCst), 1, "dropped once");
+            GetOutcome::of(
+                u8::try_from(told.calls.load(Ordering::SeqCst))
+                    .unwrap_or(u8::MAX)
+                    .wrapping_sub(1),
+            )
+        };
+        assert_eq!(
+            told_after(&|callback| {
+                callback.accept();
+                callback.refuse();
+                callback.note_end(GetOutcome::Answered);
+            }),
+            Some(GetOutcome::Refused),
+            "a refusal is sticky"
+        );
+        assert_eq!(
+            told_after(&|callback| callback.refuse()),
+            Some(GetOutcome::Refused),
+            "a get refused before it was taken"
+        );
+        assert_eq!(
+            told_after(&|callback| callback.accept()),
+            Some(GetOutcome::Closed),
+            "a get taken and let go of with no end, as upstream's close lets one go"
+        );
+        assert_eq!(
+            told_after(&|callback| callback.note_end(GetOutcome::Answered)),
+            Some(GetOutcome::Answered),
+            "an end noted of a get never taken: one that reached nobody"
+        );
+        assert_eq!(
+            told_after(&|_| {}),
+            Some(GetOutcome::Refused),
+            "a get no engine took, let go of by a call that answers an error"
+        );
     }
 
     /// A reply of no content, for a callback that only counts what it is handed.

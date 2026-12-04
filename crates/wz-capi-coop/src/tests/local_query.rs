@@ -642,8 +642,9 @@ fn a_get_made_inside_a_queryables_own_callback_reaches_it_there_at_once() {
 
 /// A session with no row left to hold a Final refuses a get of its own whole: no queryable is
 /// asked, nothing is sent to the peer and its callback is dropped in the call, and the row given
-/// back holds the next.
-/// The CONTROL is the first get, whose query a queryable keeps in the one row.
+/// back holds the next. A get so refused is told it was refused, not cancelled.
+/// The CONTROL is the first get, whose query a queryable keeps in the one row. Turned red by the
+/// row of a get refused for want of a Final's row told its cancel (`CoopEngine::ask_legs`).
 #[test]
 fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
     let limits = super::entity_tables::lowered(|l| l.select_max_pending_finals(Quota::at_most(1)));
@@ -707,6 +708,15 @@ fn a_get_of_its_own_with_no_row_for_its_final_is_refused_whole() {
         let _ = SessionDrive::read(&*engine, false);
     }
     assert_eq!(router.seen(|s| s.queries), 0, "nothing was sent");
+    let (again, told) =
+        super::get::ask_told(&engine, "demo/lq/d", &get_for(Locality::SessionLocal), None);
+    assert_eq!(again, Err(Refusal::TableFull), "still no row for its Final");
+    assert!(told.dropped(), "its callback was let go of in the call");
+    assert_eq!(
+        told.end(),
+        Some(wz_capi_port::GetOutcome::Refused),
+        "told it was refused, not cancelled"
+    );
 
     let held = kept.lock().unwrap().take().expect("the kept query");
     engine.release_query(held);
