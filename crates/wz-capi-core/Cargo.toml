@@ -85,15 +85,10 @@ default = [
     "conformance-digest",
     "device-requires",
     # The send's behaviours zenoh-pico's transport does not have (deploy/wz-config.toml,
-    # `tx-probe`, `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`, `tx-stream-owed`), and the
-    # group endpoint's keys its multicast link does not read (`multicast-locator-keys`).
-    # `tx-probe`, `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`), and the query
-    # plane's (`query-replies-with-final`).
-    "tx-probe",
+    # `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`).
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "tx-stream-owed",
     # A dial that does not hold the session, and the reader of the address a dial's endpoint
     # writes (deploy/wz-config.toml, `dial-in-flight`, `dial-address-reader`).
     "dial-in-flight",
@@ -115,6 +110,8 @@ default = [
     "declaration-refusal-excludes",
     # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
     "config-limits",
+    # The group endpoint's keys zenoh-pico's multicast link does not read
+    # (`multicast-locator-keys`), and the query plane's (`query-replies-with-final`).
     "multicast-locator-keys",
     "query-replies-with-final",
     # A group's send socket that holds the datagram it had no room for (deploy/wz-config.toml,
@@ -423,17 +420,12 @@ capability-query = []
 # (`wz-capi-pico/device-requires`), part of the unstable surface: the derivation is
 # `wz-session-core`'s, so this feature only carries the capability's name.
 device-requires = ["unstable-api"]
-# The send's behaviours zenoh-pico's transport does not have (`wz-capi-pico/tx-probe` and its
-# three siblings): this engine's runtime takes the session core with its defaults, which hold all
-# four, so each feature only carries the capability's name.
-tx-probe = []
+# The send's behaviours zenoh-pico's transport does not have (`wz-capi-pico/tx-expiry-run` and its
+# two siblings): this engine's runtime takes the session core with its defaults, which hold all
+# three, so each feature only carries the capability's name.
 tx-expiry-run = []
 tx-fragment-credit = []
 tx-held-wait = []
-# A stream link's send that never waits for its stream (`wz-capi-pico/tx-stream-owed`): this
-# engine's stream links write through their own queue whatever is named, so the feature only
-# carries the capability's name.
-tx-stream-owed = []
 # A dial that does not hold the session (`wz-capi-pico/dial-in-flight`): this engine's dials
 # connect on its own tasks whatever is named, so the feature only carries the capability's name.
 dial-in-flight = []

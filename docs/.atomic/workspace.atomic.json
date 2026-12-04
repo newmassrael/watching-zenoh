@@ -13878,6 +13878,50 @@
         "Layer C1cs stays red on size, which the gate says only the owner moves or bytes taken back clear. pico-client-coop-nostd is 5,626 B over its text budget and over its size-ledger ratchets (sessions 2.23, doors 1.89, driver 1.76) and job ceilings; its ship-rule build also differs from the measured one in .text and .text.run. pico-client-coop-nostd-on-use is 11,212 B over. capic-router-node is 175,320 B over. capic-default is 17,501 B over.",
         "pico-default requires CONCURRENT_READS (lead_read, step_lent under cfg wz_leaders), and the build links neither; it exports 834 symbols against a pin of 816. Both belong to the Leader/Followers lane (58a45c27fb, 76e32a1ff4)."
       ]
+    },
+    "Round 4964": {
+      "decision_summary": "Block lane: every form of the cooperative engine waits for a link's room through one wait, until_room, unheld, and the stream-owed and probe shapes are retired (ABI revision 18 removes their four macros). A link reading over the shared receive pool reads only to the end of the unit it holds part of: a length-prefixed batch, a WebSocket frame, or a serial frame by its COBS blocks, as zenoh-pico reads the rest of a batch into a buffer of that length; reading past it let two links monopolise the pool's two buffers while peers kept sending, so a third dialler's blocking puts starved to the five-second expiry and returned TX_FAILED. A peer's get passes over a face whose link went between its decision and its write instead of reporting the link's refusal, as zenoh-pico's send to a peer list does. The tx-expiry row keeps a session open past an expired send in the zenoh-pico preset. Layer S counts its four stability tests.",
+      "changes_bullets": [
+        "wz-capi-coop: until_room for every form, reserved slot row in the arena, reader seat by deliveries, entries_from without arithmetic, get legs off a link told as passed over",
+        "wz-runtime-coop: room_end and StreamFraming::rest for length prefix, WS and serial; link_region and link_storage reserved slots; stream-owed and probe removed",
+        "wz-session-core: transport_tx and face_send shaped around the one wait; tx_lease, tx_deadline, query_rows; policy rows regenerated",
+        "wz-capi-pico and zext headers: revision 18, four tx-stream-owed and tx-probe macros removed; ABI baselines recorded at 18",
+        "tests: reader_room, coop_sends_overlap without consolidation, pool read tests per framing, listen_host get pass-over; run-ci Layer S count 4"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-coop (default, std, one lock, listen+query+queryable), wz-session-core (default, all features), wz-capi-pico (default, object-pool+shared-key-ids it), wz-runtime-coop (default, listen+ws+serial), wz-capi-port, wz-capi-core, wz-runtime-posix, wz-session-lwip, zenoh",
+        "tests: wz-capi-coop lib 435 and listen+query+queryable lib all pass; wz-runtime-coop listen+ws+serial lib all pass; session-core named 80 pass",
+        "5-node coop_sends_overlap passed twice in a row on a loaded host",
+        "Layer S: stability 4 of 4 pass; its tokio allocation-faults leg is red as it was hidden on main, three tests, outside this change",
+        "Gates rc 0, the full static set"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer S tokio allocation-faults leg: two declarations leave one block behind after a failed allocation, and the z_put test reads no allocation in the call",
+        "UDP links take TX slots of a whole batch while their frames are held to the UDP MTU; the arena splits its TX table by link kind after this lane",
+        "two_faces_are_processed_in_parallel failed once under full load and passed five times after; a pass that claims both faces may hold one behind a blocked callback"
+      ]
+    },
+    "Round 4965": {
+      "decision_summary": "The no-heap bench publishes every sample a round waits to hear with congestion control BLOCK. zenoh-pico's default, DROP, promises no delivery: a session drops such a put when another send holds its transmit lock or its link has no room within wait_before_drop, and a loaded host makes either likelier, so a round that asserted the crossing of a DROP sample read the host's load as a lost sample and failed at random. Every put, delete and publisher a round waits on is now BLOCK, and the pair helpers put through put_delivered.",
+      "changes_bullets": [
+        "wz-capi-pico no_heap_after_open: delivered put, delete and publisher options set BLOCK for every round that waits to hear",
+        "pipe_pair: put_delivered and CONGESTION_BLOCK; the frames test and pair helpers put through it"
+      ],
+      "verification_bullets": [
+        "clippy -D warnings --all-targets rc 0: wz-capi-pico",
+        "Layer C1nh: the no-heap legs pass; its ratchet leg is NOT-MEASURED for 45 capabilities with no family or reason row, as on main, outside this change",
+        "Gates rc 0, the full static set"
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1nh ratchet: 45 capabilities of the profile have neither a measuring family nor a reason row; the Windows release proof lane writes them"
+      ]
     }
   },
   "inventory_entries": {

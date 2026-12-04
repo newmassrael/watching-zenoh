@@ -560,6 +560,46 @@ fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
     );
 }
 
+/// A blocking send's wait marks the faces of its set as waited on until it ends, and lets go only
+/// of the faces that held their places when it marked them: a face that took a freed place since
+/// keeps the mark a later wait made. The CONTROL is a face out of the set, never marked. Turned
+/// red by a mark let go of on a face that came after it, or a mark that outlives its wait.
+#[cfg(wz_behind_waiters)]
+#[test]
+fn a_blocking_sends_wait_marks_its_faces_until_it_ends() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, false));
+    rooms.hold(2, answers.face(30, false));
+    let mut set = crate::arena::DroppedOn::none(0);
+    set.insert(0);
+    set.insert(1);
+    let first = rooms.waiting_on(&set);
+    assert!(
+        rooms.waited(0) && rooms.waited(1),
+        "the faces of the set are waited on"
+    );
+    assert!(!rooms.waited(2), "CONTROL: a face out of the set is not");
+    rooms.forget(1);
+    rooms.hold(1, answers.face(40, false));
+    assert!(
+        !rooms.waited(1),
+        "the face that took a freed place was not marked"
+    );
+    let mut later = crate::arena::DroppedOn::none(0);
+    later.insert(1);
+    let second = rooms.waiting_on(&later);
+    drop(first);
+    assert!(!rooms.waited(0), "the first wait's face is let go of");
+    assert!(
+        rooms.waited(1),
+        "the later face keeps the later wait's mark"
+    );
+    drop(second);
+    assert!(!rooms.waited(1), "and lets go of it as that wait ends");
+}
+
 /// The session's counters are its links': puts it sent on the link it holds are counted there and
 /// reported through the engine, and a session that dropped nothing reports no drop. Run in the
 /// simulated world under each seed of its list.
@@ -714,22 +754,12 @@ fn a_droppable_publish_behind_the_one_faces_held_send_place_is_dropped_at_once()
 // time each publish took is the session's clock, which a wait for room withheld spends whole.
 // Its droppable publishes behind a held session are zenoh's queue profile's, which asks for room.
 // The link is a stream to a stand-in listening on TCP, as a link that fills is: a datagram socket
-// takes each datagram whole. A stream link that writes each frame whole (the `tx-stream-owed`
-// policy off, or a build without it) waits for its stream inside the write, as zenoh-pico's does,
-// and answers no question of its room with none, so a session held waiting for room within
-// `wait_before_close` is one whose links keep what their streams did not take: the sessions here
-// open with the policy on (`owing`), and run where the build selects it. Every build with a read
-// task beside the program's calls and the face's locks runs them: one that takes faces past the
-// dial role's (each face's send place apart) and one that dials alone. The one-lock form waits
-// for room under the session's lock, which a publish made inside that wait on the same thread
-// would take again, and which a publish on another thread finds held: none of these
-// interleavings is that form's.
-#[cfg(all(
-    feature = "threads",
-    feature = "tx-held-wait",
-    feature = "tx-stream-owed",
-    not(wz_one_lock)
-))]
+// takes each datagram whole, and a stream link keeps what its stream did not take, so the session
+// waits for room within `wait_before_close` rather than inside a write. Every build with a read
+// task beside the program's calls runs them, each of whose blocking sends waits for its room with
+// nothing held: one that takes faces past the dial role's (each face's send place apart, or every
+// face under the session's one lock) and one that dials alone.
+#[cfg(all(feature = "threads", feature = "tx-held-wait"))]
 mod stalled_link {
     use std::cell::RefCell;
     #[cfg(feature = "listen")]
@@ -748,9 +778,7 @@ mod stalled_link {
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::session_init_params::{HeldDrop, TxQueueConf, WAIT_BEFORE_CLOSE_US};
 
-    use super::super::sim::{
-        each_owing_seed, owing, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
-    };
+    use super::super::sim::{each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT};
     use super::super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
     use crate::{CoopConfig, EngineHold};
 
@@ -857,7 +885,7 @@ mod stalled_link {
     /// A client publisher of `seed`'s world whose queue is `tx_queue`, dialling a stand-in that
     /// listens on TCP at [`STAND_IN_AT`] and holds the router's catch-all subscriber.
     fn stalling_publisher(sim: &Sim, zid: u8, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
-        sim.open_ip_owing(CoopConfig {
+        sim.open_ip(CoopConfig {
             zid: config_zid(zid),
             tx_queue: stalling(tx_queue),
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
@@ -966,7 +994,7 @@ mod stalled_link {
         use wz_session_core::session_init_params::TxQueueConf;
 
         use super::super::super::sim::{
-            each_owing_seed, owing, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
+            each_seed, IpEngine, Sim, StandIn, SESSION_HOST, STAND_IN_AT,
         };
         use super::super::super::{config_zid, CatchAll, ROUTER_ZID};
         use super::{publish, stalling, zenohs, FILL_AT_MOST};
@@ -1007,7 +1035,7 @@ mod stalled_link {
                 .select_publisher_admission_retry(retry)
                 .expect("the test build's domain holds every value");
             let publisher = sim
-                .open_ip_keyed(SESSION_HOST, config, owing(policy), OpenKeyIds::none())
+                .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
                 .expect("the session opens");
             sim.rest(&publisher);
             publisher
@@ -1065,7 +1093,7 @@ mod stalled_link {
         /// face took it (`RetryPasses::after_pass`).
         #[test]
         fn a_retried_publish_with_room_is_taken_on_its_first_pass() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher = publisher(&sim, PublisherAdmissionRetry::On);
@@ -1096,7 +1124,7 @@ mod stalled_link {
         /// one that closes the session.
         #[test]
         fn a_retried_publish_on_a_full_link_spends_its_passes_and_keeps_the_session() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher = publisher(&sim, PublisherAdmissionRetry::On);
@@ -1135,7 +1163,7 @@ mod stalled_link {
         /// (`TransportTx::admit_chain`, `LinkLeg::offer_to`).
         #[test]
         fn a_retried_chain_the_lane_holds_is_taken_on_its_first_pass() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher =
@@ -1160,7 +1188,7 @@ mod stalled_link {
         /// send, which waits for room (`LinkLeg::offer_to`'s `Probed::Chain` arm).
         #[test]
         fn a_retried_chain_longer_than_the_lane_is_refused_by_name() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher =
@@ -1187,7 +1215,7 @@ mod stalled_link {
         /// (`LinkLeg::offer_owned`), or a delete offered with no retry.
         #[test]
         fn a_retried_delete_on_a_full_link_spends_its_passes_and_keeps_the_session() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher = publisher(&sim, PublisherAdmissionRetry::On);
@@ -1225,7 +1253,7 @@ mod stalled_link {
         /// session's policy (`CoopEngine::refuses_retry`).
         #[test]
         fn a_session_whose_policy_is_off_refuses_a_retry_by_name() {
-            each_owing_seed(|seed| {
+            each_seed(|seed| {
                 let sim = Sim::new(seed);
                 let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
                 let publisher = publisher(&sim, PublisherAdmissionRetry::Off);
@@ -1254,7 +1282,7 @@ mod stalled_link {
     /// that waits for the session (the blocking one's whole wait), or one that asks no room.
     #[test]
     fn a_droppable_publish_is_not_held_behind_a_blocking_one_on_a_full_link() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let seen = behind_a_blocking_publish(seed, zenohs(), publish(CongestionControl::Drop));
             let dropped = ran_beside(seen.dropped);
             assert_eq!(
@@ -1291,7 +1319,7 @@ mod stalled_link {
     /// out of their table, or a drop that lists the faces it was dropped on on the heap.
     #[test]
     fn a_droppable_publish_behind_a_held_session_allocates_nothing() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let seen = behind_a_blocking_publish(seed, zenohs(), publish(CongestionControl::Drop));
             let dropped = ran_beside(seen.dropped);
             assert_eq!(
@@ -1312,7 +1340,7 @@ mod stalled_link {
     /// the heap, or an attachment it copies there.
     #[test]
     fn a_droppable_publish_with_a_schema_behind_a_held_session_allocates_nothing() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let options = publish(CongestionControl::Drop)
                 .with_encoding(wz_session_core::sample::EncodingHint {
                     packed_id: 7,
@@ -1350,7 +1378,7 @@ mod stalled_link {
             pico.wait_before_drop_us, WAIT_BEFORE_CLOSE_US,
             "CONTROL: an ask would wait this long"
         );
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let seen = behind_a_blocking_publish(seed, picos(), publish(CongestionControl::Drop));
             let dropped = ran_beside(seen.dropped);
             assert_eq!(dropped.answer, Err(FanoutError::HeldConduit));
@@ -1398,13 +1426,8 @@ mod stalled_link {
         policy
             .select_local_subscriber(own_subscribers.into())
             .expect("a build without local-subscriber is asked for it off");
-        sim.open_ip_keyed(
-            SESSION_HOST,
-            config,
-            owing(policy),
-            crate::OpenKeyIds::none(),
-        )
-        .expect("the session opens")
+        sim.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens")
     }
 
     /// A publisher declared on `key` by `publisher`, whose put with no options of its own goes
@@ -1643,7 +1666,7 @@ mod stalled_link {
     /// waits for the face's place or the session behind the blocking put's whole wait.
     #[test]
     fn under_the_pico_profile_a_declared_publishers_droppable_put_is_dropped_at_once() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let held = declared_put_behind_a_blocking_one(seed, WriteFilterScope::Session);
             assert_dropped_at_once(&held);
         });
@@ -1656,7 +1679,7 @@ mod stalled_link {
     /// under the session's take, which the droppable one's take then waits behind.
     #[test]
     fn under_the_pico_profile_a_named_droppable_put_is_not_held_behind_a_named_blocking_one() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let held = declared_put_behind_a_blocking_one(seed, WriteFilterScope::Link);
             assert!(
                 held.namings > 0,
@@ -1700,7 +1723,7 @@ mod stalled_link {
     /// answers the held-back put `HeldConduit` and counts it as a drop.
     #[test]
     fn under_the_pico_profile_a_declared_put_is_answered_as_picos_held_or_free() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let open = bare_put_on(seed, "demo/dropped", |_, publisher, _, filter| {
                 assert!(
                     !publisher.write_filter_active(filter),
@@ -1747,7 +1770,7 @@ mod stalled_link {
     /// filter's declaration alone, or one not published again when the peers' tables move.
     #[test]
     fn a_dropped_put_reads_the_verdict_its_filters_last_transition_published() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let opened = |sim: &Sim, publisher: &EngineHold<IpEngine>, peer: &StandIn, filter| {
                 peer.send(Command::DeclareSubscriber(2, "quiet/**"));
                 sim.steps_until(
@@ -1800,7 +1823,7 @@ mod stalled_link {
         use wz_capi_port::{EntityOrder, SubscriberSink};
         use wz_session_core::sink::SampleView;
 
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let heard = Arc::new(AtomicUsize::new(0));
             let into = Arc::clone(&heard);
             let counted = Arc::clone(&heard);
@@ -1875,17 +1898,17 @@ mod stalled_link {
                 Err(FanoutError::HeldConduit),
                 "a put by options is told"
             );
-            // Where the blocking put waits for its face's room with the session let go (each face
-            // keeping its own send place, or the round probing each face, `waits_unheld`), the
-            // put takes the session, which is free, and that take answers a bare put the session's
-            // own subscriber wants not plain; its caller's put by options is then the one dropped
-            // at the face the waiting put holds. Where the blocking put waits under the session,
-            // the conduit, the bare put is dropped before any take and answered once.
+            // Where a droppable put is passed over at the face the blocking put waits on after
+            // its take of the session (each face keeping its own send place, or every face under
+            // the session's one lock), the put takes the session, which is free, and that take
+            // answers a bare put the session's own subscriber wants not plain; its caller's put by
+            // options is then the one dropped at that face. Where the dial role's face alone is
+            // passed over before any take, the bare put is dropped there and answered once.
             assert_eq!(
                 declared,
                 (
                     FilteredPut::Sent(Err(FanoutError::HeldConduit)),
-                    cfg!(wz_face_places)
+                    cfg!(any(wz_face_places, wz_one_lock))
                 ),
                 "a declared publisher's bare put is told"
             );
@@ -1964,7 +1987,7 @@ mod stalled_link {
     #[cfg(feature = "listen")]
     #[test]
     fn a_droppable_publish_is_dropped_on_the_full_face_alone() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let seen = beside_a_blocking_publish(seed, zenohs());
             assert_eq!(
                 seen.dropped.answer,
@@ -1993,7 +2016,7 @@ mod stalled_link {
     #[cfg(feature = "listen")]
     #[test]
     fn a_droppable_publish_reaches_the_other_face_while_a_blocking_one_waits() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             for (profile, tx_queue) in [("zenoh", zenohs()), ("pico", picos())] {
                 let sim = Sim::new(seed);
                 let _stalled = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
@@ -2056,7 +2079,7 @@ mod stalled_link {
     #[cfg(feature = "listen")]
     #[test]
     fn under_the_pico_profile_a_publish_held_on_one_face_still_reaches_the_other() {
-        each_owing_seed(|seed| {
+        each_seed(|seed| {
             let seen = beside_a_blocking_publish(seed, picos());
             assert_eq!(seen.dropped.answer, Err(FanoutError::HeldConduit));
             assert_eq!(

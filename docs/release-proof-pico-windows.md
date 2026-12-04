@@ -553,8 +553,6 @@ one that is on.
 | `scouting-ext-read-past` | 2441 | off | a Scout or a Hello zenoh-pico refuses is taken |
 | `tx-fragment-credit` | 2138 | off | a chain may be cut for want of credit and a stop fragment sent, which zenoh-pico never sends |
 | `tx-held-wait` | 2150 | off | a droppable message waits out its `wait_before_drop`, where zenoh-pico drops it at once |
-| `tx-probe` | 2111 | off | a listening session sends each face without waiting, where zenoh-pico's send waits for its slot |
-| `tx-stream-owed` | 2163 | off | a frame a stream did not take whole is finished by a later step, where zenoh-pico's write waits |
 
 ## 10. What the gate holds
 

@@ -1030,9 +1030,9 @@ impl<P, C: CellFlag> BoxedLinkDriver for DatagramFlow<P, C> {
     // with every slot out is refused, which the lend-only profile counts rather than answering
     // from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+    fn tx_slot_acquire(&self, _want: usize, priority: Priority) -> Option<TxSlotGrant> {
         // The socket writes the datagram's own headers, so the frame starts at the slot's front.
-        self.tx.acquire(0)
+        self.tx.acquire_for(0, priority)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1070,15 +1070,34 @@ impl<P, C: CellFlag> BoxedLinkDriver for DatagramFlow<P, C> {
         self.tx.claimable()
     }
 
+    fn tx_reserve(&self, on: bool) -> bool {
+        self.tx.set_reserve(on)
+    }
+
     // The socket takes a datagram whole and at once, so the link's room is its slots': a link of
     // a pool whose every slot another link holds is congested now, and does not wait under the
     // session's lock for the step that frees one.
     #[cfg(feature = "session-unicast-accept")]
-    fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        if self.tx.claimable() {
+    fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        if self.tx.claimable_for(priority) {
             RoomAnswer::at_once(LinkRoom::Free)
         } else {
             RoomAnswer::at_once(LinkRoom::Congested)
+        }
+    }
+
+    // The room is the slot itself, taken where it is found free, so no other link of the pool
+    // takes it before the frame is written in it.
+    #[cfg(feature = "session-unicast-accept")]
+    fn wait_for_room_lent(
+        &self,
+        _class: Reliability,
+        priority: Priority,
+        _wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        match self.tx.acquire_for(0, priority) {
+            Some(grant) => (RoomAnswer::at_once(LinkRoom::Free), Some(grant)),
+            None => (RoomAnswer::at_once(LinkRoom::Congested), None),
         }
     }
 

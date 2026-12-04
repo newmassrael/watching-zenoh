@@ -1088,12 +1088,17 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// alone. A flag of the runtime's, as the close ordered for congestion that every send also
     /// reads is: a cell where one task, or one owner's lock, holds the session, so a form whose
     /// target has no atomics keeps none.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     room_once: R::Flag,
     /// Of a send that asks once, whether its wait was spent ([`RoomAsk::Spent`]), written and
     /// read as `room_once` is.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     room_spent: R::Flag,
+    /// Whether a send under [`RoomAsk::Tries`] was refused for want of room since the owner last
+    /// asked ([`SessionLinkActions::take_room_refused`]), written and read as `room_once` is: a
+    /// sender that answers no error of its own (a reply's) leaves its owner this to learn it by.
+    #[cfg(feature = "alloc")]
+    room_refused: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -2711,13 +2716,13 @@ enum DispatchStage {
     /// sender keeps its conduit's lock for as long as it waits (up to `wait_before_close`), so a
     /// probe that waited for that lock would wait for the room by another name; a conduit that is
     /// held is a lane with no room, and is answered `NoRoom` the same way.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     Probe,
     /// The caller's own send after it waited for room with nothing of the session held and spent
     /// the wait: observed as `Self::Fresh` is, every ask is made with a wait of zero, and a
     /// message that finds none is its congestion past its wait (a drop, or a blocking message's
     /// expiry), as an ordinary send's is.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     Spent,
     /// A send made under room its sender already holds ([`crate::link::RoomPermit`]): the
     /// reservation IS the room, so the ask for room is skipped and the frame is never counted as
@@ -2755,7 +2760,7 @@ enum DispatchStage {
 use crate::lent_control::LentDeclaration;
 
 /// What [`SessionLinkActions::try_send_network_message_qos`] did not send, and whose it still is.
-#[cfg(feature = "tx-probe")]
+#[cfg(feature = "alloc")]
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-request",
@@ -2782,7 +2787,7 @@ pub enum Unsent {
 
 /// What [`SessionLinkActions::try_send_encoded_push_qos`] did not send. The caller still holds
 /// the Push, so nothing is handed back.
-#[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Debug)]
 pub enum UnsentShared {
     /// The link had no room, and the call did not wait for any: nothing was sent, counted as a
@@ -2822,7 +2827,7 @@ enum Dispatched {
     NoRoom,
     /// A probe met a message that is a chain of fragments the lane cannot hold, and sent
     /// nothing: a sender that may not wait cannot send one (`UnicastPush::Chain`).
-    #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+    #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
     Chain,
 }
 
@@ -2858,7 +2863,7 @@ pub struct SendAs {
 
 /// What a send that does not wait for a slot did
 /// ([`SessionLinkActions::try_send_push_qos`], [`SessionLinkActions::offer_push_qos`]).
-#[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Probed {
     /// The message was handed to the link, or dropped by a rule that is not congestion.
@@ -2870,7 +2875,7 @@ pub enum Probed {
     Chain,
 }
 
-#[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl Probed {
     fn of(sent: Dispatched) -> Self {
         match sent {
@@ -2885,7 +2890,7 @@ impl Probed {
 /// How a send of the caller's own on a session asks its link for room
 /// ([`SessionLinkActions::set_room_ask`]): every send that names no way of its own, the typed
 /// senders of every kind of message among them.
-#[cfg(feature = "tx-probe")]
+#[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomAsk {
     /// Wait for room up to the message's wait (`wait_before_drop`, or `wait_before_close` for a
@@ -4235,10 +4240,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 // configures its reassembly bound keeps the prior behavior.
                 #[cfg(feature = "transport-fragmentation")]
                 max_reassembly_bytes: AtomicU64::new(u64::MAX),
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 room_once: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
-                #[cfg(feature = "tx-probe")]
+                #[cfg(feature = "alloc")]
                 room_spent: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
+                #[cfg(feature = "alloc")]
+                room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -4458,7 +4465,7 @@ impl Receipt for TurnTime {
 
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether `stage` is a send whose wait was spent with nothing held
-    /// (`DispatchStage::Spent`); none is in a build without the probe stage.
+    /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
     #[cfg(all(
         feature = "transport-stats",
         any(
@@ -4475,15 +4482,25 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     const fn spent_stage(stage: DispatchStage) -> bool {
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         {
             matches!(stage, DispatchStage::Spent)
         }
-        #[cfg(not(feature = "tx-probe"))]
+        #[cfg(not(feature = "alloc"))]
         {
             let _ = stage;
             false
         }
+    }
+
+    /// Let the frames this session's link is handed from now on take the slot it keeps for the
+    /// frames its peer waits on, or stop letting them, and answer whether they were let before
+    /// ([`BoxedLinkDriver::tx_reserve`](crate::link::BoxedLinkDriver::tx_reserve)): what the
+    /// session's owner sets around such a frame (a query's `Final`), under the hold it makes
+    /// every send of the session under, and restores after it. A session with no link keeps
+    /// nothing and answers `false`.
+    pub fn set_link_reserve(&self, on: bool) -> bool {
+        self.link.tx.hold().is_some_and(|link| link.tx_reserve(on))
     }
 
     /// Whether this session's link would lend a slot now as far as its pool goes
@@ -4846,8 +4863,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             all(feature = "codec-response", feature = "storage-profile"),
             all(
                 feature = "codec-push",
-                any(feature = "alloc", feature = "tx-probe", feature = "tx-lend-only")
-            ),
+                any(feature = "alloc", feature = "tx-lend-only")
+            )
         )
     ))]
     pub(crate) fn stats_keys_of<K: AsRef<str>>(
@@ -6136,7 +6153,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         // The queue shape a sender that may not wait reads before it begins a fragment chain,
         // the one the established link's queue takes.
-        #[cfg(all(feature = "tx-probe", feature = "transport-fragmentation"))]
+        #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
         self.tx.shape_lanes(self.params.tx_queue.shape(
             self.negotiated_qos(),
             self.negotiated_batch_mtu(),
@@ -6457,7 +6474,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// The way is the session's and not the calling thread's: an owner that names another than
     /// [`RoomAsk::Waits`] makes each send of the session under one lock of its own, and names the
     /// way under it.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     pub fn set_room_ask(&self, ask: RoomAsk) -> RoomAsk {
         let before = self.room_ask();
         crate::runtime_cell::FlagCell::store(
@@ -6473,9 +6490,22 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         before
     }
 
+    /// Whether a send of the caller's own was refused for want of room under [`RoomAsk::Tries`]
+    /// since the last call, which forgets it: the one word an owner reads to learn that a message
+    /// it made was left unsent and is its to send again, whatever its sender answered. Read under
+    /// the lock the owner names the way under ([`Self::set_room_ask`]).
+    #[cfg(feature = "alloc")]
+    pub fn take_room_refused(&self) -> bool {
+        let refused = crate::runtime_cell::FlagCell::load(&self.room_refused, Ordering::Relaxed);
+        if refused {
+            crate::runtime_cell::FlagCell::store(&self.room_refused, false, Ordering::Relaxed);
+        }
+        refused
+    }
+
     /// How a send of the caller's own on this session asks its link for room
     /// ([`Self::set_room_ask`]).
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     pub fn room_ask(&self) -> RoomAsk {
         if !crate::runtime_cell::FlagCell::load(&self.room_once, Ordering::Relaxed) {
             RoomAsk::Waits
@@ -10512,7 +10542,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             body: encode_body,
         } = message;
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         if stage == DispatchStage::Fresh {
             let ask = self.room_ask();
             if ask != RoomAsk::Waits {
@@ -10552,7 +10582,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// `Ok` for a message that left and maps every pass that did not fail to it, so the probe's
     /// `Dispatched::NoRoom` is answered as the refusal [`SendWireError::NoRoom`] here, where the
     /// message is still unsent.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     #[cfg(any(
         feature = "codec-push",
         feature = "codec-request",
@@ -10588,7 +10618,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             count,
             encode_body,
         ) {
-            Ok(Dispatched::NoRoom) => Err(SendWireError::NoRoom),
+            Ok(Dispatched::NoRoom) => {
+                crate::runtime_cell::FlagCell::store(&self.room_refused, true, Ordering::Relaxed);
+                Err(SendWireError::NoRoom)
+            }
             #[cfg(feature = "transport-fragmentation")]
             Ok(Dispatched::Chain) => self.dispatch_network_message_in::<false>(
                 DispatchStage::Fresh,
@@ -10819,7 +10852,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // a message its link had no room for is a congestion drop instead,
         // never both.
         let count_pushed = || {
-            #[cfg(all(feature = "transport-stats", feature = "tx-probe"))]
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             if stage == DispatchStage::Probe {
                 self.observe_payload(
                     crate::stats_registry::StatsDirection::Tx,
@@ -10998,16 +11031,14 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         //
         // R2926 — held as ONE deadline for the message ([`PushDeadline`]):
         // this first ask spends from it, and a fragment chain spends the rest.
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         let probing = stage == DispatchStage::Probe;
-        #[cfg(all(feature = "alloc", not(feature = "tx-probe")))]
-        let probing = false;
         let deadline = if covered {
             PushDeadline::covered(droppable, &self.params.tx_queue)
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
         };
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         let deadline = if probing {
             PushDeadline::probe(droppable, &self.params.tx_queue)
         } else if stage == DispatchStage::Spent {
@@ -11107,7 +11138,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             crate::transport_tx::ConduitTake::Wait
         };
-        #[cfg(feature = "tx-probe")]
+        #[cfg(feature = "alloc")]
         let take = if probing {
             crate::transport_tx::ConduitTake::Once
         } else {
@@ -11139,7 +11170,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let held_dropped = matches!(pushed, crate::transport_tx::Pushed::NotTaken);
         let push = match pushed {
             crate::transport_tx::Pushed::Written(push) => push,
-            #[cfg(feature = "tx-probe")]
+            #[cfg(feature = "alloc")]
             crate::transport_tx::Pushed::NotTaken if probing => return Ok(Dispatched::NoRoom),
             crate::transport_tx::Pushed::NotTaken => {
                 Ok(crate::transport_tx::UnicastPush::Congested)
@@ -11214,7 +11245,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }
             // A probe met a chain of fragments and sent nothing (see `UnicastPush::Chain`): not
             // counted as a message sent and not a congestion drop, the message is the caller's.
-            #[cfg(all(feature = "transport-fragmentation", feature = "tx-probe"))]
+            #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]
             Ok(crate::transport_tx::UnicastPush::Chain) => Ok(Dispatched::Chain),
             // Fixed-memory step S4 — a send the link lent no slot for was never
             // pushed: it is not an `n_msgs` message, as a congestion drop is not,
@@ -11766,7 +11797,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         feature = "codec-response",
         feature = "codec-response-final"
     ))]
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     pub fn try_send_network_message_qos(
         &self,
         msg: crate::network_message::NetworkMessage,
@@ -11934,7 +11965,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// the Push and makes the message only when it is to be held or sent with a wait. A Push that
     /// carries a buffer of shared memory is refused unsent ([`UnsentShared::Unshareable`]): its
     /// slices are mapped for this session's peer inside a transaction the message is built in.
-    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn try_send_encoded_push_qos(
         &self,
         push: crate::encoded_push::SplicedPush<'_>,
@@ -13246,7 +13277,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// now leaves it unsent and the caller's ([`Probed::NoRoom`]), to be sent again once one is
     /// free, with nothing counted as dropped and nothing closed. A want of room the link's own
     /// stack answers is waited for as the caller's own send waits.
-    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn try_send_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -13288,7 +13319,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// ([`Probed::NoRoom`]), with nothing counted as dropped and nothing closed. For a caller that
     /// waits for the link's room itself with nothing of the session held, and sends it again then
     /// ([`Self::spent_push_qos`] once that wait is spent).
-    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn probe_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -13312,7 +13343,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// wait, and one with none is the message's congestion past its wait, a drop, or a blocking
     /// message's expiry ([`Self::settle_blocking_expiry`]), as a send that waited its whole wait
     /// here would end.
-    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn spent_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,
@@ -13338,7 +13369,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// as the caller's own send does. What a publish that states an admission retry offers each
     /// link on each pass (`crate::admission_retry::RetryPasses`): a frame it would otherwise wait
     /// for and drop is offered again on the next pass.
-    #[cfg(all(feature = "codec-push", feature = "tx-probe"))]
+    #[cfg(all(feature = "codec-push", feature = "alloc"))]
     pub fn offer_push_qos(
         &self,
         key: crate::named_key::NamedKey<'_>,

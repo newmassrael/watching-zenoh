@@ -50,6 +50,14 @@
 //! every other thread's are the query's delivery, the queryable's reply and the reply's delivery.
 //! Every other family counts every thread.
 //!
+//! A round that waits to see its sample heard publishes it as one the session is bound to deliver
+//! (congestion control BLOCK): every put, delete and publisher such a round goes through. Pico's
+//! default, DROP, promises no delivery: a session drops it when another send holds its transmit
+//! lock (`Z_ERR_TRANSPORT_TX_FAILED`, as zenoh-pico's put answers then) or when its link has no
+//! room within `wait_before_drop` (`Z_OK`), and a loaded host makes either likelier, so a round
+//! that asserted the crossing of a DROP sample would read the host's load as a lost one. A
+//! dropped publication is not a family of this file: which send it meets is the threads' timing.
+//!
 //! A family counted over every thread reads what the operation caused only if the sessions'
 //! own threads allocate nothing while no call is made: a read task that allocated on each of
 //! its turns would add to a round whatever turns the round happened to take, which the host's
@@ -87,8 +95,9 @@ mod pipe_pair;
 #[cfg(feature = "multicast-transport")]
 use pipe_pair::GroupPair;
 use pipe_pair::{
-    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, reply_closure,
-    view, wait_for, Injecting, Pair, Seen, DATA_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
+    close_window, count_panics, get, mark_calling_thread, open_window, payload, put, put_delivered,
+    reply_closure, view, wait_for, Injecting, Pair, Seen, CONGESTION_BLOCK, DATA_KEY,
+    LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
 };
 
 #[global_allocator]
@@ -1477,7 +1486,7 @@ impl Replay {
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_publisher_options(),
             ),
             Z_OK,
             "the replay cache's publisher is declared"
@@ -1577,6 +1586,7 @@ impl Advanced {
         let ke = view(ADVANCED_KEY);
         let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
         ze_advanced_publisher_options_default(&mut options);
+        options.publisher_options.congestion_control = CONGESTION_BLOCK;
         options.cache.is_enabled = true;
         options.cache.max_samples = 4;
         let mut publisher = std::mem::zeroed();
@@ -1685,6 +1695,31 @@ impl Advanced {
 
 // ---------------------------------------------------------------------------------------------
 // The rounds.
+
+/// The options of a put a round waits to see heard: `CONGESTION_BLOCK`, a publication the session
+/// is bound to deliver (`pipe_pair::put_delivered`).
+unsafe fn delivered_put_options() -> z_put_options_t {
+    let mut options: z_put_options_t = std::mem::zeroed();
+    z_put_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
+
+/// The options of a delete a round waits to see heard, as `delivered_put_options`.
+unsafe fn delivered_delete_options() -> wz_capi_pico::z_delete_options_t {
+    let mut options: wz_capi_pico::z_delete_options_t = std::mem::zeroed();
+    wz_capi_pico::z_delete_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
+
+/// The options of a publisher whose puts a round waits to see heard, as `delivered_put_options`.
+unsafe fn delivered_publisher_options() -> wz_capi_pico::z_publisher_options_t {
+    let mut options: wz_capi_pico::z_publisher_options_t = std::mem::zeroed();
+    wz_capi_pico::z_publisher_options_default(&mut options);
+    options.congestion_control = CONGESTION_BLOCK;
+    options
+}
 
 /// The open pair and what the families beyond it hold.
 struct Bench {
@@ -1815,7 +1850,7 @@ impl Bench {
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_publisher_options(),
             ),
             Z_OK,
             "the publisher a publisher's put goes through is declared"
@@ -2262,8 +2297,7 @@ impl Bench {
             Z_OK,
             "an encoding with a schema is made"
         );
-        let mut options: z_put_options_t = std::mem::zeroed();
-        z_put_options_default(&mut options);
+        let mut options = delivered_put_options();
         options.encoding = z_encoding_move(&mut encoding).cast();
         let mut bytes = payload();
         let ke = view(DATA_KEY);
@@ -2295,8 +2329,7 @@ impl Bench {
             Z_OK,
             "a timestamp is minted from the session's clock"
         );
-        let mut options: z_put_options_t = std::mem::zeroed();
-        z_put_options_default(&mut options);
+        let mut options = delivered_put_options();
         options.timestamp = &mut stamp;
         let mut bytes = payload();
         let ke = view(DATA_KEY);
@@ -2327,7 +2360,7 @@ impl Bench {
                 z_session_loan(self.pair.dialler()),
                 wz_capi_pico::z_keyexpr_loan(&self.composed.1),
                 z_bytes_move(&mut bytes),
-                std::ptr::null(),
+                &delivered_put_options(),
             ),
             Z_OK,
             "a put on a key made from a declaration is taken"
@@ -2347,7 +2380,7 @@ impl Bench {
             wz_capi_pico::z_delete(
                 z_session_loan(self.pair.dialler()),
                 z_view_keyexpr_loan(&ke),
-                std::ptr::null(),
+                &delivered_delete_options(),
             ),
             Z_OK,
             "a delete is taken"
@@ -2381,7 +2414,11 @@ impl Bench {
     unsafe fn put_and_hear(&self, bytes: &mut z_owned_bytes_t) {
         let counts = &self.pair.counts;
         let heard = counts.heard.load(Ordering::SeqCst);
-        assert_eq!(put(self.pair.dialler(), bytes), Z_OK, "a put is taken");
+        assert_eq!(
+            put_delivered(self.pair.dialler(), bytes),
+            Z_OK,
+            "a put is taken"
+        );
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a put did not cross within {WAIT_BOUND:?}"
@@ -2726,9 +2763,6 @@ const TRANSFER_SEGMENTS: &CStr = c"{\"name\":\"t\",\"segments\":{\"fields\":[\
 #[cfg(feature = "transfer-sender")]
 const TRANSFER_SEGMENT_BYTES: usize = 4;
 
-/// pico's `Z_CONGESTION_CONTROL_BLOCK`: a put that waits for room rather than being dropped.
-const CONGESTION_BLOCK: wz_capi_pico::z_congestion_control_t = 1;
-
 /// The storage a reply channel is placed in, aligned as the channel doors ask.
 #[cfg(all(feature = "placed-channels", feature = "query"))]
 #[repr(C, align(16))]
@@ -2789,18 +2823,13 @@ impl Doors {
         )]
         let mut pair = Pair::open(true);
         let ke = view(DATA_KEY);
-        // The segment and transfer rounds put a message's pieces back to back, and a put that
-        // may be dropped under load would leave a round waiting for pieces that never cross.
-        let mut options: wz_capi_pico::z_publisher_options_t = std::mem::zeroed();
-        wz_capi_pico::z_publisher_options_default(&mut options);
-        options.congestion_control = CONGESTION_BLOCK;
         let mut publisher: z_owned_publisher_t = std::mem::zeroed();
         assert_eq!(
             z_declare_publisher(
                 z_session_loan(pair.dialler()),
                 &mut publisher,
                 z_view_keyexpr_loan(&ke),
-                &options,
+                &delivered_publisher_options(),
             ),
             Z_OK,
             "the publisher the doors read and put through is declared"
@@ -4202,7 +4231,7 @@ unsafe fn group_put_and_hear(group: &GroupPair) {
     let heard = counts.heard.load(Ordering::SeqCst);
     let mut bytes = payload();
     assert_eq!(
-        put(group.sender(), &mut bytes),
+        put_delivered(group.sender(), &mut bytes),
         Z_OK,
         "a put on the group is taken"
     );
@@ -4256,7 +4285,11 @@ unsafe fn pair_put_and_hear(pair: &Pair) {
     let counts = &pair.counts;
     let heard = counts.heard.load(Ordering::SeqCst);
     let mut bytes = payload();
-    assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a put is taken");
+    assert_eq!(
+        put_delivered(pair.dialler(), &mut bytes),
+        Z_OK,
+        "a put is taken"
+    );
     assert!(
         wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
         "a put did not cross within {WAIT_BOUND:?}"
@@ -4381,7 +4414,11 @@ impl SocketPair {
         let counts = &self.counts;
         let heard = counts.heard.load(Ordering::SeqCst);
         let mut bytes = payload();
-        assert_eq!(put(&self.dialler, &mut bytes), Z_OK, "a put is taken");
+        assert_eq!(
+            put_delivered(&self.dialler, &mut bytes),
+            Z_OK,
+            "a put is taken"
+        );
         #[cfg(all(feature = "config-drive", feature = "session-step"))]
         if self.driven {
             step_until(&self.dialler, || {
@@ -4777,7 +4814,7 @@ impl Stated {
                 z_session_loan(self.pair.dialler()),
                 z_view_keyexpr_loan(&ke),
                 z_bytes_move(&mut bytes),
-                std::ptr::null(),
+                &delivered_put_options(),
                 &ext,
             ),
             Z_OK,
@@ -5152,7 +5189,11 @@ unsafe fn put_and_step(pair: &Pair) {
     let counts = &pair.counts;
     let heard = counts.heard.load(Ordering::SeqCst);
     let mut bytes = payload();
-    assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a put is taken");
+    assert_eq!(
+        put_delivered(pair.dialler(), &mut bytes),
+        Z_OK,
+        "a put is taken"
+    );
     step_until(pair.listener(), || {
         counts.heard.load(Ordering::SeqCst) > heard
     });
@@ -5372,7 +5413,7 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
         let heard = counts.heard.load(Ordering::SeqCst);
         let mut short = payload();
         assert_eq!(
-            put(pair.dialler(), &mut short),
+            put_delivered(pair.dialler(), &mut short),
             Z_OK,
             "a short put is taken"
         );
@@ -5394,7 +5435,11 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
             Z_OK
         );
         let heard = counts.heard.load(Ordering::SeqCst);
-        assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a long put is taken");
+        assert_eq!(
+            put_delivered(pair.dialler(), &mut bytes),
+            Z_OK,
+            "a long put is taken"
+        );
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a put of frames that each fill the receiving link's queue crosses"

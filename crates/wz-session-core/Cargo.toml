@@ -100,7 +100,6 @@ default = [
     "interest-future",
     "accept-cookie",
     "policy-selection",
-    "tx-probe",
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
@@ -155,10 +154,8 @@ carries-scout-group-socket = []
 carries-scout-rx-verdicts = []
 carries-scout-wildcard-ask = []
 carries-scouting-ext-read-past = []
-carries-tx-probe = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
-carries-tx-stream-owed = []
 carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-interest-future = []
@@ -1554,11 +1551,6 @@ tx-lend-only = ["transport-tx-lend"]
 # (`configs/zenoh-pico_defconfig`), so that preset links none of them. A crate that takes this one
 # without its defaults and sends names the ones it keeps.
 #
-# `tx-probe`: a send that may not wait for room (`try_send_network_message_qos` and its twins),
-# which a router's fan-out and a listening engine's short slot pool use, so that one full link
-# costs an answer and not a stall. Without it every send waits for its room, as each write of
-# zenoh-pico's waits for its socket.
-tx-probe = ["alloc"]
 # `tx-expiry-run`: the run of blocking messages that found no room, which closes a session the
 # `tx-expiry-keeps-session` policy keeps once it is `TX_EXPIRY_CLOSE_AFTER` long. Without it a
 # kept expiry never closes the session, as zenoh-pico's failed send does not, and its lease alone

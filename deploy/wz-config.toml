@@ -2329,20 +2329,6 @@ implies = ["unstable-api"]
 help = "zext_config_get_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own)."
 
 [[capability]]
-id = "tx-probe"
-kconfig = "WZ_CAP_TX_PROBE"
-# On in a build that names nothing, which has had it in every build, and off in the zenoh-pico
-# preset: zenoh-pico's transport has no send that declines to wait, and its peer writes each of
-# its sockets in turn under one transmit lock. A behaviour of the session, not a door: a build
-# without it sends every message waiting for its room. The zenoh preset keeps it, as do the
-# profiles over the pico base that run the cooperative engine.
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "The send that may not wait for room: a listening session whose links share fewer outbound slots than they are sends each face without waiting and waits for a slot with nothing of the session held (wz-own). Off, each face is sent by the caller's own send, which waits for its slot, as zenoh-pico's peer does."
-
-[[capability]]
 id = "tx-expiry-run"
 kconfig = "WZ_CAP_TX_EXPIRY_RUN"
 # On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's send that cannot
@@ -2379,20 +2365,6 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A droppable message that finds its conduit or its session held by another send waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is."
-
-[[capability]]
-id = "tx-stream-owed"
-kconfig = "WZ_CAP_TX_STREAM_OWED"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's link write waits
-# in its socket's send until the batch is taken whole and keeps nothing for later, so its stream
-# link has no frame owed and no question of room. A behaviour of the cooperative engine's stream
-# link (wz-runtime-coop's feature of the same name), not a door; the tokio engine's stream links
-# write through their own queue whatever is named.
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "A stream link's send that never waits for its stream: the part of a frame the stream did not take is owed in the frame's slot and written by a later step, and the link answers a question of room from its stream within the message's own wait, as zenoh's queue does. Off, each frame is written whole by a send that waits for its stream, as zenoh-pico's link write does, and the link has room whenever it has a slot."
 
 [[capability]]
 id = "dial-in-flight"
@@ -6572,6 +6544,16 @@ messages in a row, when that limit is not 0. A multicast group never closes
 either way.
 '''
 
+[policy.original_default]
+# zenoh-pico's blocking put waits on its transmit lock with no deadline
+# (`vendor/zenoh-pico/src/transport/common/tx.c` @
+# `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`), a failed
+# write returns its error to the caller, and no path of its send closes the session: its lease
+# alone does. The off value is zenoh's, which closes the transport
+# (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+# `"Unable to push non droppable network message to {}. Closing transport!"`).
+zenoh-pico = "on"
+
 [[policy]]
 id = "declaration-sync-pacing"
 kind = "bool"
@@ -7676,31 +7658,6 @@ capability has only off.
 '''
 
 [[policy]]
-id = "tx-probe"
-kind = "bool"
-kconfig = "WZ_POLICY_TX_PROBE"
-default = "off"
-capability = "tx-probe"
-upstream = "zenoh-pico's transport has no send that declines to wait: its peer writes each of its sockets in turn under one transmit lock."
-scope = "session"
-binding = "open"
-mutability = "fixed"
-wire = "timing"
-since = 2
-help = '''
-Whether a listening session whose links share fewer outbound slots than it has
-links sends each face without waiting. Off, as zenoh-pico's peer, each face is
-sent by the caller's own send, which waits for its slot. On, the send offers
-each face its message without waiting and waits for a slot with nothing of the
-session held. A build without the tx-probe capability has only off. A library
-on the tokio engine has only on: each face is written by a task of its own, so
-a send never waits for another face's slot.
-'''
-
-[policy.engine_fixed]
-tokio = "on"
-
-[[policy]]
 id = "tx-fragment-credit"
 kind = "bool"
 kconfig = "WZ_POLICY_TX_FRAGMENT_CREDIT"
@@ -7739,32 +7696,6 @@ sender told, under every queue profile. On, it waits for room out of its own
 wait_before_drop, as zenoh's queue does. A build without the tx-held-wait
 capability has only off.
 '''
-
-[[policy]]
-id = "tx-stream-owed"
-kind = "bool"
-kconfig = "WZ_POLICY_TX_STREAM_OWED"
-default = "off"
-capability = "tx-stream-owed"
-upstream = "zenoh-pico's link write waits in its socket's send until the batch is taken whole and keeps nothing for later."
-scope = "link"
-binding = "open"
-mutability = "fixed"
-wire = "timing"
-since = 2
-help = '''
-Whether a stream link's send may leave part of a frame owed. Off, as
-zenoh-pico's link write, each frame is written whole by a send that waits for
-its stream, and the link has room whenever it has a slot. On, the part of a
-frame the stream did not take is owed in the frame's slot and written by a later
-step, and the link answers a question of room from its stream within the
-message's own wait, as zenoh's queue does. A build without the tx-stream-owed
-capability has only off. A library on the tokio engine has only on: its stream
-links write through a queue of their own.
-'''
-
-[policy.engine_fixed]
-tokio = "on"
 
 [[policy]]
 id = "dial-in-flight"
@@ -8078,10 +8009,8 @@ scout-group-socket = "off"
 scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
-tx-probe = "off"
 tx-fragment-credit = "off"
 tx-held-wait = "off"
-tx-stream-owed = "off"
 dial-in-flight = "off"
 dial-address-reader = "off"
 interest-future = "off"
@@ -8154,10 +8083,8 @@ scout-group-socket = "off"
 scout-wildcard-ask = "off"
 scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
-tx-probe = "off"
 tx-fragment-credit = "off"
 tx-held-wait = "off"
-tx-stream-owed = "off"
 dial-in-flight = "off"
 dial-address-reader = "off"
 interest-future = "off"
@@ -8227,10 +8154,8 @@ scout-group-socket = "on"
 scout-wildcard-ask = "on"
 scout-rx-verdicts = "on"
 scouting-ext-read-past = "on"
-tx-probe = "on"
 tx-fragment-credit = "on"
 tx-held-wait = "on"
-tx-stream-owed = "on"
 dial-in-flight = "on"
 dial-address-reader = "on"
 interest-future = "on"

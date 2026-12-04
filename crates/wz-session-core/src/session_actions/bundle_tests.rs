@@ -1161,7 +1161,7 @@ fn a_datagram_dropped_before_the_session_read_it_is_a_receive_drop() {
 /// settled, or by a settle that records another shape than the one the session's parameters
 /// give its link's queue.
 #[cfg(all(
-    feature = "tx-probe",
+    feature = "alloc",
     feature = "transport-fragmentation",
     feature = "codec-push"
 ))]
@@ -2227,7 +2227,7 @@ mod lent_handshake {
 mod lent_frame_refusal {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     use super::{params, PlainRuntime, StillClock};
@@ -2245,9 +2245,12 @@ mod lent_frame_refusal {
     struct DryLink {
         lends: AtomicBool,
         full: AtomicBool,
+        // Whether the slot comes with the answer of room, as a link of a pool lends it.
+        lends_with_room: AtomicBool,
         slot: Mutex<Vec<u8>>,
         sent: Mutex<Vec<Vec<u8>>>,
         asked: Mutex<Vec<usize>>,
+        aborts: AtomicUsize,
     }
 
     impl DryLink {
@@ -2255,9 +2258,11 @@ mod lent_frame_refusal {
             Arc::new(Self {
                 lends: AtomicBool::new(lends),
                 full: AtomicBool::new(false),
+                lends_with_room: AtomicBool::new(false),
                 slot: Mutex::new(alloc::vec![0; width]),
                 sent: Mutex::new(Vec::new()),
                 asked: Mutex::new(Vec::new()),
+                aborts: AtomicUsize::new(0),
             })
         }
     }
@@ -2282,6 +2287,24 @@ mod lent_frame_refusal {
             } else {
                 LinkRoom::Free
             })
+        }
+
+        // The slot comes with every answer while `lends_with_room` says so, with one of no room
+        // too, which the session must give back.
+        fn wait_for_room_lent(
+            &self,
+            class: Reliability,
+            priority: Priority,
+            wait: RoomWait,
+        ) -> (RoomAnswer, Option<TxSlotGrant>) {
+            let grant = self
+                .lends_with_room
+                .load(Ordering::SeqCst)
+                .then_some(TxSlotGrant {
+                    slot: TxSlot(0),
+                    headroom: 0,
+                });
+            (self.wait_for_room_for(class, priority, wait), grant)
         }
 
         fn tx_slot_acquire(&self, want: usize, _priority: Priority) -> Option<TxSlotGrant> {
@@ -2310,7 +2333,9 @@ mod lent_frame_refusal {
             LinkSendOutcome::Sent
         }
 
-        fn tx_slot_abort(&self, _slot: TxSlot) {}
+        fn tx_slot_abort(&self, _slot: TxSlot) {
+            self.aborts.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// What a send on a session's actions answers: `None` when it sent nothing.
@@ -2329,6 +2354,51 @@ mod lent_frame_refusal {
                 priority: Priority::DEFAULT,
             },
         )
+    }
+
+    /// A frame is written in the slot its link lent with the room, and asks for no slot apart:
+    /// between a room that only looked and an acquire after it, another link of a pool takes the
+    /// slot and the frame told it had room is refused. Turned red by `write_n_msg` leasing
+    /// through `lease_on` alone (the grant of `RoomLent::take_on` let go), whose link here lends
+    /// no slot apart and refuses the put for one.
+    #[test]
+    fn a_frame_is_written_in_the_slot_lent_with_its_room() {
+        let link = DryLink::of_width(512, false);
+        link.lends_with_room.store(true, Ordering::SeqCst);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(put(&actions), Some(Ok(())));
+        assert_eq!(
+            link.sent.lock().expect("the sends").len(),
+            1,
+            "the put left"
+        );
+        assert!(
+            link.asked.lock().expect("the asks").is_empty(),
+            "no slot was asked for apart from the room"
+        );
+        assert_eq!(link.aborts.load(Ordering::SeqCst), 0, "the slot was sent");
+    }
+
+    /// A slot that comes with an answer of no room is given back unsent, and the put is dropped
+    /// as one with no room is. Turned red by `RoomLent`'s drop not giving its slot back.
+    #[test]
+    fn a_slot_lent_with_no_room_goes_back_unsent() {
+        let link = DryLink::of_width(512, false);
+        link.lends_with_room.store(true, Ordering::SeqCst);
+        link.full.store(true, Ordering::SeqCst);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        assert_eq!(put(&actions), Some(Ok(())), "a put with no room is dropped");
+        assert_eq!(link.aborts.load(Ordering::SeqCst), 1, "the slot went back");
+        assert!(link.sent.lock().expect("the sends").is_empty());
+        assert!(link.asked.lock().expect("the asks").is_empty());
     }
 
     #[test]
@@ -6832,7 +6902,7 @@ mod group_tx_tests {
     /// taken, its body is not written and the link is asked nothing, even under a queue profile that
     /// waits for room behind a holder. Turned red by a take of one try that waits for the lock, asks
     /// the link for room, or writes behind the holder.
-    #[cfg(feature = "tx-probe")]
+    #[cfg(feature = "alloc")]
     #[test]
     fn a_probe_behind_a_holder_is_not_taken_and_asks_the_link_nothing() {
         use crate::transport_tx::{ConduitTake, FrameEmit, PushOn, Pushed};
@@ -6985,7 +7055,7 @@ fn a_reopen_clears_the_namespace_blocks_and_keeps_the_namespace() {
 /// with nothing written, where it has none.
 #[cfg(all(
     feature = "codec-push",
-    feature = "tx-probe",
+    feature = "alloc",
     not(feature = "tx-lend-only")
 ))]
 mod offered_push {
@@ -7068,7 +7138,7 @@ mod offered_push {
 /// How a session's sends of the caller's own ask for room, as its owner names it
 /// (`SessionLinkActions::set_room_ask`): waiting, trying once with no wait, or as a send whose wait
 /// was spent with nothing of the session held.
-#[cfg(all(feature = "tx-probe", feature = "codec-push"))]
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
 mod room_ask {
     use alloc::sync::Arc;
     use alloc::vec::Vec;
@@ -7223,15 +7293,22 @@ mod room_ask {
 
     /// On a session that tries, a put its link has no room for is refused as `NoRoom` after one
     /// ask with no wait: nothing left, no sequence number was taken (the put sent once the link
-    /// has room carries the first), and no close was ordered. Turned red by a `Fresh` send that
-    /// does not read the session's way (an ask with the put's own wait, and a drop answered
-    /// `Ok`), or by the probe's `Dispatched::NoRoom` answered as a send that left.
+    /// has room carries the first), and no close was ordered; the refusal is the owner's to read,
+    /// once. Turned red by a `Fresh` send that does not read the session's way (an ask with the
+    /// put's own wait, and a drop answered `Ok`), by the probe's `Dispatched::NoRoom` answered
+    /// as a send that left, or by a refusal `take_room_refused` does not report or forget.
     #[test]
     fn a_put_on_a_session_that_tries_is_refused_for_want_of_room_and_takes_nothing() {
         let link = RoomLink::new(false);
         let actions = session(&link);
         actions.set_room_ask(RoomAsk::Tries);
+        assert!(!actions.take_room_refused(), "CONTROL: nothing refused yet");
         assert_eq!(put(&actions, 8), Some(Err(SendWireError::NoRoom)));
+        assert!(
+            actions.take_room_refused(),
+            "the refusal is the owner's to read"
+        );
+        assert!(!actions.take_room_refused(), "once");
         assert_eq!(link.asked(), [0], "one ask, with no wait");
         assert!(link.sent().is_empty(), "nothing left");
         assert!(!actions.congestion_close_ordered(), "and nothing closed");
@@ -7264,6 +7341,10 @@ mod room_ask {
         assert_eq!(put(&actions, 8), Some(Ok(())), "a drop");
         assert_eq!(link.asked(), [0], "after one ask with no wait");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(
+            !actions.take_room_refused(),
+            "a drop is no refusal to send again"
+        );
     }
 
     /// `SessionLinkActions::try_send_push_qos` on a session that tries answers a put its link has
