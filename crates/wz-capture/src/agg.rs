@@ -3316,8 +3316,8 @@ pub(crate) mod tests {
     ) -> Vec<u8> {
         let mut body = wz_codecs::encoding::Encoding {
             packed_id: 0,
-            schema_len: None,
-            schema: None,
+            schema_len: Default::default(),
+            schema: Default::default(),
         }
         .encode_to_vec();
         body.extend_from_slice(payload);

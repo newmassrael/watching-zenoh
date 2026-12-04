@@ -2302,8 +2302,10 @@ pub(crate) mod tests_support {
                 wz_codecs::lent::MsgPut::default().header | wz_codecs::wire_const::FLAG_Z_PUT_E,
                 Some(wz_codecs::lent::Encoding {
                     packed_id: (u32::from(id) << 1) | u32::from(schema.is_some()),
-                    schema_len: schema.map(|s| s.len() as u64),
-                    schema: schema.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                    schema_len: schema.map(|s| s.len() as u64).into(),
+                    schema: schema
+                        .map(|s| wz_codecs::Bytes::try_from(s).unwrap())
+                        .into(),
                 }),
             ),
             None => (wz_codecs::lent::MsgPut::default().header, None),
@@ -2313,11 +2315,11 @@ pub(crate) mod tests_support {
             keyexpr: fx::sender_space(0, Some(keyexpr)),
             body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
                 header,
-                encoding,
-                payload_len: Some(payload.len() as u64),
+                encoding: encoding.into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -2349,22 +2351,23 @@ pub(crate) mod tests_support {
                     | wz_codecs::wire_const::FLAG_Z_PUT_Z,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: u32::from(encoding_id) << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                slice_count: Some(parts.len() as u32),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                slice_count: Some(parts.len() as u32).into(),
                 // The marker is the chain's whole content, held by its place.
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::Has0x12 {
                     extensions: Default::default(),
                     slices: wz_codecs::Bounded::new(
-                        parts
-                            .iter()
-                            .map(|bytes| wz_codecs::lent::ZbufSlice {
+                        wz_codecs::BoundedList::try_from_iter(parts.iter().map(|bytes| {
+                            wz_codecs::lent::ZbufSlice {
                                 kind: u32::from(wz_session_core::put_payload::SLICE_KIND_RAW),
                                 len: bytes.len() as u64,
-                                bytes: wz_codecs::Bounded::new(*bytes).unwrap(),
-                            })
-                            .collect(),
+                                bytes: wz_codecs::Bytes::try_from(*bytes).unwrap(),
+                            }
+                        }))
+                        .expect("the slices fit the list"),
                     )
                     .unwrap(),
                 },
