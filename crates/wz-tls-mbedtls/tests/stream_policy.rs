@@ -9,7 +9,8 @@
 //! its own, and the two ends of the channel meeting on one thread is the engine's test (T3).
 //!
 //! What is held here: a chain dial verifies the server and offers no credential zid, with the
-//! name checked only when asked and a client chain only under mutual TLS; a chain listener
+//! name checked only when asked, against the host name the endpoint writes or else the address
+//! dialled, and a client chain only under mutual TLS; a chain listener
 //! presents its chain and requires a client chain only under mutual TLS; a pinned listener names
 //! the client by the zid of its key; the listener's accept never blocks on the network, drops a
 //! peer that stalls, sends junk, or is not trusted, and is not wedged by any of them.
@@ -31,7 +32,7 @@ use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureSch
 
 use common::{library, now_unix, rustls_client, serve, server_config, Authority, End};
 use wz_runtime_coop::session_drive::LinkOpenError;
-use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::credential_identity::zid_from_spki_der;
@@ -208,6 +209,51 @@ fn a_chain_dial_checks_the_name_only_when_asked() {
     echo_through(&stream);
     stream.shutdown();
     served.join().expect("thread").expect("served");
+}
+
+/// A chain dial of an endpoint that writes a host name checks the server's certificate against
+/// that name at the address the name resolved to, as zenoh-pico sets it
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`): a certificate for the
+/// name opens, one for another name is refused, and the control, the same certificate dialled by
+/// its address alone, is refused because the certificate does not cover the address.
+#[test]
+fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
+    let _library = library();
+    let authority = Authority::new();
+    let named = authority.issue_for(
+        ExtendedKeyUsagePurpose::ServerAuth,
+        &["router.invalid"],
+        false,
+        None,
+    );
+
+    let (port, served) = serve(server_config(&named, None));
+    let endpoint = format!("tls/router.invalid:{port}");
+    let stream = chain_dial(&authority, true, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .expect("the certificate covers the name the endpoint writes");
+    echo_through(&stream);
+    stream.shutdown();
+    served.join().expect("thread").expect("served");
+
+    let (port, served) = serve(server_config(&named, None));
+    let endpoint = format!("tls/elsewhere.invalid:{port}");
+    let refused = chain_dial(&authority, true, None).dial_for(at(port), DialPeer::of(&endpoint));
+    assert!(
+        matches!(refused, Err(LinkOpenError::Refused)),
+        "a certificate for another name"
+    );
+    let _ = served.join();
+
+    let (port, served) = serve(server_config(&named, None));
+    let endpoint = format!("tls/127.0.0.1:{port}");
+    let refused = chain_dial(&authority, true, None).dial_for(at(port), DialPeer::of(&endpoint));
+    assert!(
+        matches!(refused, Err(LinkOpenError::Refused)),
+        "an endpoint that writes the address is checked against the address"
+    );
+    let _ = served.join();
 }
 
 #[test]
