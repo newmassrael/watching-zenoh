@@ -199,6 +199,8 @@ impl<'a> Lexer<'a> {
     /// Whitespace and both comment forms. An unterminated block comment is an
     /// error rather than an implicit end-of-file: it would otherwise swallow
     /// the rest of a config silently.
+    // One body for every place a walk runs it between two tokens.
+    #[inline(never)]
     pub fn skip_trivia(&mut self) -> Result<(), Json5Error> {
         loop {
             match self.peek() {
@@ -249,6 +251,8 @@ impl<'a> Lexer<'a> {
 
     /// A keyword. NaN / Infinity are JSON5 numbers, and a config has no
     /// business carrying either; refusing them here is deliberate.
+    // One body for every walk that reads a value.
+    #[inline(never)]
     pub fn keyword(&mut self) -> Result<Json5Keyword, Json5Error> {
         for (word, kw) in [
             ("true", Json5Keyword::True),
@@ -270,6 +274,8 @@ impl<'a> Lexer<'a> {
     /// A quoted string or a bare ECMAScript-identifier key. The identifier set
     /// is the ASCII one the reference config actually uses; a key needing more
     /// than that must be quoted, which JSON5 always allows.
+    // One body for every walk that reads a member.
+    #[inline(never)]
     pub fn member_name(&mut self) -> Result<Json5Str<'a>, Json5Error> {
         if self.at_string() {
             return self.string();
@@ -442,6 +448,8 @@ impl<'a> Lexer<'a> {
     /// Consume a number's source text. The SHAPE is validated here (so a bare
     /// `-` or `0x` is rejected at the offset it occurs) while the VALUE is
     /// left to the consumer, which knows the target type.
+    // One body for every walk that reads a value.
+    #[inline(never)]
     pub fn number(&mut self) -> Result<&'a str, Json5Error> {
         let start = self.pos;
         if matches!(self.peek(), Some(b'-' | b'+')) {
@@ -498,55 +506,41 @@ impl<'a> Lexer<'a> {
     /// `max_depth`, because this runs on targets with small stacks.
     pub fn skip_value(&mut self, max_depth: usize) -> Result<(), Json5Error> {
         match self.peek() {
-            Some(b'{') => {
+            // An object and an array are one walk: an object's members are named, and each
+            // refusal names the container it is met in.
+            Some(open @ (b'{' | b'[')) => {
                 let Some(inner) = max_depth.checked_sub(1) else {
                     return Err(self.err("a shallower value"));
+                };
+                let object = open == b'{';
+                let (close, unclosed, after) = if object {
+                    (b'}', "} closing an object", ", or } after a member")
+                } else {
+                    (b']', "] closing an array", ", or ] after an element")
                 };
                 self.advance(1);
                 loop {
                     self.skip_trivia()?;
                     match self.peek() {
-                        Some(b'}') => {
+                        Some(c) if c == close => {
                             self.advance(1);
                             return Ok(());
                         }
-                        None => return Err(self.err("} closing an object")),
+                        None => return Err(self.err(unclosed)),
                         _ => {}
                     }
-                    self.member_name()?;
-                    self.skip_trivia()?;
-                    self.consume(b':', ": after a member name")?;
-                    self.skip_trivia()?;
-                    self.skip_value(inner)?;
-                    self.skip_trivia()?;
-                    match self.peek() {
-                        Some(b',') => self.advance(1),
-                        Some(b'}') => {}
-                        _ => return Err(self.err(", or } after a member")),
-                    }
-                }
-            }
-            Some(b'[') => {
-                let Some(inner) = max_depth.checked_sub(1) else {
-                    return Err(self.err("a shallower value"));
-                };
-                self.advance(1);
-                loop {
-                    self.skip_trivia()?;
-                    match self.peek() {
-                        Some(b']') => {
-                            self.advance(1);
-                            return Ok(());
-                        }
-                        None => return Err(self.err("] closing an array")),
-                        _ => {}
+                    if object {
+                        self.member_name()?;
+                        self.skip_trivia()?;
+                        self.consume(b':', ": after a member name")?;
+                        self.skip_trivia()?;
                     }
                     self.skip_value(inner)?;
                     self.skip_trivia()?;
                     match self.peek() {
                         Some(b',') => self.advance(1),
-                        Some(b']') => {}
-                        _ => return Err(self.err(", or ] after an element")),
+                        Some(c) if c == close => {}
+                        _ => return Err(self.err(after)),
                     }
                 }
             }
@@ -630,5 +624,59 @@ mod tests {
             deep.skip_value(3).unwrap_err().expected,
             "a shallower value"
         );
+    }
+
+    /// An object and an array are skipped by one walk, and each refusal names the container it
+    /// is met in and the offset it is met at: a member past its name, a container left open, a
+    /// close of the other kind. Turned red by a walk that reads an array's elements as members,
+    /// an object's members without their names, or names one container's refusal for the other.
+    #[test]
+    fn skip_value_names_the_container_each_refusal_is_met_in() {
+        for (doc, offset, expected) in [
+            ("{a: 1,", 6, "} closing an object"),
+            ("[1,", 3, "] closing an array"),
+            ("{a: 1]", 5, ", or } after a member"),
+            ("[1}", 2, ", or ] after an element"),
+            ("{a 1}", 3, ": after a member name"),
+            ("[a: 1]", 1, "a value"),
+            ("{1: 2}", 1, "a member name"),
+        ] {
+            let refused = Lexer::new(doc).skip_value(8).unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, expected),
+                "{doc}"
+            );
+        }
+        let mut both = Lexer::new("[{a: []}, {}, [{b: {}}]] x");
+        both.skip_value(8).unwrap();
+        assert_eq!(both.pos(), 24);
+    }
+
+    /// A string decodes to its text with each escape's value in its place, and a malformed
+    /// UTF-8 sequence is refused at its lead byte, a continuation byte past a whole character at
+    /// that character's. Turned red by a walk that refuses a sequence at the byte its check
+    /// stopped at rather than at the character it belongs to.
+    #[test]
+    fn a_malformed_sequence_in_a_string_is_refused_at_its_lead() {
+        let s = Lexer::new("'ab\\u00e9cd\\nef'").string().unwrap();
+        let mut room = Fixed::<16>::new();
+        s.decode_into(&mut room).unwrap();
+        assert_eq!(room.as_str(), "ab\u{e9}cd\nef");
+
+        for (bytes, offset) in [
+            (&b"'a\xC3\xA9\x80'"[..], 2),
+            (&b"'a\x80'"[..], 1),
+            (&b"'ab\xFF'"[..], 3),
+            (&b"'\xE2\x82x'"[..], 1),
+            (&b"'\\n\x80'"[..], 3),
+        ] {
+            let refused = Lexer::from_bytes(bytes).string().unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, "valid UTF-8"),
+                "{bytes:?}"
+            );
+        }
     }
 }

@@ -62,21 +62,62 @@
 /// The version of the stamp's own format, written as `schema`.
 pub const SCHEMA: u32 = 1;
 
-/// The owner name of the note, as ELF writes it: NUL included in `namesz`.
-pub const NOTE_OWNER: &str = "wz";
+/// The owner name of the notes as a literal, so that the sections' names, which an attribute
+/// states, are built from the one spelling. A reader of the artifact reads it, so it is spelled in
+/// the public namespace of wz's interfaces (`zext`).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __note_owner {
+    () => {
+        "zext"
+    };
+}
 
-/// The note type of an ABI stamp. A reader that finds another type under the owner `wz` skips it.
+/// The name of the section a note of the kind given lives in, as a literal a `link_section`
+/// attribute takes: `.note.<owner>.abi` or `.note.<owner>.facts`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __note_section {
+    (abi) => {
+        concat!(".note.", $crate::__note_owner!(), ".abi")
+    };
+    (facts) => {
+        concat!(".note.", $crate::__note_owner!(), ".facts")
+    };
+}
+
+/// The owner name of the note, as ELF writes it: NUL included in `namesz`.
+pub const NOTE_OWNER: &str = crate::__note_owner!();
+
+/// The owner field of a note: the name, its NUL and the zeros that bring it to a multiple of four,
+/// which an ELF note requires.
+const OWNER_FIELD: usize = (NOTE_OWNER.len() + 1).div_ceil(4) * 4;
+
+/// [`NOTE_OWNER`] laid out as [`OWNER_FIELD`] bytes.
+const fn owner_field() -> [u8; OWNER_FIELD] {
+    let mut field = [0u8; OWNER_FIELD];
+    let owner = NOTE_OWNER.as_bytes();
+    let mut i = 0;
+    while i < owner.len() {
+        field[i] = owner[i];
+        i += 1;
+    }
+    field
+}
+
+/// The note type of an ABI stamp. A reader that finds another type under the owner
+/// [`NOTE_OWNER`] skips it.
 pub const NOTE_TYPE_ABI_STAMP: u32 = 1;
 
 /// The section the note lives in.
-pub const NOTE_SECTION: &str = ".note.wz.abi";
+pub const NOTE_SECTION: &str = crate::__note_section!(abi);
 
 /// The note type of a facts note: what this build contains that a reader cannot learn by running
 /// it, as named lists of words (the driver roles an executable plays).
 pub const NOTE_TYPE_FACTS: u32 = 2;
 
 /// The section the facts note lives in.
-pub const FACTS_SECTION: &str = ".note.wz.facts";
+pub const FACTS_SECTION: &str = crate::__note_section!(facts);
 
 /// What a word may be made of. The writer does no escaping, so this is what keeps the object
 /// parseable.
@@ -214,8 +255,8 @@ pub const fn desc_size(json_len: usize) -> usize {
     (json_len + 1).div_ceil(4) * 4
 }
 
-/// One ELF note, laid out as the format has it: three words, the owner padded to four bytes and
-/// the descriptor padded to four.
+/// One ELF note, laid out as the format has it: three words, the owner padded to a multiple of
+/// four bytes and the descriptor padded to four.
 ///
 /// `D` is the padded descriptor size; [`desc_size`] computes it from the object's length, and
 /// [`stamp!`] is the one place that does.
@@ -224,7 +265,7 @@ pub struct Note<const D: usize> {
     namesz: u32,
     descsz: u32,
     kind: u32,
-    name: [u8; 4],
+    name: [u8; OWNER_FIELD],
     desc: [u8; D],
 }
 
@@ -242,7 +283,7 @@ impl<const D: usize> Note<D> {
             namesz: (NOTE_OWNER.len() + 1) as u32,
             descsz: (len + 1) as u32,
             kind: NOTE_TYPE_ABI_STAMP,
-            name: [b'w', b'z', 0, 0],
+            name: owner_field(),
             desc,
         }
     }
@@ -259,7 +300,7 @@ impl<const D: usize> Note<D> {
             namesz: (NOTE_OWNER.len() + 1) as u32,
             descsz: (len + 1) as u32,
             kind: NOTE_TYPE_FACTS,
-            name: [b'w', b'z', 0, 0],
+            name: owner_field(),
             desc,
         }
     }
@@ -299,7 +340,7 @@ macro_rules! stamp {
                 const LAYOUT: &[(&str, bool)] = &[ $( ($key, $value) ),* ];
                 const LEN: usize = $crate::json_len($family, $revision, LAYOUT);
                 #[used]
-                #[link_section = ".note.wz.abi"]
+                #[link_section = $crate::__note_section!(abi)]
                 static ABI_STAMP: $crate::Note<{ $crate::desc_size(LEN) }> =
                     $crate::Note::new($family, $revision, LAYOUT);
             };
@@ -323,7 +364,7 @@ macro_rules! facts {
                 const LISTS: &[(&str, &[&str])] = &[ $( ($name, $words) ),* ];
                 const LEN: usize = $crate::facts_len(LISTS);
                 #[used]
-                #[link_section = ".note.wz.facts"]
+                #[link_section = $crate::__note_section!(facts)]
                 static BUILD_FACTS: $crate::Note<{ $crate::desc_size(LEN) }> =
                     $crate::Note::new_facts(LISTS);
             };
@@ -399,7 +440,7 @@ pub fn read_facts(elf: &[u8]) -> Result<Option<Facts<'_>>, ReadError> {
         let desc = section.get(desc_at..desc_end).ok_or(ReadError::Malformed)?;
         // In bounds: the owner ends before the descriptor starts.
         let name = &section[name_at..name_end];
-        if name == b"wz\0" && kind == NOTE_TYPE_FACTS {
+        if name.strip_suffix(&[0]) == Some(NOTE_OWNER.as_bytes()) && kind == NOTE_TYPE_FACTS {
             if found.is_some() {
                 return Err(ReadError::Malformed);
             }
@@ -702,6 +743,22 @@ mod tests {
         );
     }
 
+    // The literals are what a reader of an artifact matches, so the test states them rather than
+    // deriving them from the items it checks.
+    #[test]
+    fn the_notes_are_owned_and_placed_under_the_zext_name() {
+        assert_eq!(NOTE_OWNER, "zext");
+        assert_eq!(NOTE_SECTION, ".note.zext.abi");
+        assert_eq!(FACTS_SECTION, ".note.zext.facts");
+        const LEN: usize = json_len("capi-c", 6, &[]);
+        let note = Note::<{ desc_size(LEN) }>::new("capi-c", 6, &[]);
+        assert_eq!(note.namesz, 5);
+        assert_eq!(note.name, *b"zext\0\0\0\0");
+        const FACTS: usize = facts_len(&[]);
+        let facts = Note::<{ desc_size(FACTS) }>::new_facts(&[]);
+        assert_eq!(facts.name, note.name);
+    }
+
     #[test]
     fn the_descriptor_is_padded_to_four_and_the_sizes_say_so() {
         assert_eq!(desc_size(0), 4);
@@ -710,7 +767,7 @@ mod tests {
         const LEN: usize = json_len("capi-c", 6, &[]);
         let note = Note::<{ desc_size(LEN) }>::new("capi-c", 6, &[]);
         assert_eq!(note.descsz as usize, LEN + 1);
-        assert_eq!(note.namesz, 3);
+        assert_eq!(note.namesz as usize, NOTE_OWNER.len() + 1);
         assert_eq!(note.kind, NOTE_TYPE_ABI_STAMP);
         assert_eq!(core::mem::size_of_val(&note) % 4, 0);
         assert_eq!(core::mem::align_of_val(&note), 4);
@@ -784,11 +841,18 @@ mod tests {
         out
     }
 
+    /// [`NOTE_OWNER`] and its NUL, as a note's `namesz` counts it.
+    fn owner() -> std::vec::Vec<u8> {
+        let mut owner = std::vec::Vec::from(NOTE_OWNER.as_bytes());
+        owner.push(0);
+        owner
+    }
+
     /// A facts note of `object`, its descriptor the object and its NUL.
     fn facts_note(big: bool, object: &str) -> std::vec::Vec<u8> {
         let mut desc = std::vec::Vec::from(object.as_bytes());
         desc.push(0);
-        note_bytes(big, b"wz\0", NOTE_TYPE_FACTS, &desc)
+        note_bytes(big, &owner(), NOTE_TYPE_FACTS, &desc)
     }
 
     /// The `sh_type` of a section of plain bytes.
@@ -869,7 +933,7 @@ mod tests {
                 wide,
                 big,
                 &[
-                    (".note.wz.abi", Elf::SHT_NOTE, b"".as_slice()),
+                    (NOTE_SECTION, Elf::SHT_NOTE, b"".as_slice()),
                     (FACTS_SECTION, Elf::SHT_NOTE, section.as_slice()),
                 ],
             );
@@ -890,7 +954,7 @@ mod tests {
         let file = elf(
             true,
             false,
-            &[(".note.wz.abi", Elf::SHT_NOTE, b"".as_slice())],
+            &[(NOTE_SECTION, Elf::SHT_NOTE, b"".as_slice())],
         );
         assert_eq!(read_facts(&file).map(|f| f.is_some()), Ok(false));
         let mut bare = elf(true, false, &[]);
@@ -986,7 +1050,7 @@ mod tests {
     #[test]
     fn a_note_not_of_the_facts_form_is_refused() {
         let refused = |desc: &[u8]| {
-            let note = note_bytes(false, b"wz\0", NOTE_TYPE_FACTS, desc);
+            let note = note_bytes(false, &owner(), NOTE_TYPE_FACTS, desc);
             read_facts(&elf(
                 false,
                 false,

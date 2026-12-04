@@ -580,14 +580,16 @@ impl SessionEngine for SharedSession {
         SharedSession::entity_key_loan(self, row.as_id()?)
     }
 
-    // The registry names its entities by their ids, which the rows it answers are.
-    fn undeclare_entity(&self, row: EntityRow) {
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_entity(self, id);
-        }
+    // The registry names its entities by their ids, which the rows it answers are. An entity no
+    // list holds is one a close let go of, on a closed session.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        let held = row
+            .as_id()
+            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
         // A subscriber's column goes with its row.
         #[cfg(feature = "advanced")]
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {

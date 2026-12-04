@@ -47,9 +47,10 @@ SHF_EXECINSTR = 0x4
 
 DT_NULL, DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH = 0, 1, 14, 15, 29
 
-STAMP_SECTION = ".note.wz.abi"
-FACTS_SECTION = ".note.wz.facts"
-STAMP_OWNER = "wz"
+# The owner of wz's notes and the sections they live in, as crates/wz-abi-stamp writes them.
+STAMP_OWNER = "zext"
+STAMP_SECTION = f".note.{STAMP_OWNER}.abi"
+FACTS_SECTION = f".note.{STAMP_OWNER}.facts"
 STAMP_NOTE_TYPE = 1
 FACTS_NOTE_TYPE = 2
 STAMP_SCHEMA = 1
@@ -215,7 +216,7 @@ def _json_object(note: Note, what: str, keys: set[str]) -> dict:
 def read_abi_stamp(data: bytes) -> dict:
     """The one ABI stamp the file carries, parsed and checked against the stamp's own format.
 
-    Exactly one note of owner `wz` and type 1 must exist, in the section the writer uses; none and
+    Exactly one note of owner `STAMP_OWNER` and type 1 must exist, in the section the writer uses; none and
     two are both errors. The object must have exactly the four keys of schema 1.
     """
     note = _one_wz_note(data, STAMP_NOTE_TYPE, STAMP_SECTION, "ABI stamp", True)
@@ -591,7 +592,7 @@ def _selftest() -> int:
     for cls, order in [(64, "<"), (32, "<"), (64, ">"), (32, ">")]:
         android = struct.pack(order + "I", 36) + b"r30\x00".ljust(60, b"\x00")
         elf = build_test_elf(
-            notes_=[(STAMP_SECTION, "wz", 1, stamp), (FACTS_SECTION, "wz", 2, facts),
+            notes_=[(STAMP_SECTION, STAMP_OWNER, 1, stamp), (FACTS_SECTION, STAMP_OWNER, 2, facts),
                     (ANDROID_NOTE_SECTION, "Android", 1, android)],
             needed=["libc.so.6", "libm.so.6"], soname="libx.so", runpath="$ORIGIN", rpath="/r",
             interp="/lib/ld-linux-aarch64.so.1",
@@ -611,7 +612,7 @@ def _selftest() -> int:
         expect(f"{label}: the android API", got["android_api_note"] == 36)
         expect(f"{label}: the stamp and the facts",
                got["abi_stamp"]["revision"] == 3 and got["facts"] == {"r": ["a", "b"]})
-    plain = build_test_elf(notes_=[(STAMP_SECTION, "wz", 1, stamp)], machine=62)
+    plain = build_test_elf(notes_=[(STAMP_SECTION, STAMP_OWNER, 1, stamp)], machine=62)
     got = describe(plain)
     expect("a file with no dynamic section is static and has nothing needed",
            (got["linking"], got["needed"], got["soname"], got["interpreter"]) == ("static", [], None, None))
@@ -629,12 +630,12 @@ def _selftest() -> int:
     expect("and no further than a newer version the file asks for",
            glibc_floor(["GLIBC_ABI_DT_RELR", "GLIBC_2.38"]) == "GLIBC_2.38")
     for what, broken in [
-        ("two facts notes", build_test_elf(notes_=[(FACTS_SECTION, "wz", 2, facts)] * 2)),
-        ("a facts note in the wrong section", build_test_elf(notes_=[("other", "wz", 2, facts)])),
-        ("a facts note with no NUL", build_test_elf(notes_=[(FACTS_SECTION, "wz", 2, facts[:-1])])),
-        ("a facts note with an extra key", build_test_elf(notes_=[(FACTS_SECTION, "wz", 2, json.dumps(
+        ("two facts notes", build_test_elf(notes_=[(FACTS_SECTION, STAMP_OWNER, 2, facts)] * 2)),
+        ("a facts note in the wrong section", build_test_elf(notes_=[("other", STAMP_OWNER, 2, facts)])),
+        ("a facts note with no NUL", build_test_elf(notes_=[(FACTS_SECTION, STAMP_OWNER, 2, facts[:-1])])),
+        ("a facts note with an extra key", build_test_elf(notes_=[(FACTS_SECTION, STAMP_OWNER, 2, json.dumps(
             {"schema": 1, "lists": {}, "x": 1}).encode() + b"\x00")])),
-        ("a facts note of lists of numbers", build_test_elf(notes_=[(FACTS_SECTION, "wz", 2, json.dumps(
+        ("a facts note of lists of numbers", build_test_elf(notes_=[(FACTS_SECTION, STAMP_OWNER, 2, json.dumps(
             {"schema": 1, "lists": {"r": [1]}}).encode() + b"\x00")])),
     ]:
         try:
@@ -655,7 +656,7 @@ def _selftest() -> int:
         raise AssertionError("selftest: a NEEDED offset outside the table was read")
     for cut in (10, 40, 70):
         try:
-            describe(build_test_elf(notes_=[(STAMP_SECTION, "wz", 1, stamp)], needed=["a.so"])[:cut])
+            describe(build_test_elf(notes_=[(STAMP_SECTION, STAMP_OWNER, 1, stamp)], needed=["a.so"])[:cut])
         except ElfError:
             continue
         raise AssertionError(f"selftest: a file cut at {cut} bytes was described")

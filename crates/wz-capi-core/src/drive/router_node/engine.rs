@@ -639,9 +639,12 @@ impl SessionEngine for RouterState {
     }
 
     // Returns once a subscriber's callback has been let go of after its last call, unless this
-    // thread delivers for the node now (`SinkRelease::wait`).
-    fn undeclare_entity(&self, row: EntityRow) {
-        if let Some((release, key)) = self.retract_entity(row) {
+    // thread delivers for the node now (`SinkRelease::wait`). An entity no map holds is one a
+    // close let go of, on a closed node.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        let retracted = self.retract_entity(row);
+        let held = retracted.is_some();
+        if let Some(Some((release, key))) = retracted {
             release.wait();
             // The key the program was lent goes once the subscription is let go of.
             drop(key);
@@ -649,6 +652,7 @@ impl SessionEngine for RouterState {
         // A subscriber's column goes with its row.
         #[cfg(feature = "advanced")]
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || RouterState::is_closed(self))
     }
 
     // Returns at once: the callback goes with the last call in flight that holds it, and the key
@@ -1198,8 +1202,8 @@ impl RouterState {
     /// Retract the entity `row` names, of whichever kind, and hand back, for a subscription, what
     /// tells when its callback has been let go of and the key the program was lent. The node names its entities by their ids, which
     /// the rows it answers are, and hands every kind its id from one count (`entity_id`), so the id
-    /// is in one map alone.
-    fn retract_entity(&self, row: EntityRow) -> Option<(SinkRelease, Box<str>)> {
+    /// is in one map alone. `None` for a row no map holds.
+    fn retract_entity(&self, row: EntityRow) -> Option<Option<(SinkRelease, Box<str>)>> {
         let id = row.as_id()?;
         let gone = self
             .engine
@@ -1218,7 +1222,7 @@ impl RouterState {
                     release
                 }
             };
-            return Some((release, key));
+            return Some(Some((release, key)));
         }
         let hosted = self
             .engine
@@ -1230,7 +1234,7 @@ impl RouterState {
             self.forwarder.unhost_queryable(host);
             // The key the program was lent goes once the queryable is let go of.
             drop(key);
-            return None;
+            return Some(None);
         }
         let token = self
             .engine
@@ -1238,10 +1242,9 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(host) = token {
-            self.undeclare_token(host);
-        }
-        None
+        let host = token?;
+        self.undeclare_token(host);
+        Some(None)
     }
 
     /// A liveliness subscriber of the program's, of the node's own face.

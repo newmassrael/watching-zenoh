@@ -498,11 +498,15 @@ mod tests {
             ..AdminSession::default()
         }];
         let locators = vec![String::from("udp/10.0.0.1:7447")];
+        let surface = alloc::format!(
+            "@/a1b2/peer/{}",
+            wz_session_core::wz_root::ADMIN_SURFACE_LEG
+        );
         for keyexpr in [
             "@/a1b2/peer/**",
             "@/a1b2/peer",
             "@/a1b2/peer/config",
-            "@/a1b2/peer/wz/surface",
+            surface.as_str(),
             "@/ffff/peer/**",
         ] {
             let mut heap = Recorder::default();

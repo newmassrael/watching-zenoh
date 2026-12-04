@@ -122,21 +122,52 @@ pub(crate) unsafe fn entity_of<'a>(block: *const core::ffi::c_void) -> Option<&'
 
 /// The one release of every entity kind's block: the entity undeclared, which returns once its
 /// callback has been let go of as the engine's undeclaration does, and the block's count of the
-/// engine given back. The caller nulls the block after ([`crate::abi::obj_drop`]).
+/// engine given back. The caller nulls the block after ([`crate::abi::obj_retire`]). Answers
+/// what the undeclaration found ([`retraction_code`]).
 ///
 /// # Safety
 /// `block` is an entity's owned block holding a live handle, let go of once, here.
-pub(crate) unsafe fn release_entity_handle(block: *mut u8) {
+pub(crate) unsafe fn release_entity_handle(block: *mut u8) -> crate::result::ZResult {
     // SAFETY: the caller's: the block holds a live handle, read out once and not used after.
     let handle = unsafe { block.cast::<EntityHandle>().read() };
-    handle
-        .engine
-        .undeclare_entity(EntityRow::from_bits(handle.row.get()));
+    retraction_code(
+        handle
+            .engine
+            .undeclare_entity(EntityRow::from_bits(handle.row.get())),
+    )
+}
+
+/// The code an undeclaration answers for what it found, zenoh-pico's: an entity a close had ended
+/// is `Z_ERR_SESSION_CLOSED`, as its undeclaration answers on a session no longer open
+/// (`vendor/zenoh-pico/src/net/primitives.c` @ `return _Z_ERR_SESSION_CLOSED;`), and one the
+/// session holds no row of is `Z_ERR_ENTITY_UNKNOWN`.
+pub(crate) fn retraction_code(found: wz_capi_port::Retraction) -> crate::result::ZResult {
+    match found {
+        wz_capi_port::Retraction::Retracted => crate::result::Z_OK,
+        wz_capi_port::Retraction::Closed => crate::result::Z_ERR_SESSION_CLOSED,
+        wz_capi_port::Retraction::Unknown => crate::result::Z_ERR_ENTITY_UNKNOWN,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each finding of an undeclaration answers its own code, a closed session's apart from an
+    /// unknown entity's.
+    #[test]
+    fn an_undeclaration_answers_the_code_of_what_it_found() {
+        use wz_capi_port::Retraction;
+        assert_eq!(retraction_code(Retraction::Retracted), crate::result::Z_OK);
+        assert_eq!(
+            retraction_code(Retraction::Closed),
+            crate::result::Z_ERR_SESSION_CLOSED
+        );
+        assert_eq!(
+            retraction_code(Retraction::Unknown),
+            crate::result::Z_ERR_ENTITY_UNKNOWN
+        );
+    }
 
     /// A handle leads with its engine, so the families' null check reads it in the block's first
     /// word, and fits the smallest block of a kind it is written into.

@@ -135,7 +135,7 @@ use wz_session_core::json::escape_into;
 use wz_session_core::json5::{number_as_u64, Json5Value};
 use wz_session_core::limit_binding::{LimitValue, Quota, UNBOUNDED};
 use wz_session_core::limits::{RuntimeLimits, RUNTIME_LIMITS, SESSION_LIMITS};
-use wz_session_core::policy_document::{EXT_MEMBER, RETIRED_MEMBER};
+use wz_session_core::policy_document::EXT_MEMBER;
 // R2652 — the ACL subject axis `link_protocols` is TYPED in the retained inputs,
 // because upstream types it too; the reader therefore names the enum rather than
 // carrying protocol text it has already validated.
@@ -5347,14 +5347,11 @@ fn names_key_ids(path: &str) -> bool {
 /// Taken by the member's key and not by the leaf path: a top-level key spelled `"zext/policies"`
 /// is no member, stays in the document and is judged there as the key zenoh does not have. A
 /// `null` is zenoh's spelling of a member left unset ([`honoured`]), so a `zext: null` states
-/// nothing; every other value is kept, a second member included, for the resolution to judge. A
-/// member under [`RETIRED_MEMBER`] is taken too, whatever it holds, for the resolution to refuse
-/// by the name of the member that is read rather than for the boundary to report as a key zenoh
-/// does not have.
+/// nothing; every other value is kept, a second member included, for the resolution to judge.
 fn take_ext_member(members: &mut Vec<(String, Json5Value)>) -> Json5Value {
     let (member, zenoh): (Vec<_>, Vec<_>) = core::mem::take(members)
         .into_iter()
-        .partition(|(key, _)| key == EXT_MEMBER || key == RETIRED_MEMBER);
+        .partition(|(key, _)| key == EXT_MEMBER);
     *members = zenoh;
     Json5Value::Object(
         member
@@ -15709,33 +15706,6 @@ mod wz_member_tests {
             );
             let text = error.to_string();
             assert!(text.contains(named), "{text}");
-        }
-    }
-
-    /// A document that states the member under its retired name fails the ingest whatever that
-    /// member holds, `null` too, and the refusal names the member that is read; no path below the
-    /// retired name is one the open reads. Turned red by a `take_ext_member` that leaves the
-    /// retired name to the boundary, which would report it as a key zenoh does not have.
-    #[test]
-    fn the_retired_member_fails_the_ingest_naming_the_member_read() {
-        for document in [
-            r#"{ mode: "peer", wz: { policies: { "key-set": "open" } } }"#,
-            "{ wz: {} }",
-            "{ wz: null }",
-            r#"{ zext: { policies: { "key-set": "open" } }, wz: {} }"#,
-        ] {
-            let error = ZenohNodeConfig::from_json5(document).unwrap_err();
-            assert!(
-                matches!(error, ConfigIngestError::PoliciesRefused { .. }),
-                "{document}: {error:?}"
-            );
-            let text = error.to_string();
-            assert!(text.starts_with("the `zext` member is refused: "), "{text}");
-            assert!(text.contains("states the member `wz`"), "{text}");
-            assert!(text.contains("belong in the member `zext`"), "{text}");
-        }
-        for path in ["wz", "wz/profile", "wz/policies", "wz/limits", "wz/key-ids"] {
-            assert!(!ext_member_path_is_read(path), "{path}");
         }
     }
 

@@ -77,7 +77,7 @@ ZENOHD_VERSION="${ZENOHD_VERSION:-1.10.2}"
 #
 # R2229 introduced this derivation reading GitHub's contents API. That fails on
 # the hosted runner: `gh` needs `GH_TOKEN`, the build step's env carries only
-# `ZENOHD_ALLOW_CLONE` (then the opt-in to the clone), so the call runs unauthenticated, returns nothing, and
+# the then opt-in to the clone, so the call runs unauthenticated, returns nothing, and
 # the hard error below fires. MEASURED on run 33399557876 — and it takes the
 # WHOLE cross-impl job with it, so hosted Layer Z never runs at all. Layer Z was
 # being read as "red because of the config surface" while it was not executing.
@@ -249,8 +249,8 @@ zenohd_names_the_pin() {
 #
 # Which tree an oracle was built from used to depend on what the machine held. A machine with
 # a cargo git checkout of zenoh took that checkout first; cargo fetches no tags into it, so it
-# cannot name the pin (R2665 above), and the script stopped there unless ZENOHD_ALLOW_CLONE=1
-# was set -- even on a machine whose store already held the sealed clone of the pinned tag.
+# cannot name the pin (R2665 above), and the script stopped there unless the clone was opted
+# into -- even on a machine whose store already held the sealed clone of the pinned tag.
 # Measured 2026-12-04: one build machine of the fleet had such a checkout and refused every
 # Layer Qa, Qza and Qzp run sent to it, while the machine beside it built the same oracle; the
 # lane's verdict was a function of where bx placed it.
@@ -262,7 +262,7 @@ zenohd_names_the_pin() {
 #      the pinned tag, then each cargo git checkout that carries zenohd. A tree that cannot
 #      name the pin is passed over and said so, not fatal.
 #   3. Otherwise a shallow clone of the pinned tag, made once into the store and sealed only
-#      once it names the pin. This was opt-in (ZENOHD_ALLOW_CLONE) so that a developer's
+#      once it names the pin. This was once opt-in so that a developer's
 #      machine would not pay a clone; since R3978 a checkout cannot be used anyway, and the
 #      clone is made once per machine, so the opt-in bought nothing but the divergence.
 # Source B (crates.io) is taken only when asked, with ZENOHD_FORCE_CRATES_IO=1: it yields no

@@ -37,6 +37,9 @@ promises those levels will be held to.
 | `DeclarationReplicaService.tla` | 1, promise | What a peer reached through a face or a group may rely on of a session's declarations: told the state once while its destination is up, then every change of a row its link set admits; with the exclusion switch, a told peer holds exactly that state and never an entity without its key expression |
 | `DeclarationReplicas.tla` | 2, protocol | How the session keeps it (`docs/design/d4-declarations-once.md`): one fan-out over the destinations the admit predicate passes, one transfer when a destination comes up, a refusing destination excluded under the switch. `Refines` checks it against the promise |
 | `DeclarationReplicas*.cfg` | bounded exploration | Two destinations, one key expression, two entities (one limited to one destination), five operations; one configuration per part taken out |
+| `EntityLifecycleService.tla` | 1, promise | What a C program of the zenoh-pico preset may rely on of the life of what it declares, calls made from several threads and from inside a callback: no callback after an end returned, each closure dropped once after its last call, an undeclaration or a close inside a callback that returns, and the answer of each refused call (OK, CLOSED, UNKNOWN) |
+| `EntityLifecycles.tla` | 2, protocol | How the target structure of `docs/c-abi-architecture.md` keeps it: one door of the sans-I/O core that takes each end once, the core's outputs only for live rows, the row's latch of calls, the drop at its last release, the close as an ask answered later. `Refines` checks it against the promise |
+| `EntityLifecycles*.cfg` | bounded exploration | Two threads, a subscriber and a get, calls nested two deep; the handles' answers on one thread with a publisher; the form that waits inside a callback with two subscribers; one configuration per part taken out |
 | `models.json` | manifest | Every module and configuration, in the format of SCE's `schemas/sce-formal-models.v1.schema.json` (`"v": 1`, no tool pin) |
 
 ## 2. Each part of the query's Final has a configuration that fails without it
@@ -201,6 +204,7 @@ built.
 | `SecondLinkService` | `OneRoute` between two nodes that dial each other at once: one link carries, so samples and declarations between them travel one chain and none is seen twice | `SecondLinks` |
 | `FaceCollisionService` | `OneRoute` at a router: at most one face to a node, and the routing graph holds a link to it exactly while one is held | `FaceCollisions` |
 | `FragmentPacingService` | `TimelyLink`, in part: `BoundedDelay` bounds the delay a paced writer adds to a datagram by the gap, a part of what a link must keep within the lease | `FragmentPacing` |
+| `EntityLifecycleService` | SESSION and GONE, at the grain of a call's begin and return: what runs while an undeclaration or a close waits, an end asked inside a callback, the closure's drop, the answers of refused calls; checked by hand, not by a mapping | `EntityLifecycles` |
 | `E2eCounterService` | none: end-to-end protection is past the pico preset; it makes the losses SAMPLES allows countable to the application that reads the payload | `E2eCounters` |
 
 Not modelled: a liveliness subscriber's history and the liveliness get; consolidation, except
@@ -251,6 +255,107 @@ and is compiled only where the pacing policy is reachable), the Interests a peer
 transfer), the caller's refusal where a declaration fails whole (local admission, a client's one
 destination), and the queue a send waits in. A destination's refusal undoes nothing elsewhere, in
 the model as in the engine.
+
+### The life of what a program declares (2026-12-04)
+
+The first promise of the SCE and thin-seam conversion of the zenoh-pico preset, written for the
+place most fixes of the cooperative engine landed (a drop, a lock, a query's end, a close, a
+callback) and where a program of the DLL sees a use after free, a deadlock or a callback after its
+undeclaration. `EntityLifecycleService` is at the grain of the C API and names no mechanism;
+`EntityLifecycles` is the structure the architecture aims at, not the code of today: one door of
+the sans-I/O core through which every input passes and which takes each end once, the core's
+outputs handed out only for a live row, the row's latch of calls in flight, the closure dropped at
+the latch's last release, and an undeclaration and a close as asks the façade answers later
+(`docs/c-abi-architecture.md`, P11 and section 8.5; `docs/c-abi-migration/sce-seam.md`, section
+4.6). It refines the SESSION and GONE clauses of `PicoApiService`, whose undeclaration is one step,
+by hand and not by a check: no mapping of the API promise's samples and queries onto this module
+is written.
+
+The promise chooses where zenoh-pico 1.10.2 is not what a program should rely on: an undeclaration
+or a close made inside a callback returns (zenoh-pico's waits for that callback, which waits for it,
+and never returns with threads), and an undeclaration of what a close ended waits as one made
+before the close does (zenoh-pico's answers `_Z_ERR_SESSION_CLOSED` at once, with callbacks still
+running). Its form `InsideWaits` says whether a call made inside a callback waits for the calls of
+other threads: `FALSE` (no wait, the closure's drop is the program's signal) needs nothing of the
+program; `TRUE` (the rule of section 8.5) needs the program never to make two threads wait for each
+other, and without that order a close in one callback and an undeclaration in another wait for
+ever.
+
+Decided on 2026-12-04, under the owner's delegation:
+
+1. The promise is the form `InsideWaits = FALSE`. A wait for callbacks is not made from inside a
+   callback, for the reason a thread does not join itself (POSIX `pthread_join` of the calling
+   thread answers `EDEADLK`) and a grace period is not waited from inside a read-side section
+   (Linux RCU: `synchronize_rcu` there deadlocks, `call_rcu` defers the free). The free is deferred
+   to the last release of the row's latch, which asks no order of the program. The form `TRUE`
+   stays as the configuration that shows why it is not the promise. Section 8.5 of
+   `docs/c-abi-architecture.md` states that form for an undeclaration and is to be amended by the
+   lane that owns that file.
+2. An undeclaration of what a close ended waits as one made before the close does, then answers
+   CLOSED. Its return is the point after which no call of the row runs (linearizability, Herlihy
+   and Wing, 1990), whichever call ended the row; zenoh-pico's answer at once leaves a program no
+   point at which it may free the callback's context.
+3. A declaration on a session whose close has begun answers `_Z_ERR_SESSION_CLOSED`, which names
+   the cause. zenoh-pico 1.10.2 answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` there; the preset states
+   this difference rather than copying it.
+
+| Part (constant) | What it keeps | Without it TLC is to find | Promise |
+|---|---|---|---|
+| `StopAtEnd` | the core hands out no call of a row whose end it took | a call begun after the undeclaration returned (`NothingAfterEnd`) | broken |
+| `LatchWait` | an end returns once its rows' latches count no call and their closures are dropped | an undeclaration returned before its closure was dropped (`NothingAfterEnd`) | broken |
+| `InsideSkips` | on a thread inside a callback the wait leaves out that thread's own calls | a close made inside a subscriber's own callback never returning (`Ends`), as zenoh-pico's sync group waits | broken |
+| `LastRelease` | a closure is dropped once no call of its row runs | a closure dropped while the callback that undeclared its row runs (`DropAfterCalls`) | broken |
+| `EndOnce` | the door takes the end of a row once | a closure dropped twice: the close sweeping a row an undeclaration took, a timeout after a Final (`DropOnce`) | broken |
+| `RefuseClosed` | the door refuses a declaration once a close has begun | a live row in a closed session (`ClosedHoldsNothing`) | broken |
+
+`Ends` (every undeclaration and close returns, every drop owed is made, every get ends) holds under
+`LiveSpec`, fails without its fairness, and fails in the form `InsideWaits` without `ProgramOrder`.
+A row's callback is called at most `MaxCalls` times: a callback re-entered for ever on its own
+thread never returns, which no fairness of one return excludes.
+
+Run by hand with TLC 1.7.4 on 2026-12-04, outside the judge (`-lncheck final`, 12 workers):
+
+| Configuration | Exit | Distinct states | Found |
+|---|---|---|---|
+| `EntityLifecycles.cfg` | 0 | 87985 | no violation, `Refines` and `Ends` hold (3 min 10 s) |
+| `EntityLifecycles_handles.cfg` | 0 | 17168 | no violation |
+| `EntityLifecycles_inside_waits.cfg` | 0 | 22180 | no violation |
+| `EntityLifecycles_without_fairness.cfg` | 13 | 3419 | `Ends` |
+| `EntityLifecycles_inside_waits_without_program_order.cfg` | 13 | 22360 | `Ends` |
+| `EntityLifecycles_without_stop_at_end.cfg` | 12 | 102 | `NothingAfterEnd` |
+| `EntityLifecycles_without_latch_wait.cfg` | 12 | 142 | `NothingAfterEnd` |
+| `EntityLifecycles_without_inside_skips.cfg` | 13 | 62 | `Ends` |
+| `EntityLifecycles_without_last_release.cfg` | 12 | 69 | `DropAfterCalls` |
+| `EntityLifecycles_without_end_once.cfg` | 12 | 724 | `DropOnce` |
+| `EntityLifecycles_without_refuse_closed.cfg` | 12 | 116 | `ClosedHoldsNothing` |
+
+Each of the six configurations with a part taken out, run again with `Refines` alone as the judge
+does, answers 13: the promise is broken without each part.
+
+Candidate defects: where today's code is believed to differ from the promise, read on `origin/main`
+at `2ce0c67a4d`. None is verified by a test or a run; each is a lead for the code's owners.
+
+- `crates/wz-capi-pico/src/abi.rs:566` (`obj_drop`), the body of `z_undeclare_subscriber`
+  (`crates/wz-capi-pico/src/pubsub.rs:4496`) and of every undeclaration `retire_doors!` makes:
+  answers `Z_OK` for a gravestone and after the session's close, where the promise and zenoh-pico
+  answer UNKNOWN (`_Z_ERR_ENTITY_UNKNOWN`) and CLOSED (`_Z_ERR_SESSION_CLOSED`).
+- `crates/wz-capi-coop/src/engine.rs:14331` (`undeclare_row`, `None => {}`): an undeclaration whose
+  row a close already took out of its table returns at once, with no wait for a call of the row
+  running on another thread and before its closure is dropped; the promise waits there as before
+  the close (`NothingAfterEnd`). zenoh-pico also returns at once there.
+- `crates/wz-capi-coop/src/engine.rs:14385` (`wait_for_let_go`: `delivers_here`) and
+  `crates/wz-capi-pico/src/ffi.rs:449` (`wait_at_most`: `InCallback::here`): the code keeps the form
+  `InsideWaits = FALSE` (no wait on any thread inside a callback), where
+  `docs/c-abi-architecture.md` section 8.5 states the form `TRUE`, which the model shows can wait
+  for ever without an order of the program. One of the two is to change.
+- `crates/wz-capi-pico/src/ffi.rs:449` with `crates/wz-capi-pico/src/session.rs:5291`: the door's
+  wait for a session's closures is skipped on a thread inside a callback of any session, not only
+  of the one closed, so a close of one session made in a callback of another may return before the
+  closures of the first are dropped (two sessions, outside the model).
+
+Not modelled: a query a queryable keeps, a background declaration, matching and connectivity
+listeners and the advanced entities (whose rows keep the same promise), a get's cancellation, two
+sessions, the samples and replies themselves.
 
 ## 3. The judge is SCE's, and the SCE revision wz pins cannot run it on this manifest
 

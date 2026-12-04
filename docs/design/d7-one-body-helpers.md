@@ -155,9 +155,10 @@ To be measured one by one, and kept only where the reading falls:
 Out of this lane, and why (twin at `8c855be70c`):
 
 - `<alloc::raw_vec::RawVecInner>::finish_grow`, 7 copies, 926 bytes past the largest: one copy
-  per crate that grows a vector, which no code of wz merges. It goes to the link stage's
-  identical-code folding lane (which folds the byte-identical copies), and leaves with section 9's
-  growing vectors.
+  per crate that grows a vector, which no code of wz merges. The copies are not byte-identical
+  (each holds its crate's element size as a constant), so the link stage's identical-code folding
+  does not take them either (`docs/design/icf-link-folding.md`, section 3); they leave with
+  section 9's growing vectors.
 - `<wz_codecs::ext_entry::ExtEntryWire>::write_source_in` (3, 286), `write_parts_in` (2, 187)
   and `<wz_codecs::ext_entry::ExtEntryView>::read_with` (2, 209): codec bodies SCE's generator
   prints, one per sink or admission they are written for. They are SCE's to make one body
