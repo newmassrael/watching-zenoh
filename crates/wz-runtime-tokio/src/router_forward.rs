@@ -433,7 +433,7 @@ use crate::routing_region::{
     hat_kind, regions_of, GatewayView, HatKind, InterRegionFilter, RegionMap,
 };
 use wz_session_core::encoded_push::{RelayPush, Rewrite};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
 use wz_session_core::sink::SampleView;
@@ -3503,7 +3503,7 @@ struct LocalNamespace {
 /// The handler of a queryable a host registered on the router: the shape the session's own
 /// `declare_queryable` takes (`Send`, so that a router shared between threads can run it from any
 /// of them).
-pub(crate) type HostedQueryHandler = Box<dyn FnMut(&dyn QueryView, &mut dyn ReplyOut) + Send>;
+pub(crate) type HostedQueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
 
 /// The handler of a subscriber a host registered on the router (see [`HostedQueryHandler`]).
 pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&dyn SampleView) + Send>;
@@ -4850,6 +4850,12 @@ impl RouterForwarder {
         } else {
             &full
         };
+        // The queryable is shown who asks as the link proved it, as the slot profile's dispatch
+        // shows it.
+        let view = wz_session_core::query_sink::QueryRef {
+            requester,
+            ..view.record()
+        };
         // Each reply leaves as the handler makes it, under the tables taken for reading for that
         // send alone: nothing is held between two replies, so no count of rows bounds how many
         // one query has, as zenoh-pico's queryable sends each at the call.
@@ -4867,23 +4873,16 @@ impl RouterForwarder {
                 },
             );
             let mut responder = QueryResponder::new(
-                full.rid(),
-                view.keyexpr().to_string(),
+                view.rid,
+                view.keyexpr.to_string(),
                 record.accept,
-                view.qos(),
+                view.qos,
                 &mut replies,
             );
             let previous = HOSTED_QUERY.with(|current| current.replace(Some(record.clone())));
-            // The queryable is shown who asks as the link proved it, as the slot profile's
-            // dispatch shows it.
-            let proven = wz_session_core::query_sink::ProvenQuery {
-                inner: view,
-                peer: requester,
-                encoding: None,
-            };
             // A handler that is already running on this thread (it asks a query its own
             // pattern answers) is not called again: it would wait for itself.
-            let _ = handler.call(|h| h(&proven, &mut responder));
+            let _ = handler.call(|h| h(&view, &mut responder));
             HOSTED_QUERY.with(|current| *current.borrow_mut() = previous);
         }
         // The handler has returned: its hold is let go, and the branch ends with the last.
@@ -12968,7 +12967,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // R311y834 — the acceptance is read off the query's own selector parameters, as the
         // requester's gate reads them; a query with none keeps the guarantee.
         let accept = wz_session_core::reply_acceptance::ReplyKeyExpr::from_parameter_bytes(
-            view.parameters(),
+            view.record().parameters,
         );
         let mut dispatched = 0;
         // The whole query, which each job carries: its call shows it under the key it names.
@@ -12993,7 +12992,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             let qid = self.pending.guard().allocate(LOCAL_FACE, fan, deadline);
             let record = Arc::new(HeldRecord {
                 qid,
-                keyexpr: view.keyexpr().to_owned(),
+                keyexpr: view.record().keyexpr.to_owned(),
                 namespaced: *namespaced,
                 accept,
                 reliable,
@@ -24497,7 +24496,7 @@ mod tests {
         fwd.host_queryable(
             "zenoh/q",
             true,
-            Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 kept.lock().unwrap().push(view.keyexpr().to_owned());
                 let _ = out.send(AnswerParts::put(b"answer"));
             }),
@@ -24552,7 +24551,7 @@ mod tests {
         fwd.register_local_queryable(
             "ext/ns/admin/**",
             true,
-            Box::new(move |view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 kept.lock().unwrap().push(view.keyexpr().to_owned());
             }),
         );
@@ -27460,7 +27459,7 @@ mod tests {
     /// routed with the tables held for reading, and the callback was called inside that route.
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_declare_while_its_session_asks() {
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
         use wz_session_core::sink::SampleView;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -27469,7 +27468,7 @@ mod tests {
         fwd.host_queryable(
             "demo/q",
             false,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
                 let _ = done.lock().unwrap().send(());
             }),
@@ -27499,7 +27498,7 @@ mod tests {
     /// the queryables once its own state is let go (`zenoh/src/api/session.rs` @ `drop(state);`).
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_ask_and_declare_while_a_face_routes_to_it() {
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
         use wz_session_core::sink::SampleView;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
@@ -27511,7 +27510,7 @@ mod tests {
         let inner = fwd.host_queryable(
             "demo/inner",
             false,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 declaring.register_local_subscriber(
                     "demo/declared/**",
                     Box::new(|_: &dyn SampleView| {}),
@@ -27525,7 +27524,7 @@ mod tests {
         fwd.host_queryable(
             "demo/outer",
             false,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 let request = wz_session_core::request_build::build_request_query(
                     2,
                     wz_session_core::wire_key::WireKey::literal("demo/inner")
@@ -27579,7 +27578,7 @@ mod tests {
     /// waits for the route of the other query.
     #[test]
     fn callbacks_of_the_nodes_own_queryables_on_two_threads_may_both_declare() {
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
         use wz_session_core::sink::SampleView;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
@@ -27589,7 +27588,7 @@ mod tests {
             fwd.host_queryable(
                 key,
                 false,
-                Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+                Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                     inner.register_local_subscriber(
                         "demo/declared/**",
                         Box::new(|_: &dyn SampleView| {}),
@@ -30747,7 +30746,7 @@ mod tests {
                 keyexpr,
                 true,
                 origin,
-                Box::new(move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+                Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                     kept.lock().unwrap().push(view.keyexpr().to_owned());
                     let _ = out.send(AnswerParts::put(b"answer"));
                 }),
@@ -31732,7 +31731,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 let _ = out.send(AnswerParts::put(b"now"));
             }),
         );
@@ -31757,7 +31756,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
                 *keeper.lock().unwrap() = held;
             }),
@@ -31802,7 +31801,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
                 *keeper.lock().unwrap() = held;
             }),
@@ -31869,7 +31868,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(|_view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            Box::new(|_view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 for _ in 0..10 {
                     let _ = out.send(AnswerParts::put(b"now"));
                 }
@@ -31898,7 +31897,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(move |_view: &dyn QueryView, _out: &mut dyn ReplyOut| {
+            Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 let held = router.upgrade().and_then(|fwd| fwd.hold_current_query());
                 *keeper.lock().unwrap() = held;
             }),
@@ -31983,7 +31982,7 @@ mod tests {
         fwd.host_queryable(
             "demo/h",
             true,
-            Box::new(|_view: &dyn QueryView, _out: &mut dyn ReplyOut| {}),
+            Box::new(|_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {}),
         );
         assert!(fwd.matching(queryables, "demo/h", Locality::SessionLocal));
         assert!(!fwd.matching(queryables, "demo/h", Locality::Remote));
@@ -33232,7 +33231,7 @@ mod tests {
     /// against a regression that removes the `local_queryables` fold).
     #[test]
     fn local_queryable_folds_into_the_cross_tier_qabl_derive() {
-        use wz_session_core::query_sink::{QueryView, ReplyOut};
+        use wz_session_core::query_sink::{QueryRef, ReplyOut};
         let fwd = RouterForwarder::new(zid(0x01));
         let key = "@/self/router/**";
         // Before registration: neither the derive set nor the merged info holds it.
@@ -33246,7 +33245,7 @@ mod tests {
                 .derived_cross_tier_qabl_info(tier, key)
                 .is_none());
         }
-        let handler: HostedQueryHandler = Box::new(|_v: &dyn QueryView, _o: &mut dyn ReplyOut| {});
+        let handler: HostedQueryHandler = Box::new(|_v: &QueryRef<'_>, _o: &mut dyn ReplyOut| {});
         fwd.register_local_queryable(key, true, handler);
         // After: BOTH meshes carry it in the re-advertise SSOT + the merged info
         // (the fold; without it a startup-registered admin qabl is unreachable by a
@@ -35001,8 +35000,8 @@ mod tests {
             fwd.host_queryable(
                 "demo/q",
                 false,
-                Box::new(move |view: &dyn QueryView, _out: &mut dyn ReplyOut| {
-                    let stack = view.ts_stack().expect("a stack");
+                Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
+                    let stack = view.ts_stack.expect("a stack");
                     handler_seen.lock().unwrap().push(points(stack));
                 }),
             );

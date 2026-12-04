@@ -597,7 +597,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
     /// One step of the session over `parts`' table and link, with its holder's parts and its
     /// members' chains: begun ([`Self::begin`]), up to `input.most` datagrams read into `events`
     /// while it takes another ([`Self::read_one`]), then ended ([`Self::settle`]): the order a
-    /// read that walks the step's reads as a face's ([`StepReads`]) keeps too. `Some(outcome)`
+    /// read that walks the step's reads as a face's (`StepReads`) keeps too. `Some(outcome)`
     /// once the session ended.
     pub fn step<L, H, Q, R, const MAX_PEERS: usize, G, W2>(
         &mut self,

@@ -22,7 +22,7 @@
 use super::*;
 
 use wz_session_core::query::{QueryReply, QueryResponder};
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_pass::ReplyPass;
 use wz_session_core::reply_stage::ReplyParts;
@@ -65,22 +65,22 @@ where
     /// and a local GET's), so a hold taken there is always visible to the job
     /// it must suppress. Taken afterwards, it is a lost race — the Final has
     /// already gone and the requester has closed.
-    pub fn hold_query(&self, view: &dyn QueryView) -> HeldQuery<R, T, Tp> {
+    pub fn hold_query(&self, view: &QueryRef<'_>) -> HeldQuery<R, T, Tp> {
         let key = FinalKey {
-            rid: view.rid(),
-            local: view.is_local(),
+            rid: view.rid,
+            local: view.is_local,
         };
         let held = self.hold_query_row(key);
         HeldQuery {
             session: self.clone(),
             key,
             held,
-            keyexpr: view.keyexpr().to_owned(),
+            keyexpr: view.keyexpr.to_owned(),
             // The same derivation the in-dispatch responder makes, from the
             // same parameters, so a held reply is admitted exactly as an
             // immediate one would be.
-            accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters()),
-            qos: view.qos(),
+            accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters),
+            qos: view.qos,
         }
     }
 }

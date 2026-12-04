@@ -1,9 +1,10 @@
 # zext conventions and the door map
 
-Status: normative for every declaration of the zext C ABI from the first
-public release on. Ruling R0 (below) makes the re-baseline to this form a
-one-time step before that release. Section 3 maps each door of today to its
-final name and signature, and says which lane carries it.
+Status: normative for every declaration of the zext C ABI. There is no
+freeze (R0, below): within one ABI major the surface only grows, and a
+change a program built against it cannot survive moves the major. Section 3
+maps each door of today to its final name and signature, and says which lane
+carries it.
 
 The decisions come from an audit of the zext surface at the int-dll-1202 tip.
 They aim at the final, long-term-correct form, whatever the cost. A rule is
@@ -36,6 +37,7 @@ extra `-I` (H2).
 | `zext/node.h` | clock sources, event ring, supervision, resource snapshot, time base |
 | `zext/e2e.h` | end-to-end sender, receiver and stream supervisor |
 | `zext/replay.h` | replay publisher and subscriber |
+| `zext/transfer.h` | the transfer receiver and sender: a message larger than one frame, protected per segment |
 | `zext/catalog.h` | the message catalog |
 | `zext/payload.h` | instance keyer, payload schema, message payload |
 | `zext_spi.h` | the core-to-extension interface (H3); shipped for extension libraries, not included by `zext.h` |
@@ -52,29 +54,45 @@ The lane named after a rule is the one that defines it and adds its gate check
 (section 4). Every domain lane applies every rule to its own rows. So no two
 lanes in a wave edit the same header.
 
-### R0. The first freeze is provisional; ABI 1 begins at the first release
+### R0. No freeze: a break moves the ABI major
 
-**Rule.** No binary of the pico C ABI has left the machine: there is no
-release, and the package repository has never been published. ABI
-stability therefore begins at the first public release, and the 12-02 freeze
-is a provisional one. The zext surface is re-baselined ONCE, to the form this
-document states, before that release. Each baseline's changes record it, with
-R0 as the reason. The gate admits that one path only while
-`docs/abi/releases.toml` is empty; the release workflow appends to that
-file. After the first release a frozen baseline is never unfrozen.
+**Rule.** No baseline of the C ABI is ever frozen (owner's ruling,
+2026-12-04). Whenever a better structure is found it is taken, whatever it
+costs. Within one ABI major the surface only grows: each addition moves the
+revision (V1). A break, anything `capi_abi_baseline_gate.py --write` calls
+one, is allowed at any time and moves the ABI major in the same commit, with
+the revision and a reason recorded in each baseline's changes. The major is
+one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
+`crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
+(V5), the gate reads it with the package script's reader, `zext_version_info`
+answers it (V4), and `zext/version.h` states it as `ZEXT_ABI_MAJOR`. Each
+baseline records the major it belongs to, and the major never moves back.
+The gate's form of the rule is `docs/design/capi-abi-baseline.md` section 10.
 
-**Rationale.** Compatibility is owed to binaries someone holds. Before the
-first release nobody holds one, and the cheapest moment to reach the final
-form is the last moment before anyone does.
+**Rationale.** Compatibility is owed to the binaries someone holds, and a
+new major keeps that debt paid without holding the structure back: a library
+of a new major is a new file (V5), so a program built against the old one
+never loads it, and both install side by side. A freeze would trade the
+long-term-correct form for a promise the major already keeps.
 
-**Precedent.** Semantic versioning 2.0.0, item 4: a 0.y.z version is initial
-development and anything may change; the public API is what 1.0.0 defines.
+**Precedent.** Semantic versioning 2.0.0, item 8: the major is incremented
+for any backwards-incompatible change. OpenSSL 1.1 to 3 and libcurl's
+`.so.3` to `.so.4` moved the file name with the break.
+
+**History.** The earlier form of R0 (2026-12-03) held the 12-02 freeze as
+provisional and re-baselined the surface once, to this document's form, while
+`docs/abi/releases.toml` recorded no release (revision 12). The ruling of
+2026-12-04 removed the freeze itself, and with it that one-time path and its
+ledger.
 
 ### V1. One revision number
 
 **Rule.** `ZEXT_ABI_REVISION` is one monotone integer. It moves with every
 addition or change to the surface and never moves back. A member or door
-note says "since revision N".
+note says "since revision N". It does not restart when the ABI major moves
+(R0): "since revision N" then names one surface under every major, and a
+program's `#if ZEXT_ABI_REVISION >= N` keeps its meaning when the program is
+rebuilt against a later major.
 
 **Rationale.** A single total order answers "does this library have what my
 header declares" with one comparison. A pair such as (minor, patch) needs a
@@ -197,9 +215,15 @@ whatever the major; it records `<name>-<major>.dll`, the file the program
 loads. Cargo names a `cdylib` by its target, which holds no `-`, so the
 package links the one library twice
 (`scripts/lib/pico_windows_package.py`, `named_link`): the second link
-reads a module-definition file of the first link's exports, each data export
-marked `DATA`, whose `LIBRARY` is `<name>-<major>.dll`. The packaging
-refuses a second link whose export table differs from the first's, and its
+writes `<name>-<major>.dll` itself (`/OUT`, given after rustc's own), with
+`/IMPLIB` and `/PDB` keeping `<name>.lib` and `<name>.pdb`. The export
+directory records the output file's name under both linkers: lld-link
+(`rust-lld`, which links the released DLL) takes it from `/OUT` alone, and
+MSVC's link.exe ignores a `LIBRARY` name that differs (LNK4070). The second
+link also reads a module-definition file of the first link's exports, each
+data export marked `DATA`, whose `LIBRARY` is the same `<name>-<major>.dll`.
+The packaging reads the second link's files where it wrote them, and
+refuses one whose export table differs from the first's, and its
 package check refuses a DLL whose export directory, or whose import
 library's entries, name another file than the one it ships as. The symbols
 keep the name the link wrote (`<name>.pdb`). The split form, which no
@@ -390,8 +414,11 @@ macros compiles in every build. A new handle is added to `zext/handles.h` in
 four places: its tags and doors declared again by tag, its forwarders, the
 C11 lists and the C++ overloads.
 
-**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop` (its
-`api/macros.h`).
+**Precedent.** zenoh-pico's `z_loan` / `z_move` / `z_drop`, with `_Generic`
+in C (`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`#define z_loan(x) _Generic((x),`) and overloads in C++
+(`vendor/zenoh-pico/include/zenoh-pico/api/macros.h` @
+`inline const z_loaned_keyexpr_t* z_loan(const z_owned_keyexpr_t& x)`).
 
 ### L4. Drop, release, advance
 
@@ -457,8 +484,13 @@ mixes the two orders.
 which a bare pointer pair cannot. One order per kind lets a reader see which
 kind it is.
 
-**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`; COM
-vtables and Linux `file_operations` (the object first).
+**Precedent.** zenoh-pico's `z_closure_sample(&c, call, drop, ctx)`
+(`vendor/zenoh-pico/include/zenoh-pico/api/primitives.h` @
+`z_result_t z_closure_sample(z_owned_closure_sample_t *closure,`), whose
+closure has the owned, loaned and moved forms
+(`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+`_Z_OWNED_TYPE_VALUE(_z_closure_sample_t, closure_sample)`); COM vtables and
+Linux `file_operations` (the object first).
 
 ### C2. One time abstraction
 
@@ -573,7 +605,11 @@ then a union of per-kind structs.
 
 **Rule.** Every struct is laid out with no compiler-inserted padding, on
 every target the ABI names. A gap is an explicit `reserved_*` member, which
-the program must set to zero. The gate checks this (G2).
+the program must set to zero, and a door refuses a struct handed to it with a
+reserved byte set (`ZEXT_ERR_UNSUPPORTED`), so a later revision that gives
+the byte a meaning never reads an old program's garbage as a request. The gate
+checks the layout (G2), and `pico_option_field_reader_gate.py` that every
+reserved member of an options struct is read.
 
 **Rationale.** Implicit padding differs between targets and carries stack
 garbage across the boundary. An explicit member can later become a field.
@@ -670,8 +706,9 @@ the release-proof ledger has no row of its doors.
 
 ### H5. Stability classes and a Requires line
 
-**Rule.** Each door is Stable (frozen with the baseline) or Experimental
-(exported but not frozen; marked `@since` and `Experimental`), and states
+**Rule.** Each door is Stable (held by the baseline: within its ABI major it
+only grows, R0) or Experimental (exported but not held so; marked `@since`
+and `Experimental`), and states
 `Requires: <capabilities>`. The prose "part of the unstable surface" goes.
 
 **Precedent.** Vulkan's beta extensions (`VK_ENABLE_BETA_EXTENSIONS`).
@@ -704,7 +741,10 @@ convention keeps an x86 program built with `/Gz` from calling the library
 wrongly.
 
 **Precedent.** Vulkan's `VKAPI_ATTR` / `VKAPI_CALL`; Win32's `WINAPI`;
-zlib's `ZEXPORT`.
+zlib's `ZEXPORT`. zenoh-pico marks none of its functions: its Windows DLL
+exports every symbol of its build
+(`vendor/zenoh-pico/CMakeLists.txt` @ `set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)`),
+and a program reaches them through the linker's stubs.
 
 ### G1. Every function is in the gate's population
 
@@ -1079,7 +1119,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_version_info` | zext/version.h | `z_result_t zext_version_info(zext_version_info_t *out)` | V4 | always | L-version |
 | `zext_capability_present` | zext/version.h | `bool zext_capability_present(zext_capability_t cap)` | D1 | capability-query | L-version |
 | `zext_loan`, `zext_loan_mut`, `zext_move`, `zext_drop` | zext/handles.h | macros: C11 `_Generic` over every handle, C++ overloads | L3 | always | L-handles |
-| `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
+| `zext_closure_<event>` with `zext_closure_<event>_loan` / `_move` / `_drop` / `_call` and `zext_internal_closure_<event>_null` / `_check`, for the events `declaration_event`, `link_event_with_cause`, `supervision`, `stream_loss`, `replay_sample`, `transfer` | zext/handles.h | `z_result_t zext_closure_<event>(zext_owned_closure_<event>_t *closure, void (*call)(const <T> *event, void *context), void (*drop)(void *context), void *context)` | C1 L2 | the door that takes it | L-handles |
 | `zext_declare_subscriber` | zext/routing.h | `z_result_t zext_declare_subscriber(const z_loaned_session_t *session, z_owned_subscriber_t *subscriber, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_sample_t *callback, const z_subscriber_options_t *options, const zext_subscriber_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_declare_queryable` | zext/routing.h | `z_result_t zext_declare_queryable(const z_loaned_session_t *session, z_owned_queryable_t *queryable, const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback, const z_queryable_options_t *options, const zext_queryable_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
 | `zext_declare_querier` | zext/routing.h | `z_result_t zext_declare_querier(const z_loaned_session_t *session, z_owned_querier_t *querier, const z_loaned_keyexpr_t *keyexpr, z_querier_options_t *options, const zext_querier_options_t *ext)` | N1 | switch-doors, Z_FEATURE_QUERY, Z_FEATURE_QUERYABLE, Z_FEATURE_LIVELINESS | W2-routing |
@@ -1091,6 +1131,8 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_declaration_listener_loan` / `_move` / `_drop`, `zext_internal_declaration_listener_null` / `_check` | zext/routing.h | the L2 set over `zext_owned_declaration_listener_t` | L2 | as the listener | W2-routing |
 | `zext_link_event_with_cause_loan` / `_move`, `zext_internal_link_event_with_cause_null` / `_check` | zext/links.h | the L2 set over `zext_owned_link_event_with_cause_t` | L2 | as the event | W2-session |
 | `zext_X_loan_mut` for X in `segment_sender`, `e2e_sender`, `stream_supervisor`, `instance_keyer`, `message_payload` | the X's header | `zext_loaned_X_t *zext_X_loan_mut(zext_owned_X_t *this_)` | L1 | as X | W2-features (`segment_sender`: W2-routing) |
+| `zext_transfer_receiver_storage_size`, `_options_default`, `_new_in`, `_receive`, `_poll`, `_reset`, `_get_phase`, `_get_counts`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_receiver_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new_in` takes the moved `zext_moved_e2e_receiver_t` and the moved `zext_moved_closure_transfer_t` on every path, the refusal last | L1 L2 L5 L6 L7 E5 C1 C2 V3 | transfer-receiver | W2-features |
+| `zext_transfer_sender_options_default`, `_new`, `_put`, `_split`, `_get_frame_size`, `_get_next`, `_set_next`, `_loan`, `_loan_mut`, `_move`, `_drop`, `zext_internal_transfer_sender_null` / `_check` | zext/transfer.h | as the header states them (`docs/design/zext-transfer.md` section 8): `new` takes the moved `zext_moved_e2e_sender_t` on every path, `split` hands each frame to a `zext_transfer_frame_fn` with the context last, the refusal last | L1 L2 L7 E5 C1 V3 | transfer-sender | W2-features |
 | `zext_pfn_<door>_t` for every door | the door's header | a pointer typedef of the door's final signature | D1 | none (types are unconditional, H1) | the lane of the door |
 
 ### 3.3 Callback types
@@ -1106,6 +1148,7 @@ A parameter written as `zext_loaned_X_t *` without `const` is an L1 change.
 | `zext_replay_clock_fn` | removed: a time base in `zext_replay_subscriber_options_t` and in the replay publisher's options | C2 | W2-features |
 | `zext_get_end_fn` | `void (*)(zext_get_end_t end, void *context)`, a member of `zext_get_options_t` and `zext_liveliness_get_options_t` | C1 S3 | W2-routing |
 | `zext_segment_piece_fn` | `z_result_t (*)(const uint8_t *piece, size_t len, void *context)` (a visitor) | C1 | W2-routing |
+| `zext_transfer_frame_fn` | `z_result_t (*)(const uint8_t *frame, size_t len, void *context)` (a visitor) | C1 | W2-features |
 | `zext_history_release_fn` | `void (*)(void *bytes, void *context)` | C1 | W2-memory |
 | `zext_clock_read_fn` | `z_result_t (*)(uint64_t *secs, uint32_t *nanos, void *context)` (a calendar clock, C2 keeps it) | C1 E1 | W2-node |
 | `zext_snapshot_source_fn` | `z_result_t (*)(zext_resource_reading_t *out, void *context)` | C1 E1 | W2-node |
@@ -1137,6 +1180,11 @@ belongs to two families.
 | `zext_replay_phase_t` | zext/replay.h | `ZEXT_REPLAY_SERVING_IDLE`, `ZEXT_REPLAY_SERVING_ANSWERING`, `ZEXT_REPLAY_SERVING_RELEASING`, `ZEXT_REPLAY_NO_CACHE`, `ZEXT_REPLAY_ROUND_IDLE`, `ZEXT_REPLAY_ROUND_ASKING`, `ZEXT_REPLAY_ROUND_ANSWERING`, `ZEXT_REPLAY_ROUND_ABANDONED`, `ZEXT_REPLAY_ROUND_LIVE`, `ZEXT_REPLAY_NO_SUBSCRIBER` | W3-b |
 | `zext_replay_shape_kind_t` | zext/replay.h | `ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE`, `ZEXT_REPLAY_SHAPE_SEGMENTED` | W3-b |
 | `zext_replay_live_t` | zext/replay.h | `ZEXT_REPLAY_LIVE_DELIVER`, `ZEXT_REPLAY_LIVE_HOLD_BACK` | W3-b |
+| `zext_transfer_outcome_t` | zext/transfer.h | `ZEXT_TRANSFER_FIRST`, `ZEXT_TRANSFER_CONTINUING`, `ZEXT_TRANSFER_CLOSING`, `ZEXT_TRANSFER_WHOLE`, `ZEXT_TRANSFER_DUPLICATE`, `ZEXT_TRANSFER_DUPLICATE_DIFFERS`, `ZEXT_TRANSFER_LATE`, `ZEXT_TRANSFER_REFUSED`, `ZEXT_TRANSFER_NOT_INTACT`, `ZEXT_TRANSFER_NOT_SEGMENT`, `ZEXT_TRANSFER_UNSLOTTED` | W3-b |
+| `zext_transfer_refusal_t` | zext/transfer.h | `ZEXT_TRANSFER_REFUSAL_NONE`, `ZEXT_TRANSFER_REFUSAL_EMPTY_TOTAL`, `ZEXT_TRANSFER_REFUSAL_TOTAL_PAST_MAX`, `ZEXT_TRANSFER_REFUSAL_EMPTY_CHUNK`, `ZEXT_TRANSFER_REFUSAL_PAST_TOTAL`, `ZEXT_TRANSFER_REFUSAL_MISALIGNED`, `ZEXT_TRANSFER_REFUSAL_WRONG_LENGTH`, `ZEXT_TRANSFER_REFUSAL_END_MARKER_DISAGREES`, `ZEXT_TRANSFER_REFUSAL_TOTAL_DISAGREES` | W3-b |
+| `zext_transfer_ending_t` | zext/transfer.h | `ZEXT_TRANSFER_ENDING_NONE`, `ZEXT_TRANSFER_ENDING_SUPERSEDED`, `ZEXT_TRANSFER_ENDING_SILENCE`, `ZEXT_TRANSFER_ENDING_DEADLINE`, `ZEXT_TRANSFER_ENDING_RESET` | W3-b |
+| `zext_transfer_rollover_t` | zext/transfer.h | `ZEXT_TRANSFER_ROLLOVER_REFUSE`, `ZEXT_TRANSFER_ROLLOVER_RESTART` | W3-b |
+| `zext_transfer_phase_t` | zext/transfer.h | `ZEXT_TRANSFER_IDLE`, `ZEXT_TRANSFER_RECEIVING`, `ZEXT_TRANSFER_COMPLETE`, `ZEXT_TRANSFER_NO_RECEIVER` | W3-b |
 | `zext_instance_key_status_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_INDEXED`, `ZEXT_INSTANCE_KEY_UNDECODABLE`, `ZEXT_INSTANCE_KEY_ABSENT`, `ZEXT_INSTANCE_KEY_NOT_LISTED` | W3-b |
 | `zext_instance_key_last_t` | zext/payload.h | `ZEXT_INSTANCE_KEY_LAST_NOT_KEPT`, `ZEXT_INSTANCE_KEY_LAST_RECORDED`, `ZEXT_INSTANCE_KEY_LAST_NOT_INTACT`, `ZEXT_INSTANCE_KEY_LAST_TOO_LONG` | W3-b |
 
@@ -1147,7 +1195,7 @@ after it:
 
 | Lane | Wave | Rules it defines | Headers it edits |
 |---|---|---|---|
-| L-gate | parallel | G1, G2, D2, R0's one-time path | the gate and its selftest only |
+| L-gate | parallel | G1, G2, D2, R0 (its earlier form's one-time path) | the gate and its selftest only |
 | L-version | 1 | V1, V2, V4, V5, D1 | zext/version.h, the revision text, the package name, the DLL resource |
 | L-errors | 1 | E1, E2, E3 | zext/errors.h; the error text of every sub-header |
 | L-handles | 1 | L3, C1 (the closure types), C2 (the time base types) | zext/handles.h |
@@ -1156,7 +1204,7 @@ after it:
 | W2-session | 2 | E4, N2, L2, H4 | zext/session.h, zext/links.h (not its N1 rows), zext/transport.h, zext_testing.h |
 | W2-memory | 2 | S4, S5, L4 | zext/memory.h |
 | W2-node | 2 | C2 (its doors), L4 | zext/node.h |
-| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/catalog.h, zext/payload.h, zext_spi.h |
+| W2-features | 2 | L1, L2, L5, L6, E5, H3 | zext/e2e.h, zext/replay.h, zext/transfer.h, zext/catalog.h, zext/payload.h, zext_spi.h |
 
 In Wave 2, W2-routing and W2-session both edit `zext/links.h`: W2-routing
 deletes the N1 rows, and W2-session edits the rest. They merge with W2-routing
@@ -1173,7 +1221,7 @@ The integration after Wave 2 is serial:
 4. an MSVC x64 and x86 compile and run of the examples;
 5. a check that the export set equals the declaration set;
 6. `abi_stamp_gate`;
-7. the owner's `--freeze` of the release arm.
+7. no freeze: from here on a break moves the ABI major (R0).
 
 ## 5. Structs that break a rule today
 

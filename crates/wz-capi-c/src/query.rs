@@ -40,8 +40,7 @@ use std::ffi::{c_int, c_void};
 use std::ptr::NonNull;
 use std::sync::{Arc, Weak};
 
-use wz_runtime_tokio::query_sink::{QueryView, ReplyMeta, ReplyOut};
-use wz_session_core::value_records::QueryRef;
+use wz_runtime_tokio::query_sink::{QueryRef, ReplyMeta, ReplyOut};
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_query_callback_t, z_loaned_bytes_t, z_loaned_keyexpr_t,
@@ -404,7 +403,7 @@ fn admitted_at_the_abi(staged: Result<(), wz_runtime_tokio::query_sink::ReplyErr
 /// The owned marshal behind a borrowed `z_loaned_query_t`.
 ///
 /// Owns copies of everything the accessors read, so it outlives the wz
-/// [`QueryView`] borrow, and accumulates the replies the callback asks for.
+/// [`QueryRef`] borrow, and accumulates the replies the callback asks for.
 #[repr(C)]
 pub(crate) struct QueryMarshal {
     /// This marshal's own address, set by [`Self::bind`]: the first word a loaned pointer
@@ -440,8 +439,8 @@ pub(crate) struct QueryMarshal {
     /// ⛔ Item 593 recorded this as the one stray that "genuinely needs a value
     /// `QueryMarshal` does not carry", and the first half is true while the
     /// second is narrower than it reads: the value is carried, one layer up.
-    /// `QueryView::source_info` has existed since the accessor was added,
-    /// `BorrowedQuery` has the field, and the receive path already fills it
+    /// The query's source info has been carried since the accessor was added,
+    /// the query's record has the field, and the receive path already fills it
     /// (`session/queryable.rs` — `source_info: owned.source_info.as_ref()`).
     /// What was missing was this marshal keeping it, so a C entry point could
     /// read it back — the SAME shape R2258 measured for the other two strays,
@@ -501,8 +500,7 @@ impl QueryMarshal {
     /// must run once the value sits at its final address — see
     /// [`crate::sample::SampleMarshal::bind`] for why that split is
     /// load-bearing.
-    fn new(view: &dyn QueryView) -> Self {
-        let query = QueryRef::of(view);
+    fn new(query: &QueryRef<'_>) -> Self {
         let parameters = query.parameters.map(<[u8]>::to_vec).unwrap_or_default();
         let keyexpr = query.keyexpr.to_owned();
         Self {
@@ -689,29 +687,17 @@ impl QueryMarshal {
     }
 }
 
-/// R2953 — the marshal IS the query the dispatch handed the callback, so it is
+/// R2953 — the marshal IS the query the dispatch handed the callback, so its record is
 /// what an escape keeps ([`QueryHolder::keep_query`]).
-impl QueryView for QueryMarshal {
-    fn keyexpr(&self) -> &str {
-        &self.keyexpr
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        Some(&self.parameters)
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment.as_ref().map(|s| &s.payload[..])
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.payload.as_ref().map(|s| &s.payload[..])
-    }
-    fn rid(&self) -> wz_session_core::wire_id::RequestId {
-        self.rid
-    }
-    fn is_local(&self) -> bool {
-        self.is_local
-    }
-    fn qos(&self) -> wz_runtime_tokio::sample::QosLevel {
-        self.qos
+impl QueryMarshal {
+    fn record(&self) -> QueryRef<'_> {
+        QueryRef {
+            parameters: Some(&self.parameters),
+            attachment: self.attachment.as_ref().map(|s| &s.payload[..]),
+            payload: self.payload.as_ref().map(|s| &s.payload[..]),
+            is_local: self.is_local,
+            ..QueryRef::new(self.rid, &self.keyexpr, self.qos)
+        }
     }
 }
 
@@ -742,7 +728,7 @@ fn queryable_sink(
     promotion: Option<ReplyPromotion>,
 ) -> QueryableSink {
     QueryableSink::shared(
-        move |view: &dyn QueryView, out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+        move |view: &QueryRef<'_>, out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
             let Some(call) = closure.callback() else {
                 return;
             };
@@ -789,7 +775,7 @@ pub(crate) unsafe fn escape_query(src: *const z_loaned_query_t) -> Handle {
     // dispatch's terminator job runs after — which is what makes it visible to
     // that job. One keep per escape: a query escaped twice stays open until
     // both copies are dropped.
-    let Ok(Some(id)) = holder.keep_query(marshal) else {
+    let Ok(Some(id)) = holder.keep_query(&marshal.record()) else {
         return std::ptr::null_mut();
     };
     let held = KeptQuery {
@@ -1280,7 +1266,7 @@ pub unsafe extern "C" fn z_query_accepts_replies(this_: *const z_loaned_query_t)
 ///
 /// R2261 (open-debt item 593) — the LAST of the twelve strays, and the one the
 /// item said would need a value wz did not carry. Re-measured, the value was
-/// carried: `QueryView::source_info` is filled by the receive path out of the
+/// carried: the record's `source_info` is filled by the receive path out of the
 /// query's own source-info ext, and what this round added is the marshal
 /// keeping it plus this door. The item's sentence was right about
 /// `QueryMarshal` and wrong about the tree.
@@ -1987,7 +1973,7 @@ mod tests {
 
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     impl QueryHolder for Keeping {
-        fn keep_query(&self, _view: &dyn QueryView) -> Result<Option<HeldQueryId>, Refusal> {
+        fn keep_query(&self, _view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.answer
         }
@@ -2011,7 +1997,7 @@ mod tests {
             generation: 7,
             rid: 3,
         };
-        let view = SourcedQuery { source_info: None };
+        let view = sourced(None);
         for (answer, escapes) in [
             (Ok(Some(kept)), true),
             (Ok(None), false),
@@ -2259,7 +2245,7 @@ mod tests {
             threshold: 64,
             messages: PromotedMessages::ALL,
         });
-        let view = SourcedQuery { source_info: None };
+        let view = sourced(None);
         let mut marshal = QueryMarshal::new(&view).with_promotion(Some(promotion));
         marshal.push_reply(plain_put_reply(128));
         let mut tap = SharedTap::default();
@@ -2358,41 +2344,18 @@ mod tests {
         }
     }
 
-    /// R2261 — a `QueryView` whose source info is whatever the test hands it.
+    /// R2261 — a query whose source info is whatever the test hands it.
     ///
     /// Written here rather than reused from the pico side because the point is
-    /// the SEAM: `QueryMarshal::new` reads `view.source_info()`, and a fake that
-    /// left the accessor at its default `None` could never show the wiring.
+    /// the SEAM: `QueryMarshal::new` reads the record's `source_info`.
     ///
     /// Gated with the three tests below: the accessor they grade does not exist
     /// on the no-unstable arms, so neither can a fixture built to reach it.
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    struct SourcedQuery {
-        source_info: Option<wz_runtime_tokio::sample::SourceInfo>,
-    }
-
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    impl QueryView for SourcedQuery {
-        fn keyexpr(&self) -> &str {
-            "demo/**"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
-            self.source_info.as_ref()
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            11
-        }
-        fn is_local(&self) -> bool {
-            false
-        }
-        fn qos(&self) -> wz_runtime_tokio::sample::QosLevel {
-            wz_runtime_tokio::sample::QosLevel::DEFAULT
+    fn sourced(source_info: Option<&wz_runtime_tokio::sample::SourceInfo>) -> QueryRef<'_> {
+        QueryRef {
+            source_info,
+            ..QueryRef::new(11, "demo/**", wz_runtime_tokio::sample::QosLevel::DEFAULT)
         }
     }
 
@@ -2405,9 +2368,8 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_querys_source_info_reaches_the_c_accessor() {
-        let view = SourcedQuery {
-            source_info: Some(wz_runtime_tokio::sample::SourceInfo::new(&[9u8; 16], 5, 77)),
-        };
+        let source = wz_runtime_tokio::sample::SourceInfo::new(&[9u8; 16], 5, 77);
+        let view = sourced(Some(&source));
         let mut marshal = QueryMarshal::new(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
@@ -2432,7 +2394,7 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn a_query_without_source_info_reports_null() {
-        let view = SourcedQuery { source_info: None };
+        let view = sourced(None);
         let mut marshal = QueryMarshal::new(&view);
         marshal.bind();
         let loaned = &marshal as *const QueryMarshal as *const z_loaned_query_t;
@@ -2448,11 +2410,9 @@ mod tests {
         let text_plain = wz_capi_core::encoding_ids::lookup_id("text/plain")
             .map(|id| (id as u32) << 1)
             .expect("text/plain is in the table");
-        let inner = SourcedQuery { source_info: None };
-        let view = wz_session_core::query_sink::ProvenQuery {
-            inner: &inner,
-            peer: None,
+        let view = QueryRef {
             encoding: Some((text_plain | 1, Some(&b"utf8"[..]))),
+            ..sourced(None)
         };
         let mut marshal = QueryMarshal::new(&view);
         marshal.bind();
@@ -2470,9 +2430,8 @@ mod tests {
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     #[test]
     fn an_escaped_query_keeps_its_source_info() {
-        let view = SourcedQuery {
-            source_info: Some(wz_runtime_tokio::sample::SourceInfo::new(&[4u8; 16], 1, 2)),
-        };
+        let source = wz_runtime_tokio::sample::SourceInfo::new(&[4u8; 16], 1, 2);
+        let view = sourced(Some(&source));
         let borrowed = QueryMarshal::new(&view);
         let mut escaped = borrowed.deep_copy_deferred(detached_keep());
         escaped.bind();

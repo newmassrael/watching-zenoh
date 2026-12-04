@@ -39,7 +39,7 @@
 //! ([`SessionEngine::attach_column`]), every entry of it (a sample, a heartbeat, a late
 //! publisher's token, a get's reply and end, a job's run) walked by the engine under the lock its
 //! deliveries to the row are serialized by, and what a walk hands on is handed by the column with
-//! no lock of the engine held, in the order the walks staged it. The application may drop the
+//! no lock of the engine held, in the order the walks kept it. The application may drop the
 //! handle inside one of its callbacks, a hand-out of the column: an engine waits there for no call
 //! of a get, which may wait behind the hand-out, and a walk made after the teardown finds no
 //! column for the row and reaches nothing. Made anywhere else, the teardown waits until no call of
@@ -59,10 +59,10 @@ use core::ffi::c_void;
 use core::fmt::Write as _;
 use core::mem::MaybeUninit;
 use core::ptr::{addr_of_mut, NonNull};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wz_capi_port::column::{
-    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Handed, Job, JobOut, Side, SnRange, Staged,
+    Ask, AskOn, Column, ColumnLife, ColumnOut, Entry, Job, JobOut, Side, SnRange,
 };
 use wz_capi_port::{
     EngineHolder, EntityOrder, EntityRow, LivelinessSink, Refusal, ReplyCallback, SessionEngine,
@@ -163,9 +163,6 @@ struct Shared<E: EngineHolder> {
     on_sample: UnsafeCell<OnSample>,
     /// The scope the hand-outs tell the miss listeners in, its host's ([`Callbacks::scope`]).
     scope: Option<CallScope>,
-    /// How many of the records staged to be handed on were handed since the last walk, which lets
-    /// them go ([`State::walk`]).
-    handed: AtomicUsize,
     /// The subscription's row, whose column the machine is: its word, 0 until it is declared.
     row: AtomicU64,
     /// The destination of every get.
@@ -191,7 +188,7 @@ struct Shared<E: EngineHolder> {
     /// How the place goes back once the column's let-go drops the part ([`let_go_part`]).
     place_back: PlaceBack,
     /// The ring the machine holds samples back in, in the span beside it or in one its host lent
-    /// ([`LentCore::holding_back_in`]): a record staged to be handed on is read there, where it
+    /// ([`LentCore::holding_back_in`]): a record kept to be handed on is read there, where it
     /// lies, with no lock held ([`hand_machine`]). Written once, with the machine.
     ring: RingAt,
     /// The periodic job of each row of the machine's table of sources, where the machine asks for
@@ -297,7 +294,6 @@ impl<E: EngineHolder> Shared<E> {
             addr_of_mut!((*at).ring).write(RingAt(ring));
             addr_of_mut!((*at).on_sample).write(UnsafeCell::new(on_sample));
             addr_of_mut!((*at).scope).write(scope);
-            addr_of_mut!((*at).handed).write(AtomicUsize::new(0));
             addr_of_mut!((*at).row).write(AtomicU64::new(0));
             // Written where the part keeps it, the length the declaration admitted.
             let key = addr_of_mut!((*at).base_keyexpr);
@@ -1658,34 +1654,23 @@ fn walk_heartbeat(state: &mut State, contract: AdvancedContract, view: &SampleRe
 }
 
 /// The column's walk: `entry` through the machine at the engine's time `now`, under the engine's
-/// lock, what it hands on staged into `staged`.
+/// lock, what it hands on kept by the machine for the column's hand-out.
 ///
 /// # Safety
 /// `at` is the subscriber's part ([`Shared::place`]), which the engine holds while it walks the
 /// column; the walks of the column are made one at a time.
 // Out of line: every entry of the machine, on every engine, walks this one body.
 #[inline(never)]
-unsafe fn walk_machine<E: EngineHolder>(
-    at: *mut c_void,
-    entry: Entry<'_>,
-    now: u64,
-    staged: &mut dyn Staged,
-) {
+unsafe fn walk_machine<E: EngineHolder>(at: *mut c_void, entry: Entry<'_>, now: u64) {
     // SAFETY: the caller's.
     let shared = unsafe { held::<E>(at) };
-    // Only an engine of rounds hands a record as it is staged, and owes a walk what it refused.
-    let handed = if E::COLUMN_ROUNDS {
-        shared.handed.swap(0, Ordering::AcqRel)
-    } else {
-        0
-    };
     let entry_at = match &entry {
         Entry::Sample(sample) => core::ptr::from_ref::<SampleRef<'_>>(*sample).cast::<()>(),
         _ => core::ptr::null(),
     };
     // SAFETY: the caller's: this walk is the machine's one reach now.
     let state = unsafe { &mut *shared.state.get() };
-    state.walk(staged, entry_at, handed, |state| match entry {
+    state.walk(entry_at, |state| match entry {
         Entry::Sample(sample) => {
             if let Some(request) = state.handle_live(sample, now) {
                 stage_recovery(state, request);
@@ -1714,25 +1699,20 @@ unsafe fn walk_machine<E: EngineHolder>(
         }
         #[cfg(not(feature = "advanced-retention"))]
         Entry::Tick(Job::Retention) => {}
-        Entry::Owed => {
-            if E::COLUMN_ROUNDS {
-                state.restage();
-            }
-        }
     });
     shared.count_losses(state.take_unattributed_losses());
 }
 
-/// Hand on `out`, one thing the machine staged: a held record to the application where it lies in
+/// Hand on `out`, one thing the machine kept: a held record to the application where it lies in
 /// `span`, a hole to the listeners, a get to the engine. `true` for a record of the span the
 /// hand-out read, which is let go of once it is handed.
 ///
 /// # Safety
-/// As [`hand_machine`]'s, `out` staged by a walk of this subscriber's column.
+/// As [`hand_machine`]'s, `out` kept by a walk of this subscriber's column.
 unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> bool {
     match *out {
         ColumnOut::Held(at) => {
-            // SAFETY: the caller's: the record was staged to be handed and is kept until it is.
+            // SAFETY: the caller's: the record was kept to be handed and stands until it is.
             if let Some(view) =
                 unsafe { crate::advanced_cache::ring::record_view(shared.span(), at) }
             {
@@ -1802,62 +1782,45 @@ unsafe fn hand_out_one<E: EngineHolder>(shared: &Shared<E>, out: &ColumnOut) -> 
     }
 }
 
-/// The column's hand: what a walk staged, handed on with no lock of the engine held, one hand-out
-/// at a time as the engine makes them.
+/// The column's hand: what the walks kept, handed on in the order kept with no lock of the engine
+/// held, one hand-out at a time as the engine makes them, `lent` the sample of the walk just made,
+/// handed where that walk kept its place.
 ///
 /// # Safety
-/// As [`walk_machine`]'s; the hand-outs of the column are made one at a time.
-unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, handed: Handed<'_>) {
+/// As [`walk_machine`]'s; the walks and hand-outs of the column are made one at a time, save a
+/// walk made from inside this hand-out on its own thread, so the machine is this hand-out's alone
+/// between the outs it hands.
+unsafe fn hand_machine<E: EngineHolder>(at: *mut c_void, lent: Option<&SampleRef<'_>>) {
     // SAFETY: the caller's: the part stands while its row does, and the count is not let go of.
     let shared = unsafe { held::<E>(at) };
-    match handed {
-        Handed::Entry(sample) => {
-            if E::COLUMN_ROUNDS {
+    // SAFETY: as above, the state read afresh for each out, as one handed may walk the column.
+    while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
+        let out = match (kept.out(), lent) {
+            (Some(out), _) => out,
+            // The walk's own sample, still lent, handed where the walk kept it.
+            (None, Some(sample)) => {
                 // SAFETY: the caller's.
                 unsafe { shared.hand_sample(Delivery::Lent(sample)) };
+                continue;
             }
-        }
-        Handed::Out(out) => {
-            // SAFETY: the caller's.
-            if E::COLUMN_ROUNDS && unsafe { hand_out_one(shared, out) } {
-                shared.handed.fetch_add(1, Ordering::AcqRel);
-            }
-        }
-        // An engine with no round hands what its walk kept here, its walks and hand-outs of the
-        // column made one at a time, so the machine is this hand-out's alone.
-        Handed::Kept(lent) => {
-            // SAFETY: as above.
-            while let Some(kept) = unsafe { (*shared.state.get()).take_kept() } {
-                let out = match (kept.out(), lent) {
-                    (Some(out), _) => out,
-                    // The walk's own sample, still lent, handed where the walk staged it.
-                    (None, Some(sample)) => {
-                        // SAFETY: the caller's.
-                        unsafe { shared.hand_sample(Delivery::Lent(sample)) };
-                        continue;
-                    }
-                    // A walk's own sample's place with no sample lent to its hand-out is lost.
-                    (None, None) => match kept {
-                        super::state::KeptOut::Entry(Some(source)) => {
-                            ColumnOut::Miss { source, nb: 1 }
-                        }
-                        _ => {
-                            shared.count_losses(1);
-                            continue;
-                        }
-                    },
-                };
-                // SAFETY: the caller's.
-                if unsafe { hand_out_one(shared, &out) } {
-                    if let ColumnOut::Held(at)
-                    | ColumnOut::Ask(Ask {
-                        on: AskOn::Key(at), ..
-                    }) = out
-                    {
-                        // SAFETY: as above.
-                        unsafe { (*shared.state.get()).let_go_record(at) };
-                    }
+            // A walk's own sample's place with no sample lent to its hand-out is lost.
+            (None, None) => match kept {
+                super::state::KeptOut::Entry(Some(source)) => ColumnOut::Miss { source, nb: 1 },
+                _ => {
+                    shared.count_losses(1);
+                    continue;
                 }
+            },
+        };
+        // SAFETY: the caller's.
+        if unsafe { hand_out_one(shared, &out) } {
+            if let ColumnOut::Held(at)
+            | ColumnOut::Ask(Ask {
+                on: AskOn::Key(at), ..
+            }) = out
+            {
+                // SAFETY: as above.
+                unsafe { (*shared.state.get()).let_go_record(at) };
             }
         }
     }

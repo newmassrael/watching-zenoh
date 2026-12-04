@@ -51,42 +51,24 @@ use wz_session_core::declare::MatchingReport;
 use wz_session_core::key_arena::KeyRef;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::limits::SessionLimits;
-#[cfg(wz_round)]
-use wz_session_core::placed::PlacedRef;
-#[cfg(wz_round)]
-use wz_session_core::round::Owing;
 use wz_session_core::round::{DeclEvent, DeclEventKind};
-#[cfg(wz_round)]
-use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::slot_observer::{ObserverSinks, SlotObserverOf};
 
 use super::lock;
 use super::registry::FaceRow;
 use super::KeyStore;
-#[cfg(wz_round)]
-use crate::form::CoopForm;
-#[cfg(wz_round)]
-use crate::round::Round;
-
-/// Whether a watch is told its catch-up in parts: a round of one thread is handed out after each
-/// message and holds the records of one alone, so it takes a catch-up a declaration a round.
-#[cfg(wz_round)]
-const IN_PARTS: bool = !<CoopForm as ThreadForm>::OTHER_THREADS;
 
 /// The watch events the dispatch of one message makes at most: the one declaration or retraction
 /// a `Declare` applies, which its table tells its observers once, and the end of the peer's
 /// initial declarations, told after the dispatch of the message that ends them.
-#[cfg(not(wz_round))]
 const MESSAGE_EVENTS: usize = 2;
 
 /// How many events the room holds until the delivery after the dispatch hands them out: those of
 /// one message, so the dispatch of a lent record, which is one message, never finds it full.
-#[cfg(not(wz_round))]
 const HEARD_EVENTS: usize = MESSAGE_EVENTS;
 
 // A declaration or a retraction and the end of the initial declarations: one of each a message.
-#[cfg(not(wz_round))]
 const _: () = assert!(
     matches!(1usize.checked_add(1), Some(made) if made <= HEARD_EVENTS),
     "the room holds every event one message makes"
@@ -152,7 +134,7 @@ fn port_event(event: DeclEvent<'_>) -> DeclWatchEvent<'_> {
 }
 
 /// The loss of `count` events, which names no declaration and no peer.
-#[cfg(any(test, wz_round))]
+#[cfg(test)]
 fn lost(count: u64) -> DeclEvent<'static> {
     DeclEvent {
         kind: DeclEventKind::Lost,
@@ -222,12 +204,6 @@ impl WatchCall {
         Self {
             cell: Arc::clone(cell),
         }
-    }
-
-    /// Whether `other` is a call of the same watch.
-    #[cfg(wz_round)]
-    pub(crate) fn same_row(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cell, &other.cell)
     }
 
     /// Hand `event` to the watch's sink, taken out of its cell for the call and put back after
@@ -386,10 +362,8 @@ struct Table {
     hearing: Option<Hearing>,
     /// What the dispatch of the last record held for the watches, until the delivery after it
     /// hands it out.
-    #[cfg(not(wz_round))]
     room: Room,
     /// A caller hands the watches' calls out now (`DeclWatches::tell`).
-    #[cfg(not(wz_round))]
     telling: bool,
 }
 
@@ -406,9 +380,7 @@ impl Table {
             observers: PlaneObservers::default(),
             next_id: 0,
             hearing: None,
-            #[cfg(not(wz_round))]
             room: Room::empty(),
-            #[cfg(not(wz_round))]
             telling: false,
         }
     }
@@ -426,8 +398,6 @@ struct Shared {
     /// The longest key a watch is taken on, the session's `MAX_KEYEXPR_BYTES` as its limits hold
     /// it: a key no row of the session holds is refused before the table is locked.
     longest_key: Quota,
-    #[cfg(wz_round)]
-    round: PlacedRef<Round>,
 }
 
 /// The session's declaration watches. The session's state holds it, so a link's dispatch is handed
@@ -439,10 +409,8 @@ pub(super) struct DeclWatches {
 
 /// The hand-out of the watches' calls, claimed by one caller ([`DeclWatches::tell`]) and let go
 /// of as it drops, so a sink that unwinds lets it go too.
-#[cfg(not(wz_round))]
 pub(super) struct Telling<'a>(&'a DeclWatches);
 
-#[cfg(not(wz_round))]
 impl Drop for Telling<'_> {
     fn drop(&mut self) {
         lock(&self.0.shared.table).telling = false;
@@ -493,156 +461,8 @@ fn held_of(
     }
 }
 
-/// How many declarations of `plane` on a key `key` admits the peer of `tables` holds now.
-#[cfg(wz_round)]
-fn held(plane: DeclPlane, key: DeclWatchKey<'_>, tables: &FaceRow) -> usize {
-    let mut count: usize = 0;
-    held_of(plane, key, tables, |_, _, _| {
-        count = count.saturating_add(1)
-    });
-    count
-}
-
-/// Tell `watch`, whose sink lies in `cell`, the events it lost, as a record of `round` of its own.
-/// Still owed when the round has no room for it.
-///
-/// # Safety
-/// The caller holds the session's lock.
-#[cfg(wz_round)]
-unsafe fn tell_lost(round: &Round, watch: &mut Watch, cell: &Arc<Cell>) {
-    if watch.lost == 0 {
-        return;
-    }
-    // SAFETY: the caller's contract.
-    if unsafe { round.offer_decl_watch(WatchCall::begun(cell), lost(watch.lost), None) } {
-        watch.lost = 0;
-    }
-}
-
-/// Hold in `round`, for `watch` whose sink lies in `cell`, the declarations of its kind the peers
-/// of `faces` hold now past the ones it was told, `most` of them at most, each named as its face's
-/// peer: whether none is left. One the round takes no record of is counted as lost.
-///
-/// # Safety
-/// The caller holds the session's lock.
-#[cfg(wz_round)]
-unsafe fn tell_held<'f, I>(
-    round: &Round,
-    watch: &mut Watch,
-    cell: &Arc<Cell>,
-    faces: &impl Fn() -> I,
-    most: usize,
-) -> bool
-where
-    I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
-{
-    let from = watch.told;
-    let mut at: usize = 0;
-    let Watch {
-        plane,
-        key,
-        lost,
-        told,
-        ..
-    } = watch;
-    for (tables, peer) in faces() {
-        held_of(*plane, watched(key), tables, |id, keyexpr, held| {
-            let this = at;
-            at = at.saturating_add(1);
-            if this < from || this.saturating_sub(from) >= most {
-                return;
-            }
-            let event = DeclEvent {
-                kind: DeclEventKind::Initial,
-                id,
-                keyexpr,
-                peer: peer.as_deref(),
-            };
-            // SAFETY: the caller's contract.
-            if !unsafe { round.offer_decl_watch(WatchCall::begun(cell), event, held) } {
-                *lost = lost.saturating_add(1);
-            }
-            *told = told.saturating_add(1);
-        });
-    }
-    *told >= at
-}
-
-/// Tell `round` whether a watch of `table` is still owed its catch-up, in a round that takes it in
-/// parts ([`IN_PARTS`]): while one is, no link is read, so nothing a link brings overtakes it.
-#[cfg(wz_round)]
-fn owe_catch_up(round: &Round, table: &Table) {
-    if IN_PARTS {
-        round.owe(
-            Owing::CatchUp,
-            table.watches().any(|watch| watch.catching_up),
-        );
-    }
-}
-
-/// Hold `event` of `plane`, whose key lies in `held` when its row keeps it in the session's key
-/// arena, in `round` for every watch of `table` it reaches, each told its losses first: one record
-/// the watches join one after the other. A watch still owed its catch-up is told none of it.
-///
-/// # Safety
-/// The caller holds the session's lock.
-#[cfg(wz_round)]
-unsafe fn offer(
-    round: &Round,
-    table: &mut Table,
-    event: DeclEvent<'_>,
-    plane: DeclPlane,
-    held: Option<&KeyRef>,
-) {
-    let reached =
-        |watch: &Watch| !watch.catching_up && reaches(event.kind, plane, event.keyexpr, watch);
-    for Row { watch, cell } in &mut table.rows {
-        if let Some(watch) = watch.as_mut().filter(|watch| reached(watch)) {
-            // SAFETY: the caller's contract.
-            unsafe { tell_lost(round, watch, cell) };
-        }
-    }
-    for Row { watch, cell } in &mut table.rows {
-        if let Some(watch) = watch.as_mut().filter(|watch| reached(watch)) {
-            // SAFETY: the caller's contract.
-            if !unsafe { round.offer_decl_watch(WatchCall::begun(cell), event, held) } {
-                watch.lost = watch.lost.saturating_add(1);
-            }
-        }
-    }
-}
-
-/// Hold `kind` of `plane`, the declaration `id` on `keyexpr`, for the watches it reaches, as an
-/// event of the link being dispatched; a group's is held for no one.
-///
-/// # Safety
-/// The caller holds the session's lock: the observers are told as a frame is dispatched.
-#[cfg(wz_round)]
-unsafe fn heard(
-    shared: &Shared,
-    kind: DeclEventKind,
-    plane: DeclPlane,
-    id: u64,
-    keyexpr: &str,
-    held: Option<&KeyRef>,
-) {
-    let mut table = lock(&shared.table);
-    let Some(Hearing { peer }) = table.hearing else {
-        return;
-    };
-    let event = DeclEvent {
-        kind,
-        id,
-        keyexpr,
-        peer: peer.as_deref(),
-    };
-    // SAFETY: the caller's contract.
-    unsafe { offer(&shared.round, &mut table, event, plane, held) };
-}
-
 /// One event as a watch is handed it, its key copied out of what the session holds, so it is
 /// handed with no lock held.
-#[cfg(not(wz_round))]
 #[derive(Clone)]
 pub(super) struct Told {
     kind: DeclEventKind,
@@ -652,7 +472,6 @@ pub(super) struct Told {
     len: usize,
 }
 
-#[cfg(not(wz_round))]
 impl Default for Told {
     /// No event yet: where a delivery copies each event it hands.
     fn default() -> Self {
@@ -666,7 +485,6 @@ impl Default for Told {
     }
 }
 
-#[cfg(not(wz_round))]
 impl Told {
     /// `kind` of the declaration `id` on `keyexpr`, from `peer`: whether its key fits, as
     /// every key the session holds does. One that does not leaves the event as it was.
@@ -714,7 +532,6 @@ impl Told {
 }
 
 /// An event the dispatch held for the watches of `plane`.
-#[cfg(not(wz_round))]
 struct Heard {
     plane: DeclPlane,
     told: Told,
@@ -722,14 +539,12 @@ struct Heard {
 
 /// The events the dispatch of one record held, in the order it held them, and the row the first
 /// is handed to next.
-#[cfg(not(wz_round))]
 struct Room {
     heard: [Heard; HEARD_EVENTS],
     len: usize,
     row: usize,
 }
 
-#[cfg(not(wz_round))]
 impl Room {
     /// A room that holds no event.
     fn empty() -> Self {
@@ -787,7 +602,6 @@ impl Room {
 
 /// Copy into `told`, as its face's peer's, the declaration of `plane` at `at` in the order the
 /// peers of `faces` hand theirs: whether its key fits, `None` past the last one.
-#[cfg(not(wz_round))]
 fn nth_held<'f, I>(
     plane: DeclPlane,
     key: DeclWatchKey<'_>,
@@ -818,7 +632,6 @@ where
 /// dispatched for the delivery after the record to hand to the watches it reaches; a group's is
 /// held for no one. One the room has no place for is counted as lost for each watch it reaches.
 /// A watch still owed its catch-up is reached by none.
-#[cfg(not(wz_round))]
 fn heard(shared: &Shared, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexpr: &str) {
     let mut table = lock(&shared.table);
     let Some(Hearing { peer }) = table.hearing else {
@@ -845,33 +658,16 @@ fn heard(shared: &Shared, kind: DeclEventKind, plane: DeclPlane, id: u64, keyexp
 
 impl DeclWatches {
     /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
-    /// build's, their events held in `round`, the session's round of deliveries.
-    #[cfg(wz_round)]
-    pub(super) fn under(
-        limits: &SessionLimits,
-        round: &PlacedRef<Round>,
-    ) -> Result<Self, LendRefused> {
-        let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
-        Ok(Self::holding(watches, limits.max_keyexpr_bytes(), round))
-    }
-
-    /// No watch, and room for as many watches as the session's `MAX_DECL_WATCHES` admits under the
     /// build's.
-    #[cfg(not(wz_round))]
     pub(super) fn under(limits: &SessionLimits) -> Result<Self, LendRefused> {
         let watches = rows_under::<{ caps::MAX_DECL_WATCHES }>(limits.max_decl_watches())?;
         Ok(Self::holding(watches, limits.max_keyexpr_bytes()))
     }
 
     /// No watch, and room for `watches` of them, at most the build's, on keys of `longest_key` bytes
-    /// at most, their events held in `round` where the links are read by a task or a listener. The
-    /// table's lock is made where it stays (`os::mutex_in`): a kernel's lock may point at itself,
-    /// so it is never made in a frame and moved.
-    fn holding(
-        watches: usize,
-        longest_key: Quota,
-        #[cfg(wz_round)] round: &PlacedRef<Round>,
-    ) -> Self {
+    /// at most. The table's lock is made where it stays (`os::mutex_in`): a kernel's lock may
+    /// point at itself, so it is never made in a frame and moved.
+    fn holding(watches: usize, longest_key: Quota) -> Self {
         let shared = Arc::<Shared>::new_uninit();
         let at = Arc::as_ptr(&shared).cast_mut().cast::<Shared>();
         // SAFETY: the count was just made and is the only one, so nothing else reaches the place,
@@ -882,8 +678,6 @@ impl DeclWatches {
                 table.write(Table::holding(watches))
             });
             addr_of_mut!((*at).longest_key).write(longest_key);
-            #[cfg(wz_round)]
-            addr_of_mut!((*at).round).write(*round);
             shared.assume_init()
         };
         Self { shared }
@@ -977,7 +771,6 @@ impl DeclWatches {
     /// of the last record held. What a delivery asks once it has emptied the round.
     pub(super) fn owes(&self) -> bool {
         let table = lock(&self.shared.table);
-        #[cfg(not(wz_round))]
         if table.room.len != 0 {
             return true;
         }
@@ -995,7 +788,6 @@ impl DeclWatches {
     /// callers would tell one watch its events out of order. `None` while another caller holds it,
     /// whether on another thread or below on this one's stack inside a sink: that caller hands out
     /// what is owed, and looks again once it lets the claim go.
-    #[cfg(not(wz_round))]
     pub(super) fn tell(&self) -> Option<Telling<'_>> {
         let mut table = lock(&self.shared.table);
         (!core::mem::replace(&mut table.telling, true)).then(|| Telling(self))
@@ -1012,7 +804,6 @@ impl DeclWatches {
     /// of it: what the room holds is in the tables the catch-up reads already. The read reads no
     /// record until nothing is owed, so the tables a catch-up is read off a declaration at a time
     /// hold still between its calls.
-    #[cfg(not(wz_round))]
     pub(super) fn next_call<'f, I>(
         &self,
         faces: impl Fn() -> I,
@@ -1070,78 +861,6 @@ impl DeclWatches {
         None
     }
 
-    /// Hold in the round what the watches are owed and it now has room for: to each watch still
-    /// owed its catch-up, the declarations of its kind the peers of `faces` hold now, each named as
-    /// its face's peer, ahead of any live event, and to each watch the events it lost. A round of
-    /// threads takes a catch-up all at once: one it has not the room for waits for a round that
-    /// has, and one larger than a whole round is told as the loss of that many declarations. A round
-    /// of one thread holds the records of one message ([`IN_PARTS`]), so it takes a catch-up a
-    /// declaration a round, in the order the peers' tables hand them, and the links are read no
-    /// further until every catch-up is told ([`Owing::CatchUp`]). `faces` is read twice, once
-    /// to count and once to hold.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock.
-    #[cfg(wz_round)]
-    pub(super) unsafe fn tell_owed<'f, I>(&self, faces: impl Fn() -> I)
-    where
-        I: Iterator<Item = (&'f FaceRow, Option<SessionZid>)>,
-    {
-        let round = &self.shared.round;
-        let mut table = lock(&self.shared.table);
-        // A round of one thread takes one declaration of the catch-ups a round, its one key
-        // (`RecordForm::KEYS`), each part a record.
-        let mut part_left = IN_PARTS;
-        for Row { watch, cell } in &mut table.rows {
-            let Some(watch) = watch.as_mut() else {
-                continue;
-            };
-            if watch.catching_up {
-                let count = faces()
-                    .map(|(tables, _)| held(watch.plane, watched(&watch.key), tables))
-                    .fold(0usize, usize::saturating_add);
-                let left = count.saturating_sub(watch.told);
-                let records = left.saturating_add(usize::from(watch.lost != 0));
-                let keyed = IN_PARTS && left != 0;
-                let whole = !keyed || (part_left && left == 1);
-                // SAFETY: the caller's contract.
-                if whole && unsafe { round.has_room_for(records, records) } {
-                    part_left &= !keyed;
-                    watch.catching_up = false;
-                    // SAFETY: the caller's contract.
-                    unsafe { tell_lost(round, watch, cell) };
-                    // SAFETY: the caller's contract.
-                    unsafe { tell_held(round, watch, cell, &faces, usize::MAX) };
-                    watch.told = 0;
-                    continue;
-                }
-                if IN_PARTS {
-                    // SAFETY: the caller's contract.
-                    if part_left && unsafe { round.has_room_for(1, 1) } {
-                        part_left = false;
-                        // SAFETY: the caller's contract.
-                        if unsafe { tell_held(round, watch, cell, &faces, 1) } {
-                            watch.catching_up = false;
-                            watch.told = 0;
-                        }
-                    }
-                    continue;
-                }
-                if !round.is_idle() {
-                    continue;
-                }
-                // An empty round with no room for it never has room for it.
-                watch.catching_up = false;
-                watch.lost = watch
-                    .lost
-                    .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-            }
-            // SAFETY: the caller's contract.
-            unsafe { tell_lost(round, watch, cell) };
-        }
-        owe_catch_up(round, &table);
-    }
-
     /// Stop watch `id`: nothing more is told it, and the observers of its kind leave `app` with
     /// the last watch of that kind. Its sink, for the caller to let go of with no lock held, or
     /// `Some(None)` when the sink is out for a call, which the calling thread lets go of as the
@@ -1171,8 +890,6 @@ impl DeclWatches {
                 uninstall(app, observers);
             }
         }
-        #[cfg(wz_round)]
-        owe_catch_up(&self.shared.round, &table);
         drop(table);
         Some(sink)
     }
@@ -1184,7 +901,6 @@ impl DeclWatches {
     pub(super) fn close(&self) -> impl Iterator<Item = DeclWatchSink> {
         let mut table = lock(&self.shared.table);
         table.hearing = None;
-        #[cfg(not(wz_round))]
         table.room.clear();
         let sinks: [Option<DeclWatchSink>; caps::MAX_DECL_WATCHES] = core::array::from_fn(|at| {
             let row = table.rows.get_mut(at)?;
@@ -1193,8 +909,6 @@ impl DeclWatches {
             slot.gone = true;
             slot.sink.take()
         });
-        #[cfg(wz_round)]
-        owe_catch_up(&self.shared.round, &table);
         drop(table);
         sinks.into_iter().flatten()
     }
@@ -1216,27 +930,7 @@ impl DeclWatches {
 
     /// The face whose frame was just dispatched told that its peer ended its initial
     /// declarations.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock.
-    #[cfg(all(feature = "declarations-synced-event", wz_round))]
-    pub(super) unsafe fn heard_synced(&self) {
-        // SAFETY: the caller's contract.
-        unsafe {
-            heard(
-                &self.shared,
-                DeclEventKind::Synced,
-                DeclPlane::Subscribers,
-                0,
-                "",
-                None,
-            )
-        };
-    }
-
-    /// The face whose frame was just dispatched told that its peer ended its initial
-    /// declarations.
-    #[cfg(all(feature = "declarations-synced-event", not(wz_round)))]
+    #[cfg(feature = "declarations-synced-event")]
     pub(super) fn heard_synced(&self) {
         heard(
             &self.shared,
@@ -1265,7 +959,6 @@ const _: () = assert!(
 
 impl DeclSink for WatchObserver {
     fn on_declared(&mut self, decl: &dyn DeclView) {
-        #[cfg(not(wz_round))]
         heard(
             &self.shared,
             DeclEventKind::Declared,
@@ -1273,19 +966,6 @@ impl DeclSink for WatchObserver {
             decl.id(),
             decl.keyexpr(),
         );
-        #[cfg(wz_round)]
-        // SAFETY: the application layer tells its observers as a frame is dispatched, under the
-        // session's lock.
-        unsafe {
-            heard(
-                &self.shared,
-                DeclEventKind::Declared,
-                self.plane,
-                decl.id(),
-                decl.keyexpr(),
-                decl.keyexpr_held(),
-            )
-        };
     }
 }
 
@@ -1293,7 +973,6 @@ impl UndeclSink for WatchObserver {
     // A retraction of a subscriber or a queryable names the key its declaration was made on, which
     // a keyed watch is judged by and the event carries.
     fn on_undeclared_of(&mut self, undecl: &dyn DeclView) {
-        #[cfg(not(wz_round))]
         heard(
             &self.shared,
             DeclEventKind::Undeclared,
@@ -1301,36 +980,11 @@ impl UndeclSink for WatchObserver {
             undecl.id(),
             undecl.keyexpr(),
         );
-        #[cfg(wz_round)]
-        // SAFETY: as `on_declared`.
-        unsafe {
-            heard(
-                &self.shared,
-                DeclEventKind::Undeclared,
-                self.plane,
-                undecl.id(),
-                undecl.keyexpr(),
-                undecl.keyexpr_held(),
-            )
-        };
     }
 
     // A token's retraction, of which the liveliness plane keeps no table: no key.
     fn on_undeclared(&mut self, id: u64) {
-        #[cfg(not(wz_round))]
         heard(&self.shared, DeclEventKind::Undeclared, self.plane, id, "");
-        #[cfg(wz_round)]
-        // SAFETY: as `on_declared`.
-        unsafe {
-            heard(
-                &self.shared,
-                DeclEventKind::Undeclared,
-                self.plane,
-                id,
-                "",
-                None,
-            )
-        };
     }
 }
 
@@ -1471,7 +1125,6 @@ mod tests {
         // SAFETY: the budget is leaked: it neither moves nor is let go of while any key lives.
         unsafe { budget.keys() }
     }
-    #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     use wz_session_core::decl_sink::BorrowedDecl;
 
     use super::super::registry::CoopSinks;
@@ -1480,7 +1133,6 @@ mod tests {
     /// observers are the watches' own ([`WatchObserver`]), as the registry's are.
     type SlotObserver = SlotObserverOf<CoopSinks>;
 
-    #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     const PEER: [u8; 4] = [0xc3; 4];
 
     /// A sink that records each event it is told, as the port's event prints.
@@ -1503,43 +1155,18 @@ mod tests {
         SessionLimits::defaults().max_keyexpr_bytes()
     }
 
-    /// As many watches as the build holds, their events held in a round of `events` records.
-    #[cfg(wz_round)]
-    fn over(events: usize) -> (DeclWatches, PlacedRef<Round>) {
-        let round = crate::round::leaked(events);
-        (
-            DeclWatches::holding(caps::MAX_DECL_WATCHES, longest(), &round),
-            round,
-        )
-    }
-
     /// No watch, and room for `rows` of them, at most the build's.
-    #[cfg(wz_round)]
-    fn watches_of(rows: usize) -> DeclWatches {
-        DeclWatches::holding(rows, longest(), &crate::round::leaked(2))
-    }
-
-    /// No watch, and room for `rows` of them, at most the build's.
-    #[cfg(not(wz_round))]
     fn watches_of(rows: usize) -> DeclWatches {
         DeclWatches::holding(rows, longest())
     }
 
     /// The watches the session's `limits` admit.
-    #[cfg(wz_round)]
-    fn under(limits: &SessionLimits) -> Result<DeclWatches, LendRefused> {
-        DeclWatches::under(limits, &crate::round::leaked(1))
-    }
-
-    /// The watches the session's `limits` admit.
-    #[cfg(not(wz_round))]
     fn under(limits: &SessionLimits) -> Result<DeclWatches, LendRefused> {
         DeclWatches::under(limits)
     }
 
     /// Hand out every call the watches are owed now, as the delivery after a record does: how
     /// many calls were made.
-    #[cfg(not(wz_round))]
     fn hand_all(watches: &DeclWatches) -> usize {
         let mut told = Told::default();
         let mut calls: usize = 0;
@@ -1586,26 +1213,11 @@ mod tests {
             Ok(id) => id,
             Err((refused, _)) => panic!("a table with room refused the watch: {refused:?}"),
         };
-        #[cfg(wz_round)]
-        // SAFETY: the test is the session's one thread, as a holder of its lock is.
-        unsafe {
-            watches.tell_owed(no_faces)
-        };
-        #[cfg(not(wz_round))]
         hand_all(watches);
         id
     }
 
-    /// Seal the round and hand it out: whether it held anything.
-    #[cfg(wz_round)]
-    fn hand(round: &Round) -> bool {
-        // SAFETY: the test is the session's one thread, as a holder of its lock is.
-        unsafe { round.seal() };
-        round.deliver()
-    }
-
     /// The declaration `id` of `plane` on `keyexpr`, told as an observer is told it.
-    #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     fn declared(watches: &DeclWatches, plane: DeclPlane, id: u64, keyexpr: &str) {
         observer(plane, &watches.shared).on_declared(&BorrowedDecl {
             id,
@@ -1621,7 +1233,6 @@ mod tests {
 
     /// The undeclaration of the subscriber `id` declared on `keyexpr`, told as the peer's table
     /// of subscribers tells it.
-    #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     fn retracted(watches: &DeclWatches, id: u64, keyexpr: &str) {
         observer(DeclPlane::Subscribers, &watches.shared).on_undeclared_of(&BorrowedDecl {
             id,
@@ -1632,7 +1243,6 @@ mod tests {
 
     /// The events a keyed watch and a watch of every key beside it are told of a declaration and
     /// its retraction on `keyexpr`, printed.
-    #[cfg(any(feature = "query", feature = "queryable", not(wz_round)))]
     fn told_of(id: u64, keyexpr: &str) -> [String; 2] {
         [
             printed(DeclWatchEvent::Declared {
@@ -1653,7 +1263,6 @@ mod tests {
     /// its own, the retraction judged by the key the peer's table names, and none of another key;
     /// a watch of every key beside it is told both. Turned red by a key not judged, or a
     /// retraction told with no key.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_keyed_watch_is_told_only_what_intersects_its_key_for_the_read() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -1671,34 +1280,6 @@ mod tests {
             retracted(&watches, id, keyexpr);
             watches.heard_all();
             hand_all(&watches);
-        }
-        assert_eq!(*lock(&keyed_log), told_of(1, "demo/k/a"));
-        let every_told: Vec<String> = told_of(1, "demo/k/a")
-            .into_iter()
-            .chain(told_of(2, "other/a"))
-            .collect();
-        assert_eq!(*lock(&every_log), every_told);
-    }
-
-    /// The round's twin of the test above.
-    #[cfg(all(wz_round, any(feature = "query", feature = "queryable")))]
-    #[test]
-    fn a_keyed_watch_is_told_only_what_intersects_its_key() {
-        let (watches, round) = over(4);
-        let mut app = SlotObserver::new();
-        let (keyed, keyed_log) = recording();
-        let (every, every_log) = recording();
-        let narrowed = DeclWatchKey {
-            keyexpr: Some("demo/k/*"),
-        };
-        added_on(&watches, &mut app, DeclPlane::Subscribers, narrowed, keyed);
-        added(&watches, &mut app, DeclPlane::Subscribers, every);
-        for (id, keyexpr) in [(1, "demo/k/a"), (2, "other/a")] {
-            watches.hear_link(|| None);
-            declared(&watches, DeclPlane::Subscribers, id, keyexpr);
-            retracted(&watches, id, keyexpr);
-            watches.heard_all();
-            assert!(hand(&round));
         }
         assert_eq!(*lock(&keyed_log), told_of(1, "demo/k/a"));
         let every_told: Vec<String> = told_of(1, "demo/k/a")
@@ -1745,266 +1326,6 @@ mod tests {
                 sink
             )
             .is_ok());
-    }
-
-    /// An event a link's frame told is held for each watch of its kind and for none of another
-    /// kind, named as the link's peer where the build names peers; one a group's frame told is
-    /// held for no one.
-    #[cfg(any(feature = "query", feature = "queryable"))]
-    #[cfg(wz_round)]
-    #[test]
-    fn a_links_event_reaches_the_watches_of_its_kind_and_a_groups_none() {
-        let (watches, round) = over(4);
-        let mut app = SlotObserver::new();
-        let (queryables, heard) = recording();
-        let (subscribers, unheard) = recording();
-        added(&watches, &mut app, DeclPlane::Queryables, queryables);
-        added(&watches, &mut app, DeclPlane::Subscribers, subscribers);
-
-        watches.hear_link(|| SessionZid::new(&PEER).ok());
-        declared(&watches, DeclPlane::Queryables, 4, "demo/q");
-        watches.heard_all();
-        assert!(hand(&round), "the event is a record of the round");
-        let expected_peer = if cfg!(feature = "remote-declaration-watch") {
-            Some(&PEER[..])
-        } else {
-            None
-        };
-        assert_eq!(
-            *lock(&heard),
-            [printed(DeclWatchEvent::Declared {
-                id: 4,
-                keyexpr: "demo/q",
-                peer: expected_peer,
-                phase: DeclPhase::Live,
-            })]
-        );
-        assert!(
-            lock(&unheard).is_empty(),
-            "a subscriber watch hears no queryable"
-        );
-
-        declared(&watches, DeclPlane::Queryables, 5, "demo/q2");
-        assert!(!hand(&round), "a group's event is held for no one");
-        assert_eq!(lock(&heard).len(), 1);
-    }
-
-    /// A link's frame reads no peer while no watch is declared, and what it tells is held for no
-    /// one.
-    #[cfg(wz_round)]
-    #[test]
-    fn a_frame_no_watch_hears_reads_no_peer_and_holds_nothing() {
-        let (watches, round) = over(2);
-        watches.hear_link(|| panic!("no watch, so no peer is read"));
-        undeclared(&watches, 1);
-        watches.heard_all();
-        assert!(!hand(&round));
-        assert!(!watches.owes());
-    }
-
-    /// One event a frame told takes one record of the round, which every watch it reaches joins.
-    #[cfg(wz_round)]
-    #[test]
-    fn one_record_holds_an_event_for_every_watch_it_reaches() {
-        let (watches, round) = over(2);
-        let mut app = SlotObserver::new();
-        let (first, first_log) = recording();
-        let (second, second_log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, first);
-        added(&watches, &mut app, DeclPlane::Subscribers, second);
-        watches.hear_link(|| None);
-        undeclared(&watches, 3);
-        watches.heard_all();
-        // SAFETY: the test is the session's one thread, as a holder of its lock is.
-        unsafe {
-            assert!(round.has_room_for(1, 0), "one record of two is taken");
-            assert!(!round.has_room_for(2, 0), "and only one");
-        }
-        assert!(hand(&round));
-        let told = [printed(DeclWatchEvent::Undeclared {
-            id: 3,
-            keyexpr: "",
-            peer: None,
-        })];
-        assert_eq!(*lock(&first_log), told);
-        assert_eq!(*lock(&second_log), told);
-    }
-
-    /// An event the round has no room for is told as a loss ahead of the watch's next event, and a
-    /// loss no event follows is told by the next round that has room for it.
-    #[cfg(wz_round)]
-    #[test]
-    fn an_event_with_no_room_is_told_as_a_loss_by_the_next_round() {
-        let (watches, round) = over(2);
-        let mut app = SlotObserver::new();
-        let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
-        watches.hear_link(|| None);
-        for id in [1, 2, 3] {
-            undeclared(&watches, id);
-        }
-        watches.heard_all();
-        assert!(watches.owes(), "the third found no room");
-        assert!(hand(&round));
-        watches.hear_link(|| None);
-        undeclared(&watches, 4);
-        watches.heard_all();
-        assert!(hand(&round));
-        let undeclared_as = |id| {
-            printed(DeclWatchEvent::Undeclared {
-                id,
-                keyexpr: "",
-                peer: None,
-            })
-        };
-        assert_eq!(
-            *lock(&log),
-            [
-                undeclared_as(1),
-                undeclared_as(2),
-                printed(DeclWatchEvent::Lost { count: 1 }),
-                undeclared_as(4),
-            ]
-        );
-        assert!(!watches.owes());
-
-        let (watches, round) = over(1);
-        let mut app = SlotObserver::new();
-        let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
-        watches.hear_link(|| None);
-        undeclared(&watches, 1);
-        undeclared(&watches, 2);
-        watches.heard_all();
-        assert!(hand(&round));
-        assert!(watches.owes());
-        // SAFETY: the test is the session's one thread, as a holder of its lock is.
-        unsafe { watches.tell_owed(no_faces) };
-        assert!(hand(&round));
-        assert_eq!(
-            *lock(&log),
-            [undeclared_as(1), printed(DeclWatchEvent::Lost { count: 1 })]
-        );
-        assert!(!watches.owes());
-    }
-
-    /// A watch declared while the round is handed out (from inside a callback) is declared, owed
-    /// its catch-up, which the next round that has room for it holds; until then it is told no live
-    /// event, which the catch-up, read off the peers' tables then, holds.
-    #[cfg(wz_round)]
-    #[test]
-    fn a_watch_declared_while_the_round_is_handed_out_is_caught_up_by_the_next() {
-        let (watches, round) = over(4);
-        let mut app = SlotObserver::new();
-        let (first, first_log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, first);
-        watches.hear_link(|| None);
-        undeclared(&watches, 1);
-        watches.heard_all();
-        // SAFETY: the test is the session's one thread, as a holder of its lock is.
-        unsafe { round.seal() };
-        let (late, late_log) = recording();
-        assert!(
-            watches
-                .add(
-                    &mut app,
-                    DeclPlane::Subscribers,
-                    DeclWatchKey::default(),
-                    &keys(),
-                    late
-                )
-                .is_ok(),
-            "a round handed out refuses no watch"
-        );
-        // SAFETY: as above.
-        unsafe { watches.tell_owed(no_faces) };
-        assert!(watches.owes(), "the sealed round took no catch-up");
-        assert!(round.deliver());
-
-        watches.hear_link(|| None);
-        undeclared(&watches, 4);
-        // SAFETY: as above.
-        unsafe { watches.tell_owed(no_faces) };
-        assert!(!watches.owes(), "the next round took the catch-up");
-        undeclared(&watches, 5);
-        watches.heard_all();
-        assert!(hand(&round));
-        let undeclared_as = |id| {
-            printed(DeclWatchEvent::Undeclared {
-                id,
-                keyexpr: "",
-                peer: None,
-            })
-        };
-        assert_eq!(
-            *lock(&first_log),
-            [undeclared_as(1), undeclared_as(4), undeclared_as(5)]
-        );
-        assert_eq!(
-            *lock(&late_log),
-            [undeclared_as(5)],
-            "told no live event before its catch-up"
-        );
-    }
-
-    /// An undeclared watch is handed nothing the round still holds for it, the observers of its
-    /// kind leave with the last watch of that kind, and a second undeclare finds none.
-    #[cfg(wz_round)]
-    #[test]
-    fn an_undeclared_watch_is_handed_nothing_and_takes_its_observers_with_it() {
-        let (watches, round) = over(2);
-        let mut app = SlotObserver::new();
-        let (sink, log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, sink);
-        assert_eq!(app.remote_subscribers.on_decl_len(), 1);
-        let (second, _) = recording();
-        let other = added(&watches, &mut app, DeclPlane::Subscribers, second);
-        assert_eq!(
-            app.remote_subscribers.on_decl_len(),
-            1,
-            "one pair of observers for every watch of the kind"
-        );
-        assert!(matches!(watches.undeclare(&mut app, other), Some(Some(_))));
-        assert_eq!(
-            app.remote_subscribers.on_decl_len(),
-            1,
-            "the other watch of the kind keeps them"
-        );
-        watches.hear_link(|| None);
-        undeclared(&watches, 9);
-        watches.heard_all();
-
-        assert!(matches!(watches.undeclare(&mut app, id), Some(Some(_))));
-        assert!(hand(&round), "the round held the event");
-        assert!(lock(&log).is_empty(), "and handed it to no one");
-        assert_eq!(Arc::strong_count(&log), 1, "the sink was let go of");
-        assert_eq!(app.remote_subscribers.on_decl_len(), 0);
-        assert_eq!(app.remote_subscribers.on_undecl_len(), 0);
-        assert!(watches.undeclare(&mut app, id).is_none());
-    }
-
-    /// A close hands back every sink, and the round hands nothing it still held to them.
-    #[cfg(wz_round)]
-    #[test]
-    fn a_close_gives_back_every_sink_and_hands_nothing_more() {
-        let (watches, round) = over(2);
-        let mut app = SlotObserver::new();
-        let (sink, log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
-        watches.hear_link(|| None);
-        undeclared(&watches, 2);
-        assert_eq!(watches.close().count(), 1);
-        undeclared(&watches, 3);
-        assert!(
-            hand(&round),
-            "the round held the event told before the close"
-        );
-        assert!(lock(&log).is_empty());
-        assert_eq!(
-            Arc::strong_count(&log),
-            1,
-            "the table holds the sink no more"
-        );
     }
 
     /// A sink is out of its cell for its call: a watch undeclared then hands the undeclare no
@@ -2070,47 +1391,6 @@ mod tests {
             2,
             "the row and the test hold the cell; the sink and the calls let it go"
         );
-    }
-
-    /// A row a call of its undeclared watch is still owed on is not taken by another watch until
-    /// the round has made the call.
-    #[cfg(wz_round)]
-    #[test]
-    fn a_row_is_not_taken_while_a_call_of_its_last_watch_is_owed() {
-        let round = crate::round::leaked(2);
-        let watches = DeclWatches::holding(1, longest(), &round);
-        let mut app = SlotObserver::new();
-        let (first, _first_log) = recording();
-        let id = added(&watches, &mut app, DeclPlane::Subscribers, first);
-        watches.hear_link(|| None);
-        undeclared(&watches, 1);
-        watches.heard_all();
-        assert!(watches.undeclare(&mut app, id).is_some());
-        let (second, second_log) = recording();
-        let Err((refused, handed_back)) = watches.add(
-            &mut app,
-            DeclPlane::Subscribers,
-            DeclWatchKey::default(),
-            &keys(),
-            second,
-        ) else {
-            panic!("the one row's cell is held by the call the round owes");
-        };
-        assert_eq!(refused, Declined::TableFull);
-        assert!(hand(&round));
-        assert!(
-            watches
-                .add(
-                    &mut app,
-                    DeclPlane::Subscribers,
-                    DeclWatchKey::default(),
-                    &keys(),
-                    handed_back
-                )
-                .is_ok(),
-            "the call ended, so the row is free"
-        );
-        assert!(lock(&second_log).is_empty());
     }
 
     /// The watches keep no key's bytes of their own: a row is a few words and the count of the
@@ -2263,7 +1543,6 @@ mod tests {
     /// One caller hands the watches' calls out at a time: a second finds the hand-out taken until
     /// the first lets it go. The CONTROL is the first claim, made on a hand-out no one holds.
     /// Turned red by a claim that does not mark the table, or a let-go that leaves it marked.
-    #[cfg(not(wz_round))]
     #[test]
     fn one_caller_hands_the_watches_calls_out_at_a_time() {
         let watches = watches_of(1);
@@ -2320,7 +1599,6 @@ mod tests {
     ///
     /// The key the observer was told is let go of before the delivery: a room that kept a borrow
     /// of it, and not a copy, would not hand `demo/s`.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_links_event_is_copied_and_handed_to_each_watch_it_reaches_after_the_record() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -2360,7 +1638,6 @@ mod tests {
 
     /// A link's frame reads no peer while no watch is declared, and what it tells is held for no
     /// one.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_frame_no_watch_hears_reads_no_peer_and_holds_nothing_for_the_read() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -2378,7 +1655,6 @@ mod tests {
     ///
     /// A room that took one event more than `HEARD_EVENTS`, or a loss told ahead of the events it
     /// came after, changes the order the log holds.
-    #[cfg(not(wz_round))]
     #[test]
     fn an_event_past_the_room_is_told_as_a_loss_after_what_it_took() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -2411,7 +1687,6 @@ mod tests {
     }
 
     /// A key past the bytes the room copies is counted as lost, not cut.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_key_past_the_rooms_bytes_is_told_as_a_loss() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -2429,7 +1704,6 @@ mod tests {
     /// A watch declared while the room is handed out (from inside a call) is told none of what it
     /// holds, which the catch-up it is owed reads off the peers' tables, and the next record's
     /// events once it is caught up.
-    #[cfg(not(wz_round))]
     #[test]
     fn a_watch_declared_while_the_room_is_handed_out_is_told_none_of_it() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);
@@ -2490,7 +1764,6 @@ mod tests {
 
     /// A watch undeclared before the delivery is handed nothing the room holds for it, and a close
     /// lets go of what the room holds.
-    #[cfg(not(wz_round))]
     #[test]
     fn an_undeclared_watch_and_a_close_are_handed_nothing_of_the_room() {
         let watches = watches_of(caps::MAX_DECL_WATCHES);

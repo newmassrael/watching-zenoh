@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 68c930f4db723f7d2a8e13839a336840132d43fc88905a219b8ae4417c32d79d
+// source-hash: 667aea4428619a040cc4e8a76275a5ef9932d5ab1b11c61807d7d2cce0e2c236
 // source: clock_quality.scxml
 
 

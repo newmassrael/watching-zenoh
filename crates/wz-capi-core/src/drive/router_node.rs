@@ -441,7 +441,7 @@ impl RouterQueryHolder {
 impl wz_capi_port::QueryHolder for RouterQueryHolder {
     fn keep_query(
         &self,
-        view: &dyn wz_session_core::query_sink::QueryView,
+        view: &wz_session_core::query_sink::QueryRef<'_>,
     ) -> Result<Option<wz_capi_port::HeldQueryId>, wz_capi_port::Refusal> {
         if self.is_closed() {
             return Err(wz_capi_port::Refusal::Closed);
@@ -453,7 +453,7 @@ impl wz_capi_port::QueryHolder for RouterQueryHolder {
         let Some(held) = forwarder.hold_current_query() else {
             return Ok(None);
         };
-        kept.keep(view.rid(), RouterKept { held }).map(Some)
+        kept.keep(view.rid, RouterKept { held }).map(Some)
     }
 
     fn session_closed(&self) -> bool {

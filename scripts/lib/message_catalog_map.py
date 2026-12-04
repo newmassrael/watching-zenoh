@@ -233,7 +233,7 @@ class Shape:
 
         def walk(node: dict, prefix: tuple) -> None:
             here = self.deref(node)
-            if here.get("type") != "object" or "x-wz-document" in here:
+            if here.get("type") != "object" or "x-zext-document" in here:
                 return
             for name in here.get("required", []):
                 path = prefix + (name,)

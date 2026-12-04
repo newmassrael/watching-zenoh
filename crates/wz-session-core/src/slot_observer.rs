@@ -833,7 +833,7 @@ impl SampleSink for NoSink {
 impl QuerySink for NoSink {
     fn handle(
         &mut self,
-        _query: &dyn crate::query_sink::QueryView,
+        _query: &crate::query_sink::QueryRef<'_>,
         _out: &mut dyn crate::query_sink::ReplyOut,
     ) {
         match *self {}
@@ -3088,7 +3088,7 @@ mod tests {
             _cx: &mut HandleLog,
             _id: crate::session_tables::QueryableHandle,
             row: crate::sink::RowAccess<'_, NoSink>,
-            _query: &crate::query_sink::ProvenQuery<'_>,
+            _query: &crate::query_sink::QueryRef<'_>,
             _responder: &mut crate::query::QueryResponder<'_>,
         ) {
             match *row.row() {}
@@ -3363,7 +3363,7 @@ mod tests {
             cx: &mut QueryLog,
             id: crate::session_tables::QueryableHandle,
             _row: crate::sink::RowAccess<'_, AskedRow>,
-            _query: &crate::query_sink::ProvenQuery<'_>,
+            _query: &crate::query_sink::QueryRef<'_>,
             _responder: &mut crate::query::QueryResponder<'_>,
         ) {
             cx.0.push(id);
@@ -3647,7 +3647,7 @@ mod tests {
             _cx: &mut TokenLog,
             _id: crate::session_tables::QueryableHandle,
             row: crate::sink::RowAccess<'_, NoSink>,
-            _query: &crate::query_sink::ProvenQuery<'_>,
+            _query: &crate::query_sink::QueryRef<'_>,
             _responder: &mut crate::query::QueryResponder<'_>,
         ) {
             match *row.row() {}
@@ -4666,8 +4666,8 @@ mod placed_tests {
     #[cfg(feature = "query-queryable")]
     #[test]
     fn an_observers_registries_are_each_held_to_their_own_limit() {
-        use crate::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
-        let answer = || BoxedQuerySink::new(|_q: &dyn QueryView, _r: &mut dyn ReplyOut| {});
+        use crate::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
+        let answer = || BoxedQuerySink::new(|_q: &QueryRef<'_>, _r: &mut dyn ReplyOut| {});
         let mut limits = SessionLimits::defaults();
         if let Err(refused) = limits.select_max_queryables(Quota::at_most(1)) {
             // Only a build that keeps another value alone refuses one, and its refusal is what

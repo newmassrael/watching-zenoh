@@ -462,7 +462,7 @@ mod once_built;
 // cross-check land in later sub-rounds (gc-2b / gc-3).
 pub mod switchboard;
 
-// R311gb-3 — query-dispatch seam (`QueryView` inbound accessor contract
+// R311gb-3 — query-dispatch seam (`QueryRef` inbound record
 // + `ReplyOut` outbound emit contract + `QuerySink` DIP trait + the
 // `alloc`-only `BoxedQuerySink` closure adapter). The request/response
 // sibling of `sink`: unconditional so the queryable registry can
@@ -471,9 +471,9 @@ pub mod switchboard;
 // consumer-supplied closed `enum`, §2.4 static-first dynamic-opt-in).
 // The queryable model-B seam: the registry is generic over its sink `C`
 // (R311gb-3b), the reply accumulator `query::QueryResponder` impls
-// `ReplyOut` directly, and the dispatch hands its view and that responder
-// to the sink as their own types (`QuerySinkOf`), which every `QuerySink`
-// takes as trait objects (R311gb-3b-cleanup retired the prior
+// `ReplyOut` directly, and the dispatch hands the query's record and that
+// responder to the sink as its own type (`QuerySinkOf`), which every
+// `QuerySink` takes as a trait object (R311gb-3b-cleanup retired the prior
 // `QueryEvent`/`ReplyEmitter` wrapper module).
 pub mod query_sink;
 
@@ -2068,7 +2068,7 @@ pub mod request_routing_context;
 // control plane (the `BoundedVec` queryable table + `BoundedString`
 // patterns + `register_sink` / `unregister` / matching) compiles on
 // the MCU no-heap profile, with the borrowed no-heap fire entry
-// (`dispatch_borrowed` via the `QueryView` / `ReplyOut` seam). The
+// (`dispatch_borrowed` via the `QueryRef` / `ReplyOut` seam). The
 // reply-accumulator surface (`QueryReply` / `ReplyBody` /
 // `QueryResponder`, all holding owned `String` / `Vec<u8>`) is
 // `alloc`-gated, and the wire-dispatch entry points (`dispatch_request`

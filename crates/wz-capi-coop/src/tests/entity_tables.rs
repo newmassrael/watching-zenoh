@@ -108,11 +108,11 @@ fn declare_queryable_as(
     dropped: &Arc<AtomicUsize>,
 ) -> Result<EntityRow, Refusal> {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     let guard = Dropped(dropped.clone());
     let sink = QueryableSink::shared(
-        move |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+        move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
             let _held = &guard;
         },
     );
@@ -1094,7 +1094,7 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
 #[test]
 fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
     use wz_capi_port::{QueryHolder, QueryableSink};
-    use wz_session_core::query_sink::{QueryView, ReplyOut};
+    use wz_session_core::query_sink::{QueryRef, ReplyOut};
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -1103,7 +1103,7 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let guard = Dropped(dropped.clone());
         let sink = QueryableSink::shared(
-            move |_query: &dyn QueryView, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+            move |_query: &QueryRef<'_>, _out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
                 let _held = &guard;
             },
         );

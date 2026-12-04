@@ -23,14 +23,13 @@ use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
-#[cfg(not(wz_round))]
 use super::get::{ask, Leg};
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
 use super::{client_config, config_zid};
@@ -76,7 +75,7 @@ pub(super) fn world_listener_under(
 /// query's link peer.
 #[cfg(all(
     feature = "local-queryable",
-    any(feature = "get-to-peer", all(feature = "link-peer", not(wz_round)))
+    any(feature = "get-to-peer", feature = "link-peer")
 ))]
 pub(super) fn world_listening_delivering(
     sim: &Sim,
@@ -318,7 +317,7 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |_query: &dyn QueryView,
+                        move |_query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
@@ -748,22 +747,6 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
             1,
             "the second batch is written"
         );
-        #[cfg(wz_round)]
-        {
-            let takes = |engine: &IpEngine| engine.takes.core.load(Ordering::SeqCst);
-            let (before, polls) = (takes(&listener), listener.link_polls());
-            let _ = SessionDrive::read(&*listener, false);
-            assert_eq!(
-                (takes(&listener) - before, received.load(Ordering::SeqCst)),
-                (3, 2 * PUTS),
-                "the read works out its wait, steps once a batch and hands both batches out"
-            );
-            assert!(
-                listener.link_polls() - polls <= 1,
-                "one move of the links at most, after the second batch"
-            );
-        }
-        #[cfg(not(wz_round))]
         {
             let takes = listener.takes.pump_reads.load(Ordering::SeqCst);
             let _ = SessionDrive::read(&*listener, false);
@@ -789,7 +772,6 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
 /// row. Turned red by a read that turns a face at rest (`FaceMarks::rests` in
 /// `CoopEngine::face_pass`, or a dial role that dials nothing not noted at rest by the open). Run
 /// under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_listeners_read_passes_over_its_resting_dial_face() {
     each_seed(|seed| {
@@ -835,7 +817,6 @@ fn a_listeners_read_passes_over_its_resting_dial_face() {
 /// face goes. Turned red by walks of every row of the table (`PumpRows::walked`), or a bound
 /// that a face's going leaves where it was (`PumpRows::hold_face`). Run under each seed of
 /// `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
 #[test]
 fn a_listeners_walk_ends_at_its_last_held_row() {
     each_seed(|seed| {
@@ -881,7 +862,7 @@ fn a_listeners_walk_ends_at_its_last_held_row() {
 /// a hold that tries the place of every row the table made (`CoopEngine::hold_faces` walking
 /// `PumpRows::iter`), a critical section a row an operation does not send on. Run under each
 /// seed of `SEEDS`, every session handed to the world.
-#[cfg(all(not(wz_round), wz_face_places))]
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_tries_the_places_of_the_walked_rows_alone() {
     each_seed(|seed| {
@@ -914,7 +895,8 @@ fn an_operation_tries_the_places_of_the_walked_rows_alone() {
 /// (`CoopEngine::hold_faces`), or finds a face's wire by anything but the face it holds
 /// (`FacesMark::wire_of`). Run under each seed of `SEEDS`, every session handed to the world, so
 /// nothing but the operation holds a place while it runs and after.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
     each_seed(|seed| {
@@ -946,7 +928,8 @@ fn an_operation_holds_every_face_with_a_link_and_lets_each_go() {
 /// neither. Turned red by a face that answers its kept wire whatever the mark it is asked with
 /// (`KeptSend::wire_for`), which would hand another holder's place to an operation that never
 /// took it. Run under each seed of `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn a_face_held_by_an_operation_is_found_by_that_hold_alone() {
     each_seed(|seed| {
@@ -1110,6 +1093,103 @@ fn a_listeners_put_takes_the_session_once_and_is_dropped_on_a_held_face_alone() 
         sim.turns_to_rest();
         assert_eq!(heard_each(), [1, 2], "each face was sent it once");
     });
+}
+
+/// In the one-lock form, a droppable put made on another thread while a send on one client's face
+/// holds the session is dropped on that face alone and its caller told, under the pico profile the
+/// tests' sessions open with, and kept for the other face (`held-publish-drop = held-faces`,
+/// `CoopEngine::hand_off`): the listener's next read sends it there, though no publish came since.
+/// The CONTROL opens the listener under `every-face`, where the same put is dropped on both faces
+/// and nothing is kept. Turned red by a held put dropped on every face under `held-faces` (the
+/// `DropSet::Face` arm of `CoopEngine::live_to_publish`), by a kept put no read sends
+/// (`CoopEngine::send_handed_owed` in the read's pass), or by one kept under `every-face`
+/// (`CoopEngine::handed_limits`). Run under each seed of `SEEDS`, every session handed to the
+/// world.
+#[cfg(all(feature = "std", wz_one_lock))]
+#[test]
+fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
+    use wz_session_core::policy::HeldPublishDrop;
+    use wz_session_core::session_init_params::HeldDrop;
+
+    assert_eq!(
+        client_config().tx_queue.held_drop,
+        HeldDrop::DropAtOnce,
+        "CONTROL: the tests' sessions drop at once"
+    );
+    for (value, kept) in [
+        (HeldPublishDrop::HeldFaces, true),
+        (HeldPublishDrop::EveryFace, false),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = world_listener_under(
+                &sim,
+                SESSION_HOST,
+                |config| config.max_faces = 2,
+                |config| {
+                    let mut policy = crate::engine::resolve_policy(config);
+                    policy
+                        .select_held_publish_drop(value)
+                        .expect("the build's domain holds both values");
+                    policy
+                },
+            );
+            let listener = sim.hand(listener);
+            let first = world_client(&sim, &endpoint, 3, 0xc1);
+            let second = world_client(&sim, &endpoint, 4, 0xc2);
+            let heard = [
+                counting(&first, "demo/kept/**"),
+                counting(&second, "demo/kept/**"),
+            ];
+            sim.turns_until("both faces", || listener.faces_up() == 2);
+            sim.turns_to_rest();
+            // What each client heard, the fewer first: which client the first place past the dial
+            // role's holds is the world's to pick.
+            let heard_each = || {
+                let mut each: Vec<usize> = heard.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+                each.sort_unstable();
+                each
+            };
+            let mut dropped = None;
+            let session: &IpEngine = &listener;
+            std::thread::scope(|scope| {
+                session.holding_as_a_send_on(1, || {
+                    let put = scope.spawn(move || {
+                        session.publish_on_wire_all(
+                            "demo/kept/x",
+                            &WireKey::literal(),
+                            b"v",
+                            &PublishOptions::put()
+                                .with_locality(Locality::Remote)
+                                .with_congestion_control(CongestionControl::Drop),
+                        )
+                    });
+                    dropped = Some(put.join().expect("the put returns"));
+                });
+            });
+            assert_eq!(
+                dropped,
+                Some(Err(wz_capi_port::FanoutError::HeldConduit)),
+                "{value:?}: dropped on the held face and told"
+            );
+            assert_eq!(
+                (listener.handed_owed(), heard_each()),
+                (kept, vec![0, 0]),
+                "{value:?}: kept for the other face, and sent to none yet"
+            );
+            if kept {
+                sim.turns_until("the other client to hear the put", || {
+                    heard_each() == [0, 1]
+                });
+            }
+            sim.turns_to_rest();
+            assert_eq!(
+                (listener.handed_owed(), heard_each()),
+                (false, if kept { vec![0, 1] } else { vec![0, 0] }),
+                "{value:?}: the held face was sent nothing"
+            );
+        });
+    }
 }
 
 /// The take that decides a publisher's first bare put at a send epoch plans its way only when
@@ -1320,7 +1400,8 @@ fn a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched() {
 /// listener runs it. Turned red by a hold that runs the operation on a closed session
 /// (`CoopEngine::hold_faces` without `CoopEngine::live`), or that keeps the places it took. Run
 /// under each seed of `SEEDS`, every session handed to the world.
-#[cfg(not(wz_round))]
+// Each face's place a lock of its own: the one-lock form holds the session's lock alone.
+#[cfg(wz_face_places)]
 #[test]
 fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
     each_seed(|seed| {
@@ -1348,7 +1429,6 @@ fn an_operation_on_a_closed_listener_runs_nothing_and_holds_nothing() {
 /// the port, comes up and goes. Turned red by a row given a face and left at rest
 /// (`PumpRows::hold_face` not ending the row's `FaceMarks::rests`). Run under each seed of `SEEDS`,
 /// every session handed to the world.
-#[cfg(not(wz_round))]
 #[test]
 fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
     each_seed(|seed| {
@@ -1384,7 +1464,6 @@ fn a_row_a_face_left_wakes_for_the_face_an_attach_gives_it() {
 /// unquiet for another that does not rest. Run under each seed of `SEEDS`, every session handed
 /// to the world, the clock moved 10 ms a turn while a face is waited to be found quiet, so what
 /// the bookkeeping owes after a face comes up falls due and is served.
-#[cfg(not(wz_round))]
 #[test]
 fn each_face_is_found_quiet_by_its_own_look_beside_another() {
     each_seed(|seed| {
@@ -1543,28 +1622,17 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
             "CONTROL: a composed key that fits the row is heard"
         );
         assert_eq!(listener.in_place_fallbacks().keyexpr_past_bound, 1);
-        #[cfg(wz_round)]
-        {
-            let counts = listener.round_counts();
-            assert_eq!(
-                (counts.held_over, counts.unplaced),
-                (1, 1),
-                "the round refused the blocking put past the row and counted it apart"
-            );
-        }
     });
 }
 
 /// The get a hook asked inside a wait of the world: the world's clock when it was asked, and its
 /// leg.
-#[cfg(not(wz_round))]
 type AskedGet = Arc<Mutex<Option<(u64, Arc<Mutex<Leg>>)>>>;
 
 /// A listener read on the test's thread, its wait bound 10 s, beside a client handed to the world
 /// that keeps each query on `demo/held/**` and never answers it; the world spends each wait that
 /// finds it at rest from now on. With the client, its hand, and the count of what the listener's
 /// subscriber on `demo/quiet/**` heard.
-#[cfg(not(wz_round))]
 fn beside_a_keeping_client(
     sim: &Sim,
 ) -> (
@@ -1599,7 +1667,7 @@ fn beside_a_keeping_client(
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    |query: &dyn QueryView, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
+                    |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
                         let _kept = holder.keep_query(query).expect("room to keep the query");
                     },
                 ),
@@ -1613,7 +1681,6 @@ fn beside_a_keeping_client(
 
 /// `beside_a_keeping_client`, the listener read as its read task reads it
 /// (`CoopEngine::read_as_task`) until its face was found quiet.
-#[cfg(not(wz_round))]
 fn quiet_beside_a_keeping_client(
     sim: &Sim,
 ) -> (
@@ -1635,7 +1702,6 @@ fn quiet_beside_a_keeping_client(
 
 /// When, on the world's clock, a get was answered and when its callback was let go of, each read
 /// at the first wait at rest after it (`watch_the_get`).
-#[cfg(not(wz_round))]
 #[derive(Clone, Default)]
 struct GetSeen {
     answered: Arc<Mutex<Option<u64>>>,
@@ -1646,7 +1712,6 @@ struct GetSeen {
 /// the first after its callback was let go of note that too, the same wait when it was let go of
 /// by then. Set from inside the wait the get is
 /// asked in, so the read it was asked in, which runs on to the session's bound, is watched too.
-#[cfg(not(wz_round))]
 fn watch_the_get(clock: super::sim::SetClock, leg: Arc<Mutex<Leg>>, seen: GetSeen) {
     let answered = leg.clone();
     super::sim::beside_a_later_idle_wait(
@@ -1672,7 +1737,6 @@ fn watch_the_get(clock: super::sim::SetClock, leg: Arc<Mutex<Leg>>, seen: GetSee
 /// finds the world at rest, `also` run after it there, reading the listener as its read task
 /// reads it until the get was asked: the world's clock when it was asked, its leg, and when it was
 /// answered and ended (`watch_the_get`).
-#[cfg(not(wz_round))]
 fn ask_in_a_quiet_wait(
     sim: &Sim,
     listener: &EngineHold<IpEngine>,
@@ -1720,7 +1784,6 @@ fn ask_in_a_quiet_wait(
 /// and let its callback go by then: each wait ends by the deadline the leg lowered the
 /// bookkeeping's due to, though the session's wait bound is 10 s. `seen` says when each came
 /// (`watch_the_get`). CONTROL: the get answered no earlier than its deadline.
-#[cfg(not(wz_round))]
 fn the_reads_end_the_get_by_its_deadline(
     listener: &EngineHold<IpEngine>,
     asked_us: u64,
@@ -1753,7 +1816,6 @@ fn the_reads_end_the_get_by_its_deadline(
 
 /// The reads after the run a get was asked in end the get by its deadline with zenoh's timeout
 /// reply.
-#[cfg(not(wz_round))]
 fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg: &Arc<Mutex<Leg>>) {
     sim.reads_until(listener, "the get's deadline", || leg.lock().unwrap().ended);
     let replies = leg.lock().unwrap().replies.clone();
@@ -1770,7 +1832,6 @@ fn the_get_ends_by_its_deadline(sim: &Sim, listener: &EngineHold<IpEngine>, leg:
 /// quiet, the get not ended before its deadline, the put heard. Turned red by a read whose wait
 /// keeps the bound it was gathered at, which waits the session's bound of 10 s past the get's
 /// 300 ms. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
     each_seed(|seed| {
@@ -1794,7 +1855,6 @@ fn a_get_asked_during_a_quiet_read_ends_the_run_at_its_deadline() {
 /// deadline, and then ended by it. Turned red by a get that wakes no
 /// read, whose wait then spends the session's bound of 10 s past the get's 300 ms. Run under each
 /// seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadline() {
     each_seed(|seed| {
@@ -1813,7 +1873,6 @@ fn a_get_asked_during_a_quiet_wait_wakes_it_and_the_run_ends_at_the_gets_deadlin
 /// never answers. CONTROL: the get, asked inside a wait of the read, is still open after it.
 /// Turned red by a wake made only by the read task's start, or none, where the read's wait spends
 /// the session's bound of 10 s past the get's 300 ms. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_get_asked_during_a_programs_read_ends_its_wait() {
     const READS: usize = 64;
@@ -1858,7 +1917,6 @@ fn a_get_asked_during_a_programs_read_ends_its_wait() {
 /// keeps its due in a word of its own (`HalvesMaking::lend_due` not asked by
 /// `TransportState::place_actions`, or `PumpPlace::due` given none). Run under each seed of
 /// `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn an_established_faces_row_holds_its_links_due() {
     each_seed(|seed| {
@@ -1880,7 +1938,6 @@ fn an_established_faces_row_holds_its_links_due() {
 /// of the session's face table, and no table of records is kept apart. CONTROL: the dial role's record and the
 /// client's face's are held. Turned red by a face table that keeps its records apart from the rows
 /// (`OwnRows` for the build's `Places`, `engine::transport`). Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn each_faces_record_lies_in_its_row() {
     each_seed(|seed| {
@@ -1901,7 +1958,6 @@ fn each_faces_record_lies_in_its_row() {
 /// link's due before the close. Turned red by a slot that lets its link go and keeps the lend
 /// (`DirectFace::drop_pump` without `end_lend`), the row then keeping the old link's due. Run
 /// under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
     const READS: usize = 64;
@@ -1942,7 +1998,6 @@ fn a_rows_due_word_holds_no_due_once_its_link_is_let_go() {
 /// red by an end of the pass that serves the session only where it hands the buffer back
 /// (`CoopEngine::end_pass`'s `came`), which leaves the count to a whole pass at the session's
 /// bound of 10 s, or by a look at the face to serve it. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_no_wait() {
     each_seed(|seed| {
@@ -1972,7 +2027,6 @@ fn a_declaration_a_step_with_no_look_reads_is_served_by_the_sessions_entry_with_
 }
 
 /// The looks a read made at its faces' lives, at the walk's turn or after the step.
-#[cfg(not(wz_round))]
 fn looks_of(session: &IpEngine) -> usize {
     session.takes.face_turns.load(Ordering::Relaxed)
         + session.takes.walk_looks.load(Ordering::Relaxed)
@@ -1984,7 +2038,6 @@ fn looks_of(session: &IpEngine) -> usize {
 /// the face found quiet, its life's entry at no time. Turned red by a pass that goes on past the
 /// bound (`CoopEngine::pass_on_kept`'s `ends_at_bound`), whose read never returns on a quiet
 /// world. Run under each seed of `SEEDS`.
-#[cfg(not(wz_round))]
 #[test]
 fn a_read_task_read_on_a_quiet_world_ends_at_the_sessions_bound() {
     each_seed(|seed| {

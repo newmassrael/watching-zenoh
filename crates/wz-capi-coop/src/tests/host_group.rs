@@ -305,8 +305,7 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
     feature = "listen",
     feature = "query",
     feature = "queryable",
-    feature = "multicast-beside-unicast",
-    not(wz_round)
+    feature = "multicast-beside-unicast"
 ))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]

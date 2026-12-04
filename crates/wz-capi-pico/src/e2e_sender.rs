@@ -112,8 +112,9 @@ fn word(this_: *const zext_loaned_e2e_sender_t) -> *const *mut c_void {
     this_.cast::<*mut c_void>()
 }
 
-/// The sender options `options` states (null: the defaults); `Z_EINVAL` for a rollover this
-/// library does not know. Every door that makes a sender reads them here.
+/// The sender options `options` states (null: the defaults); `ZEXT_ERR_UNSUPPORTED` for a reserved
+/// byte set, `Z_EINVAL` for a rollover this library does not know. Every door that makes a sender
+/// reads them here.
 ///
 /// # Safety
 /// `options` is null or valid.
@@ -125,6 +126,14 @@ pub(crate) unsafe fn sender_options(
     } else {
         crate::sized_in::read_in(options)?
     };
+    if options
+        .reserved_size
+        .iter()
+        .chain(&options.reserved)
+        .any(|byte| *byte != 0)
+    {
+        return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
+    }
     let rollover = match options.rollover {
         ZEXT_E2E_ROLLOVER_REFUSE => Rollover::Refuse,
         ZEXT_E2E_ROLLOVER_WRAP => Rollover::Wrap,
@@ -141,6 +150,25 @@ pub(crate) unsafe fn sender_options(
 /// Box a made sender behind the caller's handle word.
 pub(crate) fn adopt_sender(this_: &mut zext_owned_e2e_sender_t, sender: StreamSender) {
     this_.handle = adopt(sender);
+}
+
+/// Take the sender a moved handle holds and leave its gravestone, for a door that keeps the sender
+/// it is handed; `None` for a null pointer or the gravestone.
+///
+/// # Safety
+/// `sender` is null or a moved sender of this library.
+#[cfg(feature = "transfer-sender")]
+pub(crate) unsafe fn take_sender(sender: *mut zext_moved_e2e_sender_t) -> Option<StreamSender> {
+    if sender.is_null() {
+        return None;
+    }
+    let raw = core::mem::replace(&mut (*sender)._this.handle, core::ptr::null_mut());
+    if raw.is_null() {
+        return None;
+    }
+    let held: crate::e2e::Mutex<StreamSender> =
+        *alloc::boxed::Box::from_raw(raw.cast::<crate::e2e::Mutex<StreamSender>>());
+    Some(crate::e2e::unlocked(held))
 }
 
 /// Fill in the default sender options: one stream, a first counter of 0, refuse after the largest
@@ -163,7 +191,8 @@ pub unsafe extern "C" fn zext_e2e_sender_options_default(this_: *mut zext_e2e_se
 /// `values` and naming the place, or naming the option refused.
 ///
 /// Returns `Z_ERR_NULL` for a null `this_`, `profile_json` or `values_json`; `Z_EINVAL` for text
-/// that is not UTF-8 or a rollover this library does not know; `_Z_ERR_CONFIG_INVALID_VALUE` for a
+/// that is not UTF-8 or a rollover this library does not know; `ZEXT_ERR_UNSUPPORTED` for a reserved
+/// byte of `options` set; `_Z_ERR_CONFIG_INVALID_VALUE` for a
 /// profile, values or option that is refused; `Z_OK` otherwise.
 ///
 /// # Safety
@@ -452,5 +481,26 @@ mod sized_tests {
             // SAFETY: as above; the door every sender's options are read by.
             unsafe { sender_options(at) }.map_or_else(|code| code, |_| Z_OK)
         });
+    }
+
+    /// Every reserved byte this target has is refused set, and the defaults are taken. Turned red
+    /// by a reading that leaves `reserved` or `reserved_size` unread.
+    #[test]
+    fn a_reserved_byte_set_is_refused() {
+        let read = |options: &zext_e2e_sender_options_t| {
+            // SAFETY: a live struct of this build's size.
+            unsafe { sender_options(options) }.map_or_else(|code| code, |_| Z_OK)
+        };
+        let defaults = zext_e2e_sender_options_t::default();
+        assert_eq!(read(&defaults), Z_OK);
+        for at in 0..defaults.reserved_size.len() + defaults.reserved.len() {
+            let mut set = defaults;
+            if let Some(byte) = set.reserved_size.get_mut(at) {
+                *byte = 1;
+            } else {
+                set.reserved[at - defaults.reserved_size.len()] = 1;
+            }
+            assert_eq!(read(&set), crate::result::ZEXT_ERR_UNSUPPORTED, "byte {at}");
+        }
     }
 }

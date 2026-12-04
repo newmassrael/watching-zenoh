@@ -86,7 +86,6 @@ fn a_job_runs_from_the_step_after_its_time_and_not_before() {
 #[test]
 fn a_read_with_no_job_due_takes_the_session_for_its_wait_and_its_step_alone() {
     let keeps_set = cfg!(all(
-        not(wz_round),
         feature = "threads",
         any(feature = "listen", feature = "group")
     ));

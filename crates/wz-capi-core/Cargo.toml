@@ -302,6 +302,13 @@ e2e-sender = []
 # the judge of `wz-app-frame`, so these features only carry the capabilities' names.
 e2e-receiver = []
 e2e-sender-demux = ["e2e-receiver"]
+# The joining of a message larger than one frame. The model has nothing behind it: the doors are
+# the pico ABI's own (`wz-capi-pico/transfer-receiver`) over the reassembly of `wz-app-frame`, so
+# this feature only carries the capability's name, as `e2e-receiver`'s does.
+transfer-receiver = ["e2e-receiver"]
+# The sending side of the same transfer, made over the protecting sender, as the receiving side is
+# over the judge: only the capability's name, the doors being the pico ABI's own.
+transfer-sender = ["e2e-sender"]
 # The report of the most memory a session holds. The model has nothing behind it: the rows of the
 # tables are `wz-session-core`'s (`session_memory`) and the doors are the pico ABI's own
 # (`wz-capi-pico/session-memory`), so this feature only carries the capability's name, as
@@ -454,8 +461,8 @@ config-limits = []
 # carries the capability's name.
 multicast-locator-keys = []
 # The query plane's behaviour zenoh-pico does not have (`wz-capi-pico/query-replies-with-final`):
-# the tokio engine's runtime takes the session core with its defaults, which hold a query's
-# replies for its Final, so the feature only carries the capability's name.
+# this engine raises no hold of a query's replies for its Final whatever is named, so the feature
+# only carries the capability's name, and the policy is off in every build of it.
 query-replies-with-final = []
 # A group's send socket that holds the datagram it had no room for
 # (`wz-capi-pico/multicast-send-hold`): this engine's group writes from a task of its own whatever

@@ -25,7 +25,7 @@
 
 use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
-use crate::query_sink::{BorrowedQuery, ProvenQuery, QueryView};
+use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceInfo};
 use crate::wire_id::RequestId;
 
@@ -62,11 +62,9 @@ pub struct PinnedQuery<'q> {
     pub(super) source_info: Option<SourceInfo>,
     #[cfg(feature = "alloc")]
     pub(super) payload: Option<&'q [u8]>,
-    /// The value's encoding as the hint a view hands out.
-    #[cfg(feature = "alloc")]
-    pub(super) encoding: Option<crate::sample::EncodingHint>,
-    /// The value's encoding as its parts, where the frame holds them.
-    pub(super) lent_encoding: Option<(u32, Option<&'q [u8]>)>,
+    /// The value's encoding as its parts, where they lie: the frame, or the room of a value read
+    /// out of shared memory.
+    pub(super) encoding: Option<(u32, Option<&'q [u8]>)>,
     /// The value as shareable bytes, which `payload` reads: out of shared memory, or the range
     /// of a frame the link lent.
     #[cfg(feature = "alloc")]
@@ -112,52 +110,26 @@ impl PinnedQuery<'_> {
         self.next = place;
     }
 
-    /// Call `f` with the query as each queryable it reaches is shown it: the view the fan-out of
-    /// a dispatch builds for each row (`fire_query`).
-    pub fn hand<R>(&self, f: impl FnOnce(&dyn QueryView) -> R) -> R {
-        let base = BorrowedQuery {
-            keyexpr: self.keyexpr,
+    /// The query as each queryable it reaches is shown it: the record the fan-out of a dispatch
+    /// builds (`fire_query`), a value or an attachment held as shareable bytes lent as such and
+    /// an instrumented query's stack beside the rest.
+    pub fn record(&self) -> QueryRef<'_> {
+        QueryRef {
             parameters: self.parameters,
-            attachment: self.attachment,
-            source_info: self.source_info.as_ref(),
             #[cfg(feature = "alloc")]
             payload: self.payload,
-            #[cfg(not(feature = "alloc"))]
-            payload: None,
+            encoding: self.encoding,
+            attachment: self.attachment,
+            source_info: self.source_info.as_ref(),
+            requester: self.requester,
             #[cfg(feature = "alloc")]
-            encoding: self.encoding.as_ref(),
-            rid: self.rid,
-            is_local: false,
-            qos: self.qos,
-        };
-        // A value or an attachment held as shareable bytes is lent as such, and an instrumented
-        // query is shown its stack beside the rest, as the fan-out shows them.
-        #[cfg(feature = "alloc")]
-        {
-            #[cfg(feature = "pubsub-ts-stack")]
-            let carries_stack = self.ts_stack.is_some();
-            #[cfg(not(feature = "pubsub-ts-stack"))]
-            let carries_stack = false;
-            if self.value.is_some() || self.attachment_shared.is_some() || carries_stack {
-                let shared = crate::query_sink::SharedQuery {
-                    base,
-                    value: self.value,
-                    attachment: self.attachment_shared,
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    ts_stack: self.ts_stack.as_ref(),
-                };
-                return f(&ProvenQuery {
-                    inner: &shared,
-                    peer: self.requester,
-                    encoding: self.lent_encoding,
-                });
-            }
+            payload_shared: self.value,
+            #[cfg(feature = "alloc")]
+            attachment_shared: self.attachment_shared,
+            #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
+            ts_stack: self.ts_stack.as_ref(),
+            ..QueryRef::new(self.rid, self.keyexpr, self.qos)
         }
-        f(&ProvenQuery {
-            inner: &base,
-            peer: self.requester,
-            encoding: self.lent_encoding,
-        })
     }
 }
 
@@ -282,22 +254,18 @@ impl QueryPeer {
         // The value's bytes and encoding as the fan-out reads them (`fire_query`): the shareable
         // value's where there is one, the plain one's where the Request holds it.
         #[cfg(feature = "query-value")]
-        let (payload, encoding, lent_encoding) = match (value, projection.plain_value) {
-            (Some((hint, bytes)), _) => (Some(bytes.as_slice()), Some(hint.clone()), None),
-            (None, Some(parts)) => (
-                Some(parts.payload),
-                Some(crate::sample::EncodingHint {
-                    packed_id: parts.packed_id,
-                    schema: parts.schema.map(<[u8]>::to_vec),
-                }),
-                Some((parts.packed_id, parts.schema)),
+        let (payload, encoding) = match (value, projection.plain_value) {
+            (Some((hint, bytes)), _) => (
+                Some(bytes.as_slice()),
+                Some((hint.packed_id, hint.schema.as_deref())),
             ),
-            (None, None) => (None, None, None),
+            (None, Some(parts)) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
+            (None, None) => (None, None),
         };
         #[cfg(not(feature = "query-value"))]
-        let (payload, encoding, lent_encoding) = {
+        let (payload, encoding) = {
             let _ = projection.plain_value;
-            (None, None, None)
+            (None, None)
         };
         // The walk of the query owes its Final once it is over.
         arrival.hand_on();
@@ -313,7 +281,6 @@ impl QueryPeer {
             source_info: projection.source_info,
             payload,
             encoding,
-            lent_encoding,
             value: value.as_ref().map(|(_, bytes)| bytes),
             attachment_shared: attachment.as_ref(),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -376,7 +343,7 @@ mod tests {
                 &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
-        assert_eq!(query.hand(|view| String::from(view.keyexpr())), "demo/ours");
+        assert_eq!(query.record().keyexpr, "demo/ours");
     }
 
     /// A queryable's callback numbered for a test of the queryables' pin, which no call outlives.

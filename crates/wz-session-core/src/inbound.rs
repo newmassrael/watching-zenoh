@@ -4581,9 +4581,10 @@ mod control_read_tests {
             wire.extend(core::iter::repeat_n(0x5A, len));
             wire
         };
-        assert!(read_control(&init_ack(COOKIE_MAX)).is_ok());
+        let rules = crate::ext_admit::ChainRules::BUILD;
+        assert!(read_control(rules, &init_ack(COOKIE_MAX)).is_ok());
         assert!(matches!(
-            read_control(&init_ack(COOKIE_MAX + 1)),
+            read_control(rules, &init_ack(COOKIE_MAX + 1)),
             Err(InboundParseError::Codec(CodecError::CapacityExceeded))
         ));
     }

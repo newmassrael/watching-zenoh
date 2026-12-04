@@ -5,82 +5,17 @@
 //!
 //! The session's tables read a message off a face's records and do not know the zid the face's
 //! link was given at its handshake; the engine that holds the face does. It states the zid on the
-//! view it hands on: a sample carries it as a field (`SampleRef::with_link_peer`), and a query
-//! and a reply, whose views the tables build, are wrapped in [`LinkedQuery`] and [`LinkedReply`],
-//! which answer it and are the inner view in every other way. A holder that keeps a reply past its
-//! call keeps it with the reply (`reply_hold::HeldReply`).
+//! value it hands on: a sample carries it as a field (`SampleRef::with_link_peer`), as a query's
+//! record does (`QueryRef::link_peer`), and a reply, whose view the tables build, is wrapped in
+//! [`LinkedReply`], which answers it and is the inner view in every other way. A holder that
+//! keeps a reply past its call keeps it with the reply (`reply_hold::HeldReply`).
 //!
 //! The link's peer is not the message's source: a message routed to this node names the node that
 //! sent it (`source_info`, a reply's `responder`), and its link's peer is the node that forwarded
 //! it to this one.
 
-use crate::query_sink::QueryView;
 use crate::reply_sink::{ReplyKind, ReplyView};
 use crate::session_zid::SessionZid;
-
-/// A query as the engine that read it hands it on: [`QueryView::link_peer`] answers `link_peer`,
-/// and every other accessor is `inner`'s.
-pub struct LinkedQuery<'a> {
-    /// The query as the session's tables showed it.
-    pub inner: &'a dyn QueryView,
-    /// The node at the far end of the link the query came over, or `None` when the link named
-    /// none.
-    pub link_peer: Option<SessionZid>,
-}
-
-impl QueryView for LinkedQuery<'_> {
-    fn keyexpr(&self) -> &str {
-        self.inner.keyexpr()
-    }
-    fn parameters(&self) -> Option<&[u8]> {
-        self.inner.parameters()
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.inner.attachment()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn source_info(&self) -> Option<&crate::sample::SourceInfo> {
-        self.inner.source_info()
-    }
-    fn payload(&self) -> Option<&[u8]> {
-        self.inner.payload()
-    }
-    #[cfg(feature = "alloc")]
-    fn payload_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.payload_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn attachment_shared(&self) -> Option<&crate::link::RxBytes> {
-        self.inner.attachment_shared()
-    }
-    #[cfg(feature = "alloc")]
-    fn encoding(&self) -> Option<&crate::sample::EncodingHint> {
-        self.inner.encoding()
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.inner.encoding_parts()
-    }
-    fn rid(&self) -> crate::wire_id::RequestId {
-        self.inner.rid()
-    }
-    fn is_local(&self) -> bool {
-        self.inner.is_local()
-    }
-    #[cfg(feature = "pubsub-ts-stack")]
-    fn ts_stack(&self) -> Option<&crate::ts_stack::TsStack> {
-        self.inner.ts_stack()
-    }
-    #[cfg(feature = "storage-profile")]
-    fn qos(&self) -> crate::sample::QosLevel {
-        self.inner.qos()
-    }
-    fn requester(&self) -> Option<[u8; 16]> {
-        self.inner.requester()
-    }
-    fn link_peer(&self) -> Option<SessionZid> {
-        self.link_peer
-    }
-}
 
 /// A reply as the engine that read it hands it on: [`ReplyView::link_peer`] answers `link_peer`,
 /// and every other accessor is `inner`'s.
@@ -160,7 +95,6 @@ impl ReplyView for LinkedReply<'_> {
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use crate::query_sink::{BorrowedQuery, ProvenQuery};
     use crate::reliability::Reliability;
     use crate::reply_sink::BorrowedReply;
     use crate::sample::QosLevel;
@@ -169,20 +103,6 @@ mod tests {
 
     fn node(last: u8) -> SessionZid {
         SessionZid::new(&[0xc7, last]).expect("a zid")
-    }
-
-    fn query() -> BorrowedQuery<'static> {
-        BorrowedQuery {
-            keyexpr: "a/b",
-            parameters: Some(b"x=1"),
-            attachment: Some(b"att"),
-            source_info: None,
-            payload: Some(b"value"),
-            encoding: None,
-            rid: 42,
-            is_local: false,
-            qos: QosLevel::DEFAULT,
-        }
     }
 
     fn reply() -> BorrowedReply<'static> {
@@ -197,48 +117,27 @@ mod tests {
         }
     }
 
-    /// A query the engine states a link's peer for answers it and is its inner view otherwise;
-    /// one whose link named none answers none, as a query the tables showed alone does. Turned red
-    /// by a wrapper that answered the inner view's `link_peer` or dropped an accessor.
+    /// A query's record carries the link's peer its engine states and is the record it was
+    /// otherwise; a record the tables built names none, and the zid a link's key proved stays apart
+    /// from it. Turned red by `QueryRef::new` naming a peer or the field taking `requester`'s.
+    #[cfg(feature = "storage-profile")]
     #[test]
-    fn a_linked_query_answers_its_link_peer_and_the_inner_view_otherwise() {
-        let base = query();
-        assert_eq!(base.link_peer(), None, "the tables name no link's peer");
-        let linked = LinkedQuery {
-            inner: &base,
+    fn a_query_record_carries_the_link_peer_its_engine_states() {
+        let base = crate::query_sink::QueryRef {
+            parameters: Some(b"x=1"),
+            requester: Some([9; 16]),
+            ..crate::query_sink::QueryRef::new(42, "a/b", QosLevel::DEFAULT)
+        };
+        assert_eq!(base.link_peer, None, "the tables name no link's peer");
+        let linked = crate::query_sink::QueryRef {
             link_peer: Some(node(1)),
+            ..base
         };
-        assert_eq!(linked.link_peer(), Some(node(1)));
-        assert_eq!(linked.keyexpr(), "a/b");
-        assert_eq!(linked.parameters(), Some(&b"x=1"[..]));
-        assert_eq!(linked.attachment(), Some(&b"att"[..]));
-        assert_eq!(linked.payload(), Some(&b"value"[..]));
-        assert_eq!(linked.rid(), 42);
-        assert!(!linked.is_local());
-        let unnamed = LinkedQuery {
-            inner: &base,
-            link_peer: None,
-        };
-        assert_eq!(unnamed.link_peer(), None);
-    }
-
-    /// The view a queryable is handed over a linked query keeps its link's peer, and the zid a
-    /// link's key proved stays apart from it. Turned red by `ProvenQuery` answering its own
-    /// `None` in place of its inner view's.
-    #[test]
-    fn a_proven_query_hands_on_the_link_peer_of_its_inner_view() {
-        let base = query();
-        let linked = LinkedQuery {
-            inner: &base,
-            link_peer: Some(node(2)),
-        };
-        let proven = ProvenQuery {
-            inner: &linked,
-            peer: Some([9; 16]),
-            encoding: None,
-        };
-        assert_eq!(proven.link_peer(), Some(node(2)));
-        assert_eq!(proven.requester(), Some([9; 16]));
+        assert_eq!(linked.link_peer, Some(node(1)));
+        assert_eq!(linked.keyexpr, "a/b");
+        assert_eq!(linked.parameters, Some(&b"x=1"[..]));
+        assert_eq!(linked.rid, 42);
+        assert_eq!(linked.requester, Some([9; 16]));
     }
 
     /// A reply the engine states a link's peer for answers it and is its inner view otherwise.

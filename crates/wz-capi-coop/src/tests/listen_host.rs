@@ -30,7 +30,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
@@ -969,8 +969,8 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
             complete: false,
             allowed_origin: Locality::Any,
             sink: QueryableSink::shared(
-                |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                    out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
+                |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                    out.send(AnswerParts::keyed(query.keyexpr, b"a"))
                         .expect("a reply on the query's key");
                 },
             ),
@@ -1021,8 +1021,8 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    |query: &dyn QueryView, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
-                        out.send(AnswerParts::keyed(query.keyexpr(), b"a"))
+                    |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _holder: &dyn QueryHolder| {
+                        out.send(AnswerParts::keyed(query.keyexpr, b"a"))
                             .expect("a reply on the query's key");
                     },
                 ),
@@ -1058,12 +1058,18 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
     }
 }
 
+// The costs of a round trip below are the face-locks form's: in the one-lock form the read's step
+// holds the session's lock and takes it again after each callback returns (`DirectSink`), so a
+// trip there costs takes of the lock this model does not count.
+#[cfg(not(wz_one_lock))]
 /// The key a round trip's ask is put on, which the answering side's subscriber hears.
 const PING: &str = "demo/rtt/ping";
 
+#[cfg(not(wz_one_lock))]
 /// The key a round trip's answer is put on, which the asking side's subscriber hears.
 const PONG: &str = "demo/rtt/pong";
 
+#[cfg(not(wz_one_lock))]
 /// What one side of a round trip made, read off what its engine counts of itself (`Takes`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Work {
@@ -1091,6 +1097,7 @@ struct Work {
     dues: usize,
 }
 
+#[cfg(not(wz_one_lock))]
 impl Work {
     /// What `side` counted of itself so far.
     fn of(side: &Engine) -> Self {
@@ -1127,6 +1134,7 @@ impl Work {
     }
 }
 
+#[cfg(not(wz_one_lock))]
 /// What each side of a steady round trip makes for its one message in and its one message out,
 /// against zenoh-pico's read task and put on the same trip. zenoh-pico's read task waits once in
 /// `select` (`vendor/zenoh-pico/src/transport/unicast/read.c` @
@@ -1157,11 +1165,13 @@ const ONE_TRIP: Work = Work {
     dues: 0,
 };
 
+#[cfg(not(wz_one_lock))]
 /// The quiet waits `side`'s read task began.
 fn begun(side: &Engine) -> usize {
     side.takes.quiet_waits_begun.load(Ordering::Acquire)
 }
 
+#[cfg(not(wz_one_lock))]
 /// One round trip from rest to rest: `ping` puts on [`PING`], and the trip is over once `heard`
 /// moved past where it stood and each side's read task waits again in a quiet wait begun since.
 /// What each side made of it, the asking side's first.
@@ -1184,6 +1194,7 @@ fn round_trip(ping: &Engine, pong: &Engine, heard: &AtomicUsize) -> (Work, Work)
     (Work::of(ping).since(asked), Work::of(pong).since(answered))
 }
 
+#[cfg(not(wz_one_lock))]
 /// A steady round trip costs each side what zenoh-pico's costs it in waits, wakes, reads, writes
 /// and tries of the face's read slot, one each, with no face turned whole and no wait run to its
 /// bound ([`ONE_TRIP`]), and neither read task takes the session's lock after its callback
@@ -1931,11 +1942,11 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        move |query: &dyn QueryView,
+                        move |query: &QueryRef<'_>,
                               out: &mut dyn ReplyOut,
                               _holder: &dyn QueryHolder| {
                             asked.fetch_add(1, Ordering::SeqCst);
-                            out.send(AnswerParts::keyed(query.keyexpr(), b"b"))
+                            out.send(AnswerParts::keyed(query.keyexpr, b"b"))
                                 .expect("a reply on the query's key");
                         },
                     ),
@@ -2005,11 +2016,11 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         asked.fetch_add(1, Ordering::SeqCst);
-                        out.send(AnswerParts::keyed(query.keyexpr(), b"k"))
+                        out.send(AnswerParts::keyed(query.keyexpr, b"k"))
                             .expect("a reply on the query's key");
                     },
                 ),

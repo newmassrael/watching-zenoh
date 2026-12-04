@@ -1832,14 +1832,18 @@ jobs:
   # nine). The census is a matrix, and every crate is examined by exactly one
   # shard; the builds are the `nondefault-builds` job's.
   #
-  # THREE SHARDS, DEALT BY COST (run 44790303307: shard 1 read 97 percent, shard 0
-  # was cancelled at 100). Shards took members by position, and five members are
-  # 1,483 s of the census's 2,389 s (run 44778189472), so two shards read 1,047 s
-  # and 1,342 s; a slower runner multiplies both. `census_shard_plan.py` deals the
-  # members by measured cost (`c1cn_census_weights.tsv`), which puts about 797 s
-  # in each of three shards on that run's figures. Two balanced shards would hold
-  # about 1,195 s each, which a runner a third slower than that run's takes past
-  # the budget once the job's own setup (about 220 s) is added.
+  # SIX SHARDS, DEALT BY COST. `census_shard_plan.py` deals the members by
+  # measured cost (`c1cn_census_weights.tsv`). The count is the least that keeps
+  # the heaviest shard inside the budget on a runner a third slower than the one
+  # measured, once the job's own setup is added (about 270 s, run 47129797247:
+  # 1,659 s elapsed for 1,387 s of census in shard 0). Run 47129797247 and the
+  # runs before it read the census at about 5,770 s, three members alone at
+  # 1,098 s (wz-capi-coop), 1,045 s or more (wz-session-core) and 963 s
+  # (wz-capi-pico); three shards of it were cancelled at 100 percent. Five
+  # balanced shards hold about 1,159 s each, 1,815 s on that slower runner; six
+  # hold at most 1,098 s, wz-capi-coop alone, 1,734 s. A member is never split,
+  # so once one member alone passes about 1,150 s no shard count helps: that is
+  # its legs' cost to cut, not a budget to raise.
   #
   # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
   # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
@@ -1847,7 +1851,7 @@ jobs:
   # crates no longer examined while everything stays green. Change the list and
   # the count together.
   nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/3)
+    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/6)
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1855,9 +1859,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
-      WZ_CENSUS_SHARDS: "3"
+      WZ_CENSUS_SHARDS: "6"
       WZ_CENSUS_SHARD: ${{ matrix.shard }}
       # The census slice only: the builds of this layer are the next job's
       # (`nondefault-builds`), and `scripts/lib/c1cn_part_binding.py` holds the

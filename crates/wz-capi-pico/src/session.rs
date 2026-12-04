@@ -584,6 +584,14 @@ type SecuredLinks = <crate::coop_host::Links as wz_capi_coop::ComposedLinks>::Wi
 #[cfg(all(not(feature = "engine-tokio"), not(feature = "tls-mbedtls")))]
 type SecuredLinks = crate::coop_host::Links;
 
+// The stream of the host's `tls/` link is held where every link holds its socket; one that
+// outgrows that place fails the build here, when it is checked for the host's target.
+#[cfg(all(not(feature = "engine-tokio"), feature = "tls-mbedtls"))]
+const _: () = assert!(
+    wz_capi_coop::tls::stream_fits_a_link::<crate::coop_host::TcpDial>(),
+    "TlsStream over the host's TCP socket outgrows the place a link holds its socket in"
+);
+
 /// The joiner of the groups a cooperative session joins on the host: its UDP groups, and its
 /// `reth/` groups beside them where the build has the raweth transport (`raweth-transport`).
 #[cfg(all(
@@ -6616,10 +6624,13 @@ mod build_numbers {
         );
         for (value, reads) in [(HandshakeRegions::On, true), (HandshakeRegions::Off, false)] {
             let mut policy = SessionPolicy::defaults();
-            // A value outside the build's domain has nothing to select.
-            if policy.select_handshake_regions(value).is_err() {
+            // A build without the capability has `on` outside its domain; one that carries it
+            // admits both, so a refusal there is a defect and not a value passed over.
+            let selected = policy.select_handshake_regions(value);
+            if !cfg!(feature = "handshake-regions") && selected.is_err() {
                 continue;
             }
+            selected.expect("a build carrying handshake-regions admits each value");
             let link_rx = pico_link_rx(&policy, &limits);
             assert_eq!(link_rx.handshake_regions, reads, "under {value:?}");
             assert_eq!(
@@ -6649,10 +6660,13 @@ mod build_numbers {
         );
         for value in [ExtBodyRules::On, ExtBodyRules::Off] {
             let mut policy = SessionPolicy::defaults();
-            // A value outside the build's domain has nothing to select.
-            if policy.select_ext_body_rules(value).is_err() {
+            // A build without the capability has `on` outside its domain; one that carries it
+            // admits both, so a refusal there is a defect and not a value passed over.
+            let selected = policy.select_ext_body_rules(value);
+            if !cfg!(feature = "ext-body-rules") && selected.is_err() {
                 continue;
             }
+            selected.expect("a build carrying ext-body-rules admits each value");
             let link_rx = pico_link_rx(&policy, &limits);
             // Whether the session core this library links has the rules to turn on.
             let has_rules = ChainRules::BUILD != ChainRules::Pico;

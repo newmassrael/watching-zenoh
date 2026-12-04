@@ -35,6 +35,15 @@
 //! `lib<name>.so.1`). It moves only with a change a program built against the previous major
 //! cannot survive, and a library of a new major is a new file beside the old one. Within a major
 //! the doors a build of a capability exports never shrink.
+//!
+//! There is no freeze (rule R0 of `docs/design/zext-conventions.md`, the owner's ruling of
+//! 2026-12-04): a break is made whenever a better structure is found, and the commit that makes it
+//! moves this major and the revision together. `scripts/lib/capi_abi_baseline_gate.py` reads both
+//! constants with the Windows package script's own readers, the ones that name the DLL
+//! `<name>-<major>.dll` and fill its manifest, and refuses a break whose major did not move and an
+//! addition whose revision did not. The revision does not restart under a new major: it stays one
+//! monotone count, so "since revision N" names one surface whatever the major, and a program's
+//! `#if ZEXT_ABI_REVISION >= N` keeps its meaning when it is rebuilt against a later one.
 
 /// The ABI major: what a program compiled against `zext/version.h`'s `ZEXT_ABI_MAJOR` runs on.
 pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
@@ -139,14 +148,19 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// additions, so a program built against 12 keeps working and one built against 13 may ask
 /// whether the library carries the test doors. No release arm carries them.
 ///
-/// It moved to 14 when reads of one session from several threads at once took a capability of
+/// It moved to 14 with the transfer doors (`zext/transfer.h`): one message cut into protected
+/// segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
+/// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
+/// handle and constant is an addition, so a program built against 13 keeps working.
+///
+/// It moved to 15 when reads of one session from several threads at once took a capability of
 /// their own (`concurrent-reads`: a read beside the read task waits for the reader's seat and
 /// leads the next read): the stamp names `WZ_FEATURE_CONCURRENT_READS` and `zext/version.h`
-/// names `ZEXT_CAP_CONCURRENT_READS` (105), both additions, so a program built against 13 keeps
-/// working and one built against 14 may ask whether its library reads a session from several
+/// names `ZEXT_CAP_CONCURRENT_READS` (107), both additions, so a program built against 14 keeps
+/// working and one built against 15 may ask whether its library reads a session from several
 /// threads at once. No release arm carries it: a release session has one reader, as zenoh-pico's
 /// has.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 14;
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 15;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

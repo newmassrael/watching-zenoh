@@ -151,10 +151,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let whole = self.pin_queryables(&held, query, generation, &mut calls);
         #[cfg(feature = "link-peer")]
         let link_peer = link_peer_of(&held.0.session.faces, records.face());
-        drop(held);
         // The callbacks' replies wait in the face's open frame for the Final, and the two leave
         // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
-        // what else is sent, on this thread or another, goes at once.
+        // what else is sent, on this thread or another, goes at once. In the one-lock form the
+        // face's link is kept by the session's lock alone, so its frame is held and let go of
+        // under that lock, as every send on it is; elsewhere under the read slot the read holds.
+        #[cfg(wz_one_lock)]
+        let replies = records.hold_answers();
+        drop(held);
+        #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
         self.call_queryables(
             &mut calls,
@@ -165,9 +170,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             link_peer,
         );
         // A session closed by a callback sends nothing more.
-        if let Some(_held) = self.live() {
+        let live = self.live();
+        if live.is_some() {
             records.owe_query_final(query.rid(), query.qos());
         }
+        #[cfg(wz_one_lock)]
+        let _closed = live.is_none().then(|| self.core.lock());
+        #[cfg(not(wz_one_lock))]
+        drop(live);
         records.release_answers(replies);
         #[cfg(test)]
         if replies {
@@ -195,16 +205,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.deliveries.within(|_| loop {
             // Pinned in the table's order, and taken in it.
             while let Some(call) = calls.take() {
-                query.hand(|view| {
-                    #[cfg(feature = "link-peer")]
-                    let linked = wz_session_core::link_peer::LinkedQuery {
-                        inner: view,
-                        link_peer,
-                    };
-                    #[cfg(feature = "link-peer")]
-                    let view: &dyn QueryView = &linked;
-                    self.run_queryable(&call, view, generation)
-                });
+                let record = query.record();
+                #[cfg(feature = "link-peer")]
+                let record = QueryRef {
+                    link_peer,
+                    ..record
+                };
+                self.run_queryable(&call, &record, generation);
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
                 // A row undeclared while this call ran is let go of as its last call ends.

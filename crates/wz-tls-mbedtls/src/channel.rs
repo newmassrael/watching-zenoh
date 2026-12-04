@@ -5,8 +5,11 @@
 //! [`Identity`], and a [`Session`] over a byte [`Transport`].
 //!
 //! Single-threaded by contract, as the profile is: Mbed TLS keeps its PSA key store and its
-//! arena in process-wide state with no lock, so every object here is neither `Send` nor `Sync`,
-//! and a program starts the library once.
+//! arena in process-wide state with no lock, so without `host-lock` every object here is neither
+//! `Send` nor `Sync`, and a program starts the library once. With `host-lock` every call into the
+//! library holds its one lock (`crate::lock`), so an object here may move to another thread
+//! (`Send`), and an identity or a trust that sessions on several threads borrow may be shared
+//! (`Sync`).
 
 use core::cell::{OnceCell, UnsafeCell};
 use core::ffi::{c_int, c_void, CStr};
@@ -159,6 +162,22 @@ pub const HOST_KEY_SLOTS: usize = 1024;
 pub struct Identity {
     raw: NonNull<ffi::Identity>,
 }
+
+// SAFETY: an identity owns its C object alone and frees it once, in its drop. With `host-lock`
+// every call that reaches the object holds the library's lock (`ffi`), so it is used by one call
+// at a time whatever thread makes it, and the library keeps no state of a thread: Mbed TLS and
+// TF-PSA-Crypto are built from this crate's configuration alone (`build.rs` hands them
+// `config/`), which leaves out their threading layer, the only part of them that keeps a lock
+// or a thread's own state (`vendor/tf-psa-crypto/core/psa_crypto.c` @
+// `#if defined(MBEDTLS_THREADING_C)`).
+#[cfg(feature = "host-lock")]
+unsafe impl Send for Identity {}
+// SAFETY: as `Send`. A shared identity is read by the sessions that borrow it
+// (`Session<'id, _>`), on whatever thread each runs: each read is a call under the lock, or the
+// certificate's bytes (`Identity::certificate_der`), which the C side wrote when it made the
+// identity and never writes after.
+#[cfg(feature = "host-lock")]
+unsafe impl Sync for Identity {}
 
 impl Identity {
     /// A new identity whose certificate names `subject` (an X.509 name, `c"CN=..."`). The key is
@@ -384,6 +403,15 @@ pub struct Trust {
     raw: NonNull<ffi::Trust>,
 }
 
+// SAFETY: as `Identity`'s: the trust owns its C object alone, and every call that reaches it,
+// its drop's included, holds the library's lock.
+#[cfg(feature = "host-lock")]
+unsafe impl Send for Trust {}
+// SAFETY: as `Send`. A shared trust is read by the sessions that borrow it and written by
+// `Trust::set_now`, each a call under the lock, so no two of them overlap.
+#[cfg(feature = "host-lock")]
+unsafe impl Sync for Trust {}
+
 impl Trust {
     /// The certificates of `roots` (PEM, one or more) as the trust anchors. `now` is the Unix
     /// time (seconds) every certificate of a chain must be valid at; `None` is a device that has
@@ -524,6 +552,16 @@ pub struct Session<'id, T: Transport> {
     _borrows: PhantomData<(&'id Identity, &'id Trust)>,
     _transport: PhantomData<fn(&T)>,
 }
+
+// SAFETY: a session owns its C object alone, and reaches it through `&mut self` or through a
+// read, each a call under the library's lock (`ffi`), so a session moved to another thread is
+// used there one call at a time and the library keeps no state of the thread it left (as
+// `Identity`'s `Send` says). The transport it calls back is the one each call hands it, cleared
+// before the call returns (`Session::with_io`), and the identity and the trust it borrows are
+// `Sync` in this build. Not `Sync`: what shares a session between threads is the lock its
+// holder keeps it under (`stream::SessionCell`).
+#[cfg(feature = "host-lock")]
+unsafe impl<T: Transport> Send for Session<'_, T> {}
 
 impl<'id, T: Transport> Session<'id, T> {
     /// A session of `role` presenting `own`, the peer pinned by the zid of its key.

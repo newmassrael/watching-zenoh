@@ -3,11 +3,10 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
  * zext_spi.h -- the interface between this library's core and a library of
- * the doors of the additional features built apart from it
- * (docs/capi-pico-additional-library.md). Such a library includes this
- * header after zenoh-pico.h; a program does not, and zext.h does not include
- * it (rule H3 of docs/design/zext-conventions.md), since a program is party to
- * the ABI major and the revision of zext/version.h alone (rule V2).
+ * the doors of the additional features built apart from it. Such a library
+ * includes this header after zenoh-pico.h; a program does not, and zext.h
+ * does not include it (rule H3), since a program is party to the ABI major
+ * and the revision of zext/version.h alone (rule V2).
  *
  * What the doors of the additional features (end-to-end protection,
  * reception supervision, instance keys, the replay cache, the message
