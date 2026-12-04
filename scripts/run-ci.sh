@@ -13726,9 +13726,10 @@ layer_c1co_pico_client_dials_a_listener() {
     # certificate, or names an empty roots file or none, does not open. `tls-mbedtls` is the
     # cooperative engine's secure channel (Mbed TLS built from the pinned submodules), so there is
     # no tokio engine in this build; with the link left out of the stack the listener itself is
-    # refused and all four tests fail.
+    # refused and every test fails. 4 -> 7: 04b0351293 and fe149a93e5 (2026-12-03) added the
+    # name check a dial states or leaves out, and a locator's own tls keys on a dial and a listen.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 4 \
+    _runci_guarded_test "C1co tls os-host" 7 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
@@ -14261,8 +14262,10 @@ layer_c1l_reassembly() {
     # 67 -> 81 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test C1l 81 cargo test -p wz-session-core --features reassembly --lib reassembly --quiet \
         || return 1
+    # 4 -> 3: cb6d869311 (2026-12-01) dropped the group's owned ingest, and with it the test of the
+    # chain band a reassembled outcome carried.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     # R311y580 — the same eleven, on the sibling feature arm; 27 -> 37 with the
     # ten above, derived by `--list` under THIS feature set as well; 37 -> 42 with
@@ -14284,8 +14287,9 @@ layer_c1l_reassembly() {
     wz_test_args wz-runtime-tokio layer3_reassembly_tx
     _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
+    # 4 -> 3, as on the reassembly arm above.
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
-    _runci_guarded_test C1l 4 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
+    _runci_guarded_test C1l 3 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
         || return 1
     wz_test_args wz-runtime-tokio udp_frag_e2e
     _runci_guarded_test C1l 1 cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet \
