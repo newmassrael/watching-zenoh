@@ -4,12 +4,45 @@
 //! `upstream-citation-anchor`: a claim about upstream must still mean something after upstream
 //! moves.
 //!
-//! The port of `scripts/lib/upstream_citation_anchor_gate.py` (gate 2f of the pre-push hook, the
-//! C0 form leg and the Layer Z resolution leg of `scripts/run-ci.sh`), whose docstring states the
-//! rule, the buckets and the ratchets. Its output is that script's, byte for byte, on a tree where
-//! the two readers agree. The functions other gates import from the script are `pub` here under
-//! the same names, so their ports call `crate::gates::upstream_citation_anchor_gate::scan` and the
-//! rest the way the Python imports them.
+//! The gate every hook and lane runs, as `scripts/wz-verify.sh upstream_citation_anchor_gate`:
+//! gate 2f of the pre-push hook, the C0 form leg and the Layer Z resolution leg of
+//! `scripts/run-ci.sh`, and the prose check of `scripts/append-round.sh`. It is the port of the
+//! script of the same name, whose output it gave byte for byte on a tree where the two readers
+//! agreed. That script now keeps only the resolver of the pinned checkout and the citation forms
+//! its importers use; the rule, the ratchets and every budget are this file's. The functions other
+//! gates imported from the script are `pub` here under the same names, so their ports call
+//! `crate::gates::upstream_citation_anchor_gate::scan` and the rest the way the Python did.
+//!
+//! # The rule
+//!
+//! Upstream moves without this tree, so a line number in a claim about it goes stale silently and
+//! then claims something else. A claim is written as an anchor, a backticked upstream path, `@`
+//! and a backticked needle, which holds when the path exists at the pin and the needle occurs in
+//! that file; a needle that no longer occurs is red. The form is declared, not inferred: a guess at
+//! which backtick is load-bearing would grade text nobody wrote as a citation.
+//!
+//! Every occurrence of an upstream path lands in exactly one bucket, and the scan refuses what it
+//! cannot place rather than skipping it: anchored (resolved on both halves, or red), line-form
+//! (a path and a line number), bare (neither), and their root-less counterparts, a path written
+//! without its root under a declared first segment. `@ REMOVED` after a path declares it gone
+//! upstream and is red when the path exists; `@ ABSENT` before a needle declares the needle gone
+//! from a surviving file and is red when it comes back. The line-form, bare and root-less buckets
+//! are each held by a two-way ratchet: above its budget the commit added one (fix the citation,
+//! never the budget), below it the commit removed one (lower the budget in the same commit).
+//!
+//! The root-less population is derived, not listed. Every directory component of a path the tree
+//! already cites with its root is a candidate first segment, less this tree's own directory names,
+//! and the candidates not declared are a residue held per segment by a ratchet of its own, so the
+//! declared segments cannot quietly be the whole answer. A root-less citation resolves when exactly
+//! one of the pin's directories for its segment holds the file; two is refused with "write it with
+//! its root", none is a gone path.
+//!
+//! A gate that cannot measure must not report green: no checkout declaring the pinned version, a
+//! population of zero citations and an empty anchored bucket each fail, none is a skip. zenoh-pico,
+//! cited by its submodule path, has the same forms and ratchets on an axis of its own, resolved
+//! against the submodule at the commit the tree records. A file name with a line number and no
+//! directory that names no file this checkout tracks can only be a claim about another tree, and
+//! those are held by the basename ratchet.
 //!
 //! # Where the script spends its time, and how the port does not
 //!
@@ -1703,7 +1736,8 @@ pub struct Budgets {
     pub basename_line: usize,
 }
 
-/// `ROOTLESS_RESIDUE_BY_SEGMENT`, as the script holds it.
+/// `ROOTLESS_RESIDUE_BY_SEGMENT`: the undeclared root-less occurrences each candidate segment may
+/// hold.
 const RESIDUE_ROWS: [(&str, usize); 28] = [
     ("auth", 5),
     ("codec", 3),
@@ -1736,8 +1770,8 @@ const RESIDUE_ROWS: [(&str, usize); 28] = [
 ];
 
 impl Budgets {
-    /// The script's budgets (`LINE_BUDGET` and the rest). They are measured and move only with
-    /// the script's: a count that moves is a commit that moves both.
+    /// The tree's budgets (`LINE_BUDGET` and the rest), measured, and held nowhere else: a count
+    /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
             line: 280,
@@ -1752,7 +1786,7 @@ impl Budgets {
             rootless_total: 455,
             pico_line: 304,
             pico_bare: 125,
-            basename_line: 1127,
+            basename_line: 1125,
         }
     }
 
@@ -1775,23 +1809,38 @@ pub struct Tree {
     pub runci: Option<String>,
 }
 
+/// `git ls-files` of the tree at `root`, split on whitespace as the script splits it.
+fn listing(root: &Path) -> Result<Vec<String>, String> {
+    let listing = git::git(root, &["ls-files"]).map_err(|e| e.to_string())?;
+    Ok(py::split_ws(&py::decode_replace(&listing))
+        .into_iter()
+        .map(String::from)
+        .collect())
+}
+
+/// The paths of a listing outside the skipped subtrees.
+fn unskipped(listed: Vec<String>) -> Vec<String> {
+    listed
+        .into_iter()
+        .filter(|f| !SKIP_PREFIXES.iter().any(|skip| f.starts_with(skip)))
+        .collect()
+}
+
+/// `tracked_files`: the tracked paths of the tree at `root`, the skipped subtrees left out.
+pub fn tracked_files(root: &Path) -> Result<Vec<String>, String> {
+    Ok(unskipped(listing(root)?))
+}
+
 impl Tree {
     /// The work tree of `cx`, each file read once through its corpus.
     pub fn of_work_tree(cx: &Context) -> Result<Tree, String> {
         let root = cx.root();
-        let listing = git::git(root, &["ls-files"]).map_err(|e| e.to_string())?;
-        let listed: Vec<String> = py::split_ws(&py::decode_replace(&listing))
-            .into_iter()
-            .map(String::from)
-            .collect();
+        let listed = listing(root)?;
         let names = listed
             .iter()
             .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
             .collect();
-        let files: Vec<String> = listed
-            .into_iter()
-            .filter(|f| !SKIP_PREFIXES.iter().any(|skip| f.starts_with(skip)))
-            .collect();
+        let files = unskipped(listed);
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
         let present: Vec<&SourceFile> = files.iter().filter_map(|f| corpus.file(f)).collect();
         let cited = corpus
@@ -1838,10 +1887,11 @@ impl Tree {
     }
 }
 
-/// `RESOLVE_WIRED`.
+/// The call of the resolution arm in `scripts/run-ci.sh`, through the entry point every wired gate
+/// runs by.
 static RESOLVE_WIRED: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"upstream_citation_anchor_gate\.py\s+--check\s+--resolve",
+        r"scripts/wz-verify\.sh\s+upstream_citation_anchor_gate\s+--check\s+--resolve",
         pyre::NONE,
     )
 });
@@ -2034,7 +2084,7 @@ pub fn upstream_version(cx: &Context) -> Option<String> {
 }
 
 /// The pinned checkout of the tree at `cx`, or none.
-fn pinned(cx: &Context) -> Result<Option<Pin>, String> {
+pub fn pinned(cx: &Context) -> Result<Option<Pin>, String> {
     let checkout = std::fs::canonicalize(cx.root()).unwrap_or_else(|_| cx.root().to_path_buf());
     match upstream_version(cx) {
         Some(version) => upstream_root(&checkout, &version),
@@ -2741,6 +2791,10 @@ pub const GATE: &dyn Gate = &UpstreamCitationAnchor;
 impl Gate for UpstreamCitationAnchor {
     fn python(&self) -> &'static str {
         "scripts/lib/upstream_citation_anchor_gate.py"
+    }
+
+    fn wired(&self) -> bool {
+        true
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -3795,7 +3849,7 @@ fn case_run_verdicts(s: &mut Sel) {
 
 /// A `run-ci.sh` that runs the resolution arm.
 const WIRED: &str =
-    "#!/usr/bin/env bash\npython3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve\n";
+    "#!/usr/bin/env bash\nbash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve\n";
 
 fn case_run_wiring(s: &mut Sel) {
     let fx = s.fx;
@@ -3803,7 +3857,7 @@ fn case_run_wiring(s: &mut Sel) {
     let body = format!("// `{}` @ `fn keeper()`\n{}", n.unicast, n.mark);
     let commented = concat!(
         "#!/usr/bin/env bash\n",
-        "#   python3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve\n",
+        "#   bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve\n",
         "echo 'the resolution arm used to run here'\n"
     );
     let wired = Tree::in_memory(&[("f.rs", body.as_str())], Some(WIRED));
@@ -4311,6 +4365,12 @@ mod tests {
             .into_keys()
             .chain(ROOTLESS_SEGMENTS.iter().map(|s| s.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(GATE.wired());
+        assert_eq!(GATE.name(), "upstream_citation_anchor_gate");
     }
 
     fn holds(name: &str) {

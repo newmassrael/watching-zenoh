@@ -4724,8 +4724,10 @@ layer_c0_test_discipline() {
     # needs one. The resolution arm runs in Layer Z, which builds zenohd; this
     # run PRINTS that deferral so a green form arm cannot be read as "every
     # citation resolves".
-    _runci_leg upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --selftest
-    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- python3 scripts/lib/upstream_citation_anchor_gate.py --check
+    #
+    # The gate is the wz-verify port (scripts/wz-verify.sh); its selftest's exit code is the verdict.
+    _runci_leg upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --selftest
+    _runci_leg upstream_citation_anchor_gate --after upstream_citation_anchor_gate.selftest -- bash scripts/wz-verify.sh upstream_citation_anchor_gate --check
     # R2358 — Layer E must not SELECT a test whose oracle it does not PROVISION.
     # That lane sweeps `-- --ignored` minus a hand-written token list, so it
     # ADOPTS every ignored test added to wz-integration-tests, and it builds only
@@ -23546,7 +23548,7 @@ layer_z_zenohd_interop() {
     # SOURCE tree, and this is the lane that provisions one. C0 grades the FORM
     # (buckets and budgets, which measure identically with or without a
     # checkout) and prints that it deferred this half.
-    if ! python3 scripts/lib/upstream_citation_anchor_gate.py --check --resolve; then
+    if ! bash scripts/wz-verify.sh upstream_citation_anchor_gate --check --resolve; then
         echo "  Layer Z FAIL: an upstream citation no longer resolves at the pin" >&2
         return 1
     fi
@@ -23575,8 +23577,8 @@ layer_z_zenohd_interop() {
     # unresolved claims are STALE GRADINGS rather than citation defects: five
     # atoms graded against 1.5.0 while the tree pins 1.10.0, whose subjects
     # upstream has since restructured away. Those are re-graded a round each.
-    python3 scripts/lib/store_reason_citation_gate.py --selftest || return 1
-    if ! python3 scripts/lib/store_reason_citation_gate.py --check; then
+    bash scripts/wz-verify.sh store_reason_citation_gate --selftest || return 1
+    if ! bash scripts/wz-verify.sh store_reason_citation_gate --check; then
         echo "  Layer Z FAIL: a store atom reason's upstream claim does not resolve" >&2
         return 1
     fi

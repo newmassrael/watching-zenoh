@@ -38,6 +38,14 @@ pub trait Gate: Sync {
         false
     }
 
+    /// Whether every hook, lane and script runs this gate in place of its script, through
+    /// `scripts/wz-verify.sh` (PORTING.md, "Wiring a ported gate"). The script of a wired gate is
+    /// no longer a gate: what is left of it serves only the modules that import it, so `parity`
+    /// has nothing to compare the gate with.
+    fn wired(&self) -> bool {
+        false
+    }
+
     /// Hold the tree to the rule.
     fn check(&self, cx: &Context) -> Report;
 

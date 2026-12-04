@@ -73,6 +73,7 @@ exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and li
 wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
 wz-verify [--root DIR] run <module>...      several gates (with Gate::check_args) over one corpus
 wz-verify list                              every gate and its script
+bash scripts/wz-verify.sh <module> [ARGS...]  a wired gate, as hooks and lanes run it (builds first)
 ```
 
 `--root DIR` names the tree; by default it is the git top level of the current directory.
@@ -83,7 +84,9 @@ question. What this tool saves comes from one process lexing and parsing each fi
 
 ## Parity with the Python gates
 
-The Python gates stay authoritative. Parity is shown by running both on the same tree and
+A Python gate stays authoritative until its port is wired (PORTING.md, "Wiring a ported gate");
+from then the port is the gate, the script keeps only what other modules import from it, and
+`parity` leaves the gate out (`Gate::wired`). Parity is shown by running both on the same tree and
 diffing the bytes. `wz-verify parity <module> [-- ARGS...]` does it for one gate: it runs
 `python3 scripts/lib/<module>.py ARGS` in the root and the gate in process, compares stdout,
 stderr and the exit code byte for byte, prints the first differing line of each stream, and exits
@@ -165,16 +168,17 @@ list: every gate script `scripts/run-ci.sh` and `.githooks/pre-push` run, with w
 
 ## Strangler order
 
-1. Now: this workspace lands beside the Python gates. Python stays authoritative and stays
-   wired in `scripts/run-ci.sh` and `.githooks/pre-push`; nothing calls `wz-verify`.
-2. The main session runs both gates on the current tree and shows byte-equal output (above),
-   or attributes each difference to one of the cases listed.
-3. A later, separate change (the main session's) switches the wiring to
-   `wz-verify run policy_read_gate limit_read_gate` and retires the two Python gates and the readers only
-   they use.
-4. Each further gate that strips comments moves the same way, one module and one parity diff
-   at a time, onto the same corpus.
+1. A port lands beside its Python gate, which stays authoritative and stays wired in
+   `scripts/run-ci.sh` and `.githooks/pre-push`.
+2. The main session runs both on the port's commit and shows byte-equal output (above), or
+   attributes each difference to one of the cases listed.
+3. A later, separate change wires the port by the procedure of PORTING.md ("Wiring a ported
+   gate"): every call goes through `scripts/wz-verify.sh`, and the script keeps only what its
+   importers use, or is deleted. `upstream_citation_anchor_gate` and `store_reason_citation_gate`
+   are wired; `policy_read_gate` and `limit_read_gate` are not yet.
+4. Each further gate moves the same way, one module and one parity diff at a time, onto the same
+   corpus.
 
-Until step 3, the `ALLOWED` and `OWN_SNAPSHOTS` lists live in both the Python gate and the
+Until a gate is wired, the `ALLOWED` and `OWN_SNAPSHOTS` lists live in both the Python gate and the
 Rust module; a change to one is a change to the other, and the parity diff is what catches a
 list that moved on one side only.

@@ -10,7 +10,8 @@
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...]
 //!     wz-verify [--root DIR] parity --all
 //!
-//! Without ARGS a gate runs with [`Gate::check_args`]; `--all` runs every registered gate so.
+//! Without ARGS a gate runs with [`Gate::check_args`]; `--all` runs every registered gate so, but
+//! a [`Gate::wired`] one, whose script is no longer a gate. Naming a wired gate is refused.
 //! The scripts run side by side on the machine's cores while the gates run here, one after
 //! another, over the one corpus. Exit 0 when every pair agrees, 1 when one does not, 2 for a
 //! command line it refuses.
@@ -143,7 +144,12 @@ pub fn pairs(
     };
     match args {
         [] => Err("name a gate, or --all".to_string()),
-        [flag] if flag == "--all" => Ok(all.iter().copied().map(defaults).collect()),
+        [flag] if flag == "--all" => Ok(all
+            .iter()
+            .copied()
+            .filter(|gate| !gate.wired())
+            .map(defaults)
+            .collect()),
         [flag, ..] if flag == "--all" => Err("--all takes no other argument".to_string()),
         [name, rest @ ..] => {
             let gate = all
@@ -151,6 +157,13 @@ pub fn pairs(
                 .copied()
                 .find(|gate| gate.name() == name.as_str())
                 .ok_or_else(|| format!("no gate is called {name}"))?;
+            if gate.wired() {
+                return Err(format!(
+                    "{name} is wired: {} is no longer a gate, so there is nothing to compare it \
+                     with",
+                    gate.python()
+                ));
+            }
             match rest {
                 [] => Ok(vec![defaults(gate)]),
                 [dashes, given @ ..] if dashes == "--" => Ok(vec![(gate, given.to_vec())]),
@@ -220,11 +233,15 @@ mod tests {
     use super::{compare, first_difference, pairs, python, Run};
     use crate::gate::{Context, Gate, Report};
 
-    struct Named(&'static str);
+    struct Named(&'static str, bool);
 
     impl Gate for Named {
         fn python(&self) -> &'static str {
             self.0
+        }
+
+        fn wired(&self) -> bool {
+            self.1
         }
 
         fn check(&self, _cx: &Context) -> Report {
@@ -237,8 +254,9 @@ mod tests {
     }
 
     static ALL: &[&dyn Gate] = &[
-        &Named("scripts/lib/a_gate.py"),
-        &Named("scripts/lib/b_gate.py"),
+        &Named("scripts/lib/a_gate.py", false),
+        &Named("scripts/lib/b_gate.py", false),
+        &Named("scripts/lib/w_gate.py", true),
     ];
 
     fn run(stdout: &str, stderr: &str, code: i32) -> Run {
@@ -340,5 +358,22 @@ mod tests {
         assert!(pairs(ALL, &strings(&["--all", "x"])).is_err());
         assert!(pairs(ALL, &strings(&["c_gate"])).is_err());
         assert!(pairs(ALL, &strings(&["a_gate", "--check"])).is_err());
+    }
+
+    #[test]
+    fn a_wired_gate_is_left_out_of_all_and_refused_by_name() {
+        let all = pairs(ALL, &strings(&["--all"])).unwrap();
+        assert!(all.iter().all(|(gate, _)| gate.name() != "w_gate"));
+        assert_eq!(all.len(), 2);
+        for args in [&["w_gate"][..], &["w_gate", "--", "--check"][..]] {
+            let refused = pairs(ALL, &strings(args)).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some(
+                    "w_gate is wired: scripts/lib/w_gate.py is no longer a gate, so there is \
+                     nothing to compare it with"
+                )
+            );
+        }
     }
 }

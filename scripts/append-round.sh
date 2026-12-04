@@ -225,7 +225,7 @@ if (( check_only == 0 )) || (( ${#prose_files[@]} > 0 )); then
     # MEASURED before wiring, over all 2740 entries: 97 anchored citations, ONE
     # of which does not resolve at the pin (Round 2723's, which gives
     # `get_port_mut` a `pub(crate)` the pin does not). One percent, permanent.
-    if ! python3 "$repo_root/scripts/lib/upstream_citation_anchor_gate.py" --prose \
+    if ! bash "$repo_root/scripts/wz-verify.sh" upstream_citation_anchor_gate --prose \
         ${prose_files[@]+"${prose_files[@]}"}; then
         echo "" >&2
         echo "append-round: the entry was NOT appended." >&2

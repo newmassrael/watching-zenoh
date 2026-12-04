@@ -130,11 +130,46 @@ One more waits on `wz_corpus::xml`: `sce_feature_model` carries an in-file reade
 `xml::fromstring` replaces both. `deploy_sessions`, not ported yet, reads its documents
 through `xml` from the start.
 
+## Wiring a ported gate
+
+Wiring is a change of its own, after the port has landed and its parity has been shown on the
+port's commit against the whole script. It follows four rules, in this order.
+
+1. One entry point. Every hook, lane and script runs a wired gate as
+   `bash scripts/wz-verify.sh <module> [ARGS...]`, with the script's own arguments. The entry
+   point builds wz-verify incrementally (`cargo build --release --locked`, into a target directory
+   under the artifact root) and runs the binary from the repository root. A build that fails ends
+   the call with cargo's message and a non-zero exit; nothing falls back to the script, and no
+   caller names the binary's path.
+2. Every call site switches in the same change. Find them with `git grep -n <module>` outside the
+   atomic store: the hook, each `scripts/run-ci.sh` leg including the `.selftest` one,
+   `scripts/append-round.sh` and any other script. A mode a caller uses that the port lacks is
+   ported first, with named tests; the selftest leg runs the port's `--selftest`. A pattern of the
+   port that reads a call site (the anchor gate's `RESOLVE_WIRED`) moves to the new spelling with
+   its fixtures. The gate's `Gate::wired` returns `true`, so `parity --all` leaves it out and
+   `parity <module>` refuses it: its script is no longer a gate.
+3. One authority. The rule, the ratchets, the budgets and the selftest are the port's alone. The
+   script keeps only what other modules import from it, under a header that names the port as the
+   gate and says the file stays only for those importers until they are ported; a function they
+   need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
+   gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
+   functions, so no reader of the retired machinery is left in Python. Text taken out of the
+   script can move a count of a gate that reads the whole tree (an upstream path, or a file name
+   with a line number, in a comment); its budget moves in the same commit.
+4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
+   default-region table (`scripts/lib/hook_default_region_gate.py`) names the call by
+   `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
+   `docs/deterministic-tests/python-system-layer.tsv`. The lane digest reaches the wz-verify
+   sources through the cargo call of `scripts/wz-verify.sh`, which is written on one line so its
+   reader sees the manifest and the package; nothing is declared per gate. The work list below
+   marks the gate `wired`.
+
 ## The work list
 
 Every gate script `scripts/run-ci.sh` or `.githooks/pre-push` names
-(`grep -ohE 'scripts/lib/[a-z0-9_]+\.py' scripts/run-ci.sh .githooks/pre-push | sort -u`),
-with what it reads. "What it reads" is found by grep of the script and of the `scripts/lib`
+(`grep -ohE 'scripts/lib/[a-z0-9_]+\.py' scripts/run-ci.sh .githooks/pre-push | sort -u`), and
+the wired gates they run through `scripts/wz-verify.sh`, with what it reads. Status is `not`,
+`ported` (the port has landed, the script is still the gate) or `wired` (the port is the gate). "What it reads" is found by grep of the script and of the `scripts/lib`
 modules it imports, transitively: `yes` is the script itself, `via m` a module it imports. It
 is where to start reading, not a proof; a port confirms it against the script.
 
@@ -369,7 +404,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `stack_frame_gate` |  |  |  |  |  | .rs text, ELF tools | not |
 | `stalled_run_watch` |  |  |  | JSON |  |  | not |
 | `store_reader_lane_lint` |  | yes |  |  | yes |  | not |
-| `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |
+| `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `store_reasons_resolve` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `stream_fault` |  |  |  |  |  |  | not |
 | `subsystem_spawn_gate` | yes |  |  |  |  | .rs text | not |
@@ -386,7 +421,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `unsequenced_probe_lint` |  |  |  |  |  | .rs text | not |
 | `unwired_lane_lint` |  | yes |  |  |  |  | not |
 | `upstream_carries_the_surface` | via deepenable_audit |  |  | JSON |  | .rs text (via) | not |
-| `upstream_citation_anchor_gate` | via gate_reason_claims | yes | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | not |
+| `upstream_citation_anchor_gate` | via gate_reason_claims | yes | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD | yes | .rs text, git, cargo (via), ELF tools (via) | wired |
 | `upstream_feature_census` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | yes | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo, ELF tools (via) | not |
 | `upstream_link_axis_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | not |
 | `upstream_link_config_keys_gate` | yes | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | not |
