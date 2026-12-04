@@ -2979,6 +2979,22 @@ pub mod multicast_stats;
 ))]
 pub mod multicast_tx;
 
+// A multicast group's send place in zenoh-pico's `_wbuf` form: one batch buffer, each conduit's
+// next number and the datagram the socket refused, written once and sent from where it lies. Gated
+// by the network messages a group sends.
+#[cfg(all(
+    feature = "session-multicast",
+    feature = "codec-frame",
+    feature = "storage-profile",
+    any(
+        feature = "codec-push",
+        feature = "codec-response",
+        feature = "codec-response-final",
+        feature = "liveliness-token"
+    )
+))]
+pub mod group_send;
+
 // R311md — the shared observer-drain reply sink SSOT
 // (`multicast_reply_sink::MulticastReplySink<Q>` +
 // `multicast_reply_sink::MulticastReplyEnqueue`). The
