@@ -277,16 +277,27 @@ impl Re {
     }
 }
 
-/// `re.escape` of a text placed in a pattern this module translates.
+/// The characters CPython 3.12's `re.escape` escapes; every other character stands for itself
+/// unescaped, and an escaped `<` or `>` would be read as a word boundary by the engines.
+const ESCAPED: &str = "()[]{}?*+-|^$\\.&~# \t\n\r\x0B\x0C";
+
+/// `re.escape` of a text placed in a pattern this module translates, as CPython 3.12 escapes
+/// it: a backslash before each character of its special set, and nothing else.
 pub fn escape(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
-        if c.is_ascii_punctuation() && c != '_' {
+        if ESCAPED.contains(c) {
             out.push('\\');
         }
         out.push(c);
     }
     out
+}
+
+/// A character Python reads literally after a backslash, written so the engines read it as
+/// that character too (they read `\<` and `\>` as word boundaries).
+fn literal(c: char, out: &mut String) {
+    out.push_str(&format!("\\x{{{:X}}}", c as u32));
 }
 
 fn leading_flags(pattern: &str, mut flags: Flags) -> (&str, Flags) {
@@ -353,6 +364,7 @@ fn translate(pattern: &str, flags: Flags) -> String {
                         "(?:(?<=[{WORD}])(?=[{WORD}])|(?<![{WORD}])(?![{WORD}]))"
                     )),
                     'Z' => out.push_str(r"\z"),
+                    n if n.is_ascii() && !n.is_ascii_alphanumeric() => literal(n, &mut out),
                     n if n.is_ascii() => {
                         out.push('\\');
                         out.push(n);
@@ -428,6 +440,9 @@ fn class(chars: &[char], mut i: usize, out: &mut String) -> usize {
                     'W' => out.push_str(&format!("[^{WORD}]")),
                     'S' => out.push_str(&format!("[^{SPACE}]")),
                     'D' => out.push_str(r"\P{Nd}"),
+                    // In a class `\b` is a backspace.
+                    'b' => literal('\u{8}', out),
+                    n if n.is_ascii() && !n.is_ascii_alphanumeric() => literal(n, out),
                     n => {
                         out.push('\\');
                         out.push(n);
@@ -515,6 +530,55 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(said.starts_with("pyre: a text of 80 byte(s): "), "{said}");
+    }
+
+    #[test]
+    fn pyre_escape_is_cpythons_and_matches_its_text_exactly() {
+        assert_eq!(escape("wz->pico"), r"wz\->pico");
+        assert_eq!(escape("a b#c&d~e"), r"a\ b\#c\&d\~e");
+        assert_eq!(escape("<>!@%'\"_/,;:=`"), "<>!@%'\"_/,;:=`");
+        assert_eq!(escape("\t\n\x0b"), "\\\t\\\n\\\x0b");
+        assert_eq!(
+            escape("(a)[b]{c}?*+|^$.\\"),
+            r"\(a\)\[b\]\{c\}\?\*\+\|\^\$\.\\"
+        );
+        let mut texts: Vec<String> = (0x20u8..0x7f).map(|b| (b as char).to_string()).collect();
+        texts.extend(
+            [
+                "\t",
+                "\n",
+                "\r",
+                "\x0b",
+                "\x0c",
+                "\u{e9}",
+                "\u{65e5}",
+                "\u{1f600}",
+                "\u{17f}",
+            ]
+            .map(String::from),
+        );
+        texts.push((0x20u8..0x7f).map(|b| b as char).collect());
+        texts.push("wz->pico <x> a\\b".to_string());
+        for text in &texts {
+            let re = Re::new(&escape(text), NONE);
+            let found = re.fullmatch(text).map(|m| m.whole());
+            assert_eq!(
+                found,
+                Some(text.as_str()),
+                "escape({text:?}) = {:?}",
+                escape(text)
+            );
+            assert!(re.search(&format!("x{text}x")).is_some(), "{text:?}");
+            assert!(re.fullmatch(&format!("{text}{text}")).is_none(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn pyre_an_escaped_character_and_a_class_backspace_are_literals() {
+        assert!(Re::new(r"a\<b\>", NONE).fullmatch("a<b>").is_some());
+        assert!(Re::new(r"[\]\-\\]+", NONE).fullmatch("]-\\").is_some());
+        assert!(Re::new(r"[\b]", NONE).fullmatch("\u{8}").is_some());
+        assert!(Re::new(r"[\b]", NONE).fullmatch("b").is_none());
     }
 
     #[test]
