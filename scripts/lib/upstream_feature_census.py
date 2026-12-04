@@ -507,8 +507,7 @@ def upstream_package() -> dict:
             raise InputError(
                 "no pinned zenoh feature table found. Tried, in order:\n    "
                 + "\n    ".join(f"[{k}] {p}" for k, p in tried)
-                + "\n  Provision one with `bash scripts/build-zenohd.sh` "
-                "(ZENOHD_ALLOW_CLONE=1 on a machine with no cargo checkout), "
+                + "\n  Provision one with `bash scripts/build-zenohd.sh`, "
                 "which installs the [metadata] answer beside the zenohd it "
                 "builds, or point ZENOHD_SRC at a clone of the pinned tag."
             )
