@@ -636,14 +636,15 @@ fn what_follows_a_second_frame_header_in_a_batch_is_dispatched() {
     );
 }
 
-/// A unit the in-place path does not read in place goes down the copying path
-/// and is COUNTED, by why: here a `Fragment` on a session that does not
-/// reassemble, so has no slot to stage it into. The pump's counts say so; the
-/// unit is not read in place. (A session that reassembles reads it in place:
+/// A unit the in-place path does not read in place is COUNTED, by the arm that
+/// read it: here a `Fragment` on a session that does not reassemble, so has no
+/// reader of a fragment's head and no slot to stage it into, read by the control
+/// arm as a message it reads no data from. The pump's counts say so; the unit is
+/// not read in place. (A session that reassembles reads it in place:
 /// `fragments` below.)
 #[cfg(not(feature = "reassembly"))]
 #[test]
-fn a_fragment_takes_the_copying_path_and_is_counted() {
+fn a_fragment_a_session_that_does_not_reassemble_reads_is_counted_as_control() {
     let (_serial, link) = wz_link_lwip::lwip_test_link();
     let link = Rc::new(link);
     let mut pair = Pair::establish(&link, 7495);
@@ -658,11 +659,11 @@ fn a_fragment_takes_the_copying_path_and_is_counted() {
     assert_eq!(
         (
             after.in_place - before.in_place,
-            after.fragment - before.fragment,
-            after.copied() - before.copied(),
+            after.control - before.control,
+            after.not_in_place() - before.not_in_place(),
         ),
         (0, 1, 1),
-        "(read in place, fragments copied, units copied)"
+        "(read in place, read by the control arm, units not read in place)"
     );
 }
 
@@ -706,10 +707,10 @@ fn the_frame_path_of_an_inbound_frame_is_counted_per_frame_and_per_record() {
     assert_eq!(
         (
             after.in_place - paths_before.in_place,
-            after.copied() - paths_before.copied()
+            after.not_in_place() - paths_before.not_in_place()
         ),
         (3, 0),
-        "(frames read in place, units copied) over the three frame turns"
+        "(frames read in place, units not read in place) over the three frame turns"
     );
 }
 
@@ -1168,10 +1169,10 @@ mod fragments {
                 assert_eq!(
                     (
                         after.fragment_in_place - before.fragment_in_place,
-                        after.copied() - before.copied()
+                        after.not_in_place() - before.not_in_place()
                     ),
                     (chain.len() as u32, 0),
-                    "(fragments read in place, units copied)"
+                    "(fragments read in place, units not read in place)"
                 );
                 all_slots_home(&pair);
             }

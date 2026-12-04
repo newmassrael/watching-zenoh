@@ -21,8 +21,7 @@ use std::time::Duration;
 use wz_capi_core::drive::PeriodicJob;
 use wz_capi_core::faces::SharedSession;
 use wz_capi_port::{
-    EntityRow, FilterId, FilterPlane, QueryHolder, QueryableSink, SessionEngine, Tick, Ticker,
-    WireKey,
+    EntityRow, FilterId, FilterPlane, QueryRow, QueryableSink, SessionEngine, Tick, Ticker, WireKey,
 };
 use wz_ext_pubsub::advanced_cache::CacheStore;
 use wz_ext_pubsub::advanced_publisher::{
@@ -118,12 +117,18 @@ impl CPlane {
         store: &CacheStore,
     ) -> Result<CacheQueryable, AdvancedPublisherError> {
         // One handler for the queryable, kept in its row: it needs no face's session, a reply
-        // going out on the query's own.
+        // going out on the query's own, by the row of the call. The session is held weakly: the
+        // queryable lives in it, and a strong hold would keep it standing through its own
+        // declaration.
         let answer = store.query_handler(wz_runtime_tokio::timestamp_source::wall_clock_ntp64);
+        let engine = Arc::downgrade(&self.engine);
         let sink = QueryableSink::shared(
-            move |query: &wz_runtime_tokio::query_sink::QueryRef<'_>,
-                  out: &mut dyn wz_runtime_tokio::query_sink::ReplyOut,
-                  _face: &dyn QueryHolder| { answer(query, out) },
+            move |query: &wz_runtime_tokio::query_sink::QueryRef<'_>, row: QueryRow| {
+                // A session that is gone answers nothing.
+                if let Some(engine) = engine.upgrade() {
+                    let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
+                }
+            },
         );
         // INCOMPLETE, which is upstream's default and the only honest answer a bounded ring can
         // give.

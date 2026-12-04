@@ -128,7 +128,9 @@ impl DatagramSocket for Port {
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;
 
-    fn bind(_at: SocketAddr) -> Result<Self, Broken> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
         Err(Broken)
     }
 
@@ -292,6 +294,104 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert_eq!(stream.try_recv(&mut [0u8; 1]), Err(SocketFault::WRONG_FLOW));
     assert!(stream.local().is_none() && !stream.times_out());
     assert!(journal.borrow().is_empty(), "no socket was asked");
+}
+
+/// A serial line that writes down every call, takes at most `room` bytes a write and fails a
+/// write of nothing.
+#[cfg(feature = "serial")]
+struct Line {
+    journal: Journal,
+    drops: Rc<Cell<u32>>,
+    room: usize,
+}
+
+#[cfg(feature = "serial")]
+impl Drop for Line {
+    fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+    }
+}
+
+#[cfg(feature = "serial")]
+impl crate::serial_link::SerialDevice for Line {
+    type Error = Broken;
+
+    fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+        self.journal.borrow_mut().push(("line", "write"));
+        if bytes.is_empty() {
+            return Err(Broken);
+        }
+        Ok(bytes.len().min(self.room))
+    }
+
+    fn wait_readable(&self, _timeout_ms: c_int) {
+        self.journal.borrow_mut().push(("line", "wait_readable"));
+    }
+
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+        self.journal.borrow_mut().push(("line", "try_read"));
+        match buf.first_mut() {
+            Some(first) => {
+                *first = 0x5a;
+                Ok(Some(1))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn discard_queued(&self) -> Result<(), Broken> {
+        Ok(())
+    }
+}
+
+/// A serial line held in its place is a stream of bytes with no connection: its reads and writes
+/// reach the line, it names no ends, has nothing to make or end, and a failure ends the link for
+/// a cause the line names no number for; it is dropped once. Turned red by a line table that
+/// forwards a call to another of the trait's, answers ends, or reaches the line on a shutdown.
+#[cfg(feature = "serial")]
+#[test]
+fn a_serial_line_is_held_as_a_stream_with_no_connection() {
+    let journal = Journal::default();
+    let drops = Rc::new(Cell::new(0));
+    let mut line = ErasedSocket::<OneOf<Place, Line>>::line(Line {
+        journal: journal.clone(),
+        drops: drops.clone(),
+        room: 2,
+    });
+    assert_eq!(line.flow(), Flow::Line);
+    assert_eq!(line.write(b"abc"), Ok(2));
+    let mut buf = [0u8; 4];
+    assert_eq!(line.try_read(&mut buf), Ok(Some(1)));
+    assert_eq!(buf[0], 0x5a);
+    line.wait_readable(1);
+    line.shutdown();
+    assert!(line.ends().is_none());
+    assert_eq!(
+        line.connected(),
+        Ok(true),
+        "a line has no connection to make"
+    );
+    assert!(line.writes_now() && !line.completes_into_buffer());
+    assert_eq!(
+        line.write(b""),
+        Err(SocketFault {
+            lost: Some(LostCause::OsError(0)),
+            no_room: false,
+        })
+    );
+    assert_eq!(line.send_to(at(1), b"x"), Err(SocketFault::WRONG_FLOW));
+    assert_eq!(
+        *journal.borrow(),
+        [
+            ("line", "write"),
+            ("line", "try_read"),
+            ("line", "wait_readable"),
+            ("line", "write"),
+        ]
+    );
+    assert_eq!(drops.get(), 0, "held, not dropped");
+    drop(line);
+    assert_eq!(drops.get(), 1);
 }
 
 /// A socket fits its place only when it is no longer and no more aligned than the place is: what

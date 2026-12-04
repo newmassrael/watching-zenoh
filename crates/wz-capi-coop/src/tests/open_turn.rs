@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The open's handshake in the simulated world (`tests::sim`), pumped as a read pumps its rows
-//! (`CoopEngine::pump`) and turned as a read turns a face (`CoopEngine::row_turn`): each turn looks at the link's life where it is due, steps the dial
+//! The open's handshake in the simulated world (`tests::sim`), a line of its own on the opening
+//! thread (`CoopEngine::open_turns`) that turns the dial role's row as a read turns a face
+//! (`CoopEngine::row_turn`): each turn looks at the link's life where it is due, steps the dial
 //! role's pump, and looks again only where the step moved the link or the life's time came, and
 //! the open returns at the turn that brings the link up, waiting for nothing after the step that
 //! established it.
@@ -55,8 +56,8 @@ fn an_open_brings_its_link_up_at_the_step_that_establishes_it() {
 /// An open turns the dial role's row with the read slot it holds from its first look on, and
 /// tries no row's slot: no row but the dial role's is the open's to turn before its link is up.
 /// CONTROL: the open turned its face. Turned red by an open that pumps as a read does
-/// (`Pumping::Read`, which tries the slot of each row it reaches before its wait), or by an
-/// open's pass that turns a row past the dial role's.
+/// (`CoopEngine::pump`, which tries the slot of each row it reaches before its wait), or by an
+/// open that turns a row past the dial role's.
 #[test]
 fn an_open_turns_the_dial_row_with_the_slot_it_holds() {
     each_seed(|seed| {
@@ -73,6 +74,31 @@ fn an_open_turns_the_dial_row_with_the_slot_it_holds() {
             engine.takes.read_slot_takes.load(Ordering::SeqCst),
             0,
             "the open tries no row's read slot"
+        );
+    });
+}
+
+/// An open returns with its link established having made no read's pass: its waits are its own
+/// (`CoopEngine::open_wait`), none a pass of the pump gathers (`Takes::pass_gathers`), and its
+/// turns are of the dial role's row alone. CONTROL: the open turned its face across a wait, the
+/// handshake's answers read by a turn after the one that sent its first message. Turned red by an
+/// open that waits for the handshake through a read's wait (`CoopEngine::pump_wait`).
+#[test]
+fn the_open_returns_established_with_no_read_turn() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        sim.spend_idle_waits();
+        let engine = sim.open(sim.config());
+        assert_eq!(engine.faces_up(), 1, "the open returns with its link up");
+        assert!(
+            engine.takes.face_turns.load(Ordering::SeqCst) >= 2,
+            "CONTROL: the open turned its face across a wait"
+        );
+        assert_eq!(
+            engine.takes.pass_gathers.load(Ordering::SeqCst),
+            0,
+            "the open gathers no read's wait"
         );
     });
 }

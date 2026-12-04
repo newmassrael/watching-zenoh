@@ -510,7 +510,9 @@ mod tests {
             type Waits = wz_runtime_coop::session_drive::NoWaits;
         }
 
-        fn bind(_at: SocketAddr) -> Result<Self, ()> {
+        type Net = ();
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
             Err(())
         }
 

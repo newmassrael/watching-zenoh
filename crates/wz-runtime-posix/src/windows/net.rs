@@ -79,6 +79,12 @@ fn ignore_unreachable_reports(socket: ws::SOCKET) -> Result<(), i32> {
 }
 
 impl WindowsUdpSocket {
+    /// A socket of `at`'s family bound to `at`, opened by Winsock's own calls: what every stack
+    /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
+    pub fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::open(at, false)
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` first, which is what lets a group's
     /// receiver bind the port another member on this host already holds. Windows has no
     /// `SO_REUSEPORT`: its `SO_REUSEADDR` is both, as zenoh-pico's Windows group listener sets it
@@ -412,8 +418,10 @@ impl DatagramSocket for WindowsUdpSocket {
         super::resolve(name, found)
     }
 
-    fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
-        Self::open(at, false)
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {
@@ -1156,14 +1164,14 @@ mod tests {
         #[test]
         fn a_sessions_wake_ends_the_wait_beside_it_and_is_quiet_after() {
             use std::time::{Duration, Instant};
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
 
             let waits = super::super::WindowsWaits;
             let (quiet, _sender) = pair();
             let wake = waits.wake().expect("the system makes a wake");
             let set = [
                 LinkWait::input(quiet.input_wait().expect("a socket names its event")),
-                LinkWait::input(wake.on),
+                LinkWait::input(wake.on()),
             ];
             let started = Instant::now();
             waits.wait(&set, 50);
@@ -1171,7 +1179,8 @@ mod tests {
                 started.elapsed() >= Duration::from_millis(40),
                 "CONTROL: nothing woke it"
             );
-            let waker = wake.waker.clone();
+            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
+            let waker = unsafe { wake.waker() };
             let waking = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 waker.wake();
@@ -1215,7 +1224,7 @@ mod tests {
         fn a_wake_set_before_a_wait_keeps_its_word_until_one_finds_it() {
             use std::time::{Duration, Instant};
             use std::vec::Vec;
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
 
             let waits = super::super::WindowsWaits;
             let (quiet, _sender) = pair();
@@ -1223,10 +1232,10 @@ mod tests {
             let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
                 .map(|_| LinkWait::input(quiet.input_wait().expect("a socket names its event")))
                 .collect();
-            set.push(LinkWait::input(wake.on));
-            wake.waker.wake_by_ref();
-            assert!(set_within(wake.on, 0), "CONTROL: the wake is set");
-            assert!(set_within(wake.on, 0), "CONTROL: and stays set while no wait looks");
+            set.push(LinkWait::input(wake.on()));
+            wake.wake();
+            assert!(set_within(wake.on(), 0), "CONTROL: the wake is set");
+            assert!(set_within(wake.on(), 0), "CONTROL: and stays set while no wait looks");
             let started = Instant::now();
             let found = waits.wait_ready(&mut set, 5_000);
             assert!(
@@ -1235,8 +1244,8 @@ mod tests {
                 started.elapsed()
             );
             assert_eq!(found, 1, "the wake alone was found");
-            assert_eq!(set.first(), Some(&LinkWait::input(wake.on)));
-            assert!(!set_within(wake.on, 0), "the wait that found the wake reset it");
+            assert_eq!(set.first(), Some(&LinkWait::input(wake.on())));
+            assert!(!set_within(wake.on(), 0), "the wait that found the wake reset it");
         }
 
         /// A wait resets the wake it found set and no socket's event beside it, past an entry before
@@ -1246,7 +1255,7 @@ mod tests {
         #[cfg(feature = "alloc")]
         #[test]
         fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
 
             let waits = super::super::WindowsWaits;
             let (_quiet, sender) = pair();
@@ -1263,17 +1272,17 @@ mod tests {
                 1,
                 "CONTROL: the datagram waits on its socket"
             );
-            wake.waker.wake_by_ref();
-            assert!(set_within(wake.on, 5_000), "CONTROL: the wake is set");
+            wake.wake();
+            assert!(set_within(wake.on(), 5_000), "CONTROL: the wake is set");
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            waits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on)], 5_000);
+            waits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000);
             assert_eq!(
                 waits.wait_ready(&mut [on(&ready)], 0),
                 1,
                 "the socket keeps its datagram and its event"
             );
             assert_eq!(
-                waits.wait_ready(&mut [LinkWait::input(wake.on)], 0),
+                waits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
                 0,
                 "the wake the wait found set was reset"
             );

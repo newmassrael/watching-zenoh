@@ -41,13 +41,14 @@ use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, TlsDial};
 
 const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
-type Links = IpLinks<
+/// The host's links over the secure channel, read as the one type the engine composes of them.
+type Links = <IpLinks<
     PosixUdpSocket,
     PosixTcpDial,
     TlsDial<PosixTcpDial>,
     wz_runtime_coop::group_transport::NoGroups,
     wz_capi_coop::LinkCount,
->;
+> as wz_capi_coop::ComposedLinks>::Closed;
 type Engine = CoopEngine<Links, PosixClock>;
 
 fn clock_ms() -> u64 {
@@ -89,6 +90,7 @@ fn base_config() -> CoopConfig {
             .expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,
+        node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
@@ -100,7 +102,8 @@ fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<En
         IpLinks::new(LOOPBACK, PosixTcpDial)
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_tls(dial)
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         PosixClock,
         PosixEntropy,
         config,

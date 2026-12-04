@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::ffi::CStr;
 use core::net::IpAddr;
 
+use wz::runtime_coop::stream_link::NoDial;
 use wz::runtime_zephyr::net::{await_board_ip, board_zid};
 use wz::runtime_zephyr::ZephyrLinks;
 
@@ -43,7 +44,8 @@ impl ZephyrNet {
         let Some(zid) = board_zid() else {
             return Err(c"wz: FAIL - the board gave no identity to derive a zenoh id from");
         };
-        let links = ZephyrLinks::new(address).with_rx_capacity(BATCH_SIZE as usize + RX_SLACK);
+        let links =
+            ZephyrLinks::new(address, NoDial).with_rx_capacity(BATCH_SIZE as usize + RX_SLACK);
         // Each link lends its session the buffers it needs, allocated once and one batch long: the
         // client node's sessions encode their frames into them (`wz/transport-tx-lend`), and a
         // link sends a frame of bytes from one of them. Two, because a session that batches holds
@@ -73,8 +75,8 @@ impl NodeNet for ZephyrNet {
     }
 
     fn idle_sleep_us(&self) -> i32 {
-        // The session's pass waits on its socket for up to a millisecond (`ZephyrUdpDriver::
-        // service`), which is what gives the net stack's threads the CPU; a sleep after it only
+        // The session's pass waits on its socket for up to a millisecond (its link's `service`),
+        // which is what gives the net stack's threads the CPU; a sleep after it only
         // delays the next frame.
         0
     }

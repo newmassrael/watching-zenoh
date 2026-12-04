@@ -30,7 +30,9 @@
 //! program's calls waits on: a `threads` build with the face's locks.
 //! Where a read task beside the program's calls steps the faces under the face's locks, an
 //! operation writes its sends to the faces after the session's lock, from a plan decided under it,
-//! as the cfg `wz_plans` reads it (`src/engine/plan.rs`).
+//! as the cfg `wz_plans` reads it (`src/engine/plan.rs`). Where such a build reads from several
+//! threads at once (`concurrent-reads`), the reads lead and follow each other on the reader's seat,
+//! as the cfg `wz_leaders` reads it (`src/engine/leader_seat.rs`).
 //!
 //! And of whether the build keeps the process's table of engines (`engine-rows`), through which
 //! an `EngineHandle` reaches an engine, as the metadata key `engine_rows` of
@@ -73,6 +75,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
     println!("cargo:rustc-check-cfg=cfg(wz_transmit_hold)");
     println!("cargo:rustc-check-cfg=cfg(wz_plans)");
+    println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     let policy = table_policy();
@@ -117,6 +120,12 @@ fn main() {
     if threads && !one_lock {
         println!("cargo:rustc-cfg=wz_plans");
     }
+    // Reads from several threads lead and follow each other on the reader's seat where the read
+    // steps each face under the face's locks (`src/engine/leader_seat.rs`): the one-lock form
+    // steps every face under the session's lock, so its reads wait for the seat as one reader's do.
+    if set("CARGO_FEATURE_CONCURRENT_READS") && !one_lock {
+        println!("cargo:rustc-cfg=wz_leaders");
+    }
     println!(
         "cargo:engine_rows={}",
         u8::from(set("CARGO_FEATURE_ENGINE_ROWS"))
@@ -135,6 +144,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed={INTEREST_FUTURE}");
     if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
         println!("cargo:rustc-cfg=wz_interest_future");
+    }
+    // A face's records are lent with what answers them only where a record is answered or names
+    // the face's peer; a build of neither drops a linked peer's Interest unread and replies to
+    // nothing.
+    println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
+    if [
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_INTEREST_ANSWER",
+        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
+        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_record_answers");
     }
 }
 

@@ -765,7 +765,7 @@ pub fn bind_scout_asker<S: MulticastSocket>(
     local: Ipv4Addr,
 ) -> Result<Bound<S>, MulticastError<S::Error>> {
     let plan = Plan::pinned_v4(group, local)?;
-    let socket = S::bind(SocketAddr::from((local, 0))).map_err(MulticastError::Socket)?;
+    let socket = S::bind(&(), SocketAddr::from((local, 0))).map_err(MulticastError::Socket)?;
     socket
         .make_nonblocking()
         .and_then(|()| plan.pin_egress(&socket))
@@ -784,7 +784,7 @@ fn sent_from<S: MulticastSocket>(
     loopback: Loopback,
     port: u16,
 ) -> Result<Bound<S>, S::Error> {
-    let socket = S::bind(link.local)?;
+    let socket = S::bind(&(), link.local)?;
     socket.make_nonblocking()?;
     if let Some(egress) = link.egress {
         socket.set_multicast_interface(egress)?;
@@ -1952,9 +1952,8 @@ mod tests {
             Ipv4Addr::from(egress.s_addr.to_ne_bytes()),
             Ipv4Addr::LOCALHOST
         );
-        let plain =
-            <PosixUdpSocket as DatagramSocket>::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-                .expect("a socket that sets no option");
+        let plain = PosixUdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .expect("a socket that sets no option");
         for (level, name) in [
             (libc::IPPROTO_IP, libc::IP_MULTICAST_TTL),
             (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),

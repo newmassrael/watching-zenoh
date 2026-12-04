@@ -13117,6 +13117,244 @@
       "carry_forward_bullets": [
         "Not yet decided in code: Python json's exact integers and NaN against serde_json, strict UTF-8 of cargo metadata output, and a format check that reaches the gate files build.rs declares (cargo fmt does not follow them). The wiring still calls the Python gates and planner; it switches gate by gate as parity holds."
       ]
+    },
+    "Round 4923": {
+      "decision_summary": "Repay the red of wz-session-core's all-features test build. The shared-memory query tests called accessor methods on QueryRef, which is a plain record of public fields; the tests now read the fields, and QueryRef gains no methods.",
+      "changes_bullets": [
+        "session-core: the shm query tests read the query record's fields"
+      ],
+      "verification_bullets": [
+        "The six shm_value_tests passed by name with every feature of wz-session-core; its all-features library tests and integration targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4924": {
+      "decision_summary": "Land lane D6's lifecycle answers. A declaration refused on a closing session answers Closed; an undeclaration of a row the close took waits for that row's call and drop and answers Closed; pico answers ENTITY_UNKNOWN for a gravestone and SESSION_CLOSED after the close where pico does, the advanced subscriber included; a callback that ends its own entity does not wait.",
+      "changes_bullets": [
+        "coop: a closing session refuses declarations and waits out its rows",
+        "pico: undeclarations answer as pico does after a close or a gravestone",
+        "design: an end inside a callback does not wait; the last release drops"
+      ],
+      "verification_bullets": [
+        "Coop, core and ext-pubsub checked clean; the close tests passed by name in both lock forms (coop 2 and 1, pico 4 and 5, advanced subscriber 1 each), the host undeclaration test with the gate leg's features, and the closure-drop test in pico's tokio-engine form. Clippy and the C1cs size run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4925": {
+      "decision_summary": "Land lane SMALL's link folding (icf-1203). The MCU images link with identical code folding, and the footprint rows move to the folded Layer Q reading of the merged tree. The multicast rows had stayed at the 11-22 reading while main shrank by about 23.6 KB, which held Layer Q red; the admin nodes' slot record moves to the measured 39088 and 39080 bytes, the +64 of a pending-final row that now carries its link generation, place, holds and arrival.",
+      "changes_bullets": [
+        "footprint: the MCU images link with identical code folding",
+        "footprint: the multicast and v8m rows hold the folded Layer Q reading",
+        "deploy: the admin nodes' slot record holds the measured bytes"
+      ],
+      "verification_bullets": [
+        "Layer Q ran once on the lane merged onto main: the qemu-demo rows read within band, the multicast rows read 60976 and 60948 against the stale 84576 and 84600, and the slot record differed by 56 bytes on both admin nodes; session_slot_bytes.py --write then wrote 39088 and 39080. The +64 of the peer tables was read by size_of at the record's commit and at the tip. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4926": {
+      "decision_summary": "Land lane S's heap step D8. The system wake is held under a count of its own, so the program's links that keep its waker close it with their last holder rather than writing to a closed handle. The cooperative pico open asks for a node clock only where the session's policy holds one, and history stamps borrow that clock through the engine.",
+      "changes_bullets": [
+        "runtime-coop: the system wake closes with its last holder",
+        "capi-pico: a node clock is asked for only where the session holds one",
+        "capi-coop: the round form's leftovers go; both open errors stay"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main: runtime-coop (default and link-settings with app-link), runtime-posix, node-time, capi-coop with node-clock, capi-pico default and its tokio-engine advanced form checked clean with all targets; the both-stacks (10), one-wait (1), clock (17) and time-base (16) tests passed by name. The time base's merge with main's one wake body and pooled list kept the wake section around each batch; node-time's time-base tests passed again on the merged tree (20). Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4927": {
+      "decision_summary": "Land lane D3's one call path for answers on the merged main. A query reaches its answerer as main's QueryRef with its row, and an answer leaves as AnswerParts or ErrParts; pico names its responder per reply inside the answer's write. The remaining D3 steps are recorded as blocked in the lane's design note, 11.5 and 11.6.",
+      "changes_bullets": [
+        "capi: a query is answered through one call path on its row",
+        "capi: pico and coop tests hand the query record by row",
+        "design: the D3 blocks are re-read on the merged main"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main: session-core, capi-port, capi-coop, capi-core, capi-c and zenoh checked clean, and capi-pico in its tokio-engine form; the answer tests passed by name (session-core 1, capi-port 8, capi-coop 223, capi-pico 32, capi-c 14, capi-core 41). Miri answer-heads and the capability cost gate run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4928": {
+      "decision_summary": "Land lane D1's receive step and D4.5. A unicast link's machine takes the received message as its own event; a linked peer's Interest is answered in its own arm straight from the tables, each answer closed by one DeclareFinal, and a client face is told a subscriber only where a FUTURE Interest it keeps asks for it. The staged settle and drain path for Interest answers is deleted from every build, so a build without interest-answer drops a link's Interest unread; an aggregate queryable's answer carries id 0 as the design says.",
+      "changes_bullets": [
+        "session: a link's Interest is read for its answer from the tables",
+        "capi-coop: a link's Interest is answered in its own arm",
+        "capi-coop: the staged Interest settle is held out of every build"
+      ],
+      "verification_bullets": [
+        "wz-capi-coop checked clean in four forms (default; interest-answer with listen; remote-declaration-watch; interest-answer with listen, queryable, liveliness and group); session-core's 2 and capi-coop's 14 Interest tests passed by name; the cost gate's edit parses. On the merge with main's lifecycle answers, the link-Interest and closure-drop tests passed by name (23, main's undeclaration-after-close test among them). Clippy, the cost gate, the full suites and the size readings run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4929": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 12 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. publish_selector_paths keeps --append, which writes a tracked file, in Python: a gate reads the tree and never writes it.",
+      "changes_bullets": [
+        "wz-verify: 12 gates ported, capi_c_config_verdict_population, discard_site_lint, discarded_evidence_lint, doclink_dependents, hook_gate_boundary_gate, logic_census_coverage_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 12 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4930": {
+      "decision_summary": "Repay the red of the bounded-output parity gate on main. The session table's foot, which writes the dropped_by_limits key, moved out of session_table_json into push_table_foot, which both session-table doors call; the gate's emitter row now names the shared foot, as its rows for the census and field documents already record for the same kind of move.",
+      "changes_bullets": [
+        "gates: the session table's key is graded where the shared foot writes it"
+      ],
+      "verification_bullets": [
+        "bounded_output_parity.py exits 0 on the tree: 8 bounded readers pinned to their tests and 4 emitters rendering the key. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4931": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 1 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. The port judges --check and --resolve-if-pinned byte-equal to the script; on the build host the Rust gate answers --resolve-if-pinned in 1.8 s where the parity run of both took 105 s. Its resolver upstream_root() and its scanners are pub for the wave-2 gates that read the pinned upstream tree.",
+      "changes_bullets": [
+        "wz-verify: 1 gates ported, upstream_citation_anchor_gate"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 1 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4932": {
+      "decision_summary": "Land a batch of the Rust port of the static gates: 13 gates of scripts/lib, each one file under tools/wz-verify/wz-verify/src/gates that mirrors its script's arguments, messages, streams and exit codes, its selftest fixtures carried as named cargo tests, its deliberate differences listed in the file's doc comment. A port is admitted only when wz-verify parity shows its output byte-equal to the script's on the tree. The Python scripts stay the authority; run-ci.sh and the pre-push hook switch to the ports in a change of their own. capi_unknown_value_policy, loop_milestone and git_tree drive a compiler, a shell oracle or a scratch repository and are not ported; close_reason_gate, cookie_carrier_gate and prose_named_identifier_gate wait for the external-tree view and the tokenize/ast fidelity of the corpus.",
+      "changes_bullets": [
+        "wz-verify: 13 gates ported, analysis_surface_parity, artifact_root, denied_term_lane_gate, doc_feature_sets, expired_blocker_lint, facade_forward_gate and others"
+      ],
+      "verification_bullets": [
+        "wz-verify parity --all on the branch: every registered gate equal to its script (stdout, stderr, exit), 13 of them new; each port's named cargo tests pass. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The wiring still calls the Python scripts. Gates that read the pinned upstream tree wait for the port of the upstream citation anchor gate's resolver."
+      ]
+    },
+    "Round 4933": {
+      "decision_summary": "Repay a feature-combination defect: the tokio-engine pico library built without queryable did not compile. The matching listener's remote-queryables arm was gated by declare-queryable, while the application's queryable registry it read exists only with query-queryable. Its local half now reads that registry only where the registry exists and is false elsewhere, the rule the querier's watch already seeds by, so no build gains a field.",
+      "changes_bullets": [
+        "runtime-tokio: a matching vote reads local queryables only where they exist"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico's ffi tests passed by name (5) in the tokio-engine form without queryable, which failed to compile before. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4934": {
+      "decision_summary": "Land lane D1's step D1.6: one join in the cooperative engine. An undeclaration, a get's cancel, a close's walk, an undeclaration after the close, a matching listener's end and a ticker's stop all wait through CoopEngine::join, which waits for the row's calls and drop unless the thread is delivering for this engine, and then returns at once. A tick's run is now a delivery. Whether a thread is inside a program callback is known without a table: one byte without threads, a thread-local depth on hosts with std, and a set of links in the delivering frames on no_std builds with threads, so the process-wide callback table is gone from every build and zext_callbacks_get_refused answers 0.",
+      "changes_bullets": [
+        "capi-coop: every wait for a row's calls and drop is one join",
+        "platform: a thread set of frame links tells a callback without a table",
+        "capi-pico: the process-wide callback table is gone from every build"
+      ],
+      "verification_bullets": [
+        "Named tests passed: platform thread_set 2, pico ffi 3 (default) and 3 (tokio engine), ext_interface and object_slot 2, coop's undeclare, closure-drop, listener and ticker tests 62 with ticker, local-subscriber, local-queryable, queryable and listen, and ticker 18 without default features. Clippy, Miri and the size reading run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4935": {
+      "decision_summary": "Land the U3 closed link set through L6b(a). The link set a session opens is closed at build: the closed IP engine and its open path are gone, each link kind is one table row over the stack the image holds, and the stack is what owns the IP state. L6b(a) binds a datagram socket in the network its stack holds, reads a datagram where a lending socket queued it, and runs the lwIP slot sessions over the engine's IpStack. One typed session slot is 1,392 B smaller on both admin images, so the slot record moves with it.",
+      "changes_bullets": [
+        "capi-coop: L5b-L5d close the link set; the closed IP engine is gone",
+        "deploy: L6a moves the link rows onto the stack the image holds",
+        "docs: L5 and L6 rows, the four L6b contracts, the IpStack reason",
+        "session-lwip: slot sessions run over the engine's IpStack",
+        "deploy: a session slot is 37696 B (mcu) and 37688 B (zephyr)"
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main, the capi-coop crate checked clean with all targets. Layer Q ran on that merge in the fleet: every QEMU run passed, every image's text stayed in its tolerance (multicast-e2e +8 and +144 B), the no-allocator gate read every declared image clean, and the only red was the session slot record, measured 37696 and 37688 B against 39088 and 39080, which this round records. The other lanes run once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4936": {
+      "decision_summary": "- Layer C1g's two count guards over the lent records had gone stale on main, and the layer stops at the first, so each run showed only one.\n- The lent_tests filter selects 22: slot_observer::lent_tests went with the lent constructors only it called (fcb7eeed5).\n- The lent_control filter selects 13 under its three features: c88bec1f0c gated the declaration-kind cases on the kinds they lay out, and the --all-features leg runs them.\n- The --all-features leg of the same layer fails three policy and scouting tests; the behaviour-policy lane's unlanded commits change exactly those tests and domains, so this round leaves them to it.",
+      "changes_bullets": [
+        "scripts/run-ci.sh layer_c1g_cargo_test_observer: the lent_tests guard 42 -> 22 and the lent_control guard 19 -> 13, each with the commit that moved it."
+      ],
+      "verification_bullets": [
+        "Every count guard of C1g was run on a build machine bx placed without stopping at the first: the two guards printed 22 and 13, and every other guard printed its declared count.",
+        "The --all-features leg printed 4948 passed and 3 failed (policy, policy_document, hello_table); those three are the behaviour-policy lane's."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "C1g stays red on its --all-features leg until the behaviour-policy lane lands its fixes to the policy domain and the Hello table test.",
+        "C1m (wz-session-lwip rx_frame_allocations reads QueryRef by methods) is fixed on the s11 lane's branch, not yet landed."
+      ]
     }
   },
   "inventory_entries": {

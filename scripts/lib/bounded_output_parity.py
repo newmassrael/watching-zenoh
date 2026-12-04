@@ -190,7 +190,11 @@ EMITTERS = {
     # JSON writer. The body that renders is the generic one, and it writes the
     # key through the writer (`GROUP_WRITER_KEY`).
     CAPTURE_FIELDS: ("document_selected", "the field document"),
-    CAPTURE_SESSIONS: ("session_table_json", "the session table document"),
+    # c13ef36428 moved the session table's foot, where the key is written, out
+    # of `session_table_json` into `push_table_foot`, which it and the
+    # since-a-cursor door `session_table_since_json` both call. The body that
+    # renders the key is the shared foot, the same move the rows above record.
+    CAPTURE_SESSIONS: ("push_table_foot", "the session table document"),
 }
 
 

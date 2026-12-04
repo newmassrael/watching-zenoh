@@ -7,8 +7,9 @@
 //! baud rate, and the `SerialDevice` it yields: write without waiting, wait, read what is
 //! queued, and throw away what is queued. The framing of zenoh's serial link (COBS, the CRC32 and
 //! the header of each frame) is the session core's (`wz_session_core::serial_link`), written once
-//! for every engine; the line under it is the platform's. The link over the line, its handshake
-//! and the stack that opens it beside another's are the heap profile's (`SerialLinks`).
+//! for every engine; the line under it is the platform's. The link over the line is a stream link
+//! under that framing (`SerialFraming`); its handshake and the stack that opens it beside another's
+//! are the heap profile's (`SerialLinks`).
 
 use core::ffi::c_int;
 use core::fmt::Debug;
@@ -17,12 +18,13 @@ use core::fmt::Debug;
 use crate::session_drive::WaitOn;
 use crate::session_drive::{LinkOpenError, SerialLocator};
 
+mod framing;
+pub use framing::SerialFraming;
+
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 mod links;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub use links::{
-    LineLease, SerialDial, SerialDriver, SerialDriverOf, SerialLinks, SerialLinksDial,
-};
+pub use links::{LineLease, SerialDial, SerialLinks, SerialLinksDial};
 
 /// One open serial line: a platform's tty, or a UART. Only the one thread that drives the link
 /// touches it. A line keeps no message boundaries and has no peer address: what is written is read

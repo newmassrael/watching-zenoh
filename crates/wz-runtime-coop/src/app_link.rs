@@ -861,6 +861,8 @@ impl AppWaits {
 }
 
 impl LinkWaits for AppWaits {
+    type Wake = StackWake;
+
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
         // A wait is made by a step: what a thread that may not call the program left due is made
         // first, on the drive thread.
@@ -1295,7 +1297,9 @@ impl DatagramSocket for AppDatagramSocket {
     // with the stack; no stack of the platform's sockets is made of it, which is what these are.
     type Waits = NoWaits;
 
-    fn bind(_at: SocketAddr) -> Result<Self, AppLinkError> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, AppLinkError> {
         Err(AppLinkError::NotCarried)
     }
 
@@ -3868,6 +3872,8 @@ mod tests {
 
     #[cfg(feature = "link-settings")]
     impl LinkWaits for Parked {
+        type Wake = StackWake;
+
         fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
             if !on.contains(&LinkWait::input(PARKED)) {
                 return;

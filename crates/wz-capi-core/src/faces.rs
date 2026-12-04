@@ -3176,7 +3176,7 @@ pub struct SharedSession {
     /// ([`wz_capi_port::face_record`]).
     pub(crate) face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries a program keeps past their handlers on this node's faces
-    /// ([`wz_capi_port::QueryHolder::keep_query`]), each under the id its keep answers. The
+    /// ([`wz_capi_port::SessionEngine::keep_query`]), each under the row its keep answers. The
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
@@ -8629,10 +8629,15 @@ impl SharedSession {
     /// Retract the entity `id` names, of whichever kind, and return once its callback has been let
     /// go of, unless this thread delivers for this session: the port's contract
     /// ([`wz_capi_port::SessionEngine::undeclare_entity`]). An id no list holds does nothing.
-    pub fn undeclare_entity(&self, id: EntityId) {
-        if let Some(released) = self.retract_entity(id) {
+    /// Whether a list held it.
+    pub fn undeclare_entity(&self, id: EntityId) -> bool {
+        let Some(retracted) = self.retract_entity(id) else {
+            return false;
+        };
+        if let Some(released) = retracted {
             released.wait();
         }
+        true
     }
 
     /// [`Self::undeclare_entity`], returning at once: a call of the callback in flight runs to
@@ -8647,8 +8652,8 @@ impl SharedSession {
     /// from one count (`Inner::take_entity_id`), so the id names one entity, whose kind is
     /// read off the list that holds it, and its kind's own retraction retracts it. What tells
     /// when a subscriber's callback has been let go of is handed back; the other kinds' are let
-    /// go of as they are retracted.
-    fn retract_entity(&self, id: EntityId) -> Option<SinkRelease> {
+    /// go of as they are retracted. `None` for an id no list holds.
+    fn retract_entity(&self, id: EntityId) -> Option<Option<SinkRelease>> {
         enum Kind {
             Subscriber,
             #[cfg(feature = "queryable")]
@@ -8678,7 +8683,7 @@ impl SharedSession {
             kind
         };
         // Its own retraction takes the lock again: none is held across it.
-        match kind? {
+        Some(match kind? {
             Kind::Subscriber => self.retract_subscriber(id),
             #[cfg(feature = "queryable")]
             Kind::Queryable => {
@@ -8690,7 +8695,7 @@ impl SharedSession {
                 self.undeclare_liveliness_token(id);
                 None
             }
-        }
+        })
     }
 
     /// Keep what tells when subscriber `id`'s callback has been let go of, for its undeclare to
@@ -9708,7 +9713,7 @@ mod matching_aggregate_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
             },
         )
         .expect("a session with ids left declares");
@@ -9912,7 +9917,7 @@ mod matching_aggregate_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
                 },
             )
             .is_err(),
@@ -13868,7 +13873,7 @@ mod sink_release_tests {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                    sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
                 },
             )
             .expect("an open session declares")
@@ -14002,7 +14007,7 @@ mod sink_release_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _, _| {
+                sink: wz_capi_port::QueryableSink::shared(move |_, _| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
                         SessionEngine::undeclare_entity(&*engine, id);
@@ -15074,7 +15079,7 @@ mod plane_half_tests {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _| {}),
+                sink: wz_capi_port::QueryableSink::shared(|_, _| {}),
             },
         )
         .expect("the id space has room")

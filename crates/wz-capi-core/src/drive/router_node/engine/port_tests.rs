@@ -43,9 +43,29 @@ use super::*;
 use crate::drive::{FaceDrive, NodeRole};
 use crate::faces::no_shm_clients;
 use crate::open_plan::{AbiChoices, OpenPlan, StatedEndpoints};
-use wz_capi_port::{PeerLists, QueryHolder};
+use wz_capi_port::{PeerLists, QueryRow};
 
 const WAIT: Duration = Duration::from_secs(15);
+
+/// A queryable whose handler writes what `answer` writes for each query, through the port of
+/// `engine` by the row it is handed, as a host's handler answers in its call; a call's row is
+/// answered, so a refusal of it reds the test that declared the queryable.
+fn answering(
+    engine: &Arc<dyn SessionEngine>,
+    answer: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut) + Send + Sync + 'static,
+) -> QueryableSink {
+    let engine = Arc::downgrade(engine);
+    QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        let engine = engine
+            .upgrade()
+            .expect("the engine outlives the calls of its queryables");
+        assert_eq!(
+            engine.answer_query(row, query.keyexpr(), &mut |out| answer(query, out)),
+            Ok(()),
+            "the row of a call answers its query"
+        );
+    })
+}
 
 /// Whether `check` holds within [`WAIT`], asked every few milliseconds.
 fn eventually(check: impl Fn() -> bool) -> bool {
@@ -237,10 +257,9 @@ fn a_queryable_declared_through_the_port_answers_a_get_through_the_port() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
+                sink: answering(
+                    &engine,
+                    move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                         counted.fetch_add(1, Ordering::SeqCst);
                         out.send(AnswerParts::keyed(query.keyexpr, b"from the router"))
                             .expect("a reply on the query's own key");
@@ -320,9 +339,7 @@ fn a_node_with_no_entity_id_left_refuses_a_queryable_and_a_token() {
         .engine
         .next_entity_id
         .store(u64::from(u32::MAX), Ordering::Relaxed);
-    let answer = || -> QueryableSink {
-        QueryableSink::shared(|_: &QueryRef<'_>, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {})
-    };
+    let answer = || -> QueryableSink { QueryableSink::shared(|_: &QueryRef<'_>, _: QueryRow| {}) };
     let queryables = |key: &str| {
         engine.matching_status(
             FilterPlane::Queryables {
@@ -431,9 +448,7 @@ fn a_nodes_one_undeclaration_takes_the_entity_of_any_kind() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    |_: &QueryRef<'_>, _: &mut dyn ReplyOut, _: &dyn QueryHolder| {},
-                ),
+                sink: QueryableSink::shared(|_: &QueryRef<'_>, _: QueryRow| {}),
             },
         )
         .expect("a node has queryables")
@@ -1462,10 +1477,10 @@ fn ask_counting_legs(
 
 /// Declare on `keeper` a queryable under `key` whose handler keeps each query and answers none,
 /// and ask it through `asker` until a query is kept, its replies consolidated as `consolidation`
-/// says. The kept query is answered through the keeper's port (`reply_held`) and the leg it
-/// answers stays open; the ask's one callback is let go of once the keep is released
-/// (`release_held`), `holds` (what the keeper keeps) is none after, and a keep released answers
-/// nothing more. With no consolidation the reply is handed over while the query is kept; with
+/// says, by the row its call is handed (`keep_query`). The kept query is answered through the
+/// keeper's port by the row the keep returns (`answer_query`) and the leg it answers stays open;
+/// the ask's one callback is let go of once the keep is released (`release_query`), `holds` (what
+/// the keeper keeps) is none after, and a keep released answers nothing more. With no consolidation the reply is handed over while the query is kept; with
 /// `Latest` it is held until the query ends, as zenoh's session holds each key's newest reply
 /// (`zenoh/src/api/session.rs` @ `ConsolidationMode::Auto | ConsolidationMode::Latest => {`).
 fn a_kept_query_answers_and_ends_through_the_port(
@@ -1475,8 +1490,9 @@ fn a_kept_query_answers_and_ends_through_the_port(
     holds: impl Fn() -> usize,
     consolidation: ConsolidationMode,
 ) {
-    let kept: Arc<Mutex<Vec<(String, HeldQueryId)>>> = Arc::default();
+    let kept: Arc<Mutex<Vec<(String, QueryRow)>>> = Arc::default();
     let into = Arc::clone(&kept);
+    let engine = Arc::downgrade(keeper);
     let queryable = keeper
         .declare_entity_on_wire(
             &format!("{key}/*"),
@@ -1486,17 +1502,15 @@ fn a_kept_query_answers_and_ends_through_the_port(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          _out: &mut dyn ReplyOut,
-                          holder: &dyn QueryHolder| {
-                        let held = holder
-                            .keep_query(query)
-                            .expect("room to keep the query")
-                            .expect("the query this handler answers");
-                        into.lock().unwrap().push((query.keyexpr.to_owned(), held));
-                    },
-                ),
+                sink: QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+                    let held = engine
+                        .upgrade()
+                        .expect("the keeper outlives the calls of its queryable")
+                        .keep_query(row)
+                        .expect("room to keep the query")
+                        .expect("the query this handler answers");
+                    into.lock().unwrap().push((query.keyexpr.to_owned(), held));
+                }),
             },
         )
         .expect("a session has queryables")
@@ -1537,10 +1551,12 @@ fn a_kept_query_answers_and_ends_through_the_port(
         "the ask is open while its query is kept"
     );
 
-    keeper.reply_held(held, &asked, &mut |out| {
-        out.send(AnswerParts::keyed(&asked, b"kept"))
-            .expect("a reply on the query's own key");
-    });
+    keeper
+        .answer_query(held, &asked, &mut |out| {
+            out.send(AnswerParts::keyed(&asked, b"kept"))
+                .expect("a reply on the query's own key");
+        })
+        .expect("a kept query is answered by the row its keep returned");
     let latest = consolidation == ConsolidationMode::Latest;
     if latest {
         std::thread::sleep(Duration::from_millis(300));
@@ -1562,14 +1578,14 @@ fn a_kept_query_answers_and_ends_through_the_port(
         "the ask the kept query answered ended while its query was kept"
     );
 
-    let all: Vec<HeldQueryId> = kept
+    let all: Vec<QueryRow> = kept
         .lock()
         .unwrap()
         .drain(..)
         .map(|(_, held)| held)
         .collect();
     for each in all {
-        keeper.release_held(each);
+        keeper.release_query(each);
     }
     assert!(
         eventually(|| legs.ended.load(Ordering::SeqCst) == 1),
@@ -1590,7 +1606,11 @@ fn a_kept_query_answers_and_ends_through_the_port(
     assert_eq!(holds(), 0, "a keep released is kept no more");
 
     let mut answered = false;
-    keeper.reply_held(held, &asked, &mut |_out| answered = true);
+    assert_eq!(
+        keeper.answer_query(held, &asked, &mut |_out| answered = true),
+        Err(wz_session_core::query_sink::ReplyError::NoQuery),
+        "the row of a keep released names no query"
+    );
     assert!(!answered, "a keep released was answered");
     keeper.undeclare_entity(queryable);
 }
@@ -1662,27 +1682,26 @@ fn a_latest_query_of_the_node_the_registry_keeps_is_answered_at_its_end() {
     router.close();
 }
 
-/// A query as a holder is handed one outside any handler.
-const UNASKED: QueryRef<'static> = QueryRef::new(
-    1,
-    "wz/port/kept/none",
-    wz_session_core::sample::QosLevel::DEFAULT,
-);
-
-/// A node's holder keeps nothing outside a handler of its queryables, and refuses a keep once the
-/// node is closed.
+/// A node keeps nothing by a row outside a call of its queryables, neither by a call's row nor by
+/// one of a keep, and refuses a keep once the node is closed. Turned red by a `keep_query` that
+/// keeps where no call of the row runs, or one that reads the closed flag after the call.
 #[test]
-fn a_nodes_holder_keeps_nothing_outside_a_handler_and_refuses_once_closed() {
+fn a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed() {
     let router = open_node();
-    let holder = router.node_query_holder();
-    assert_eq!(
-        holder.keep_query(&UNASKED),
-        Ok(None),
-        "outside a handler there is no query to keep"
-    );
+    let engine = router.as_engine();
+    for generation in [wz_capi_port::CALL_ROWS | 1, 1] {
+        assert_eq!(
+            engine.keep_query(QueryRow { generation, rid: 1 }),
+            Ok(None),
+            "outside a call there is no query to keep"
+        );
+    }
     router.close();
     assert_eq!(
-        holder.keep_query(&UNASKED),
+        engine.keep_query(QueryRow {
+            generation: wz_capi_port::CALL_ROWS | 1,
+            rid: 1
+        }),
         Err(Refusal::Closed),
         "a closed node keeps nothing"
     );
@@ -1846,9 +1865,7 @@ mod shared_memory {
                 None,
                 wz_capi_port::EntityOrder::Queryable { history: false, complete: // Not complete, so that a query of best matching is routed to every one.
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
-                    move |query: &QueryRef<'_>,
-                          _out: &mut dyn ReplyOut,
-                          _holder: &dyn QueryHolder| {
+                    move |query: &QueryRef<'_>, _row: QueryRow| {
                         let shared = query
                             .payload_shared()
                             .and_then(|bytes| bytes.shm_chunk())
@@ -2009,8 +2026,8 @@ mod shared_memory {
 
         let value = chunk();
         let replied = Arc::clone(&value);
-        let _queryable = shared
-            .as_engine()
+        let answerer = shared.as_engine();
+        let _queryable = answerer
             .declare_entity_on_wire(
                 ASKED,
                 WireKey::literal(),
@@ -2019,10 +2036,9 @@ mod shared_memory {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
+                    sink: answering(
+                        &answerer,
+                        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                             let handle = replied.send_handle();
                             let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
@@ -2123,10 +2139,9 @@ mod shared_memory {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
+                    sink: answering(
+                        &engine,
+                        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                             let handle = replied.send_handle();
                             let _ = out.send(AnswerParts::keyed_meta(
                                 ASKED,
@@ -2406,7 +2421,7 @@ fn the_node_lends_a_queryables_key_as_its_own_literal_until_it_is_retracted() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_, _, _| {}),
+                sink: QueryableSink::shared(|_, _| {}),
             },
         )
         .expect("a node with ids left declares");

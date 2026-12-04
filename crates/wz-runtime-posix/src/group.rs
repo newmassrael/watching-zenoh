@@ -33,8 +33,9 @@ use crate::net::{PosixNetError, PosixUdpSocket};
 
 /// A host's datagram socket that can be a member of a multicast group: what [`GroupSockets`]
 /// asks of it beyond the link's own seam. Each host answers with its own calls; the rules of the
-/// two sockets and of the join are [`GroupSockets`]'s, written once.
-pub trait MulticastSocket: DatagramSocket {
+/// two sockets and of the join are [`GroupSockets`]'s, written once. A member is opened by its
+/// host's own calls, as [`MulticastSocket::bind_shared`] is, so its network is the host's (`()`).
+pub trait MulticastSocket: DatagramSocket<Net = ()> {
     /// A socket bound to `at` that other sockets of this host may bind too, as every member of a
     /// group does.
     fn bind_shared(at: SocketAddr) -> Result<Self, Self::Error>;
@@ -156,12 +157,12 @@ fn sender<S: MulticastSocket>(
     interface: GroupInterface,
     hops: Option<u8>,
 ) -> Result<S, S::Error> {
-    let probe = S::bind(wildcard(group, 0))?;
+    let probe = S::bind(&(), wildcard(group, 0))?;
     probe.set_multicast_interface(interface)?;
     let mut local = probe.source_toward(*group).unwrap_or(wildcard(group, 0));
     drop(probe);
     local.set_port(0);
-    let egress = S::bind(local)?;
+    let egress = S::bind(&(), local)?;
     egress.set_multicast_interface(interface)?;
     if let Some(hops) = hops {
         egress.set_multicast_hops(hops)?;
