@@ -258,7 +258,7 @@ impl<P: Storage> PeerTables<P> {
     ///
     /// let mut peers: PeerTables = PeerTables::default();
     /// assert_eq!(peers.subscribers().alias_count(), 0);
-    /// peers.subscribers_mut().forget_interests();
+    /// peers.subscribers_mut().forget_peer();
     /// ```
     ///
     /// A table is not lent a handle of the caller's choice:
