@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh platform_surface_matrix,
+# which every caller of --check uses. This file stays for --run and the
+# selftest that covers it, a driver's work the port refuses; the platform
+# workflow also calls it for --promoted.
 
 """R2973 (no register item) — WHICH HOSTS A SURFACE RUNS ON IS UPSTREAM'S
 ANSWER, AND WZ HAS TO GIVE THE SAME ONE, BUILD AND RUN.

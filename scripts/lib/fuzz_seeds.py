@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh fuzz_seeds, which every
+# caller of --selftest uses. This file stays for the seed writer and
+# --features-of, a driver's work the port refuses.
 """R4131 (no register item) -- the seed corpus of each fuzz target of
 `crates/wz-fuzz`, written into a directory from the files this tree already
 holds, so the seeds follow the captures and the examples instead of a second

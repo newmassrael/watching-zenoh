@@ -4,6 +4,10 @@
 //! `lane-decline-read`: the decline vocabulary of `run-ci.sh` (`--audit`), and the reading of a
 //! lane's own output on the pass path that it keeps true.
 //!
+//! `scripts/run-ci.sh` runs this gate (`--audit`) as `scripts/wz-verify.sh lane_decline_read`, in
+//! place of its script's pure modes. `--read` reads a run's log as the run writes it, so it stays
+//! with the script, and so does the script's selftest, whose arms run `scripts/run-ci.sh`.
+//!
 //! The port of `scripts/lib/lane_decline_read.py`, whose docstring states the four classes, why
 //! the reading is a slice of the run's own log, and what the audit pins. `--audit` is that
 //! script's, byte for byte, on a tree where the two readers agree.
@@ -501,6 +505,10 @@ impl Gate for LaneDeclineRead {
         "scripts/lib/lane_decline_read.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--audit"]
     }
@@ -547,6 +555,12 @@ impl Gate for LaneDeclineRead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_decline_read");
+    }
 
     /// A `run-ci.sh` holding the two helper shapes the tree has.
     const RUNCI_FIXTURE: &str = r#"#!/usr/bin/env bash

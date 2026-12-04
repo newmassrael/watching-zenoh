@@ -4,6 +4,10 @@
 //! `capi-abi-pin`: the dissect ABI's symbol set is pinned to its revision number, each symbol to
 //! the revision that brought it.
 //!
+//! `scripts/run-ci.sh` runs this gate (`--selftest`) as `scripts/wz-verify.sh capi_abi_pin`, in
+//! place of its script's pure modes. The driver with no argument reads the built cdylib, so it
+//! stays with the script, which also holds the pinned table this port reads.
+//!
 //! The port of the static modes of `scripts/lib/capi_abi_pin.py`, whose docstring states the
 //! contract and why both halves are read from the artifact. `--selftest` (the header reader, the
 //! drift and table findings, and the script's own table) and `--history` (the table by revision)
@@ -303,6 +307,10 @@ impl Gate for CapiAbiPin {
         SCRIPT
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -353,6 +361,12 @@ impl Gate for CapiAbiPin {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "capi_abi_pin");
+    }
 
     const SCRIPT_FIXTURE: &str = "EXPECTED_VERSION = 4\nEXPECTED_LAYOUT = (1, 2)\n\
         EXPECTED_SYMBOLS: dict[str, int] = {\n    \"wz_dissect_b\": 3,\n    # a note\n    \

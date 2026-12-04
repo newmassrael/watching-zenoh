@@ -4,6 +4,11 @@
 //! `stack-bound`: the stack bound of a fixed-memory image, with the calls through a register
 //! followed.
 //!
+//! The pre-push hook, `scripts/run-ci.sh` and `scripts/kit-lane.sh` (`--list`) run this gate as
+//! `scripts/wz-verify.sh stack_bound_gate`, in place of its script's pure modes. `--check` and
+//! `--emit` read an ELF a build made, so they stay with the script, which `scripts/kit-lane.sh`
+//! calls for them.
+//!
 //! The port of the static modes of `scripts/lib/stack_bound_gate.py`, whose docstring states the
 //! eight things it asserts of an image and what the bound rests on. `--contract` (the rules against
 //! the source), `--list` (the images whose row commits a bound) and `--selftest` (every rule driven
@@ -1559,6 +1564,10 @@ impl Gate for StackBound {
         "scripts/lib/stack_bound_gate.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -1627,6 +1636,12 @@ impl Gate for StackBound {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "stack_bound_gate");
+    }
 
     fn fixture_corpus() -> Corpus {
         Corpus::in_memory([(

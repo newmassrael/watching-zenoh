@@ -4,6 +4,11 @@
 //! `platform-surface-matrix`: which hosts a surface runs on is upstream's answer, and wz has to
 //! give the same one, built and run.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate (`--check`) as `scripts/wz-verify.sh
+//! platform_surface_matrix`, in place of its script's pure modes. `--run` drives a leg's tests on a
+//! host, so it, the script's selftest that covers it and the platform workflow's calls stay with
+//! the script.
+//!
 //! The port of `scripts/lib/platform_surface_matrix.py`, whose docstring states the five arms.
 //! `--check`, `--selftest`, `--legs HOST` and `--promoted HOST` print what the script prints: the
 //! script's own Rust masker, its cfg evaluator, its module walk and every arm are ported whole,
@@ -2921,6 +2926,10 @@ impl Gate for PlatformSurfaceMatrix {
         "scripts/lib/platform_surface_matrix.py"
     }
 
+    fn wired(&self) -> bool {
+        true
+    }
+
     fn cli(&self) -> Cli {
         CLI
     }
@@ -4359,6 +4368,12 @@ pub fn selftest_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "platform_surface_matrix");
+    }
 
     fn none(run: fn(&mut Vec<String>)) {
         let mut failures = Vec::new();

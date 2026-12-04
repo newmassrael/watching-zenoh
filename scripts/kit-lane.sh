@@ -560,7 +560,7 @@ PY
     # The stack bound with the calls through a register followed, held to the rows of deploy/resource_budget.json
     # that commit one; it is the figure the quarter of free stack applies to, and the kit's reading lies under it.
     local bound_rows
-    bound_rows="$(python3 "$ROOT/scripts/lib/stack_bound_gate.py" --list)"
+    bound_rows="$(bash "$ROOT/scripts/wz-verify.sh" stack_bound_gate --list)"
     if [[ "$KIND" == measure ]] || is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$bound_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then

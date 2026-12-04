@@ -2810,13 +2810,13 @@ layer_c0_test_discipline() {
     _runci_leg resource_budget_gate --after resource_budget_gate.selftest -- python3 scripts/lib/resource_budget_gate.py --check
     # The stack bound of the fixed-memory images with the calls through a register followed: its rules driven
     # on a small model here; the images themselves are held by `kit-lane.sh build`, where the ELF is.
-    _runci_leg stack_bound_gate.selftest -- python3 scripts/lib/stack_bound_gate.py --selftest
+    _runci_leg stack_bound_gate.selftest -- bash scripts/wz-verify.sh stack_bound_gate --selftest
     # The contract of those rules against the source, with no image: a rule names its site by a fragment of
     # the line (or, for the compiler's library, by a position pinned to its commit), and every fragment has
     # to be on a line of the file still. A stale position is no error of an image: the call falls to the
     # rule of the whole file and is claimed with that rule's callees, and the image passes. Two had: the
     # clock source of the engine (claimed as a call of the host) and the latest-slot read (as a reply).
-    _runci_leg stack_bound_gate.contract --after stack_bound_gate.selftest -- python3 scripts/lib/stack_bound_gate.py --contract
+    _runci_leg stack_bound_gate.contract --after stack_bound_gate.selftest -- bash scripts/wz-verify.sh stack_bound_gate --contract
     # R311y717 (§C G5) — the DISCARD-SITE gate. R311y713 made the flow table's
     # exit an obligation a TYPE enforces and closed that one invariant; the
     # register carried "the other multi-exit sites have not been looked at" as
@@ -3005,8 +3005,8 @@ layer_c0_test_discipline() {
     _runci_leg mutation_ratchet_gate --after mutation_ratchet_gate.selftest -- bash scripts/wz-verify.sh mutation_ratchet_gate --declared
     # Layer C1nh's table (docs/upstream-parity.md D12): the gate's own fixtures, then the table's
     # rows against the families the no-heap test declares. The reading itself is the lane's.
-    _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
-    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --declared
+    _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
+    _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --declared
     # The tokio engine's exit (docs/design/tokio-engine-exit.md, A1, A2, A6): the members on its two
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
@@ -3158,7 +3158,7 @@ layer_c0_test_discipline() {
     # having printed nothing. That is the arm that keeps SILENT a finding: item
     # 615 was the residue of it being merely counted.
     _runci_leg lane_decline_read.selftest -- python3 scripts/lib/lane_decline_read.py --selftest
-    _runci_leg lane_decline_read.audit --after lane_decline_read.selftest -- python3 scripts/lib/lane_decline_read.py --audit
+    _runci_leg lane_decline_read.audit --after lane_decline_read.selftest -- bash scripts/wz-verify.sh lane_decline_read --audit
     # R2276 (open-debt item 614) — AND SOMETHING ARMS IT. The reading above can
     # name a lane that ran nothing, but `WZ_DECLINED_EXPECT` is what turns that
     # name into a verdict, and until this round NOTHING set it: `git grep
@@ -4445,8 +4445,8 @@ layer_c0_test_discipline() {
     _runci_leg publish_selector_paths --after publish_selector_paths.selftest -- python3 scripts/lib/publish_selector_paths.py --check origin/main
     # The stats golden's provenance line against the oracle's lock (round 3976 moved the pin and the
     # golden kept its old versions; Layer E17 is where that showed, hosted and a build later).
-    _runci_leg zenoh_stats_golden.header-selftest -- python3 scripts/lib/zenoh_stats_golden.py --header-selftest
-    _runci_leg zenoh_stats_golden.header --after zenoh_stats_golden.header-selftest -- python3 scripts/lib/zenoh_stats_golden.py --header
+    _runci_leg zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header-selftest
+    _runci_leg zenoh_stats_golden.header --after zenoh_stats_golden.header-selftest -- bash scripts/wz-verify.sh zenoh_stats_golden --header
     # R2084 — the ACCEPT-DEADLINE gate. A test that opens a listener and spawns
     # an external process at it has its liveness resting entirely on that
     # process dialling; `TcpListener::accept` has no deadline and
@@ -4964,7 +4964,7 @@ layer_c0_test_discipline() {
     # above. The hosted legs (`--run macos|windows`) run on the `portability`
     # job, which is the only place those hosts exist.
     _runci_leg platform_surface_matrix.selftest -- python3 scripts/lib/platform_surface_matrix.py --selftest
-    _runci_leg platform_surface_matrix --after platform_surface_matrix.selftest -- python3 scripts/lib/platform_surface_matrix.py --check
+    _runci_leg platform_surface_matrix --after platform_surface_matrix.selftest -- bash scripts/wz-verify.sh platform_surface_matrix --check
     # R3355 — the Platform workflow starts only for a push under its `paths:`
     # list, and the list named the crates the lane is ABOUT, not the crates it
     # BUILDS: a repair to the port picker its Windows test depends on never
@@ -14184,7 +14184,7 @@ layer_c1nh_no_heap_after_open() {
     # The table holds the release's form, whose tables take their memory at the open: a profile
     # that resolved to the on-use form (it lost its `at-open` line over the zenoh-pico defconfig)
     # fails here by name, before its build is read against the wrong form's table.
-    if ! python3 scripts/lib/no_heap_ratchet_gate.py --release-form="${build_lines[0]}"; then
+    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${build_lines[0]}"; then
         echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
         return 1
     fi
@@ -14194,7 +14194,7 @@ layer_c1nh_no_heap_after_open() {
     fi
     local -a st_lines=()
     mapfile -t st_lines <<<"$st_resolved"
-    if ! python3 scripts/lib/no_heap_ratchet_gate.py --release-form="${st_lines[0]}"; then
+    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${st_lines[0]}"; then
         echo "  C1nh FAIL: profile $st_profile resolved to the on-use form" >&2
         return 1
     fi
@@ -14228,7 +14228,7 @@ layer_c1nh_no_heap_after_open() {
     local -x WZ_NO_HEAP_READING="$reading"
     wz_test_args wz-capi-pico no_heap_after_open
     _runci_legs_open C1nh || return 1
-    _runci_leg no_heap_ratchet_gate.selftest -- python3 scripts/lib/no_heap_ratchet_gate.py --selftest
+    _runci_leg no_heap_ratchet_gate.selftest -- bash scripts/wz-verify.sh no_heap_ratchet_gate --selftest
     _runci_leg measure -- _runci_guarded_test "C1nh no heap after open" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1
@@ -18217,7 +18217,7 @@ layer_c1bo_dissect_c_abi() {
     # can never answer for it; it runs first, and the gate leans on it, the
     # way capi_c_abi_pin's selftest runs beside its own.
     _runci_leg nm -- _c1bo_nm
-    _runci_leg capi_abi_pin.selftest -- python3 scripts/lib/capi_abi_pin.py --selftest >/dev/null
+    _runci_leg capi_abi_pin.selftest -- bash scripts/wz-verify.sh capi_abi_pin --selftest >/dev/null
     _runci_leg capi_abi_pin --after release-build,nm,capi_abi_pin.selftest -- \
         python3 scripts/lib/capi_abi_pin.py
 
@@ -23869,7 +23869,7 @@ layer_z_zenohd_interop() {
     # own registry and link crates at the pin, so this is the lane that can demand
     # a source tree. Without it the arm is a skip C0 prints, and a skip that read
     # green here would be the shape open debt 581 condition 3 names.
-    if ! python3 scripts/lib/platform_surface_matrix.py --check --require; then
+    if ! bash scripts/wz-verify.sh platform_surface_matrix --check --require; then
         echo "  Layer Z FAIL: a host wz serves a link on differs from upstream's, or is unproven" >&2
         return 1
     fi
@@ -31022,7 +31022,7 @@ _qzk_pico_ceiling() {
 # read no input fails rather than passing. The long runs that FIND inputs are
 # `.github/workflows/fuzz.yml`, nightly; this lane keeps what they found fixed.
 layer_fz_fuzz_regress() {
-    python3 scripts/lib/fuzz_seeds.py --selftest || return 1
+    bash scripts/wz-verify.sh fuzz_seeds --selftest || return 1
     bash scripts/fuzz.sh regress
 }
 
