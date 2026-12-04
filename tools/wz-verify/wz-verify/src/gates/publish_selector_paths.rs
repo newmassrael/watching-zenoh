@@ -4,19 +4,21 @@
 //! `publish_selector_paths`: the registry of every fact the dissection's declared shape has
 //! published to a selector, kept as the append-only ledger it is.
 //!
-//! The port of `scripts/lib/publish_selector_paths.py`, whose docstring (printed on a usage
-//! error) states the three modes: `--append <log>` appends the facts a test log names,
-//! `--check <ref>` refuses a line `<ref>` published and this tree lost or changed, `--selftest`
-//! checks both against fixtures. The check the CI runs is `--check origin/main`. Its output is
-//! that script's, byte for byte, on a tree where the two readers agree.
+//! The port of `scripts/lib/publish_selector_paths.py`'s gate half, whose docstring (printed on a
+//! usage error) states the modes: `--check <ref>` refuses a line `<ref>` published and this
+//! tree lost or changed, `--selftest` checks the append and the comparison against fixtures. The
+//! check the CI runs is `--check origin/main`. Its output is that script's, byte for byte, on a
+//! tree where the two readers agree.
 //!
 //! Deliberate differences:
 //!
-//! 1. `--check` reads this tree's ledger from the corpus (the work tree, as the Python reads the
+//! 1. `--append <log>` writes the ledger, and a gate never writes the tree it judges: it stays
+//!    with the Python script, and given here it exits 2 with one line saying so.
+//! 2. `--check` reads this tree's ledger from the corpus (the work tree, as the Python reads the
 //!    file); the ref's ledger is `git show <ref>:<ledger>`, as there.
-//! 2. A ledger that is missing or not UTF-8 is refused with a `FAIL` line (exit 1), where the
+//! 3. A ledger that is missing or not UTF-8 is refused with a `FAIL` line (exit 1), where the
 //!    Python dies with a traceback (exit 1); so is a `git` that cannot be started.
-//! 3. `git show`'s output is decoded with replacement, where the Python decodes it strictly.
+//! 4. `git show`'s output is decoded with replacement, where the Python decodes it strictly.
 
 use std::collections::BTreeSet;
 
@@ -30,6 +32,9 @@ const MARK: &str = "PUBLISH\t";
 const KINDS: [&str; 9] = [
     "bits", "bytes", "flag", "label", "nested", "opaque", "text", "uint", "zid",
 ];
+/// What `--append` is told: writing the ledger is the generator's, not the gate's.
+const APPEND_STAYS: &str =
+    "publish_selector_paths: --append stays with scripts/lib/publish_selector_paths.py";
 /// The ref the CI checks against.
 const CHECK_REF: &str = "origin/main";
 
@@ -203,42 +208,6 @@ fn check_ref(cx: &Context, reference: &str) -> Report {
     judge(reference, before.as_deref(), &now)
 }
 
-fn run_append(cx: &Context, log_path: &str) -> Report {
-    let log = match std::fs::read(log_path) {
-        Ok(bytes) => py::universal_newlines(&String::from_utf8_lossy(&bytes)),
-        Err(e) => return refuse(format!("{log_path} is not readable ({e})")),
-    };
-    let ledger = cx.root().join(LEDGER_REL);
-    let ledger_text = match std::fs::read(&ledger) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(text) => py::universal_newlines(&text),
-            Err(e) => return refuse(format!("{LEDGER_REL} is not UTF-8 ({e})")),
-        },
-        Err(e) => return refuse(format!("{} is not readable ({e})", ledger.display())),
-    };
-    let (text, new, refused) = append(&ledger_text, &log);
-    let mut report = Report::default();
-    for fact in &refused {
-        report.err(format!(
-            "publish_selector_paths: REFUSED -- not a fact line: {}",
-            py_str(fact)
-        ));
-    }
-    if !refused.is_empty() {
-        report.code = 1;
-        return report;
-    }
-    if let Err(e) = std::fs::write(&ledger, &text) {
-        return refuse(format!("{} is not writable ({e})", ledger.display()));
-    }
-    report.out(format!(
-        "publish_selector_paths: {} fact(s) appended; {} published",
-        new.len(),
-        facts(&text).len()
-    ));
-    report
-}
-
 /// The selftest's failed checks, in order.
 fn selftest_failures() -> Vec<String> {
     let ledger = "# head\nPush\tnested\nPush.qos.priority\tlabel\tData\n";
@@ -329,7 +298,12 @@ impl Gate for PublishSelectorPaths {
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
         match argv {
             [only] if only == "--selftest" => self.selftest(cx),
-            [mode, log] if mode == "--append" => run_append(cx, log),
+            [mode, ..] if mode == "--append" => {
+                let mut report = Report::default();
+                report.err(APPEND_STAYS);
+                report.code = 2;
+                report
+            }
             [mode, reference] if mode == "--check" => check_ref(cx, reference),
             _ => {
                 let mut report = Report::default();
@@ -373,6 +347,23 @@ mod tests {
             fresh.stdout,
             "publish_selector_paths: v0 holds no ledger yet; nothing to keep\n"
         );
+    }
+
+    #[test]
+    fn publish_selector_paths_leaves_append_to_the_python_script() {
+        let cx = Context::new(std::path::PathBuf::from("/nonexistent"));
+        for argv in [vec!["--append", "log.txt"], vec!["--append"]] {
+            let argv: Vec<String> = argv.into_iter().map(String::from).collect();
+            let report = PublishSelectorPaths.main(&cx, &argv);
+            assert_eq!(
+                (report.code, report.stdout.as_str(), report.stderr.as_str()),
+                (
+                    2,
+                    "",
+                    "publish_selector_paths: --append stays with scripts/lib/publish_selector_paths.py\n"
+                )
+            );
+        }
     }
 
     #[test]
