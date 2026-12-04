@@ -3382,6 +3382,20 @@ pub trait Bind<D> {
         out.write(self.bind(to)?);
         Ok(())
     }
+
+    /// [`Self::bind_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a stack whose
+    /// links know their peer by more than an address hands the endpoint on as the heap profile's
+    /// dial does (`StreamDial::dial_for`), so a secure channel reads the host name the endpoint
+    /// writes by the one reading. The default dials `to` as no endpoint's.
+    fn bind_in_for(
+        &mut self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+        out: &mut MaybeUninit<D>,
+    ) -> Result<(), LinkOpenError> {
+        let _ = peer;
+        self.bind_in(to, out)
+    }
 }
 
 /// How a stack takes the link of a session the other end opened: the listening half of [`Bind`].

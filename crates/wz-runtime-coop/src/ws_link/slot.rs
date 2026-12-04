@@ -30,7 +30,9 @@ use crate::ip_stack::{named, opens_ipv6, IpDriver, IpDriverOf, IpStack, SlotSock
 use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
-use crate::stream_link::{StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket};
+use crate::stream_link::{
+    DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
@@ -91,9 +93,21 @@ where
         to: Locator,
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, DialPeer::NONE, out)
+    }
+
+    /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint: a `tcp/` or `tls/` stream is
+    /// dialled as an address of it (`IpStack::bind_initiator_in_for`); a `ws/` request names the
+    /// address it dials as its host, so it reads no more of the endpoint.
+    pub fn bind_initiator_in_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(ws) => self.dial_ws_in(ws.at, out),
-            None => self.ip.bind_initiator_in(to, out),
+            None => self.ip.bind_initiator_in_for(to, peer, out),
         }
     }
 
@@ -184,6 +198,15 @@ where
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
+    }
+
+    fn bind_in_for(
+        &mut self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, peer, out)
     }
 }
 

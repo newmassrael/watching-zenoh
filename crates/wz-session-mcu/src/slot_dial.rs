@@ -20,6 +20,7 @@ use core::cell::{Cell, RefCell};
 pub use wz_runtime_coop::session_drive::Bind;
 use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole, SlotStack};
 use wz_runtime_coop::session_runtime::SessionHandle;
+use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
@@ -299,7 +300,7 @@ where
         let opened = self
             .host
             .dial(
-                |out| bind.bind_in(to, out),
+                |out| bind.bind_in_for(to, DialPeer::of(endpoint), out),
                 // `None` for a configured endpoint, which names no node, as upstream's
                 // `connect/endpoints` does not; the node's zid for a dial made for one, so that
                 // the session closes at the InitAck if another node answers (decision D4).
