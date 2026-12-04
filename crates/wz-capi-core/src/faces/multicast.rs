@@ -620,6 +620,32 @@ impl SharedSession {
             .collect()
     }
 
+    /// The row at cursor `at` of the links of [`Self::group_member_snapshots`], read where the
+    /// group keeps its members, under the registry's lock, with its texts copied out: no member
+    /// is copied to read one row. `None` past the last.
+    pub fn group_member_link_at(
+        &self,
+        at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        let guard = self.lock();
+        let mut at = at;
+        let members = guard
+            .mcast_faces
+            .values()
+            .flat_map(|face| face.announced.iter().map(|(_, snapshot)| snapshot));
+        for member in members {
+            // Past this member's links the cursor moves on by them; within them it is the row.
+            match at.checked_sub(member.links.len()) {
+                Some(rest) => at = rest,
+                None => return wz_session_core::face::FaceLinkRow::of_snapshot(member, at),
+            }
+        }
+        None
+    }
+
     /// The members of group face `id` are now `members`: announce each that left as a
     /// departed transport and each that came as an arrived one, as pico announces a member
     /// connected at its JOIN and disconnected at its lease, its Close or a JOIN that

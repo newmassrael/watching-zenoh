@@ -368,6 +368,15 @@ impl SessionEngine for Script {
     fn next_peer(&self, _from: u64) -> Option<(u64, wz_capi_port::PeerIdentity)> {
         None
     }
+    fn face_link_at(
+        &self,
+        _at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        None
+    }
     fn has_router_peer(&self) -> bool {
         false
     }

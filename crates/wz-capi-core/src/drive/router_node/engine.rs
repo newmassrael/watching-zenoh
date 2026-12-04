@@ -461,6 +461,10 @@ impl SessionEngine for RouterState {
         self.forwarder.face_snapshots()
     }
 
+    fn face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
+        self.forwarder.face_link_at(at)
+    }
+
     // Every watch of the port is the record's, which watches the node once: the node tells a face
     // from the thread that released the tables, so only the record orders what a history reads
     // against what is told after it.

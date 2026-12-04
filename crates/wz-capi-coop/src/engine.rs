@@ -16525,6 +16525,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.live().and_then(|core| core.0.face_link_at(at))
     }
 
+    // Without the connectivity plane the engine keeps no row of its faces, and lists none.
+    #[cfg(not(feature = "connectivity"))]
+    fn face_link_at(
+        &self,
+        _at: usize,
+    ) -> Option<(
+        wz_session_core::face::FaceLinkRow,
+        wz_session_core::face::LinkTexts,
+    )> {
+        None
+    }
+
     #[cfg(feature = "link-facts")]
     fn face_link_facts_at(
         &self,
