@@ -67,8 +67,10 @@ use crate::tx_buf::{TxBuf, TxSink};
 ))]
 use sce_forge_runtime::codec::CodecError;
 
+#[cfg(all(feature = "alloc", feature = "codec-close"))]
+use wz_codecs::close::Close;
 #[cfg(feature = "codec-close")]
-use wz_codecs::close::{Close, CloseParts};
+use wz_codecs::close::CloseParts;
 #[cfg(feature = "codec-init-body")]
 use wz_codecs::init_body::{InitBodyParts, InitBodyS};
 #[cfg(feature = "codec-open-body")]
