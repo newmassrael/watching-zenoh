@@ -4034,21 +4034,33 @@ impl<W: LinkWaits> LinkRooms<W> {
     }
 }
 
-/// Whether a publish's first fan-out sends without waiting for an outbound slot: one that may not
-/// be dropped, on a session whose links share fewer outbound slots than they are
-/// (`tx_pool_short`), under the session's `tx-probe` policy (`on`), in a build with the probe
-/// stage (`tx-probe`). Off, as by default, each face is sent by the caller's own send, which
-/// waits for its slot with the session held, as zenoh-pico's peer writes each of its sockets in
-/// turn under its one transmit lock.
+/// Whether a publish's fan-out sends without waiting for room or an outbound slot: one that may
+/// not be dropped, in a build with the probe stage (`tx-probe`). A send that found no room is
+/// waited for with nothing of the session or of any face held, and sent again
+/// (`CoopEngine::wait_for_slots`, `CoopEngine::legs_unheld`): a wait under the session's lock
+/// or a face's send place would hold up the read that steps the link, which takes them to answer
+/// its peer, and two peers so held would wait on each other.
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
-const fn probes(droppable: bool, tx_pool_short: bool, on: bool) -> bool {
-    on && !droppable && tx_pool_short
+const fn probes(droppable: bool) -> bool {
+    !droppable
 }
 
-/// `probes` in a build without the probe stage, whose policy is off whatever is stated: no
-/// fan-out probes.
+/// The longest a message that may not be dropped waits for a link's room with nothing held:
+/// its `wait_before_close`, and never past the session's lease, by the end of which a link whose
+/// peer reads nothing is ended anyway.
+#[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
+const fn blocking_wait_us(wait_before_close_us: u64, lease_ms: u64) -> u64 {
+    let lease_us = lease_ms.saturating_mul(1_000);
+    if wait_before_close_us < lease_us {
+        wait_before_close_us
+    } else {
+        lease_us
+    }
+}
+
+/// `probes` in a build without the probe stage: no fan-out probes.
 #[cfg(all(feature = "listen", not(feature = "tx-probe")))]
-const fn probes(_droppable: bool, _tx_pool_short: bool, _on: bool) -> bool {
+const fn probes(_droppable: bool) -> bool {
     false
 }
 
@@ -4084,38 +4096,36 @@ const fn blocks_unheld(
 mod probe_tests {
     use super::probes;
 
-    /// With the probe stage and the session's `tx-probe` policy on, a publish that may not be
-    /// dropped probes the faces of a short pool; one that may be, or one on a pool of a slot for
-    /// each link, does not. Off, as zenoh-pico's peer, none probes. Turned red by a droppable
-    /// publish that probes, a blocking one on a short pool that does not, or a probe the policy
-    /// did not turn on.
+    /// With the probe stage a publish that may not be dropped probes its faces, whatever the pool
+    /// its links share, and one that may be dropped does not. Turned red by a droppable publish
+    /// that probes, or a blocking one that waits for room with the session or a face held.
     #[cfg(feature = "tx-probe")]
     #[test]
-    fn a_blocking_publish_probes_a_short_pool_only_under_its_policy() {
-        assert!(probes(false, true, true));
-        assert!(!probes(true, true, true));
-        assert!(!probes(false, false, true));
-        assert!(!probes(true, false, true));
-        for droppable in [false, true] {
-            for short in [false, true] {
-                assert!(!probes(droppable, short, false), "{droppable} {short}");
-            }
-        }
+    fn a_blocking_publish_probes_its_faces() {
+        assert!(probes(false));
+        assert!(!probes(true));
     }
 
-    /// Without the probe stage no fan-out probes, short pool or not, whatever the policy: every
-    /// face is sent by the caller's own send, as zenoh-pico's peer sends each of its transports in
-    /// turn. Turned red by `probes` answering `true` in this build.
+    /// A blocking message waits for room its `wait_before_close`, and never past the session's
+    /// lease. Turned red by a wait read off one of the two alone, or a lease read as
+    /// microseconds.
+    #[cfg(all(wz_face_places, feature = "tx-probe"))]
+    #[test]
+    fn a_blocking_wait_ends_at_its_wait_or_the_lease_whichever_is_first() {
+        use super::blocking_wait_us;
+        assert_eq!(blocking_wait_us(5_000_000, 10_000), 5_000_000);
+        assert_eq!(blocking_wait_us(5_000_000, 2_000), 2_000_000);
+        assert_eq!(blocking_wait_us(0, 2_000), 0);
+        assert_eq!(blocking_wait_us(u64::MAX, u64::MAX), u64::MAX);
+    }
+
+    /// Without the probe stage no fan-out probes. Turned red by `probes` answering `true` in
+    /// this build.
     #[cfg(not(feature = "tx-probe"))]
     #[test]
     fn without_the_probe_stage_no_fan_out_probes() {
-        for droppable in [false, true] {
-            for short in [false, true] {
-                for on in [false, true] {
-                    assert!(!probes(droppable, short, on), "{droppable} {short} {on}");
-                }
-            }
-        }
+        assert!(!probes(false));
+        assert!(!probes(true));
     }
 
     /// Only a reliable message that blocks for every message waits for its room with nothing of
@@ -4669,17 +4679,9 @@ impl LinkLeg<'_> {
         // begin, is sent as the caller's own send.
         #[cfg(all(feature = "listen", feature = "tx-probe"))]
         if how == FaceSend::Probe {
-            // A publish that waits for its room with the session let go asks the link for room
-            // without any wait; one that waits under the session asks for a slot without one, and
-            // waits for room its link's stack answers as its own send waits.
-            #[cfg(wz_round)]
-            let probed = if waits_unheld(send, self.meta) {
-                actions.probe_push_qos(key, parts, send)
-            } else {
-                actions.try_send_push_qos(key, parts, send)
-            };
-            #[cfg(not(wz_round))]
-            let probed = actions.try_send_push_qos(key, parts, send);
+            // The link is asked for room and for a slot without any wait: a link's room is known at
+            // once, and a send that found none waits for it with nothing of the session held.
+            let probed = actions.probe_push_qos(key, parts, send);
             let answer = match probed {
                 Some(Ok(Probed::NoRoom)) => ProbeAnswer::NoRoom,
                 Some(Ok(Probed::Sent)) => ProbeAnswer::Sent,
@@ -15952,11 +15954,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 if <CoopForm as ThreadForm>::OTHER_THREADS && !droppable {
                     if let Some(alone) = tx.alone_wire() {
                         #[cfg(feature = "listen")]
-                        let short = probes(
-                            false,
-                            core.0.engine.transport.tx_pool_short,
-                            core.0.engine.policy.tx_probe(),
-                        );
+                        let short = probes(false);
                         #[cfg(not(feature = "listen"))]
                         let short = false;
                         let (up, run) = Self::alone_run(&core.0, tx, short, leg.reach);
@@ -16050,11 +16048,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         #[cfg(not(wz_round))]
         if !droppable && <CoopForm as ThreadForm>::OTHER_THREADS {
             #[cfg(feature = "listen")]
-            let short = probes(
-                droppable,
-                core.0.engine.transport.tx_pool_short,
-                core.0.engine.policy.tx_probe(),
-            );
+            let short = probes(droppable);
             #[cfg(not(feature = "listen"))]
             let short = false;
             if let Some(alone) = tx.alone_wire() {
@@ -16072,14 +16066,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // waits for its transmit lock, within its `wait_before_close` (`Self::wait_for_slots`).
         // The run's order is the face send value's (`PublishRun`).
         #[cfg(feature = "listen")]
-        let probe = probes(
-            face_send::droppable(
-                send.reliable,
-                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            ),
-            core.0.engine.transport.tx_pool_short,
-            core.0.engine.policy.tx_probe(),
-        );
+        let probe = probes(face_send::droppable(
+            send.reliable,
+            meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+        ));
         #[cfg(not(feature = "listen"))]
         let probe = false;
         #[cfg(all(wz_round, feature = "listen", feature = "tx-probe"))]
@@ -16352,20 +16342,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         if let Some(epoch) = plan_at {
             Self::keep_plan(&core.0, put, epoch, leg.named, deciding);
         }
-        // On a session whose links share fewer outbound slots than they are, a put that may not be
-        // dropped sends without waiting for a slot and waits for one with nothing of the session
-        // held (`Self::send_leg_alone`).
+        // A put that may not be dropped sends without waiting for room and waits for it with
+        // nothing held (`Self::legs_unheld`).
         #[cfg(feature = "listen")]
-        let probe = probes(
-            face_send::droppable(
-                send.reliable,
-                meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            ),
-            core.0.engine.transport.tx_pool_short,
-            core.0.engine.policy.tx_probe(),
-        );
+        let probe = probes(face_send::droppable(
+            send.reliable,
+            meta.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
+        ));
         #[cfg(not(feature = "listen"))]
         let probe = false;
+        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        let wait_us = blocking_wait_us(
+            core.0.engine.config.tx_queue.wait_before_close_us,
+            core.0.engine.config.lease_ms,
+        );
         let run = PublishRun::new(
             false,
             probe,
@@ -16405,8 +16395,94 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let sent = groups.and(self.retry_on_faces(&leg, droppable, take, *retry));
             return (Some(Answer::Through(keyexpr)), sent);
         }
-        let sent = groups.and(self.on_face_legs(droppable, take, &mut leg_on));
+        // A put that may not be dropped waits for a face's room with none of the face's send place
+        // held (`Self::legs_unheld`).
+        #[cfg(all(feature = "listen", feature = "tx-probe"))]
+        if probe {
+            let sent = groups.and(self.legs_unheld(&leg, take, wait_us));
+            return (Some(Answer::Through(keyexpr)), sent);
+        }
+        let sent = groups.and(self.on_face_legs(droppable, take, None, &mut leg_on));
         (Some(Answer::Through(keyexpr)), sent)
+    }
+
+    /// The faces' legs of a put that may not be dropped, whose take is numbered `take`
+    /// (`Self::put_on_faces`): each face the take found up is sent `leg` under a hold of its
+    /// send place by a send that waits for nothing (`FaceSend::Probe`), and a face whose link has
+    /// no room for it now is passed by. Once every place is let go of, the publish waits for the
+    /// links that owe their stacks to take bytes, with nothing of the session or of any face held,
+    /// has every link write what it owes, and offers the leg again to the faces that had no room
+    /// and to no other. A wait under a face's place would hold up the read of that face, which
+    /// takes the place to answer its peer, and a peer whose read is so held stops reading too: two
+    /// such peers would wait on each other until a lease ended. Past `wait_us` each of those faces
+    /// is sent the leg by a send that has spent its wait (`FaceSend::Spent`), whose want of room
+    /// is the message's expiry, which the session's `tx-expiry-keeps-session` policy settles: the
+    /// caller is told, or the session is closed by its drive loop, outside every hold. What the last
+    /// leg that failed came to, else `Ok(0)`.
+    #[cfg(all(wz_face_places, feature = "listen", feature = "tx-probe"))]
+    fn legs_unheld(
+        &self,
+        leg: &LinkLeg<'_>,
+        take: u64,
+        wait_us: u64,
+    ) -> Result<usize, FanoutError> {
+        let mut how = FaceSend::Probe;
+        let mut again: Option<DroppedOn> = None;
+        let mut deadline_us: Option<u64> = None;
+        let mut outcome = Ok(0);
+        loop {
+            let mut no_room = DroppedOn::none(take);
+            let mut on = |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
+                let Some(alone) = tx.alone_wire() else {
+                    return Ok(0);
+                };
+                let mut sent = Ok(0);
+                if self.send_alone(leg, alone, how, &mut sent) {
+                    no_room.insert(tx.leg_place().unwrap_or(0));
+                }
+                sent
+            };
+            let pass = self.on_face_legs(false, take, again.as_ref(), &mut on);
+            if pass.is_err() {
+                outcome = pass;
+            }
+            if no_room.is_empty() || how == FaceSend::Spent {
+                return outcome;
+            }
+            let Some(core) = self.live() else {
+                return outcome;
+            };
+            let now_us = core.0.now_us();
+            let deadline = *deadline_us.get_or_insert(now_us.saturating_add(wait_us));
+            let waits = SlotWaits::owing(
+                core.0
+                    .engine
+                    .transport
+                    .links
+                    .owing_waits(&core.0.session.faces),
+            );
+            drop(core);
+            let left_us = deadline.saturating_sub(now_us);
+            // A slot no link owes a stack for is held by a frame another sender is building or a
+            // batch it left open, which goes out within that sender's call: looked at again after
+            // a tick, as nothing names its release.
+            if left_us > 0 && !self.wait_unheld(&waits, left_us) {
+                sleep_ms(1);
+            }
+            let Some(core) = self.live() else {
+                return outcome;
+            };
+            core.0
+                .engine
+                .transport
+                .links
+                .write_owed_now(&core.0.session.faces);
+            if core.0.now_us() >= deadline {
+                how = FaceSend::Spent;
+            }
+            drop(core);
+            again = Some(no_room);
+        }
     }
 
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
@@ -21060,6 +21136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
                 let _ = self.on_face_legs(
                     false,
                     take,
+                    None,
                     &mut |tx: LinkTxOf<'_, C, L>| -> Result<usize, FanoutError> {
                         if tx
                             .alone_wire()

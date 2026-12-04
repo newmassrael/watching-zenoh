@@ -7853,19 +7853,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// waits holds up no other. A droppable publish's place is tried (`Self::try_leg`). `leg`
     /// reaches the held face alone, with nothing of the session held. A face the take did not find
     /// up, one at rest among them, is passed over and its place not tried; a face whose place holds
-    /// no parts, or a link it was given after the take, is not handed to `leg`. What the last leg
-    /// that failed came to, else `Ok(0)`.
+    /// no parts, or a link it was given after the take, is not handed to `leg`. A pass made again
+    /// for the faces `again` names passes over every other. What the last leg that failed came
+    /// to, else `Ok(0)`.
     #[cfg(wz_face_places)]
     #[inline(always)]
     pub(super) fn on_face_legs(
         &self,
         droppable: bool,
         take: u64,
+        again: Option<&DroppedOn>,
         leg: &mut impl FnMut(LinkTxOf<'_, C, L>) -> Result<usize, FanoutError>,
     ) -> Result<usize, FanoutError> {
         let mut outcome = Ok(0);
         for (at, face) in self.direct.walked_at() {
-            if !face.up_since(take) {
+            if !face.up_since(take) || again.is_some_and(|again| !again.contains(at)) {
                 continue;
             }
             #[cfg(test)]
@@ -8688,7 +8690,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let take = self
                 .live()
                 .map_or(u64::MAX, |core| self.mark_faces_up(&core.0, Reach::every()));
-            let _ = self.on_face_legs(false, take, &mut { leg });
+            let _ = self.on_face_legs(false, take, None, &mut { leg });
         }
         #[cfg(not(wz_face_places))]
         let _ = self.on_faces(false, leg, |_| Ok(0));
