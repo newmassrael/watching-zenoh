@@ -1725,6 +1725,11 @@ impl<K, T, const N: usize, P: LaidOut> SlotMap<K, T, N, P> {
     }
 }
 
+/// What a lend of a table's slots and rows is of: rows of the table's handle kind `K`, reached as
+/// `R` borrows them. `K` is named by a function that returns it, so the kind of handle has no
+/// say in whether a lend may cross threads.
+type LendOf<K, R> = PhantomData<(fn() -> K, R)>;
+
 /// A table's slots and rows lent for one operation, to read ([`SlotMap::lend_ref`]): every read
 /// of a table of any policy and bound is made through one, so the reads are one body for each row
 /// type. A row is reached through where the lend says the rows lie, never through the table.
@@ -1732,7 +1737,7 @@ pub struct SlotsRef<'a, K, T> {
     meta: &'a [Meta],
     held: u16,
     rows: RowsAt,
-    kind: PhantomData<(fn() -> K, &'a T)>,
+    kind: LendOf<K, &'a T>,
 }
 
 impl<K, T> Clone for SlotsRef<'_, K, T> {
@@ -1904,7 +1909,7 @@ pub struct SlotsMut<'a, K, T> {
     meta: &'a mut [Meta],
     core: &'a mut Core,
     rows: RowsAt,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<'a, K: 'a, T: 'a> SlotsMut<'a, K, T> {
@@ -2245,7 +2250,7 @@ pub struct Entry<'a, K, T> {
     /// The place of the row's `Option` in the rows column, as the look found it: what the entry
     /// reads and takes the row through, so it reads no column again.
     row: NonNull<u8>,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<K, T> Entry<'_, K, T> {
@@ -2304,7 +2309,7 @@ pub struct Vacant<'a, K, T> {
     core: &'a mut Core,
     handle: RawHandle,
     place: NonNull<u8>,
-    kind: PhantomData<(fn() -> K, &'a mut T)>,
+    kind: LendOf<K, &'a mut T>,
 }
 
 impl<'a, K, T> Vacant<'a, K, T> {
