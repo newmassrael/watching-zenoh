@@ -1378,7 +1378,8 @@ mod tests {
             string_literals(r#"a "x\"y" b "z"#),
             vec![r#"x\"y"#.to_string(), "z".to_string()]
         );
-        assert_eq!(flatten("a \\\n    b"), "a b");
+        assert_eq!(flatten("a\\\n    b"), "a b");
+        assert_eq!(flatten("a \\\n    b"), "a  b");
         assert_eq!(
             first_flag("use --scout-ms now"),
             Some("--scout-ms".to_string())
