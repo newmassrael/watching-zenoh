@@ -12857,6 +12857,54 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4908": {
+      "decision_summary": "- build-zenohd.sh builds from a source tree that names the pin, chosen by one rule on every machine: ZENOHD_SRC (refused if it cannot name the pin), else the first of the store's sealed clone of the pinned tag and the cargo git checkouts that names it, else a clone of the tag into the store. A machine holding a cargo git checkout used to stop with the checkout's refusal unless ZENOHD_ALLOW_CLONE=1 was set, even with the sealed clone in its store, so Layer Qa, Qza and Qzp failed or passed by the machine bx placed them on. ZENOHD_ALLOW_CLONE is removed from the script, ci.yml and every hint.",
+      "changes_bullets": [
+        "scripts/build-zenohd.sh: the source selection; ci.yml drops ZENOHD_ALLOW_CLONE from six build steps; ensure_zenohd_at_pin.py, runci_plan.py fixtures, upstream_feature_census.py, run-ci.sh and the integration-test hints follow."
+      ],
+      "verification_bullets": [
+        "On a build machine bx placed, with no flag: build-zenohd.sh took the store's sealed clone, built zenohd, the two plugins and the examples, and the binary says zenohd v1.10.2. Before the change the same command on another build machine stopped at its cargo checkout.",
+        "ensure_zenohd_at_pin.py, runci_plan.py and upstream_feature_census.py selftests pass; shellcheck reports only the existing SC1091 note."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The pass-over of a cargo checkout that cannot name the pin was not run on a machine whose store lacks the sealed clone; bx placement decides that machine, and pinning one is not permitted for this reason."
+      ]
+    },
+    "Round 4909": {
+      "decision_summary": "Keep the one test of the abandoned cut-hang branch. Its fix belonged to the round form of the group sink, which main removed; on main no sink holds a record past its call, so a put longer than the group batch crosses whole in both lock forms, and this test holds that.",
+      "changes_bullets": [
+        "capi-coop: a put longer than the group batch is heard whole"
+      ],
+      "verification_bullets": [
+        "The test ran by name in the group form and in the one-lock form and passed in both (ran 1 each). Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4910": {
+      "decision_summary": "Repay the build red of the FreeRTOS two-session demo. Its scenarios still spoke the session API before the key gate and the held actions: the init parameters now name the canonical outbound key gate as the host baseline does, the spawn takes the six arguments it now has, and the scenarios read a session through the runtime's held key and fail by name, not by panic, when it is gone.",
+      "changes_bullets": [
+        "freertos demo: two-session scenarios follow the held-key session API"
+      ],
+      "verification_bullets": [
+        "The two-session demo binary built in release with the lane's own command (exit 0, no warnings); formatting passed. Its QEMU run and the other Q lanes run once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
