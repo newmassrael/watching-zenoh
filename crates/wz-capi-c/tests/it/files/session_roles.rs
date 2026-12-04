@@ -1349,86 +1349,141 @@ unsafe extern "C" fn on_get_over_counted(ctx: *mut c_void) {
         .fetch_add(1, Ordering::SeqCst);
 }
 
+/// A queryable's hold of the query it is handed: it does not return until the test releases it.
+#[cfg(feature = "router-node")]
+struct HoldCtx {
+    hits: AtomicUsize,
+    released: std::sync::Mutex<bool>,
+    release: std::sync::Condvar,
+    /// Set once the handler stopped holding, released or past its bound.
+    let_go: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "router-node")]
+impl HoldCtx {
+    fn new() -> Self {
+        Self {
+            hits: AtomicUsize::new(0),
+            released: std::sync::Mutex::new(false),
+            release: std::sync::Condvar::new(),
+            let_go: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.release.notify_all();
+    }
+}
+
+/// A queryable handler that holds the query until the test releases it, answering nothing. The
+/// bound only keeps a broken run from hanging; no claim reads it.
+#[cfg(feature = "router-node")]
+unsafe extern "C" fn on_query_held(_query: *mut z_loaned_query_t, ctx: *mut c_void) {
+    let hold = &*(ctx as *const HoldCtx);
+    hold.hits.fetch_add(1, Ordering::SeqCst);
+    let released = hold.released.lock().unwrap();
+    let _released = hold
+        .release
+        .wait_timeout_while(released, Duration::from_secs(60), |released| !*released)
+        .unwrap();
+    hold.let_go.store(true, Ordering::SeqCst);
+}
+
+/// Open an asker, a node or a registry peer, and a registry peer that dials it, which holds a
+/// queryable on [`KEYEXPR`] calling `on_query` with `ctx`; and declare a querier on the asker
+/// that has learned of the queryable.
+#[cfg(feature = "router-node")]
+unsafe fn asker_and_answering_peer(
+    node_asks: bool,
+    on_query: unsafe extern "C" fn(*mut z_loaned_query_t, *mut c_void),
+    ctx: *mut c_void,
+) -> (
+    z_owned_session_t,
+    z_owned_session_t,
+    z_owned_queryable_t,
+    z_owned_querier_t,
+) {
+    let (port_asker, port_peer) = (free_port(), free_port());
+    let mut asker_entries = stated("peer", Some(port_asker), None);
+    if node_asks {
+        asker_entries.push((
+            "gateway",
+            r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#.to_owned(),
+        ));
+    }
+    let (rc, asker) = open_with(&asker_entries);
+    assert_eq!(rc, Z_OK, "the asker opens (node: {node_asks})");
+    let (rc, peer) = open_with(&stated("peer", Some(port_peer), Some(port_asker)));
+    assert_eq!(rc, Z_OK, "a registry peer dials the asker");
+    let key = CString::new(KEYEXPR).unwrap();
+    let mut view: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+    let mut closure: z_owned_closure_query_t = std::mem::zeroed();
+    z_closure_query(&mut closure, Some(on_query), None, ctx);
+    let mut queryable: z_owned_queryable_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_queryable(
+            z_session_loan(&peer),
+            &mut queryable,
+            z_view_keyexpr_loan(&view),
+            (&mut closure as *mut z_owned_closure_query_t).cast::<z_moved_closure_query_t>(),
+            std::ptr::null_mut(),
+        ),
+        Z_OK
+    );
+    let mut querier: z_owned_querier_t = std::mem::zeroed();
+    assert_eq!(
+        z_declare_querier(
+            z_session_loan(&asker),
+            &mut querier,
+            z_view_keyexpr_loan(&view),
+            std::ptr::null_mut(),
+        ),
+        Z_OK
+    );
+    assert!(
+        eventually(|| {
+            let mut status: z_matching_status_t = std::mem::zeroed();
+            assert_eq!(
+                z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
+                Z_OK
+            );
+            status.matching
+        }),
+        "the asker never learned of the peer's queryable (node: {node_asks})"
+    );
+    (asker, peer, queryable, querier)
+}
+
 /// A querier's undeclaration ends the gets it asked that are still pending, as upstream's removes
-/// its querier's pending queries: a registry peer's queryable holds each query for four seconds,
-/// and the undeclaration of the asking querier lets the get's closure go before it returns, for a
-/// querier of a node and one of a registry peer alike. The CONTROL is the get still under way,
-/// its closure held, once the queryable holds its query. Turned red by a querier get not asked
-/// for its querier (`querier::owner_of`), or an undeclaration that ends none of its gets.
-#[cfg(all(feature = "router-node", not(feature = "zenoh-c-no-unstable-api")))]
+/// its querier's pending queries: the peer's queryable holds the query until the test releases
+/// it, which it does only after the undeclaration has returned, so a get ended by the
+/// undeclaration is let go of while the query is still held, for a querier of a node and one of
+/// a registry peer alike. The CONTROL is the get still under way, its closure held, once the
+/// queryable holds its query. Turned red by a querier get not asked for its querier
+/// (`querier::owner_of`), or an undeclaration that ends none of its gets; one that waited for the
+/// query instead would find it held, and return only once the handler gave up its hold.
+#[cfg(feature = "router-node")]
 #[test]
 fn a_queriers_undeclaration_ends_the_gets_it_asked() {
     for node_asks in [true, false] {
-        let (port_asker, port_peer) = (free_port(), free_port());
-        let mut asker_entries = stated("peer", Some(port_asker), None);
-        if node_asks {
-            asker_entries.push((
-                "gateway",
-                r#"{ south: [ { filters: [ { modes: ["client"] } ] } ] }"#.to_owned(),
-            ));
-        }
-        // SAFETY: fresh configs and sessions.
-        let (rc, asker) = unsafe { open_with(&asker_entries) };
-        assert_eq!(rc, Z_OK, "the asker opens (node: {node_asks})");
-        let (rc, peer) = unsafe { open_with(&stated("peer", Some(port_peer), Some(port_asker))) };
-        assert_eq!(rc, Z_OK, "a registry peer dials the asker");
-        // SAFETY: both sessions are live; the contexts are freed after them or leaked.
+        let hold: &'static HoldCtx = Box::leak(Box::new(HoldCtx::new()));
+        let over = Arc::new(AtomicUsize::new(0));
+        let over_ctx = Box::into_raw(Box::new(CountCtx { hits: over.clone() }));
+        // SAFETY: the sessions are live until closed below; `hold` is leaked, so it outlives the
+        // queryable's handler, and `over_ctx` is freed after both sessions closed.
         unsafe {
-            let handled = Arc::new(AtomicUsize::new(0));
-            let handled_ctx = Box::into_raw(Box::new(CountCtx {
-                hits: handled.clone(),
-            }));
-            let key = CString::new(KEYEXPR).unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let mut closure: z_owned_closure_query_t = std::mem::zeroed();
-            z_closure_query(
-                &mut closure,
-                Some(on_query_slowly),
-                None,
-                handled_ctx.cast(),
+            let (asker, peer, mut queryable, mut querier) = asker_and_answering_peer(
+                node_asks,
+                on_query_held,
+                core::ptr::from_ref(hold).cast_mut().cast(),
             );
-            let mut queryable: z_owned_queryable_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_queryable(
-                    z_session_loan(&peer),
-                    &mut queryable,
-                    z_view_keyexpr_loan(&view),
-                    (&mut closure as *mut z_owned_closure_query_t)
-                        .cast::<z_moved_closure_query_t>(),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-            let mut querier: z_owned_querier_t = std::mem::zeroed();
-            assert_eq!(
-                z_declare_querier(
-                    z_session_loan(&asker),
-                    &mut querier,
-                    z_view_keyexpr_loan(&view),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-            assert!(
-                eventually(|| {
-                    let mut status: z_matching_status_t = std::mem::zeroed();
-                    assert_eq!(
-                        z_querier_get_matching_status(z_querier_loan(&querier), &mut status),
-                        Z_OK
-                    );
-                    status.matching
-                }),
-                "the asker never learned of the peer's queryable (node: {node_asks})"
-            );
-
-            let over = Arc::new(AtomicUsize::new(0));
-            let over_ctx = Box::into_raw(Box::new(CountCtx { hits: over.clone() }));
             let mut reply_closure: z_owned_closure_reply_t = std::mem::zeroed();
             z_closure_reply(
                 &mut reply_closure,
                 Some(on_reply_hit),
-                Some(on_get_over),
+                Some(on_get_over_counted),
                 over_ctx.cast(),
             );
             assert_eq!(
@@ -1442,7 +1497,7 @@ fn a_queriers_undeclaration_ends_the_gets_it_asked() {
                 Z_OK
             );
             assert!(
-                eventually(|| handled.load(Ordering::SeqCst) > 0),
+                eventually(|| hold.hits.load(Ordering::SeqCst) > 0),
                 "the peer's queryable never held the query (node: {node_asks})"
             );
             assert_eq!(
@@ -1451,20 +1506,108 @@ fn a_queriers_undeclaration_ends_the_gets_it_asked() {
                 "CONTROL: the get is still under way (node: {node_asks})"
             );
 
-            let started = Instant::now();
             assert_eq!(
                 z_undeclare_querier((&mut querier as *mut z_owned_querier_t).cast()),
                 Z_OK
             );
             assert!(
-                started.elapsed() < Duration::from_secs(2),
-                "the undeclaration waited for the query to run out ({:?})",
-                started.elapsed()
+                !hold.let_go.load(Ordering::SeqCst),
+                "the undeclaration returned only once the query was let go of (node: {node_asks})"
             );
             assert_eq!(
                 over.load(Ordering::SeqCst),
                 1,
                 "the get's closure was not let go of by the undeclaration (node: {node_asks})"
+            );
+
+            hold.release();
+            assert_eq!(
+                z_undeclare_queryable((&mut queryable as *mut z_owned_queryable_t).cast()),
+                Z_OK
+            );
+            close_session(asker);
+            close_session(peer);
+            drop(Box::from_raw(over_ctx));
+        }
+    }
+}
+
+/// What a reply handler that undeclares its own get's querier is handed.
+#[cfg(feature = "router-node")]
+struct UndeclareCtx {
+    querier: *mut z_owned_querier_t,
+    /// Set by the handler once its undeclaration returned.
+    returned: std::sync::atomic::AtomicBool,
+    over: AtomicUsize,
+}
+
+/// A reply handler that undeclares the querier whose get it answers, once, and marks its return.
+#[cfg(feature = "router-node")]
+unsafe extern "C" fn on_reply_undeclare(_reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
+    let ctx = &*(ctx as *const UndeclareCtx);
+    if ctx.returned.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = z_undeclare_querier(ctx.querier.cast());
+    ctx.returned.store(true, Ordering::SeqCst);
+}
+
+#[cfg(feature = "router-node")]
+unsafe extern "C" fn on_undeclare_over(ctx: *mut c_void) {
+    (*(ctx as *const UndeclareCtx))
+        .over
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+/// A querier undeclared from inside a reply of one of its own gets ends that get without waiting
+/// for the call it is made from: the undeclaration waits for no call of its gets on a thread that
+/// delivers for the querier's session, where the call waited for is its own caller, and the get's
+/// closure is let go of once that call returns. For a querier of a node and one of a registry
+/// peer alike. Turned red by an undeclaration that waits on its own reply's call (the engine's
+/// `delivers_here` reading another thread's mark, or none), which never returns: the handler's
+/// return is never marked and the closure never let go of.
+#[cfg(feature = "router-node")]
+#[test]
+fn a_querier_undeclared_inside_its_own_gets_reply_ends_the_get_without_waiting_on_itself() {
+    for node_asks in [true, false] {
+        // SAFETY: the sessions are live until closed below; the querier's slot and the reply's
+        // context are leaked, so a handler still blocked in a red run cannot read a freed one.
+        unsafe {
+            let answered = Box::into_raw(Box::new(CountCtx {
+                hits: Arc::new(AtomicUsize::new(0)),
+            }));
+            let (asker, peer, mut queryable, querier) =
+                asker_and_answering_peer(node_asks, on_query_answer, answered.cast());
+            let querier = Box::into_raw(Box::new(querier));
+            let ctx: &'static UndeclareCtx = Box::leak(Box::new(UndeclareCtx {
+                querier,
+                returned: std::sync::atomic::AtomicBool::new(false),
+                over: AtomicUsize::new(0),
+            }));
+            let mut reply_closure: z_owned_closure_reply_t = std::mem::zeroed();
+            z_closure_reply(
+                &mut reply_closure,
+                Some(on_reply_undeclare),
+                Some(on_undeclare_over),
+                core::ptr::from_ref(ctx).cast_mut().cast(),
+            );
+            assert_eq!(
+                z_querier_get(
+                    z_querier_loan(&*querier),
+                    std::ptr::null(),
+                    (&mut reply_closure as *mut z_owned_closure_reply_t)
+                        .cast::<z_moved_closure_reply_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            assert!(
+                eventually(|| ctx.returned.load(Ordering::SeqCst)),
+                "the undeclaration inside the reply never returned (node: {node_asks})"
+            );
+            assert!(
+                eventually(|| ctx.over.load(Ordering::SeqCst) == 1),
+                "the get's closure was never let go of (node: {node_asks})"
             );
 
             assert_eq!(
@@ -1473,7 +1616,7 @@ fn a_queriers_undeclaration_ends_the_gets_it_asked() {
             );
             close_session(asker);
             close_session(peer);
-            drop(Box::from_raw(over_ctx));
+            drop(Box::from_raw(answered));
         }
     }
 }
