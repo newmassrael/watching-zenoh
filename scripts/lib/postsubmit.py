@@ -21,8 +21,10 @@ landing that moved three lanes costs three runs.
 ## What `scripts/postsubmit.sh` does with this module
 
     plan     the lanes of G(tip) and, for each, what the store holds at D(L, tip): inherited (a
-             pass and no fail), or run (no verdict, or a fail). An S lane is deferred to its
-             sample, as `verify-once.sh` defers it.
+             pass and no fail), run (no verdict, or one fail), red (two fails and no pass) or
+             flaky (both; below). An S lane is deferred to its sample, as `verify-once.sh`
+             defers it.
+    retry    the lanes of a run that failed once at their digest, to run again (below).
     record   a receipt per unit bx ran (`gate_ledger.record`), with the log of the bx call kept
              in the store by its SHA-256 (`logs/<sha256>.log`) and named by every receipt of the
              call.
@@ -30,6 +32,23 @@ landing that moved three lanes costs three runs.
              under `postsubmit/<tip>/`; a tip that has a record is not judged again unless asked.
     show     the newest record of a tip.
     culprit  for a lane red at the tip, the landing that turned it red (below).
+
+## Flakes
+
+A failure is never reused (`gate_ledger.py`: a lane whose latest receipt at its digest failed
+runs again), and a pass after it is not allowed to hide it either. A lane that fails at a tip is
+run once more at the same digest in the same run (RFC 0001, 8.2: re-execution classifies, it
+never turns a fail into a pass), and the receipts at that digest decide:
+
+    fail, fail    red: the lane fails at these inputs, and its culprit is searched for
+    fail, pass    flaky: recorded with both runs' logs under `postsubmit/flakes/<lane>/<digest>/`,
+                  printed, and the tip exits 3, never 0
+
+A digest that holds both verdicts is flaky from then on, at every tip that shares it: it is not
+run again there and never read as a pass, here or by the culprit search. What leaves that state is
+a change of the lane's inputs (a fix moves the digest) or the quarantine list RFC 0001, 8.3 plans
+(`deploy/quarantine.json`), which does not exist yet; a flake record is the evidence its entry
+will cite.
 
 ## Finding the culprit
 
@@ -61,6 +80,7 @@ Usage:
     python3 scripts/lib/postsubmit.py plan --head <tip> [--ids-out <file>]
     python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|bisect \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
+    python3 scripts/lib/postsubmit.py retry --head <tip> --ids <ids> --out <file>
     python3 scripts/lib/postsubmit.py close --head <tip> [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
@@ -87,8 +107,9 @@ LOGS_DIR = "logs"
 RECORD_MODES = ("postsubmit", "bisect")
 TIP_SCHEMA = 1
 #: Exit codes of `close` and `show`: every lane passed; a lane is red or unmeasured; usage or a
-#: store that cannot be read; the tip has no record (`show`).
-GREEN, RED, USAGE, NO_RECORD = 0, 1, 2, 4
+#: store that cannot be read; no lane is red and a lane is flaky; the tip has no record (`show`).
+GREEN, RED, USAGE, FLAKY, NO_RECORD = 0, 1, 2, 3, 4
+FLAKES_DIR = "flakes"
 #: Exit codes of `culprit`: the culprit is named (0); a landing is to be judged first, its commit
 #: in `--next-out`; no culprit can be named from what the store and the history hold.
 NAMED, JUDGE, UNNAMED = 0, 5, 6
@@ -114,22 +135,51 @@ def plan_state(cls: str, verdicts: list[str]) -> str:
     """What a tip's run does with a lane, from its class and the verdicts its digest holds."""
     if cls == "S":
         return "deferred"
+    if "pass" in verdicts and "fail" in verdicts:
+        return "flaky"
     if verdicts and all(v == "pass" for v in verdicts):
         return "inherited"
+    if verdicts.count("fail") >= 2:
+        return "red"
     return "run"
 
 
 def outcome(verdicts: list[str]) -> str:
-    """A lane's outcome at a tip, from the verdicts its digest holds after the tip's run."""
+    """A lane's outcome at a tip, from the verdicts its digest holds after the tip's run: a pass
+    beside a fail at the same inputs is a flake, whichever came last."""
     if not verdicts:
         return "unmeasured"
+    if "pass" in verdicts and "fail" in verdicts:
+        return "flaky"
     return "pass" if verdicts[-1] == "pass" else "red"
+
+
+def retry_wanted(verdicts: list[str]) -> bool:
+    """Whether a lane is run once more at the same digest: its one verdict there is a fail."""
+    return verdicts == ["fail"]
+
+
+def flake_record(lane_id: str, digest: str, receipts: list[dict], ids: list[str]) -> dict:
+    """The evidence that a lane is flaky at one digest: every measured run there, each with the
+    receipt that holds it (`ids`, in the order of `receipts`) and the log the run kept."""
+    runs: dict[str, list[dict]] = {"fail": [], "pass": []}
+    for rec, rid in zip(receipts, ids):
+        if rec.get("verdict") in runs:
+            runs[str(rec["verdict"])].append({
+                "receipt": rid, "commit": rec.get("commit"), "ended": rec.get("ended"),
+                "mode": rec.get("mode"), "log_ref": rec.get("log_ref"),
+            })
+    return {"schema": TIP_SCHEMA, "lane_id": lane_id, "digest": digest, **runs}
 
 
 def describe(lane_id: str, state: str, digest: str, receipts: list[dict]) -> str:
     """One line of the plan."""
     if state == "deferred":
         return f"  deferred   {lane_id}  class S: judged by its sample, not here"
+    if state == "flaky":
+        return f"  flaky      {lane_id}  passed and failed at digest {digest[:12]}; not run again here"
+    if state == "red":
+        return f"  red        {lane_id}  failed twice at digest {digest[:12]}; not run again here"
     measured = [r for r in receipts if r.get("verdict") in ("pass", "fail")]
     last = measured[-1] if measured else None
     if state == "inherited" and last is not None:
@@ -150,11 +200,14 @@ def tip_record(tip: str, lanes: dict[str, dict], ended: str, ns: int) -> dict:
         "recorded_ns": ns,
         "lanes": lanes,
         "red": sorted(i for i, lane in lanes.items() if lane.get("outcome") in NOT_GREEN),
+        "flaky": sorted(i for i, lane in lanes.items() if lane.get("outcome") == "flaky"),
     }
 
 
 def tip_code(record: dict) -> int:
-    return RED if record.get("red") else GREEN
+    if record.get("red"):
+        return RED
+    return FLAKY if record.get("flaky") else GREEN
 
 
 def tip_lines(record: dict) -> list[str]:
@@ -350,11 +403,16 @@ class Digests:
         return digest
 
 
+def search_verdict(verdicts: list[str]) -> str | None:
+    """What the culprit search reads at a digest: pass, fail, flaky (both there, never read as a
+    pass) or None (nothing measured)."""
+    return {"pass": "pass", "red": "fail", "flaky": "flaky"}.get(outcome(verdicts))
+
+
 def lane_at(root: Path, digests: Digests, commit: str) -> tuple[str, str | None]:
-    """D(L, commit) and the newest measured verdict the store holds there."""
+    """D(L, commit) and what the receipts there say, as `search_verdict` reads them."""
     digest = digests(commit)
-    last = ledger.latest_verdict(root, digests.lane_id, digest)
-    return digest, (str(last.get("verdict")) if last else None)
+    return digest, search_verdict(verdicts_of(ledger.receipts(root, digests.lane_id, digest)))
 
 
 def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: Path | None) -> int:
@@ -362,7 +420,8 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
     digest_of = Digests(root, provider, lane_id, tip_sha)
     tip_digest, tip_verdict = lane_at(root, digest_of, tip_sha)
     if tip_verdict != "fail":
-        print(f"postsubmit: {lane_id} is not red at {tip_sha[:12]} (its verdict there: {tip_verdict})")
+        print(f"postsubmit: {lane_id} is not red at {tip_sha[:12]} (the store reads {tip_verdict} there;"
+              f" a flaky lane has no culprit to find)")
         return UNNAMED
     chain = first_parents(root, tip_sha, depth)
     digests = {tip_sha: tip_digest}
@@ -429,6 +488,29 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
     return NAMED
 
 
+def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
+    """The flake record of a lane at a digest, in the store by its SHA-256; the same receipts
+    give the same name, so a tip that shares the digest adds nothing."""
+    data = ledger.encode(flake_record(lane_id, digest, recs, [receipt_id(r) for r in recs]))
+    path = (ledger.store_root(root) / TIPS_DIR / FLAKES_DIR / ledger.safe(lane_id) / digest
+            / (hashlib.sha256(data).hexdigest() + ".json"))
+    ledger.publish(path, data)
+    return path
+
+
+def retry(root: Path, provider, head: str, ids: list[str], out: Path) -> int:
+    """Write the lanes of `ids` whose one verdict at their digest is a fail: those run again."""
+    head_sha = ledger.resolve(root, head)
+    wanted = set(ids)
+    again = [lane["id"] for lane, _, recs in lane_facts(root, provider, head_sha)
+             if lane["id"] in wanted and retry_wanted(verdicts_of(recs))]
+    out.write_text(",".join(again), encoding="utf-8")
+    if again:
+        print(f"postsubmit: {', '.join(again)} failed once at {head_sha[:12]}; run once more to "
+              f"tell a red from a flake")
+    return 0
+
+
 def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
     head_sha = ledger.resolve(root, head)
     lanes: dict[str, dict] = {}
@@ -442,6 +524,9 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
             "outcome": outcome(verdicts_of(recs)),
             "receipts": [receipt_id(r) for r in recs],
         }
+        if lanes[lane["id"]]["outcome"] == "flaky":
+            kept = keep_flake(root, lane["id"], digest, recs)
+            print(f"postsubmit: {lane['id']} is flaky at digest {digest[:12]}; both runs: {kept}")
     rec = tip_record(head_sha, lanes, ledger.now(), ledger.recorded_ns())
     data = ledger.encode(rec)
     ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
@@ -486,16 +571,40 @@ def selftest() -> int:
 
     # Red when a lane with a pass is run again, or one with a fail or nothing is inherited.
     cases = [("D", [], "run"), ("E", ["pass"], "inherited"), ("D", ["pass", "pass"], "inherited"),
-             ("D", ["fail"], "run"), ("E", ["pass", "fail"], "run"), ("S", [], "deferred"),
-             ("S", ["pass"], "deferred")]
+             ("D", ["fail"], "run"), ("E", ["pass", "fail"], "flaky"), ("D", ["fail", "pass"], "flaky"),
+             ("D", ["fail", "fail"], "red"), ("S", [], "deferred"), ("S", ["pass"], "deferred")]
     for cls, verdicts, want in cases:
         got = plan_state(cls, verdicts)
         expect(f"plan of class {cls} over {verdicts} is {want}", got == want, got)
 
-    # Red when the outcome reads the first verdict instead of the newest, or calls none a pass.
-    for verdicts, want in (([], "unmeasured"), (["fail", "pass"], "pass"), (["pass", "fail"], "red")):
+    # Red when the outcome reads the first verdict instead of the newest, calls none a pass, or
+    # lets a pass after a fail at the same inputs hide the fail.
+    for verdicts, want in (([], "unmeasured"), (["pass"], "pass"), (["fail", "fail"], "red"),
+                           (["fail", "pass"], "flaky"), (["pass", "fail"], "flaky")):
         got = outcome(verdicts)
         expect(f"outcome of {verdicts} is {want}", got == want, got)
+
+    # Red when a lane is run again after anything but one fail, or the search reads a flake as a
+    # pass.
+    for verdicts, want in (([], False), (["fail"], True), (["fail", "fail"], False),
+                           (["fail", "pass"], False), (["pass"], False)):
+        expect(f"a lane over {verdicts} is run again: {want}", retry_wanted(verdicts) is want)
+    for verdicts, want in (([], None), (["pass"], "pass"), (["fail"], "fail"), (["pass", "fail"], "flaky")):
+        got = search_verdict(verdicts)
+        expect(f"the search reads {verdicts} as {want}", got == want, got)
+    got = bisect_step(["a", "b", "c"], {"b": "flaky", "c": "fail"})
+    expect("a flaky landing is not read as a pass by the search", got == ("judge", "a"), got)
+
+    # Red when a flake record loses a run, its log or which verdict it was.
+    flaky_recs = [dict(receipt("fail", "e" * 40, "t1"), log_ref="logs/1.log", mode="postsubmit"),
+                  dict(receipt("pass", "e" * 40, "t2"), log_ref="logs/2.log", mode="postsubmit"),
+                  receipt("unmeasured", "e" * 40, "t3")]
+    rec = flake_record("C1x", "d" * 64, flaky_recs, ["r1", "r2", "r3"])
+    expect("a flake record keeps the fail and the pass with their logs",
+           [r["log_ref"] for r in rec["fail"]] == ["logs/1.log"]
+           and [r["log_ref"] for r in rec["pass"]] == ["logs/2.log"]
+           and rec["fail"][0]["receipt"] == "r1" and rec["pass"][0]["receipt"] == "r2", rec)
+    expect("a flake record names no unmeasured run", "unmeasured" not in rec, rec)
 
     # Red when the plan's line stops naming why a lane runs.
     line = describe("A", "run", "d" * 64, [receipt("fail", "e" * 40, "t1")])
@@ -513,6 +622,11 @@ def selftest() -> int:
            rec["red"] == ["B", "C"] and tip_code(rec) == RED, rec["red"])
     green = tip_record("a" * 40, {"A": {"outcome": "pass"}, "M": {"outcome": "deferred"}}, "t", 1)
     expect("a tip whose lanes pass is green, a deferred lane aside", tip_code(green) == GREEN)
+    flaky = tip_record("a" * 40, {"A": {"outcome": "pass"}, "F": {"outcome": "flaky"}}, "t", 1)
+    expect("a flaky lane keeps a tip from green without making it red",
+           tip_code(flaky) == FLAKY and flaky["red"] == [] and flaky["flaky"] == ["F"], flaky)
+    both = tip_record("a" * 40, {"F": {"outcome": "flaky"}, "R": {"outcome": "red"}}, "t", 1)
+    expect("a red lane beside a flaky one makes the tip red", tip_code(both) == RED, both)
     lines = tip_lines(rec)
     expect("a tip's lines count the outcomes and name each lane not passed",
            "1 pass" in lines[0] and "1 red" in lines[0] and len(lines) == 3
@@ -596,6 +710,10 @@ def main() -> int:
     p = sub.add_parser("close")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--red-out", type=Path, help="write the ids of the red lanes here, comma-separated")
+    p = sub.add_parser("retry")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--ids", required=True)
+    p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("culprit")
     p.add_argument("--lane", required=True)
     p.add_argument("--tip", default="HEAD")
@@ -619,6 +737,8 @@ def main() -> int:
             ids = [i for i in args.ids.split(",") if i]
             return record(REPO_ROOT, provider, args.mode, args.head, args.results, ids, args.log,
                           args.started or ledger.now())
+        if args.cmd == "retry":
+            return retry(REPO_ROOT, provider, args.head, [i for i in args.ids.split(",") if i], args.out)
         if args.cmd == "culprit":
             return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
         return close(REPO_ROOT, provider, args.head, args.red_out)
