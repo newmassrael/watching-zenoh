@@ -1138,10 +1138,7 @@ engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # group is lent (`group`); and the
     # aliases of every member a group's face holds, in the pool and in the face's set
     # (`multicast-declarations`). The one a record still reads in, kept past its return, is the
-    # round's: the engine keeps a round only where its form has no value locks (`wz_round`, its
-    # build script), which a build of its tests on `std` is only where the environment withholds
-    # them (the `WZ_COOP_VALUE_LOCKS` rows below, which run the engine's copy among the round's
-    # tests), so the round's own crate holds that test too and runs it over its default `alloc`,
+    # session core's round's (`round::tests::`), which that crate runs over its default `alloc`,
     # named here so the leg refuses to run nothing.
     "wz-capi-coop|hook|app-transport,group,connectivity|\
 tests::group::watched::each_members_departure_is_told_once"
@@ -1188,9 +1185,8 @@ admin_fixed::distinct_commander_tests::"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|tests::arena::a_groups_face_counts_every_members_aliases_in_the_pool"
     "wz-capi-coop|hook|app-transport,group,multicast-declarations,query,queryable|engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers"
     # The tests of a group in the form whose read steps each face's link session itself
-    # (`direct`), compiled where the build keeps no round (`not(wz_round)`, as every build of the
-    # tests on `std` is unless the environment withholds the value locks): the engine's own module
-    # of a group (`engine::group::`: the receive half split out of a group's transport and the read
+    # (`direct`), compiled in every build of the tests, the one-lock form's among them: the
+    # engine's own module of a group (`engine::group::`: the receive half split out of a group's transport and the read
     # that waits in it to its deadline, a group's place in the session and its row, the wake a wait
     # on the group alone is answered in, and the replies queued behind a held place), the size of a
     # group row's send part (`engine::direct::parts_size_tests::`), the runtime of a read that steps
@@ -1334,16 +1330,16 @@ tests::arena::"
     "wz-session-core|lane|@env:WZ_POLICY_DECLARATION_SYNC_PACING_ALLOWS_ON=off|replay_pacing::"
     # The crate in the form of a `threads` image with no host lock: the environment withholds the
     # value locks a host would give (`WZ_COOP_VALUE_LOCKS=off`, the crate's build script), so the
-    # read task keeps the round (`wz_round`) and a link's values stay under the session's one lock.
-    # No feature reaches that form, since `std`, which the tests need, is what gives the locks;
-    # without these rows no host build compiles `crate::round`, the gate it holds each link
-    # behind, or the round's tests (`tests::round::`). The features are those the round's tests
-    # are written under: a group's buffers, the stacks of several links, tokens, a get's legs and
-    # the session's own subscribers, over the defaults, whose `threads` the form is made of (a
-    # build without it has no read task and no round): each row compiles every test the round's
-    # form with `threads` builds. The first row runs the round's tests before a push; the second
-    # the whole suite in that form, scope `lane`: its seconds are not measured on a build host yet.
-    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::round::"
+    # read task steps each link under the session's one lock (`wz_one_lock`) and a link's values
+    # stay under it. No feature reaches that form, since `std`, which the tests need, is what gives
+    # the locks; without these rows no host build compiles the one-lock form or its tests
+    # (`tests::one_lock::`). The features are those its tests are written under: a group's
+    # buffers, the stacks of several links, tokens, a get's legs and the session's own subscribers,
+    # over the defaults, whose `threads` the form is made of (a build without it has no read
+    # task): each row compiles every test the one-lock form with `threads` builds. The first row
+    # runs the one-lock tests before a push; the second the whole suite in that form, scope
+    # `lane`: its seconds are not measured on a build host yet.
+    "wz-capi-coop|hook|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|tests::one_lock::"
     "wz-capi-coop|lane|@env:WZ_COOP_VALUE_LOCKS=off,app-transport,group,listen,liveliness,local-subscriber,query,queryable|"
     # The engine in a build that keeps no process table of engines (`engine-rows` off, which the
     # defaults turn on): `tests/no_engine_rows.rs` is `#![cfg(not(feature = "engine-rows"))]`, so no

@@ -28,11 +28,8 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> TransportFaces for Face<C
     type Group = group::GroupFace<SinkOf<L>, C, GroupOf<L>>;
     type Peers = RouterPeers;
     type RouterPlace = super::RouterPlace;
-    #[cfg(wz_round)]
-    type Router = SessionReassembly;
     // The Router lies beside the one link the read steps itself, apart from the session's state
     // (`super::direct`).
-    #[cfg(not(wz_round))]
     type Router = ();
     type Policy = crate::StatePolicy;
 }
