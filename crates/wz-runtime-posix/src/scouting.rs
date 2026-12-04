@@ -46,7 +46,8 @@ pub struct ScoutMember<S> {
     /// when the window has no ask member.
     #[cfg(feature = "scout-group-socket")]
     asks: bool,
-    /// A read of the socket failed in this drain: the drain drops the member as it ends.
+    /// A read of the socket failed: the window reads it no more, and its entry of the set is out
+    /// of the waits.
     lost: bool,
 }
 
@@ -87,6 +88,9 @@ pub trait ReadableAmong: DatagramSocket {
     /// at once when one has; with none to wait on, the time passes. A failed wait returns early:
     /// the read that follows finds what there is.
     fn wait_readable_among(set: &mut [Self::Entry], timeout_ms: c_int);
+    /// Leave `entry` in the set but out of its waits: the socket of a member the window reads no
+    /// more, whose error would otherwise end every wait at once.
+    fn ignore_entry(entry: &mut Self::Entry);
 }
 
 /// The rows a window holds its members in: one for each interface it asks on, and the group's
@@ -103,18 +107,17 @@ const GROUP_ROWS: usize = 0;
 /// vector of `Z_MAX_NUM_SCOUT_INTERFACES` (`vendor/zenoh-pico/src/session/scout.c` @
 /// `#define _ZP_STATIC_VECTOR_TEMPLATE_SIZE Z_MAX_NUM_SCOUT_INTERFACES`), a window asks on at
 /// most `MAX_SCOUT_INTERFACES` interfaces, and the interfaces past them are left out and counted.
-/// A member that fails a read is dropped, as a link that is lost is, and the window goes on with
-/// the rest: one interface going down does not end a window the others can still answer on.
+/// A member that fails a read is read no more and its entry leaves the waits, where zenoh-pico logs
+/// the failed link and reads it again: a socket in error is ready at every wait, and reading it
+/// again would spin. The window goes on with the rest: one interface going down does not end a
+/// window the others can still answer on.
 pub struct ScoutMembers<S: ReadableAmong> {
     members: BoundedVec<ScoutMember<S>, MEMBER_ROWS, Static>,
     /// What the window waits on, one entry for each member and in the members' order: made with
-    /// them and dropped with each, so a wait hands the set as it stands.
+    /// them, so a wait hands the set as it stands.
     readable: BoundedVec<S::Entry, MEMBER_ROWS, Static>,
     /// The ask members the bound left out.
     left_out: usize,
-    /// Where the next read starts, so one socket that is always ready cannot starve the others (a
-    /// group socket is one anybody can send to).
-    cursor: usize,
 }
 
 impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
@@ -174,7 +177,6 @@ impl<S: ReadableAmong> ScoutMembers<S> {
             members: BoundedVec::new_static(),
             readable: BoundedVec::new_static(),
             left_out: 0,
-            cursor: 0,
         }
     }
 
@@ -231,9 +233,9 @@ impl<S: ReadableAmong> ScoutMembers<S> {
         self.members.push(member).is_ok() && self.readable.push(entry).is_ok()
     }
 
-    /// Whether the window has no socket at all.
+    /// Whether the window has no socket left to read: none was opened, or every one was lost.
     pub fn is_empty(&self) -> bool {
-        self.members.is_empty()
+        self.members.iter().all(|member| member.lost)
     }
 
     /// How many of the members ask.
@@ -258,71 +260,40 @@ impl<S: ReadableAmong> ScoutMembers<S> {
         sent
     }
 
-    /// Read every datagram that is waiting into `buffer`, handing each to `on_datagram`, and say
-    /// whether any was. A member whose read fails is dropped, and the others keep their order.
+    /// Read one datagram from each member that has one into `buffer`, handing each to
+    /// `on_datagram`, and say whether any had: zenoh-pico reads one datagram from each ready link
+    /// a round (`vendor/zenoh-pico/src/session/scout.c` @
+    /// `z_result_t ret = _z_scout_recv(scout, i, hellos, exit_on_first);`), so a socket that
+    /// always has one, as a group socket anybody can send to may, cannot hold the others back,
+    /// and no member need be read first. The window reads again while a round finds any. A member
+    /// whose read fails is read no more ([`ReadableAmong::ignore_entry`]), and the others keep
+    /// their places.
     pub fn drain(&mut self, buffer: &mut [u8], mut on_datagram: impl FnMut(&[u8])) -> bool {
         let mut any = false;
-        let members: &mut [ScoutMember<S>] = &mut self.members;
-        let count = members.len();
-        // The reads begin at the cursor and go round: the members from it, then those before it.
-        let (before, from) = members.split_at_mut(self.cursor.checked_rem(count).unwrap_or(0));
-        for member in from.iter_mut().chain(before.iter_mut()) {
-            loop {
-                match member.socket.try_recv(buffer) {
-                    Ok(Some((len, _from))) => {
-                        // A read that says it wrote more than the buffer holds failed.
-                        let Some(datagram) = buffer.get(..len) else {
-                            wz_session_core::diag_debug!("scout: a member read past its buffer");
-                            member.lost = true;
-                            break;
-                        };
-                        any = true;
-                        on_datagram(datagram);
-                    }
-                    Ok(None) => break,
-                    Err(error) => {
-                        wz_session_core::diag_debug!("scout: a member was lost: {error:?}");
-                        member.lost = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if count > 0 {
-            self.cursor = (self.cursor + 1) % count;
-        }
-        // Each lost member is marked where it lies, so one pass in order drops them all, with no
-        // list of their places to sort first: the reads began at the cursor, not at the front.
-        // Each member kept moves forward past the lost ones before it, its entry with it, so the
-        // members and the set keep one order; an entry past the members has none and goes too.
-        let members: &mut [ScoutMember<S>] = &mut self.members;
-        let readable: &mut [S::Entry] = &mut self.readable;
-        let mut kept = 0;
-        for at in 0..members.len().min(readable.len()) {
-            let (members_before, members_from) = members.split_at_mut(at);
-            let (readable_before, readable_from) = readable.split_at_mut(at);
-            let (Some(member), Some(entry)) = (members_from.first_mut(), readable_from.first_mut())
-            else {
-                break;
-            };
+        for (member, entry) in self.members.iter_mut().zip(self.readable.iter_mut()) {
             if member.lost {
                 continue;
             }
-            // The place a kept member moves to lies before its own, unless no member before it
-            // was lost, when it stays.
-            if let (Some(to), Some(entry_to)) =
-                (members_before.get_mut(kept), readable_before.get_mut(kept))
-            {
-                core::mem::swap(to, member);
-                core::mem::swap(entry_to, entry);
+            match member.socket.try_recv(buffer) {
+                Ok(None) => {}
+                // A read that says it wrote more than the buffer holds failed.
+                Ok(Some((len, _from))) => match buffer.get(..len) {
+                    Some(datagram) => {
+                        any = true;
+                        on_datagram(datagram);
+                    }
+                    None => {
+                        wz_session_core::diag_debug!("scout: a member read past its buffer");
+                        member.lost = true;
+                        S::ignore_entry(entry);
+                    }
+                },
+                Err(error) => {
+                    wz_session_core::diag_debug!("scout: a member was lost: {error:?}");
+                    member.lost = true;
+                    S::ignore_entry(entry);
+                }
             }
-            kept += 1;
-        }
-        while self.members.len() > kept {
-            self.members.pop();
-        }
-        while self.readable.len() > kept {
-            self.readable.pop();
         }
         any
     }
@@ -437,8 +408,8 @@ mod tests {
         assert!(!dead_alone.send(b"scout"), "no member sent it");
     }
 
-    /// Every datagram waiting on every member is read, each whole, and a window with nothing
-    /// waiting reads nothing; the wait returns at once when a datagram is queued and is waited out
+    /// Every datagram waiting on every member is read, each whole, one from each member a round,
+    /// and a window with nothing waiting reads nothing; the wait returns at once when a datagram is queued and is waited out
     /// when none is.
     #[test]
     fn the_window_reads_every_member_and_waits_for_the_next_datagram() {
@@ -469,6 +440,8 @@ mod tests {
         );
         let mut seen = Vec::new();
         assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
+        assert_eq!(seen.len(), 2, "one datagram from each member a round");
+        while members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())) {}
         seen.sort();
         assert_eq!(
             seen,
@@ -501,6 +474,10 @@ mod tests {
         }
 
         fn wait_readable_among(_set: &mut [u16], _timeout_ms: c_int) {}
+
+        fn ignore_entry(entry: &mut u16) {
+            *entry = 0;
+        }
     }
 
     impl DatagramSocket for Scripted {
@@ -549,95 +526,115 @@ mod tests {
         }
     }
 
-    /// A member whose read fails is dropped as the drain ends and the others stay in their order,
-    /// whichever member the drain began at, every datagram of a live member still handed on; a
-    /// window whose every member was lost is empty. The set the window waits on is made with the
-    /// members and follows each drop. Turned red by a drain that keeps a lost member, drops a live
-    /// one or moves one, as removing by swap does, or by a set that leaves its members' order.
+    /// A member over a `Scripted` socket at `port`, which writes its Scout there.
+    fn scripted(
+        port: u16,
+        broken: bool,
+        overstates: bool,
+        queued: &[&'static str],
+    ) -> ScoutMember<Scripted> {
+        let socket = Scripted {
+            queued: core::cell::RefCell::new(queued.to_vec()),
+            broken: core::cell::Cell::new(broken),
+            overstates,
+            id: port,
+        };
+        ScoutMember::new(socket, SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+    }
+
+    /// The members' places and the set's entries, in the set's order.
+    fn places(members: &ScoutMembers<Scripted>) -> (Vec<u16>, Vec<u16>) {
+        let peers = members
+            .members
+            .iter()
+            .map(|member| member.peer.port())
+            .collect();
+        (peers, members.readable.iter().copied().collect())
+    }
+
+    /// A member whose read fails is read no more and its entry leaves the waits, even when its
+    /// socket has a datagram again; the others are read as before, every member in its place, and
+    /// a window whose every member was lost is empty. Turned red by a drain that reads a lost
+    /// member again, leaves its entry in the waits, or moves a member.
     #[test]
-    fn a_member_whose_read_fails_is_dropped_and_the_rest_keep_their_order() {
-        let at = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let member = |port: u16, broken: bool, queued: &[&'static str]| {
-            let socket = Scripted {
-                queued: core::cell::RefCell::new(queued.to_vec()),
-                broken: core::cell::Cell::new(broken),
-                overstates: false,
-                id: port,
-            };
-            ScoutMember::new(socket, at(port))
-        };
-        let peers = |members: &ScoutMembers<Scripted>| -> Vec<SocketAddr> {
-            let peers: Vec<SocketAddr> = members.members.iter().map(|member| member.peer).collect();
-            let set: Vec<SocketAddr> = members.readable.iter().map(|id| at(*id)).collect();
-            assert_eq!(
-                set, peers,
-                "the set waited on is the members', in their order"
-            );
-            peers
-        };
+    fn a_member_whose_read_fails_is_read_no_more_and_left_out_of_the_waits() {
         let mut members = ScoutMembers::asking([
-            member(1, true, &[]),
-            member(2, false, &["two"]),
-            member(3, true, &[]),
-            member(4, false, &["four"]),
-            member(5, true, &[]),
-            member(6, false, &[]),
+            scripted(1, true, false, &[]),
+            scripted(2, false, false, &["two"]),
+            scripted(3, true, false, &[]),
+            scripted(4, false, false, &["four"]),
+            scripted(5, true, false, &[]),
+            scripted(6, false, false, &[]),
         ]);
-        assert_eq!(peers(&members), (1..=6).map(at).collect::<Vec<_>>());
         let mut buffer = [0u8; 16];
         let mut seen = Vec::new();
         assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
         assert_eq!(seen, [b"two".to_vec(), b"four".to_vec()]);
-        assert_eq!(peers(&members), [at(2), at(4), at(6)]);
+        assert_eq!(
+            places(&members),
+            ((1..=6).collect(), vec![0, 2, 0, 4, 0, 6]),
+            "each lost member's entry out of the waits, every member in its place"
+        );
+        assert!(!members.is_empty());
 
-        // The cursor moved on by one, so this drain begins at the member at 4 and comes to the
-        // one at 2 last: both ends are lost, out of the order the reads met them in.
-        members.members[0].socket.broken.set(true);
+        members.members[0].socket.broken.set(false);
+        members.members[0].socket.queued.borrow_mut().push("one");
         members.members[1].socket.queued.borrow_mut().push("again");
-        members.members[2].socket.broken.set(true);
         seen.clear();
         assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
-        assert_eq!(seen, [b"again".to_vec()]);
-        assert_eq!(peers(&members), [at(4)]);
+        assert_eq!(
+            seen,
+            [b"again".to_vec()],
+            "the lost member is not read again"
+        );
 
-        members.members[0].socket.broken.set(true);
+        for k in [1, 3, 5] {
+            members.members[k].socket.broken.set(true);
+        }
         assert!(!members.drain(&mut buffer, |_| panic!("no member reads")));
         assert!(members.is_empty(), "every member was lost");
-        assert!(members.readable.is_empty(), "and nothing is waited on");
     }
 
-    /// A member whose read says it wrote more than the buffer holds hands nothing on and is
-    /// dropped as one whose read failed; the others are read and kept. Turned red by a drain that
-    /// hands on a datagram cut at the buffer's end, or keeps the member.
+    /// A round reads one datagram from each member that has one, so a member with many queued
+    /// does not hold back another; the next rounds read the rest. Turned red by a drain that
+    /// empties a member before it reads the next.
     #[test]
-    fn a_member_whose_read_overstates_its_length_is_dropped() {
-        let at = |port: u16| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let member = |port: u16, overstates: bool, queued: &[&'static str]| {
-            let socket = Scripted {
-                queued: core::cell::RefCell::new(queued.to_vec()),
-                broken: core::cell::Cell::new(false),
-                overstates,
-                id: port,
-            };
-            ScoutMember::new(socket, at(port))
-        };
+    fn a_round_reads_one_datagram_from_each_member() {
+        // A `Scripted` socket hands its queue out from the back.
         let mut members = ScoutMembers::asking([
-            member(1, false, &["one"]),
-            member(2, true, &["two"]),
-            member(3, false, &["three"]),
+            scripted(1, false, false, &["c", "b", "a"]),
+            scripted(2, false, false, &["x"]),
+        ]);
+        let mut buffer = [0u8; 16];
+        let mut round = || {
+            let mut seen = Vec::new();
+            members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec()));
+            seen
+        };
+        assert_eq!(round(), [b"a".to_vec(), b"x".to_vec()]);
+        assert_eq!(round(), [b"b".to_vec()]);
+        assert_eq!(round(), [b"c".to_vec()]);
+        assert!(round().is_empty());
+    }
+
+    /// A member whose read says it wrote more than the buffer holds hands nothing on and is read
+    /// no more, as one whose read failed; the others are read and keep their places. Turned red by
+    /// a drain that hands on a datagram cut at the buffer's end, or reads the member again.
+    #[test]
+    fn a_member_whose_read_overstates_its_length_is_read_no_more() {
+        let mut members = ScoutMembers::asking([
+            scripted(1, false, false, &["one"]),
+            scripted(2, false, true, &["again", "two"]),
+            scripted(3, false, false, &["three"]),
         ]);
         let mut buffer = [0u8; 16];
         let mut seen = Vec::new();
         assert!(members.drain(&mut buffer, |datagram| seen.push(datagram.to_vec())));
         assert_eq!(seen, [b"one".to_vec(), b"three".to_vec()]);
-        let peers: Vec<SocketAddr> = members.members.iter().map(|member| member.peer).collect();
-        assert_eq!(
-            peers,
-            [at(1), at(3)],
-            "the member that overstated is dropped"
-        );
-        let set: Vec<u16> = members.readable.iter().copied().collect();
-        assert_eq!(set, [1, 3], "with its entry of the set");
+        assert_eq!(places(&members), (vec![1, 2, 3], vec![1, 0, 3]));
+        assert!(!members.drain(&mut buffer, |_| panic!(
+            "the member that overstated is not read"
+        )));
     }
 
     /// A window asks on at most `MAX_SCOUT_INTERFACES` members: one past the bound is left out

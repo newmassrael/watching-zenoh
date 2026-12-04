@@ -112,6 +112,10 @@ impl crate::scouting::ReadableAmong for WindowsUdpSocket {
     fn wait_readable_among(set: &mut [ws::WSAPOLLFD], timeout_ms: core::ffi::c_int) {
         WindowsUdpSocket::wait_readable_among(set, timeout_ms)
     }
+
+    fn ignore_entry(entry: &mut ws::WSAPOLLFD) {
+        WindowsUdpSocket::ignore_entry(entry)
+    }
 }
 
 #[cfg(test)]

@@ -322,6 +322,13 @@ impl WindowsUdpSocket {
         unsafe { ws::WSAPoll(set.as_mut_ptr(), set.len() as u32, timeout_ms) };
     }
 
+    /// Leave `entry` out of every wait of its set: `WSAPoll` passes over an entry whose socket
+    /// reads as a negative value, as `INVALID_SOCKET` does, and reports nothing for it.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn ignore_entry(entry: &mut ws::WSAPOLLFD) {
+        entry.fd = ws::INVALID_SOCKET;
+    }
+
     /// The port the system bound this socket to.
     fn chosen_port(&self) -> Result<u16, WindowsNetError> {
         match name_of(self.socket, ws::getsockname)
