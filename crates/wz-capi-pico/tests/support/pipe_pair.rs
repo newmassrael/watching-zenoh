@@ -374,6 +374,57 @@ pub(crate) struct Pipe {
     swallowed: [AtomicUsize; 2],
     /// The transports whose drop has run.
     drops: AtomicUsize,
+    /// What the listening side did with the link it accepted, and where its stream stands.
+    listening: Mutex<(ListeningAnswer, StreamReading)>,
+}
+
+/// What the listening side did with the link it accepted, read as the dialling end reads it: what
+/// a dial that failed is laid to the listening side by, when the failure is that side's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ListeningAnswer {
+    /// The dialling side handed the listening one bytes.
+    pub(crate) asked: bool,
+    /// The listening side handed the dialling one bytes.
+    pub(crate) answered: bool,
+    /// One of the batches it handed over opened with a Close.
+    pub(crate) closed: bool,
+    /// It let its end of the link go while the dialling end was still open.
+    pub(crate) let_go: bool,
+}
+
+/// Where the listening side's stream stands, read as the dialling end reads it: each batch behind
+/// its two-byte length (zext/transport.h), its first byte the header of its first message.
+#[derive(Default)]
+struct StreamReading {
+    prefix: [u8; 2],
+    prefix_read: usize,
+    batch_left: usize,
+    at_header: bool,
+}
+
+impl StreamReading {
+    /// Read `bytes` on; whether a batch among them opened with a Close.
+    fn read(&mut self, bytes: &[u8]) -> bool {
+        let mut closed = false;
+        for &byte in bytes {
+            if self.batch_left == 0 {
+                self.prefix[self.prefix_read] = byte;
+                self.prefix_read += 1;
+                if self.prefix_read == self.prefix.len() {
+                    self.batch_left = usize::from(u16::from_le_bytes(self.prefix));
+                    self.prefix_read = 0;
+                    self.at_header = self.batch_left != 0;
+                }
+                continue;
+            }
+            if self.at_header {
+                closed |= byte & 0x1f == wz_codecs::wire_const::T_MID_CLOSE;
+                self.at_header = false;
+            }
+            self.batch_left -= 1;
+        }
+        closed
+    }
 }
 
 impl Pipe {
@@ -417,6 +468,24 @@ impl Pipe {
         self.connect_wake.notify_all();
         drop(guard);
         thread.join().expect("the pipe's thread ends");
+    }
+
+    /// What the listening side has done with the link it accepted so far.
+    pub(crate) fn listening_answer(&self) -> ListeningAnswer {
+        self.listening.lock().unwrap().0
+    }
+
+    /// `side` handed the other side `bytes`.
+    fn handed(&self, side: Side, bytes: &[u8]) {
+        let mut listening = self.listening.lock().unwrap();
+        let (answer, reading) = &mut *listening;
+        match side {
+            Side::Dialling => answer.asked = true,
+            Side::Listening => {
+                answer.answered = true;
+                answer.closed |= reading.read(bytes);
+            }
+        }
     }
 
     /// Run `f` with a loan of `side`'s transport, counted inside it until `f` returns: a null
@@ -564,6 +633,10 @@ unsafe extern "C" fn on_send(
             )
         });
         if rc == Z_OK {
+            pipe.handed(
+                side,
+                std::slice::from_raw_parts(data.wrapping_add(taken), part),
+            );
             taken += part;
             if taken == len {
                 break;
@@ -594,6 +667,10 @@ unsafe extern "C" fn on_close(context: *mut c_void, link: zext_link_t) {
         let _ = pipe
             .listener
             .compare_exchange(link, 0, Ordering::SeqCst, Ordering::SeqCst);
+        // Still paired, so the dialling end had not let it go first.
+        if pipe.ends[Side::Listening.index()].load(Ordering::SeqCst) == link {
+            pipe.listening.lock().unwrap().0.let_go = true;
+        }
     }
     pipe.unpair(ctx.side, link);
 }
