@@ -615,8 +615,8 @@ mod tests {
         Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(suffix).unwrap()).into(),
             }),
         }
     }
@@ -653,10 +653,10 @@ mod tests {
                 ..Push::default()
             };
             if let PushVariant::CodecZenohMsgPut(ref mut put) = push.body {
-                put.payload_len = Some(4);
+                put.payload_len = Some(4).into();
                 put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(b"21.0" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"21.0" as &[u8]).unwrap(),
                 };
             }
             NetworkMessage::Push(Box::new(
