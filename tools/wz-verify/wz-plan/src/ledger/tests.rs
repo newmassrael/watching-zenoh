@@ -776,3 +776,68 @@ fn ledger_a_quarantined_lane_runs_and_blocks_nothing() {
         "not a day of 2026"
     );
 }
+
+#[test]
+fn ledger_a_receipt_keeps_the_host_and_retries_bx_said() {
+    let tmp = TempDir::new("wz-plan-ledger-").expect("a temporary directory");
+    let root = tmp.path.clone();
+    let repo = Repo {
+        _tmp: tmp,
+        root: root.clone(),
+        scratch: TempDir::new("wz-plan-scratch-").expect("scratch"),
+        seq: Cell::new(0),
+    };
+    let mut lanes = FakeDigest {
+        root: root.clone(),
+        spec: vec![("A", "D", "a.txt"), ("B", "D", "b.txt")],
+        reads: vec![],
+        tiers: vec![],
+        opaque: vec![],
+    };
+    git(&root, &["init", "-q", "-b", "main"], true).expect("init");
+    repo.put("a.txt", "0\n");
+    repo.put("b.txt", "0\n");
+    let head = repo.commit("base");
+    let path = repo.scratch.path.join("results.jsonl");
+    std::fs::write(
+        &path,
+        concat!(
+            "{\"name\": \"A\", \"exit\": 0, \"host\": \"m1\", \"retried\": 2}\n",
+            "{\"name\": \"B\", \"exit\": 0, \"host\": 7, \"retried\": true}\n",
+        ),
+    )
+    .expect("results");
+    let ids = vec!["A".to_string(), "B".to_string()];
+    let rc = record(
+        &root,
+        &mut lanes,
+        "changed",
+        &head,
+        &path,
+        &ids,
+        None,
+        &now(),
+        &mut |_| {},
+        &mut |_| {},
+    )
+    .expect("a record");
+    assert_eq!(rc, 0);
+    let fields = |lanes: &mut FakeDigest, id: &str| {
+        let digest = lanes.digest(&head, id, None).expect("a digest");
+        let recs = receipts(&root, id, &digest).expect("receipts");
+        let rec = recs.last().cloned().expect("a receipt");
+        (rec.get("host").cloned(), rec.get("retried").cloned())
+    };
+    // Red when the receipt drops the machine or the retries bx said, as gate_ledger.py keeps them.
+    assert_eq!(
+        fields(&mut lanes, "A"),
+        (Some(J::s("m1")), Some(J::Int(2))),
+        "the host and the retries bx said are kept"
+    );
+    // Red when a value of the wrong type is kept: a host is a name, retries a count.
+    assert_eq!(
+        fields(&mut lanes, "B"),
+        (Some(J::Null), Some(J::Null)),
+        "a host that is no name and retries that are no count are kept as null"
+    );
+}
