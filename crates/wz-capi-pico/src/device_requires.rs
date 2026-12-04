@@ -291,10 +291,13 @@ fn refused_reading(why: wz_capi_coop::locator_text::DialRefused) -> Refused {
     use wz_capi_coop::locator_text::DialRefused;
     let reason = match why {
         DialRefused::PeerNamedByAddress => {
-            "a tls/ or ws/ link names its peer by the address it \
-             dials, so no host name is dialled over it"
+            "a ws/ link names its peer by the address it dials, so no \
+             host name is dialled over it"
         }
-        DialRefused::NoResolver => "the build's network has no resolver for a host name",
+        DialRefused::NoResolver => {
+            "this platform has no resolver to turn a host name into an \
+             address, so it dials addresses alone"
+        }
         _ => "the engine reads no address it can open in an endpoint",
     };
     (crate::result::Z_ERR_TRANSPORT_OPEN_FAILED, reason)
@@ -551,9 +554,14 @@ mod tests {
             Err(refused_reading(DialRefused::BadAddress)),
             "the policy on reads no address in 127.1"
         );
-        let (code, reason) = read("tls/router.example:7447", OFF).unwrap_err();
-        assert_eq!(code, crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
-        assert!(reason.contains("by the address"), "{reason}");
+        // A `tls/` name is resolved as a `tcp/` one is, its channel checking the name written.
+        assert_eq!(
+            read("tls/router.example:7447", OFF),
+            Ok(Ok(Endpoint::Ip {
+                proto: Proto::Tls,
+                named: true,
+            }))
+        );
         for (why, words) in [
             (DialRefused::NoResolver, "no resolver"),
             (DialRefused::PeerNamedByAddress, "by the address"),

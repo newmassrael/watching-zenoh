@@ -35,6 +35,7 @@ use crate::session_drive::{
     OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
     WaitOn,
 };
+use crate::stream_link::DialPeer;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
@@ -836,11 +837,23 @@ where
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE)
+    }
+
+    // The chosen stack's dial is handed the endpoint it reaches.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
         match self {
-            Self::Left(links) => links.begin_initiator(to).map(EitherDial::Left),
-            Self::Right(links) => links.begin_initiator(to).map(EitherDial::Right),
+            Self::Left(links) => links.begin_initiator_for(to, peer).map(EitherDial::Left),
+            Self::Right(links) => links.begin_initiator_for(to, peer).map(EitherDial::Right),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.program.begin_initiator(to).map(EitherDial::Right),
+            Self::Both(both) => both
+                .program
+                .begin_initiator_for(to, peer)
+                .map(EitherDial::Right),
         }
     }
 
@@ -849,25 +862,26 @@ where
         &self,
         earlier: &Self::Dial,
         to: Locator,
+        peer: DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
         match (self, earlier) {
-            (Self::Left(links), EitherDial::Left(earlier)) => {
-                links.begin_initiator_as(earlier, to).map(EitherDial::Left)
-            }
-            (Self::Right(links), EitherDial::Right(earlier)) => {
-                links.begin_initiator_as(earlier, to).map(EitherDial::Right)
-            }
+            (Self::Left(links), EitherDial::Left(earlier)) => links
+                .begin_initiator_as(earlier, to, peer)
+                .map(EitherDial::Left),
+            (Self::Right(links), EitherDial::Right(earlier)) => links
+                .begin_initiator_as(earlier, to, peer)
+                .map(EitherDial::Right),
             #[cfg(feature = "link-settings")]
             (Self::Both(both), EitherDial::Left(earlier)) => both
                 .system
-                .begin_initiator_as(earlier, to)
+                .begin_initiator_as(earlier, to, peer)
                 .map(EitherDial::Left),
             #[cfg(feature = "link-settings")]
             (Self::Both(both), EitherDial::Right(earlier)) => both
                 .program
-                .begin_initiator_as(earlier, to)
+                .begin_initiator_as(earlier, to, peer)
                 .map(EitherDial::Right),
-            _ => self.begin_initiator(to),
+            _ => self.begin_initiator_for(to, peer),
         }
     }
 
@@ -1726,7 +1740,7 @@ mod tests {
                 "the program's transport refuses every dial"
             );
             assert!(matches!(
-                links.begin_initiator_as(&begun.pending, Locator::udp(AT)),
+                links.begin_initiator_as(&begun.pending, Locator::udp(AT), DialPeer::of(endpoint)),
                 Ok(EitherDial::Left(_))
             ));
             assert!(matches!(

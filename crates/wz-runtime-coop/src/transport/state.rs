@@ -862,7 +862,9 @@ impl<T: TransportFaces> TransportState<T> {
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
-        let FaceRead { role, input } = self.links.read_face(rows, at, id, now_us, answer, dialled);
+        let FaceRead { role, input } =
+            self.links
+                .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
         let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
@@ -1054,7 +1056,7 @@ impl<T: TransportFaces> TransportState<T> {
         row: usize,
     ) -> Result<AnswerOf<T>, Refusal> {
         let begun = self.begin_dial(self.endpoints.dial_text(row))?;
-        Ok(self.links.ask_dial(faces, at, begun))
+        Ok(self.links.ask_dial(faces, at, begun, row, &self.endpoints))
     }
 
     /// The link a dial of `endpoint` answered with, or why it is none: the endpoint and the

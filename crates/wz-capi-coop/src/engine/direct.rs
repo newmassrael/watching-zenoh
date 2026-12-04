@@ -3519,10 +3519,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectFace<L, C> 
         session: &mut SessionState<FaceRec<C, L>>,
     ) -> Option<LinkInput> {
         let at = self.at();
-        let (answer, endpoint) = half
-            .transport
-            .links
-            .answer_face_dial(&mut session.faces, at)?;
+        let transport = &mut half.transport;
+        let (answer, endpoint) =
+            transport
+                .links
+                .answer_face_dial(&mut session.faces, at, &transport.endpoints)?;
         Some(match answer {
             // The made link waits in the face's record for its handshake.
             Ok(opened) => {

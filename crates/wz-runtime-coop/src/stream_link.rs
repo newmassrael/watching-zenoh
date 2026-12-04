@@ -233,6 +233,40 @@ pub trait StreamSocket: Sized {
     }
 }
 
+/// Who a dial reaches besides the address it connects to: the endpoint whose dial it is, as the
+/// session's row of endpoints wrote it, and through it the host name that endpoint names. A dial
+/// of one of a host's addresses is still a dial of that host, so a secure channel checks the
+/// server's certificate against the name written and sends it, as zenoh-pico's does with the host
+/// of its locator (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `mbedret = mbedtls_ssl_set_hostname(&sock->_tls_ctx->_ssl, hostname);`), and finds the
+/// material of the endpoint and not of whichever endpoint shares its address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DialPeer<'a> {
+    endpoint: &'a str,
+}
+
+impl<'a> DialPeer<'a> {
+    /// A dial no endpoint of a session names: a link opened at an address alone.
+    pub const NONE: DialPeer<'static> = DialPeer { endpoint: "" };
+
+    /// The dial of `endpoint`, the text the session's row holds.
+    pub const fn of(endpoint: &'a str) -> Self {
+        Self { endpoint }
+    }
+
+    /// The endpoint dialled; empty for [`Self::NONE`].
+    pub fn endpoint(&self) -> &'a str {
+        self.endpoint
+    }
+
+    /// The host name the endpoint names, read as the dial reads it for the resolver
+    /// (`crate::locator_text::dial_host_name`): `None` for an endpoint that names an address, so
+    /// a dial of it checks the address it connects to.
+    pub fn host_name(&self) -> Option<&'a str> {
+        crate::locator_text::dial_host_name(self.endpoint)
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
@@ -252,6 +286,25 @@ pub trait StreamDial {
     /// without waiting makes it here, as [`Self::dial`] does, and its stream is made from the start.
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
         self.dial(to)
+    }
+
+    /// [`Self::dial`] of `to` as one address of `peer`, the endpoint the stack dials: what the
+    /// stack calls for every stream it dials. A stream that names no peer of its own (a plain
+    /// connection) is the dial of the address; a secure channel checks the server by the host
+    /// `peer` names, and takes the material of that endpoint.
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        let _ = peer;
+        self.dial(to)
+    }
+
+    /// [`Self::dial_started`] of `to` as one address of `peer`, as [`Self::dial_for`] is.
+    fn dial_started_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let _ = peer;
+        self.dial_started(to)
     }
 
     /// Whether the dial opens streams at all. A stack asks before it claims any buffer, so a

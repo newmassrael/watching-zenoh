@@ -1724,6 +1724,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_initiator(to).map(Into::into)
     }
 
+    /// [`Self::begin_initiator`] of `to` as one address of `peer`, the endpoint a dial of the
+    /// session reaches (`crate::dial`): what every dial of an endpoint begins its link with. A
+    /// stack whose links name no peer of their own (a datagram, a plain stream) opens at the
+    /// address alone, the provided form; a stack that carries a secure channel hands `peer` to it,
+    /// which checks the server by the host the endpoint names and takes that endpoint's material,
+    /// and a stack that wraps another hands `peer` on.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        let _ = peer;
+        self.begin_initiator(to)
+    }
+
     /// A listener on `at`, which yields one link for each connection a peer opens to it. A stack
     /// that does not listen, or not for the locator's protocol, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack that never accepts a stream
@@ -1750,16 +1765,17 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
-    /// [`Self::begin_initiator`] at `to`, the next address of the host a dial that began as
+    /// [`Self::begin_initiator_for`] at `to`, the next address of `peer`'s host a dial that began as
     /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
-    /// more than one. The provided form is [`Self::begin_initiator`].
+    /// more than one. The provided form is [`Self::begin_initiator_for`].
     fn begin_initiator_as(
         &self,
         earlier: &Self::Dial,
         to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
         let _ = earlier;
-        self.begin_initiator(to)
+        self.begin_initiator_for(to, peer)
     }
 
     /// The dial of `endpoint` (`crate::dial`) over the stack a link stated to ride `carrier`
