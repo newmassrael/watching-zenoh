@@ -4474,22 +4474,21 @@ mod tests {
         /// An `InitSyn` header and a byte: what opens a session.
         const SYN: &[u8] = &[0x01, 0x09];
 
+        /// The listener the tests open links with, its links' sockets placed as its stack states.
+        type Listener = IpUdpListener<
+            Inbox,
+            NoStream,
+            NoStream,
+            IpSockets<Inbox, NoDial, NoDial, OneTask>,
+            OneTask,
+            OwnedOpenSet,
+        >;
+
         /// A listener over a fresh [`Inbox`], with the queue the test fills and what was sent:
         /// counted for one task and held by their sinks, as the links it opens (`OwnedHeapLink`)
         /// are, its port over rows of two peers and slots enough for one peer's whole backlog beside
         /// the slot read into.
-        fn listener() -> (
-            IpUdpListener<
-                Inbox,
-                NoStream,
-                NoStream,
-                IpSockets<Inbox, NoDial, NoDial, OneTask>,
-                OneTask,
-                OwnedOpenSet,
-            >,
-            Queue,
-            Sent,
-        ) {
+        fn listener() -> (Listener, Queue, Sent) {
             let queued = Queue::default();
             let sent = Sent::default();
             let socket = Inbox {
