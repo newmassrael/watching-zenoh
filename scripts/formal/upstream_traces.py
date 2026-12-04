@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -485,8 +486,13 @@ class Stage:
         log = self.out / "tcpdump.log"
         with open(log, "wb") as sink:
             # Ubuntu's tcpdump profile lets it write only names ending in .pcap.
+            # -Z: tcpdump otherwise drops to its own `tcpdump` account, which
+            # the sandbox's user namespace does not map, so the open of the
+            # capture file is refused; it stays the account that runs the lane
+            # (as scripts/kit-lane.sh does).
             self.capture = subprocess.Popen(
                 ["tcpdump", "-i", "lo", "-n", "-U", "-s", "0",
+                 "-Z", pwd.getpwuid(os.getuid()).pw_name,
                  "-w", str(self.out / "capture.pcap"), "tcp or udp"],
                 stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + READY_BOUND_S
