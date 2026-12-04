@@ -3594,11 +3594,17 @@ unsafe fn segment_sender() -> wz_capi_pico::segment_sender::zext_owned_segment_s
 #[cfg(feature = "transfer-sender")]
 unsafe fn transfer_sender() -> wz_capi_pico::transfer_sender::zext_owned_transfer_sender_t {
     use wz_capi_pico::e2e_sender::{
-        zext_e2e_sender_move, zext_e2e_sender_new, zext_owned_e2e_sender_t,
+        zext_e2e_sender_move, zext_e2e_sender_new, zext_e2e_sender_options_t,
+        zext_owned_e2e_sender_t, ZEXT_E2E_ROLLOVER_WRAP,
     };
     use wz_capi_pico::transfer_sender::{
         zext_owned_transfer_sender_t, zext_transfer_sender_new, zext_transfer_sender_options_t,
         ZEXT_TRANSFER_ROLLOVER_RESTART,
+    };
+    // The one-byte counter is spent after 256 frames, and the bench puts many times that.
+    let counting = zext_e2e_sender_options_t {
+        rollover: ZEXT_E2E_ROLLOVER_WRAP,
+        ..Default::default()
     };
     let mut protection: zext_owned_e2e_sender_t = std::mem::zeroed();
     assert_eq!(
@@ -3606,7 +3612,7 @@ unsafe fn transfer_sender() -> wz_capi_pico::transfer_sender::zext_owned_transfe
             &mut protection,
             TRANSFER_PROTECTION.as_ptr(),
             c"{}".as_ptr(),
-            std::ptr::null(),
+            &counting,
             std::ptr::null_mut(),
         ),
         Z_OK,
