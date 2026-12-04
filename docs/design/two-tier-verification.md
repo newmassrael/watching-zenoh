@@ -200,5 +200,6 @@ declaring its inputs is what moves it back.
 4. `verify-once.sh --tier presubmit` as the landing default: the compile shapes, then the lanes;
    `--plan` with the expected time of section 6, read by `unit_times.py`, and its `tiers`
    report of section 4.
-5. `two-tier-verification.bx-request.md`: a receipt and cache the fleet shares, scheduling by
-   measured duration, and a command that prints the estimates.
+5. `two-tier-verification.bx-request.md`: a command that prints bx's estimates, timings rows
+   that say how a run ended, and verdicts kept in the fleet under the caller's digest. Scheduling
+   by measured duration is built in bx (RFC 0046 section 9) and asked nothing.
