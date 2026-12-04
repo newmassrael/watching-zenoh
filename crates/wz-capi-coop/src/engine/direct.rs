@@ -6075,7 +6075,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// a test. Every taker of a read slot sits in the seat (the read, the open, the close), so no
     /// other holds it: a debug build fails a take that finds it held, which a release build waits
     /// out.
-    #[cfg(any(not(wz_leaders), feature = "listen", feature = "group"))]
+    #[cfg(any(not(wz_leaders), feature = "group"))]
     #[inline(always)]
     fn seat_slot<'f>(
         &self,
