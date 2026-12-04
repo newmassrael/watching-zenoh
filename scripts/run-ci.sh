@@ -20970,7 +20970,7 @@ layer_e_ap_demo_round_trip() {
         coop_features="$(python3 scripts/lib/wz_config.py --features pico --engine coop \
             "$reference_header")" || return 1
         reference_env="$(python3 scripts/lib/wz_config.py --env pico "$reference_header")" || return 1
-        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features,tls-mbedtls")"
+        read -ra coop_lib_args <<< "$(pico_lib_args "$coop_features")"
         # shellcheck disable=SC2086 # the cargo arguments, policies and limits are words on purpose
         (cd crates && env $reference_env cargo build -p wz-capi-pico-lib "${coop_lib_args[@]}" \
             $nostd_args --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-pico-coop" --quiet) || return 1
