@@ -2389,7 +2389,7 @@ pub mod common {
         assert!(
             path.is_file(),
             "unixpipe-enabled zenohd missing at {}; set WZ_ZENOHD_UNIXPIPE_BIN or run \
-             `ZENOHD_UNIXPIPE=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh` first",
+             `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` first",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2454,7 +2454,7 @@ pub mod common {
             "WZ_ZENOHD_SHM_REQUIRE is set and {} is absent. This job provisions the \
              shared-memory zenoh oracle, so its absence is a provisioning regression and \
              not a reason to skip: every leg that needs it would otherwise return early \
-             and report `ok`. Build it with `ZENOHD_SHM=1 ZENOHD_ALLOW_CLONE=1 bash \
+             and report `ok`. Build it with `ZENOHD_SHM=1 bash \
              scripts/build-zenohd.sh`.",
             path.display()
         );
@@ -2499,7 +2499,7 @@ pub mod common {
         assert!(
             path.is_file(),
             "vsock-enabled zenohd missing at {}; set WZ_ZENOHD_VSOCK_BIN or run \
-             `ZENOHD_VSOCK=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh` first",
+             `ZENOHD_VSOCK=1 scripts/build-zenohd.sh` first",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock
@@ -2530,7 +2530,7 @@ pub mod common {
         assert!(
             path.is_file(),
             "stats-enabled zenohd missing at {}; set WZ_ZENOHD_STATS_BIN or run \
-             `ZENOHD_STATS=1 ZENOHD_ALLOW_CLONE=1 scripts/build-zenohd.sh` first",
+             `ZENOHD_STATS=1 scripts/build-zenohd.sh` first",
             path.display()
         );
         // Built by the same script from the same pinned checkout as the stock

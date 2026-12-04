@@ -186,7 +186,7 @@ def names_the_pin(tree: pathlib.Path, pin: str) -> bool:
 
 
 def build_command(env_var: str | None) -> tuple[list[str], dict[str, str]]:
-    env = {"ZENOHD_ALLOW_CLONE": "1"}
+    env: dict[str, str] = {}
     if env_var:
         env[env_var] = "1"
     return (["bash", str(g.BUILD_SCRIPT)], env)
@@ -337,9 +337,9 @@ def selftest() -> int:
         print("selftest FAIL: a new variant was not derived: %s" % grown)
         return 1
 
-    # ── the build command carries the variant AND the clone opt-in ─────
+    # ── the build command carries the variant and nothing else ─────────
     argv, env = build_command("ZENOHD_UNIXPIPE")
-    if env.get("ZENOHD_UNIXPIPE") != "1" or env.get("ZENOHD_ALLOW_CLONE") != "1":
+    if env != {"ZENOHD_UNIXPIPE": "1"}:
         print("selftest FAIL: build env is %s" % env)
         return 1
     if "ZENOHD_UNIXPIPE" in build_command(None)[1]:

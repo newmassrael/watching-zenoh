@@ -5037,8 +5037,8 @@ fn upstream_default_config_document() -> String {
         panic!(
             "upstream's DEFAULT_CONFIG.json5 is not at {} ({e}); it is installed \
              beside zenohd by `scripts/build-zenohd.sh` from a SOURCE tree -- \
-             re-provision with ZENOHD_ALLOW_CLONE=1, or point ZENOHD_SRC at a \
-             zenoh checkout",
+             re-provision it, or point ZENOHD_SRC at a zenoh \
+             checkout that names the pin",
             path.display()
         )
     })
