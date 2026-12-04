@@ -168,7 +168,7 @@ fn received<D: SessionDatagramLink>(link: &D) -> Option<Vec<u8>> {
     got
 }
 
-type Link = IpDriver;
+type Link = IpDriverOf<NoDatagram, Dial>;
 
 static DIAL_RX: ByteCells<512, 1> = ByteCells::new();
 static DIAL_TX: ByteCells<64, 1> = ByteCells::new();
@@ -260,7 +260,7 @@ fn a_ws_end_the_stack_cannot_reach_is_refused_and_keeps_nothing() {
     let mut no_stream =
         IpStack::<NoDatagram, NoDial>::new(NODE, &UNREACHED_RX, &UNREACHED_TX, NoDial)
             .with_ws(Source(Rc::clone(&clock)));
-    let none: Result<IpDriver, _> = no_stream.bind(Locator::ws(ROUTER));
+    let none: Result<IpDriver<_>, _> = no_stream.bind(Locator::ws(ROUTER));
     assert!(matches!(none, Err(LinkOpenError::Unsupported)));
 
     let net = Net::new(&clock);

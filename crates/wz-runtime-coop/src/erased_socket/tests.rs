@@ -178,8 +178,8 @@ fn port(name: &'static str, mark: u8, journal: &Journal, drops: &Rc<Cell<u32>>) 
     }
 }
 
-/// The words of every test's place: room for either test socket.
-const WORDS: usize = 8;
+/// Every test's place: room for either test socket, as a composer states it.
+type Place = OneOf<Probe, Port>;
 
 /// A socket held is dropped once, when its place goes, by the table of its own type: a stream
 /// and a datagram socket each, and neither by the other's. Turned red by a drop the table does
@@ -188,8 +188,8 @@ const WORDS: usize = 8;
 fn a_socket_is_dropped_once_by_the_table_of_its_type() {
     let journal = Journal::default();
     let (stream_drops, port_drops) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-    let stream = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &stream_drops));
-    let datagram = ErasedSocket::<WORDS>::datagram(port("p", 4, &journal, &port_drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &stream_drops));
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &port_drops));
     assert_eq!(
         (stream_drops.get(), port_drops.get()),
         (0, 0),
@@ -209,9 +209,9 @@ fn a_socket_is_dropped_once_by_the_table_of_its_type() {
 fn each_call_reaches_the_socket_it_was_made_for() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let mut a = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &drops));
-    let b = ErasedSocket::<WORDS>::stream(Probe::new("b", 5, &journal, &drops));
-    let p = ErasedSocket::<WORDS>::datagram(port("p", 9, &journal, &drops));
+    let mut a = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
+    let b = ErasedSocket::<Place>::stream(Probe::new("b", 5, &journal, &drops));
+    let p = ErasedSocket::<Place>::datagram(port("p", 9, &journal, &drops));
     assert_eq!((a.flow(), p.flow()), (Flow::Stream, Flow::Datagram));
 
     assert_eq!(a.write(b"0123456789"), Ok(3));
@@ -264,8 +264,8 @@ fn each_call_reaches_the_socket_it_was_made_for() {
 fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() {
     let journal = Journal::default();
     let drops = Rc::new(Cell::new(0));
-    let stream = ErasedSocket::<WORDS>::stream(Probe::new("a", 3, &journal, &drops));
-    let datagram = ErasedSocket::<WORDS>::datagram(port("p", 4, &journal, &drops));
+    let stream = ErasedSocket::<Place>::stream(Probe::new("a", 3, &journal, &drops));
+    let datagram = ErasedSocket::<Place>::datagram(port("p", 4, &journal, &drops));
     assert_eq!(
         stream.write(b""),
         Err(SocketFault {
@@ -294,16 +294,16 @@ fn a_failure_carries_the_cause_its_socket_names_and_the_other_flow_is_refused() 
     assert!(journal.borrow().is_empty(), "no socket was asked");
 }
 
-/// A socket fits its words only when it is no longer and no more aligned than they are: what
+/// A socket fits its place only when it is no longer and no more aligned than the place is: what
 /// the place's compile-time check reads. Turned red by a check that reads the length alone.
 #[test]
-fn a_socket_fits_its_words_only_when_no_longer_and_no_more_aligned() {
+fn a_socket_fits_its_place_only_when_no_longer_and_no_more_aligned() {
     #[repr(align(16))]
     struct Wide(#[allow(dead_code)] u8);
-    assert!(ErasedSocket::<2>::fits::<[usize; 2]>());
-    assert!(!ErasedSocket::<2>::fits::<[usize; 3]>());
-    assert!(!ErasedSocket::<4>::fits::<Wide>());
-    assert!(ErasedSocket::<WORDS>::fits::<Probe>() && ErasedSocket::<WORDS>::fits::<Port>());
+    assert!(ErasedSocket::<[usize; 2]>::fits::<[usize; 2]>());
+    assert!(!ErasedSocket::<[usize; 2]>::fits::<[usize; 3]>());
+    assert!(!ErasedSocket::<[usize; 4]>::fits::<Wide>());
+    assert!(ErasedSocket::<Place>::fits::<Probe>() && ErasedSocket::<Place>::fits::<Port>());
 }
 
 /// A socket held with atomic flags may cross threads (`Send` and `Sync`, checked at compile time by
@@ -333,31 +333,34 @@ fn a_socket_held_with_atomic_flags_crosses_threads_and_moves_with_its_place() {
         fn shutdown(&self) {}
     }
     fn crosses<T: Send + Sync>() {}
-    crosses::<ErasedSocket<WORDS, AtomicBool>>();
+    crosses::<ErasedSocket<Place, AtomicBool>>();
 
     let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let held = ErasedSocket::<WORDS, AtomicBool>::stream(Shared(writes.clone()));
+    let held = ErasedSocket::<Place, AtomicBool>::stream(Shared(writes.clone()));
     let moved = std::boxed::Box::new(held);
     assert_eq!(moved.write(b"abc"), Ok(3));
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
-/// The place a link holds its socket in is the fewest words that hold both a platform's socket and
-/// a stream layered over one, on this target's width of a word. Turned red by a place of a fixed
-/// number of bytes, which the layered stream outgrows on a target of 64-bit words, or by one a
-/// word larger than both need.
+/// The place of either of two sockets is as long as the longer and as aligned as the more aligned,
+/// no more: each fits it, and a socket a byte longer than the longer, or aligned past both, does
+/// not. Turned red by a place that sums its sockets, or that keeps the alignment of the first.
 #[test]
-fn the_socket_place_holds_a_platform_socket_and_a_stream_layered_over_one() {
-    let word = core::mem::size_of::<usize>();
-    let needed = PLATFORM_SOCKET_BYTES.max(core::mem::size_of::<LayeredStream>());
-    std::eprintln!("socket place: {} bytes", SOCKET_WORDS * word);
-    assert!(SOCKET_WORDS * word >= needed, "the place holds both");
-    assert!(
-        (SOCKET_WORDS - 1) * word < needed,
-        "no word more than both need"
+fn the_place_of_one_of_two_sockets_is_the_longer_and_the_more_aligned() {
+    #[repr(align(16))]
+    struct Wide(#[allow(dead_code)] [u8; 16]);
+    #[repr(align(32))]
+    struct Wider(#[allow(dead_code)] u8);
+    type Either = OneOf<[u8; 40], Wide>;
+    assert_eq!(core::mem::size_of::<Either>(), 48);
+    assert_eq!(core::mem::align_of::<Either>(), 16);
+    assert!(ErasedSocket::<Either>::fits::<[u8; 40]>() && ErasedSocket::<Either>::fits::<Wide>());
+    assert!(ErasedSocket::<Either>::fits::<[u8; 48]>());
+    assert!(!ErasedSocket::<Either>::fits::<[u8; 49]>());
+    assert!(!ErasedSocket::<Either>::fits::<Wider>());
+    assert_eq!(
+        core::mem::size_of::<OneOf<[u16; 3], OneOf<[u8; 5], u8>>>(),
+        6,
+        "a nested place is the longest of the three"
     );
-    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<LayeredStream>());
-    assert!(ErasedSocket::<SOCKET_WORDS>::fits::<
-        [u8; PLATFORM_SOCKET_BYTES],
-    >());
 }

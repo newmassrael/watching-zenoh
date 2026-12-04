@@ -791,7 +791,8 @@ mod tests {
             let named = crate::net::wait_on(near.fd);
             assert!(named.is_some(), "CONTROL: an opened stream names its descriptor");
             let tx: TxRegion = TxRegion::heap(2, 2048);
-            let link = link_over(near, RxRegion::own(std::vec![0u8; 4096]), tx).waited_by_owner();
+            let link = link_over::<_, PosixTcpSocket, _>(near, RxRegion::own(std::vec![0u8; 4096]), tx)
+                .waited_by_owner();
             assert_eq!(link.input_wait(), named);
         }
     }
@@ -830,7 +831,8 @@ mod tests {
 
             let (near, mut far) = pair();
             let link =
-                StreamDriver::with_buffers(near, 4096, TxRegion::heap(2, 2048)).waited_by_owner();
+                StreamDriver::<PosixTcpSocket>::with_buffers(near, 4096, TxRegion::heap(2, 2048))
+                    .waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
 

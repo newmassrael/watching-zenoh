@@ -624,7 +624,11 @@ mod tests {
         let stream = dial(link)
             .dial(SocketAddr::from(([127, 0, 0, 1], 47_303)))
             .expect("dial");
-        let driver = StreamDriver::with_buffers(stream, 2_048, TxRegion::heap(2, 2_048));
+        let driver = StreamDriver::<LwipTcpStream<&'static LwipLink, RX>>::with_buffers(
+            stream,
+            2_048,
+            TxRegion::heap(2, 2_048),
+        );
 
         let batch = [7u8; 300];
         assert!(matches!(
@@ -686,8 +690,10 @@ mod tests {
             SocketAddr::from(([127, 0, 0, 1], dialled_port))
         );
 
-        let client = StreamDriver::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048));
-        let server = StreamDriver::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048));
+        type Stream = LwipTcpStream<&'static LwipLink, RX>;
+        let client = StreamDriver::<Stream>::with_buffers(dialled, 2_048, TxRegion::heap(2, 2_048));
+        let server =
+            StreamDriver::<Stream>::with_buffers(accepted, 2_048, TxRegion::heap(2, 2_048));
 
         fn carry(
             from: &impl BoxedLinkDriver,

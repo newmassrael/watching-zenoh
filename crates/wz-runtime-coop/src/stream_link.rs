@@ -62,7 +62,7 @@ use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
 use crate::atomic::{AtomicU8, Ordering};
-use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault, SOCKET_WORDS};
+use crate::erased_socket::{ErasedSocket, HoldsSocket, SocketFault};
 use crate::link_storage::{RxRegion, RxStore, TxRegion};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -443,9 +443,9 @@ impl<'a> StreamEnds<'a> {
     }
 }
 
-/// The link a stack holds over the connected `socket`, receiving into `rx` and building its
-/// frames in `tx`.
-pub fn link_over<S, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamDriver<C>
+/// The link a stack holds over the connected `socket` in the place `P`, receiving into `rx` and
+/// building its frames in `tx`.
+pub fn link_over<S, P, C>(socket: S, rx: RxRegion<C>, tx: TxRegion<C>) -> StreamDriver<P, C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
@@ -455,12 +455,12 @@ where
 
 /// [`link_over`] written in `place`, where the link stays, and lent
 /// ([`StreamDriver::framed_in`]).
-pub fn link_over_in<S, C>(
-    place: &mut MaybeUninit<StreamDriver<C>>,
+pub fn link_over_in<S, P, C>(
+    place: &mut MaybeUninit<StreamDriver<P, C>>,
     socket: S,
     rx: RxRegion<C>,
     tx: TxRegion<C>,
-) -> &mut StreamDriver<C>
+) -> &mut StreamDriver<P, C>
 where
     S: StreamSocket + 'static,
     C: CellFlag + HoldsSocket<S>,
@@ -816,10 +816,13 @@ fn front(held: &[u8], capacity: usize) -> Front {
 /// Who waits for the link's input is a fact of the link, set where the stack made it
 /// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
 /// writes what it owes and nothing else.
-pub struct StreamDriver<C: CellFlag = Cell<bool>> {
+///
+/// The socket is held in the place `P` its composer states ([`crate::erased_socket`]): every
+/// stream of the links that compose it, so one body of the driver serves them all.
+pub struct StreamDriver<P, C: CellFlag = Cell<bool>> {
     /// Dropped before the receive buffer (`rx`): a read the stream posted into the buffer
     /// ([`StreamSocket::read_posted`]) ends in the stream's drop, before its bytes go.
-    socket: ErasedSocket<SOCKET_WORDS, C>,
+    socket: ErasedSocket<P, C>,
     /// How batches lie on the stream.
     framing: StreamFraming,
     /// What the link's receive keeps ([`RxHalf`]).
@@ -1116,12 +1119,12 @@ impl<E: Copy> FirstError<E> {
     }
 }
 
-/// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
-/// are each lent by a table the image declares.
-pub type FixedStreamDriver = StreamDriver;
+/// The fixed-memory profile's driver over the sockets the place `P` holds: its receive buffer and
+/// the buffer its frames are built in are each lent by a table the image declares.
+pub type FixedStreamDriver<P> = StreamDriver<P>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl StreamDriver {
+impl<P> StreamDriver<P> {
     /// The link over `socket`, receiving a batch of up to `rx_capacity` bytes with its length (the
     /// largest zenoh negotiates is [`STREAM_RX_CAPACITY`]) and encoding into the slots of `tx`.
     pub fn with_buffers<S: StreamSocket + 'static>(
@@ -1133,7 +1136,7 @@ impl StreamDriver {
     }
 }
 
-impl<C: CellFlag> StreamDriver<C> {
+impl<P, C: CellFlag> StreamDriver<P, C> {
     /// The link over the connected `socket`, receiving into `rx_buf` and building its frames in
     /// `tx`.
     pub fn over<S: StreamSocket + 'static>(socket: S, rx_buf: RxRegion<C>, tx: TxRegion<C>) -> Self
@@ -1820,7 +1823,7 @@ impl<C: CellFlag> StreamDriver<C> {
 // entries directly while this driver's table holds them too (the copying send reads four of them,
 // `crate::link_storage::copied_send`): each entry with more than a field to read is out of line
 // there, so the test calls the body the table holds and copies none of it in.
-impl<C: CellFlag> BoxedLinkDriver for StreamDriver<C> {
+impl<P, C: CellFlag> BoxedLinkDriver for StreamDriver<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
@@ -2005,7 +2008,7 @@ impl<C: CellFlag> BoxedLinkDriver for StreamDriver<C> {
     }
 }
 
-impl<C: CellFlag> SessionDatagramLink for StreamDriver<C> {
+impl<P, C: CellFlag> SessionDatagramLink for StreamDriver<P, C> {
     fn service(&self) {
         // What the link owes the stream is written as far as the stream takes it, every step, unless
         // a send holds the send half now: that send writes it, and the read does not wait for it.
@@ -2124,6 +2127,12 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
     use wz_session_core::link::LinkEndsText;
+
+    /// The place of the tests' links: each stream they hold one in, as a composer states it.
+    type Tested = crate::erased_socket::OneOf<Pipe, Posting>;
+
+    /// The driver the tests make, over the streams of [`Tested`].
+    type StreamDriver = super::StreamDriver<Tested>;
 
     /// A secure channel reports the connection's two addresses under its own protocol, which a
     /// row names as it names any IP end. Turned red by ends that keep the connection's protocol,
@@ -2537,7 +2546,7 @@ mod tests {
         slotted(2, 32)
     }
 
-    impl StreamDriver<Cell<bool>> {
+    impl<P> super::StreamDriver<P> {
         /// The test's socket the link holds, read as the type it was placed as.
         fn held<S: 'static>(&self) -> &S {
             self.socket.peek::<S>()
@@ -4770,7 +4779,7 @@ mod tests {
             }
         }
 
-        type Heap = StreamDriver;
+        type Heap = StreamDriver<Pipe>;
 
         /// A session whose frames each leave at once (no batch window), with the waits above.
         fn params() -> SessionInitParams {
@@ -4807,7 +4816,7 @@ mod tests {
         /// A link that keeps what its stream did not take, as one no stack tells otherwise is.
         #[cfg(feature = "tx-stream-owed")]
         fn link() -> crate::link_cells::CellRc<Heap> {
-            crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
+            crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
@@ -4818,7 +4827,7 @@ mod tests {
         /// [`link`]'s link writing each frame whole: told the `tx-stream-owed` policy off, as
         /// every link of a build without it is.
         fn whole_link() -> crate::link_cells::CellRc<Heap> {
-            let driver = StreamDriver::with_buffers(
+            let driver = Heap::with_buffers(
                 Pipe::<false>::default(),
                 STREAM_RX_CAPACITY,
                 TxRegion::heap(4, 2048),
@@ -5022,7 +5031,7 @@ mod tests {
             use wz_session_core::link::STREAM_BATCH_LENGTH_BYTES;
             let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
             let (actions, held) = owned(
-                crate::link_cells::CellRc::try_boxed(StreamDriver::with_buffers(
+                crate::link_cells::CellRc::try_boxed(Heap::with_buffers(
                     Pipe::<false>::default(),
                     STREAM_RX_CAPACITY,
                     TxRegion::for_link(0, 0, 1024 + STREAM_BATCH_LENGTH_BYTES),

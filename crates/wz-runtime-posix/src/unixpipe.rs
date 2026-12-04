@@ -277,7 +277,7 @@ wz_runtime_coop::with_heap_link_seams! {
     /// count its handles as `N` does: the kind a closed set of links they wrap places as one of
     /// its own.
     pub type PosixUnixpipeLink<N = wz_runtime_coop::link_cells::OneTask> =
-        wz_runtime_coop::unixpipe_link::PipeDriver<N>;
+        wz_runtime_coop::unixpipe_link::PipeDriver<PosixFifo, N>;
 }
 
 #[cfg(test)]

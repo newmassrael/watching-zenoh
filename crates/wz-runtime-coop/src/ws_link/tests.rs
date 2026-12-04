@@ -68,7 +68,7 @@ impl StreamSocket for Pipe {
     fn shutdown(&self) {}
 }
 
-type Link = StreamDriver<Cell<bool>>;
+type Link = StreamDriver<Pipe>;
 
 fn open(framing: WsFraming) -> (Link, Rc<Wire>) {
     let wire = Rc::new(Wire::default());

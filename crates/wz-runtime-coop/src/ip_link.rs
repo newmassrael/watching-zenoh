@@ -52,17 +52,18 @@ const ADDED: u8 = 3;
 ///
 /// In a build that listens on `udp/` the socket is a [`LinkSocket`](crate::udp_link::LinkSocket):
 /// a socket of its own, or a port's peer's share of the port, so the driver is one body for both
-/// kinds and a port's peer is no variant of its own.
-pub type UdpOf<N> = UdpDriver<<N as CountKind>::Flag>;
+/// kinds and a port's peer is no variant of its own. Its socket is held in the place `P`.
+pub type UdpOf<N, P> = UdpDriver<P, <N as CountKind>::Flag>;
 
 /// A stream link of [`IpLink`]: a `tcp/` link over a plain stream, a `tls/` one over a secure
-/// channel, the one driver whatever the socket.
-pub type StreamOf<N> = StreamDriver<<N as CountKind>::Flag>;
+/// channel, the one driver whatever the socket, held in the place `P`.
+pub type StreamOf<N, P> = StreamDriver<P, <N as CountKind>::Flag>;
 
 /// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
 /// session's handles: the variant is the protocol its dial or its port named, or the one kind of link `X` the set it is read
 /// through adds beside the stack's ([`Self::Added`]). One value in one cell, so a stack's links
-/// are one type and one table of each trait where they are read behind one.
+/// are one type and one table of each trait where they are read behind one. Every socket of the
+/// stack's variants is held in the place `P` the stack states for them (`IpLinks`' `P`).
 ///
 /// Laid out by its primitive representation (`repr(u8)`): each variant is a C struct of the tag
 /// and the variant's field, so the field of a variant of type `V` lies `align_of::<V>()` bytes
@@ -72,17 +73,17 @@ pub type StreamOf<N> = StreamDriver<<N as CountKind>::Flag>;
 // would put each link on the heap a second time, beside the cell the session lent it.
 #[allow(clippy::large_enum_variant)]
 #[repr(u8)]
-pub enum IpLink<N, X = NoLink>
+pub enum IpLink<N, P, X = NoLink>
 where
     N: CountKind,
 {
     /// A `udp/` link a dial or a port's acceptor opened, or, in a build that listens on `udp/`,
     /// the link of a peer a port told apart from the others.
-    Udp(UdpOf<N>) = UDP,
+    Udp(UdpOf<N, P>) = UDP,
     /// A `tcp/` link.
-    Tcp(StreamOf<N>) = TCP,
+    Tcp(StreamOf<N, P>) = TCP,
     /// A `tls/` link: the stream link over a secure channel.
-    Tls(StreamOf<N>) = TLS,
+    Tls(StreamOf<N, P>) = TLS,
     /// A link the stack does not open, of the kind the set it is read through adds
     /// ([`LinkSet::Added`]): made and placed by the set's composer ([`HoldsLink::hold`]), never
     /// one where the set adds [`NoLink`].
@@ -101,9 +102,10 @@ macro_rules! on_variant {
     };
 }
 
-impl<N, X> IpLink<N, X>
+impl<N, P, X> IpLink<N, P, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     /// The `udp/` link `make` writes in a cell of `cells` (the heap's when none is lent), as the
@@ -113,7 +115,7 @@ where
     pub(crate) fn open_udp<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<UdpOf<N>>) -> &mut UdpOf<N>,
+        make: impl FnOnce(&mut MaybeUninit<UdpOf<N, P>>) -> &mut UdpOf<N, P>,
     ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `UDP` is the discriminant of the variant whose field is a `UdpOf`.
         unsafe { Self::open_as::<_, F>(cells, fits, UDP, make) }
@@ -124,7 +126,7 @@ where
     pub(crate) fn open_tcp<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<StreamOf<N>>) -> &mut StreamOf<N>,
+        make: impl FnOnce(&mut MaybeUninit<StreamOf<N, P>>) -> &mut StreamOf<N, P>,
     ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `TCP` is the discriminant of the variant whose field is a `StreamOf`.
         unsafe { Self::open_as::<_, F>(cells, fits, TCP, make) }
@@ -135,7 +137,7 @@ where
     pub(crate) fn open_tls<F: LinkSet<N>>(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<StreamOf<N>>) -> &mut StreamOf<N>,
+        make: impl FnOnce(&mut MaybeUninit<StreamOf<N, P>>) -> &mut StreamOf<N, P>,
     ) -> Result<OpenedLink<F::Pump<Self>, N>, LinkOpenError> {
         // SAFETY: `TLS` is the discriminant of the variant whose field is a `StreamOf`.
         unsafe { Self::open_as::<_, F>(cells, fits, TLS, make) }
@@ -242,9 +244,10 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
 // Inline, every entry: the session's walk of a link's input (its turn, the read, the take of what
 // was read) reaches these at each message received, where a call would be paid per message; the
 // copy the table a face reads the link behind holds is not on that walk.
-impl<N, X> SessionDatagramLink for IpLink<N, X>
+impl<N, P, X> SessionDatagramLink for IpLink<N, P, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     fn service(&self) {
@@ -328,9 +331,10 @@ where
 // lets go of gives its slot back here) and reads its ends, its bounds and its close where it sets
 // it up or ends it, none of them on the walk of its input, and each carries a call instead of the
 // test and both variants. Left inline are the entries whose answer is the variant's alone.
-impl<N, X> BoxedLinkDriver for IpLink<N, X>
+impl<N, P, X> BoxedLinkDriver for IpLink<N, P, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
@@ -440,9 +444,10 @@ where
 /// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
 /// the session sends through and as a handle on the held link, which the composer reads it by.
 #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-impl<N, X, K> HoldsLink<X, N> for IpLink<N, AddedLink<X, K>>
+impl<N, P, X, K> HoldsLink<X, N> for IpLink<N, P, AddedLink<X, K>>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
@@ -476,9 +481,10 @@ where
 /// stack's link is in its cell, and handed back as the whole link the session sends through and as
 /// a handle on the variant's field, which the composer reads it by.
 #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
-impl<N, X> HoldsLink<X, N> for IpLink<N, X>
+impl<N, P, X> HoldsLink<X, N> for IpLink<N, P, X>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
 {
     unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
@@ -899,9 +905,10 @@ where
     heap_link::<V, N>(cells, fits)?.made(make)
 }
 
-impl<N, X, K> IpLink<N, AddedLink<X, K>>
+impl<N, P, X, K> IpLink<N, P, AddedLink<X, K>>
 where
     N: CountKind,
+    P: 'static,
     X: SessionDatagramLink + BoxedLinkDriver + 'static,
     K: AddedKinds,
 {
@@ -932,7 +939,7 @@ where
 
 /// The added link's `ws/` kind, when the link is one.
 #[cfg(feature = "ws")]
-pub(crate) fn ws_of<N, X, K>(link: &IpLink<N, AddedLink<X, K>>) -> Option<&K::Ws>
+pub(crate) fn ws_of<N, P, X, K>(link: &IpLink<N, P, AddedLink<X, K>>) -> Option<&K::Ws>
 where
     N: CountKind,
     K: AddedKinds,
@@ -945,7 +952,7 @@ where
 
 /// The added link's `serial/` kind, when the link is one.
 #[cfg(feature = "serial")]
-pub(crate) fn serial_of<N, X, K>(link: &IpLink<N, AddedLink<X, K>>) -> Option<&K::Serial>
+pub(crate) fn serial_of<N, P, X, K>(link: &IpLink<N, P, AddedLink<X, K>>) -> Option<&K::Serial>
 where
     N: CountKind,
     K: AddedKinds,
@@ -958,7 +965,7 @@ where
 
 /// The added link's `unixpipe/` kind, when the link is one.
 #[cfg(feature = "unixpipe")]
-pub(crate) fn pipe_of<N, X, K>(link: &IpLink<N, AddedLink<X, K>>) -> Option<&K::Pipe>
+pub(crate) fn pipe_of<N, P, X, K>(link: &IpLink<N, P, AddedLink<X, K>>) -> Option<&K::Pipe>
 where
     N: CountKind,
     K: AddedKinds,

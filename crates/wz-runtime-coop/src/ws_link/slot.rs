@@ -26,7 +26,7 @@ use wz_session_core::session_slot::SlotDriver;
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
-use crate::ip_stack::{named, opens_ipv6, IpDriver, IpStack};
+use crate::ip_stack::{named, opens_ipv6, IpDriver, IpDriverOf, IpStack, SlotSockets};
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
 use crate::stream_link::{StreamDial, StreamDriver, StreamFraming, StreamListen, StreamSocket};
@@ -88,7 +88,7 @@ where
     pub fn bind_initiator_in(
         &self,
         to: Locator,
-        out: &mut MaybeUninit<IpDriver>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(ws) => self.dial_ws_in(ws.at, out),
@@ -100,7 +100,7 @@ where
     fn dial_ws_in(
         &self,
         at: SocketAddr,
-        out: &mut MaybeUninit<IpDriver>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         if !D::CARRIED || (at.is_ipv6() && !D::IPV6) {
             return Err(LinkOpenError::Unsupported);
@@ -159,7 +159,7 @@ fn wait_ms(remaining_us: u64) -> c_int {
     c_int::try_from(ms).unwrap_or(c_int::MAX)
 }
 
-impl<U, D, L, W> Bind<IpDriver> for WsStack<U, D, L, W>
+impl<U, D, L, W> Bind<IpDriverOf<U, D, L>> for WsStack<U, D, L, W>
 where
     U: DatagramSocket + 'static,
     D: StreamDial,
@@ -170,7 +170,7 @@ where
 {
     const IPV6: bool = opens_ipv6::<U, D, L>();
 
-    fn bind(&mut self, to: Locator) -> Result<IpDriver, LinkOpenError> {
+    fn bind(&mut self, to: Locator) -> Result<IpDriverOf<U, D, L>, LinkOpenError> {
         let mut out = MaybeUninit::uninit();
         self.bind_initiator_in(to, &mut out)?;
         // SAFETY: `bind_initiator_in` answered `Ok`, so it wrote `out`.
@@ -180,7 +180,7 @@ where
     fn bind_in(
         &mut self,
         to: Locator,
-        out: &mut MaybeUninit<IpDriver>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
     }
@@ -195,11 +195,11 @@ where
     L::Stream: 'static,
     W: WsSource + 'static,
 {
-    type Driver = IpDriver;
-    type Pump = DriverPump<IpDriver>;
+    type Driver = IpDriverOf<U, D, L>;
+    type Pump = DriverPump<IpDriverOf<U, D, L>>;
     type Lane = ();
 
-    fn pump(&self, driver: SlotDriver<IpDriver>, _lane: Option<()>) -> Self::Pump {
+    fn pump(&self, driver: SlotDriver<IpDriverOf<U, D, L>>, _lane: Option<()>) -> Self::Pump {
         DriverPump(driver)
     }
 }
@@ -219,7 +219,8 @@ struct Handshake<P> {
 /// The accepting end of a `ws/` port of a [`WsStack`]: the listener, and a table of `H` rows,
 /// each a connection whose opening request is still to be answered. Made by
 /// [`WsStack::acceptor`]; it yields the same [`IpDriver`] a `ws/` dial does, the server's end of
-/// the link.
+/// the link, in the same place: the stream it accepts is the stack's plain stream and `L` its
+/// secure channel ([`SlotSockets`]).
 pub struct WsAcceptor<A: StreamListen, U, L, W, const H: usize> {
     listener: A,
     rx: &'static dyn ByteSource,
@@ -280,7 +281,8 @@ where
     }
 }
 
-impl<A, U, L, W, const H: usize> Accept<IpDriver> for WsAcceptor<A, U, L, W, H>
+impl<A, U, L, W, const H: usize> Accept<IpDriver<SlotSockets<U, A::Stream, L>>>
+    for WsAcceptor<A, U, L, W, H>
 where
     A: StreamListen,
     A::Stream: 'static,
@@ -291,7 +293,7 @@ where
     /// The server's end of the first link whose request is answered, `Ok(None)` while none is. A
     /// handshake that failed or ran past ten seconds is let go, its connection closed and its
     /// buffers back in the tables, and its row free for the next connection.
-    fn accept(&mut self) -> Result<Option<IpDriver>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<IpDriver<SlotSockets<U, A::Stream, L>>>, LinkOpenError> {
         self.take_next()?;
         let now = self.source.now_us();
         for row in &mut self.rows {
