@@ -514,4 +514,93 @@ mod tests {
             ][..]
         );
     }
+    /// A policy that turns on what a capability's code does admits `on` only in a build that
+    /// carries that code (the session core's `carries-<capability>`), and there exactly where the
+    /// domain the build states admits it (`STATED_DOMAIN`, generated beside the policy); `off`,
+    /// upstream's, is the whole domain of a build without it. Turned red by a domain that reads no
+    /// carrier (the default build, which states every value and carries none) or that leaves `on`
+    /// out of a build that carries it (the build with every `carries-*`).
+    #[test]
+    fn a_capabilitys_policy_admits_on_only_where_the_build_carries_it() {
+        macro_rules! carried {
+            ($policy:ident, $feature:literal) => {{
+                let carried = cfg!(feature = $feature);
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::On),
+                    carried && $policy::STATED_DOMAIN.contains($policy::On),
+                    "{}: on is admitted exactly where the build carries it",
+                    $feature
+                );
+                assert_eq!(
+                    $policy::DOMAIN.contains($policy::Off),
+                    !carried || $policy::STATED_DOMAIN.contains($policy::Off),
+                    "{}: off, upstream's, is the whole domain where the build does not carry it",
+                    $feature
+                );
+            }};
+        }
+        carried!(MulticastDeclarations, "carries-multicast-declarations");
+        carried!(LocalSubscriber, "carries-local-subscriber");
+        carried!(LocalQueryable, "carries-local-queryable");
+        carried!(AdvancedSourceRetention, "carries-advanced-source-retention");
+        carried!(AdvancedNodeClock, "carries-advanced-node-clock");
+        carried!(AdvancedTimeGrammar, "carries-advanced-time-grammar");
+        carried!(
+            AdvancedMissSelfRetract,
+            "carries-advanced-miss-self-retract"
+        );
+        carried!(ScoutGroupSocket, "carries-scout-group-socket");
+        carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
+        carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
+        carried!(TxProbe, "carries-tx-probe");
+        carried!(TxFragmentCredit, "carries-tx-fragment-credit");
+        carried!(TxHeldWait, "carries-tx-held-wait");
+        carried!(TxStreamOwed, "carries-tx-stream-owed");
+        carried!(DialInFlight, "carries-dial-in-flight");
+        carried!(DialAddressReader, "carries-dial-address-reader");
+        carried!(InterestFuture, "carries-interest-future");
+        carried!(InterestAnswer, "carries-interest-answer");
+        carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(MulticastSendHold, "carries-multicast-send-hold");
+        carried!(LinkAdmission, "carries-link-admission");
+        carried!(HandshakeRegions, "carries-handshake-regions");
+        carried!(ExtBodyRules, "carries-ext-body-rules");
+        carried!(OutboundKeyCanon, "carries-outbound-key-canon");
+    }
+
+    /// A build of the pico ABI on the tokio engine (`fixed-by-engine-tokio`) allows each policy
+    /// that engine runs one way (its `engine_fixed` in deploy/wz-config.toml) that value alone and
+    /// defaults to it, whatever it carries and selects, so a statement of the other is refused;
+    /// any other build defaults to upstream's `off`. Turned red by a generated domain that reads
+    /// no engine (the leg that turns the feature on beside every carrier and the selection) or
+    /// that fixes the value without it (the default build).
+    #[test]
+    fn a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds() {
+        use crate::policy_binding::PolicyField;
+        macro_rules! fixed {
+            ($policy:ident, $runs:ident, $other:ident) => {{
+                let policy = <$policy as PolicyValue>::POLICY;
+                if cfg!(feature = "fixed-by-engine-tokio") {
+                    assert_eq!($policy::DOMAIN.only(), Some($policy::$runs), "{policy}");
+                    assert_eq!($policy::DEFAULT, $policy::$runs, "{policy}");
+                    let mut opened = SessionPolicy::defaults();
+                    assert!(
+                        $policy::select_in(&mut opened, $policy::$other).is_err(),
+                        "{policy}: the other value is refused"
+                    );
+                } else {
+                    assert_eq!(
+                        $policy::DEFAULT,
+                        $policy::Off,
+                        "{policy}: upstream's default"
+                    );
+                }
+            }};
+        }
+        fixed!(TxProbe, On, Off);
+        fixed!(TxStreamOwed, On, Off);
+        fixed!(DialInFlight, On, Off);
+        fixed!(DialAddressReader, On, Off);
+        fixed!(QueryRepliesWithFinal, Off, On);
+    }
 }

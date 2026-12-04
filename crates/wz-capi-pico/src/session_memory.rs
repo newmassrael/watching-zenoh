@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_session_memory` and `zext_session_memory_row`: the most memory a session holds,
+//! `zext_session_get_memory` and `zext_session_get_memory_row`: the most memory a session holds,
 //! part by part, computed from the limits it opened under.
 //!
 //! # The rows
@@ -67,7 +67,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_OK};
 use crate::session::{session_handle, z_loaned_session_t, SessionPlace};
 use crate::sized::{Out, SizedOut};
 
-/// The most memory a session holds, as `zext_session_memory` reports it, into a struct the
+/// The most memory a session holds, as `zext_session_get_memory` reports it, into a struct the
 /// program sized (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,18 +75,18 @@ pub struct zext_session_memory_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
-    /// The sum of the rows that have a count: the most the session holds when `bounded` is 1.
+    /// The sum of the rows that have a count: the most the session holds when `bounded` is true.
     pub total_bytes: usize,
-    /// How many rows `zext_session_memory_row` reports.
+    /// How many rows `zext_session_get_memory_row` reports.
     pub rows: usize,
-    /// 1 when every row has a count, so that `total_bytes` is the session's worst case.
-    pub bounded: u8,
-    /// 1 when, besides, the build refuses past every row's count and entry size.
-    pub enforced: u8,
+    /// True when every row has a count, so that `total_bytes` is the session's worst case.
+    pub bounded: bool,
+    /// True when, besides, the build refuses past every row's count and entry size.
+    pub enforced: bool,
     pub reserved: [u8; 6],
 }
 
-/// One part of what a session holds, as `zext_session_memory_row` reports it, into a struct the
+/// One part of what a session holds, as `zext_session_get_memory_row` reports it, into a struct the
 /// program sized (`crate::sized`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,16 +99,16 @@ pub struct zext_session_memory_row_t {
     /// The limit, or the build's value, whose number sizes the row: a static string of the
     /// library, empty for a part every session has once.
     pub basis: *const c_char,
-    /// How many items the row counts; 0 when `bounded` is 0.
+    /// How many items the row counts; 0 when `bounded` is false.
     pub count: usize,
     /// The bytes of one item.
     pub entry_bytes: usize,
-    /// `count` times `entry_bytes`; 0 when `bounded` is 0.
+    /// `count` times `entry_bytes`; 0 when `bounded` is false.
     pub total_bytes: usize,
-    /// 1 when the row has a count.
-    pub bounded: u8,
-    /// 1 when the build refuses past the row's count and entry size.
-    pub enforced: u8,
+    /// True when the row has a count.
+    pub bounded: bool,
+    /// True when the build refuses past the row's count and entry size.
+    pub enforced: bool,
     pub reserved: [u8; 6],
 }
 
@@ -227,6 +227,7 @@ const _: () = assert!(
 pub(crate) fn links_of(
     listen: Option<&str>,
     _dials: bool,
+    _dialled_besides: usize,
     _limits: &SessionLimits,
 ) -> Option<usize> {
     match listen {
@@ -236,16 +237,23 @@ pub(crate) fn links_of(
 }
 
 /// How many links a session whose open listens on `listen` (none for one that only dials) holds
-/// at most on the cooperative engine under `limits`: one for a dial; for a listener, the faces
+/// at most on the cooperative engine under `limits`: one for a dial, and one for each of the
+/// `dialled_besides` faces a peer that dials several endpoints holds beside it
+/// (`crate::session::faces_beside_dial_role`); for a listener, the faces
 /// besides its dial that its `MAX_FACES` admits (`crate::session::faces_besides_dial`) and the
 /// dial's own link only when it `dials`, as the engine's arena lends the dial role a link only
 /// to a session that lists an endpoint to dial (its `dials`), so a listener holds its
 /// `MAX_FACES` either way; none for a group, which rejoins the messages of every member, nor for
 /// a value over the build's, which the open refuses.
 #[cfg(not(feature = "engine-tokio"))]
-pub(crate) fn links_of(listen: Option<&str>, dials: bool, limits: &SessionLimits) -> Option<usize> {
+pub(crate) fn links_of(
+    listen: Option<&str>,
+    dials: bool,
+    dialled_besides: usize,
+    limits: &SessionLimits,
+) -> Option<usize> {
     let Some(endpoint) = listen else {
-        return Some(1);
+        return dialled_besides.checked_add(1);
     };
     #[cfg(feature = "peer")]
     if crate::session::is_group_endpoint(endpoint) {
@@ -396,12 +404,37 @@ impl Default for zext_session_memory_t {
             struct_size: core::mem::size_of::<Self>(),
             total_bytes: 0,
             rows: 0,
-            bounded: 0,
-            enforced: 0,
+            bounded: false,
+            enforced: false,
             reserved: [0; 6],
         }
     }
 }
+
+// The C header's layout, with no padding, on every target: a word of W bytes, 8 or 4, and the
+// two truths and their reserved bytes a tail of 8, a whole number of words on both.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    const W: usize = size_of::<usize>();
+    assert!(W == 8 || W == 4);
+    assert!(offset_of!(zext_session_memory_t, struct_size) == 0);
+    assert!(offset_of!(zext_session_memory_t, total_bytes) == W);
+    assert!(offset_of!(zext_session_memory_t, rows) == 2 * W);
+    assert!(offset_of!(zext_session_memory_t, bounded) == 3 * W);
+    assert!(offset_of!(zext_session_memory_t, enforced) == 3 * W + 1);
+    assert!(offset_of!(zext_session_memory_t, reserved) == 3 * W + 2);
+    assert!(size_of::<zext_session_memory_t>() == 3 * W + 8);
+    assert!(offset_of!(zext_session_memory_row_t, struct_size) == 0);
+    assert!(offset_of!(zext_session_memory_row_t, part) == W);
+    assert!(offset_of!(zext_session_memory_row_t, basis) == 2 * W);
+    assert!(offset_of!(zext_session_memory_row_t, count) == 3 * W);
+    assert!(offset_of!(zext_session_memory_row_t, entry_bytes) == 4 * W);
+    assert!(offset_of!(zext_session_memory_row_t, total_bytes) == 5 * W);
+    assert!(offset_of!(zext_session_memory_row_t, bounded) == 6 * W);
+    assert!(offset_of!(zext_session_memory_row_t, enforced) == 6 * W + 1);
+    assert!(offset_of!(zext_session_memory_row_t, reserved) == 6 * W + 2);
+    assert!(size_of::<zext_session_memory_row_t>() == 6 * W + 8);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_session_memory_t {
@@ -423,8 +456,8 @@ fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
         count: total.and(row.count).unwrap_or(0),
         entry_bytes: row.entry_bytes,
         total_bytes: total.unwrap_or(0),
-        bounded: u8::from(total.is_some()),
-        enforced: u8::from(total.is_some() && row.enforced),
+        bounded: total.is_some(),
+        enforced: total.is_some() && row.enforced,
         reserved: [0; 6],
     }
 }
@@ -440,7 +473,7 @@ fn row_of(row: &MemoryRow) -> zext_session_memory_row_t {
 /// `session` is null or a loaned session of this library; `out` is null or a struct of
 /// `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_memory(
+pub unsafe extern "C" fn zext_session_get_memory(
     session: *const z_loaned_session_t,
     out: *mut zext_session_memory_t,
 ) -> ZResult {
@@ -458,8 +491,8 @@ pub unsafe extern "C" fn zext_session_memory(
             struct_size: 0,
             total_bytes: memory.bounded_bytes(),
             rows: memory.rows().len(),
-            bounded: u8::from(total.is_some()),
-            enforced: u8::from(memory.is_enforced()),
+            bounded: total.is_some(),
+            enforced: memory.is_enforced(),
             reserved: [0; 6],
         });
         Z_OK
@@ -467,7 +500,7 @@ pub unsafe extern "C" fn zext_session_memory(
 }
 
 /// Write row `index` of what `session` holds into `*out`, rows counted from 0 in the order
-/// `zext_session_memory` sums them.
+/// `zext_session_get_memory` sums them.
 ///
 /// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`, a null session or one with no handle;
 /// `Z_EINVAL` for an index past the last row, leaving `*out` as it was, and for a `struct_size`
@@ -477,7 +510,7 @@ pub unsafe extern "C" fn zext_session_memory(
 /// `session` is null or a loaned session of this library; `out` is null or a struct of
 /// `struct_size` writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_session_memory_row(
+pub unsafe extern "C" fn zext_session_get_memory_row(
     session: *const z_loaned_session_t,
     index: usize,
     out: *mut zext_session_memory_row_t,
@@ -512,14 +545,14 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_session_memory_t, _>(
             |out| {
                 // SAFETY: `out` is a live struct of this build's size; no session is named.
-                unsafe { zext_session_memory(core::ptr::null(), out) }
+                unsafe { zext_session_get_memory(core::ptr::null(), out) }
             },
             Z_EINVAL,
         );
         crate::sized::a_short_struct_is_refused_untouched::<zext_session_memory_row_t, _>(
             |out| {
                 // SAFETY: as above.
-                unsafe { zext_session_memory_row(core::ptr::null(), 0, out) }
+                unsafe { zext_session_get_memory_row(core::ptr::null(), 0, out) }
             },
             Z_EINVAL,
         );
@@ -543,7 +576,7 @@ mod tests {
                 unbounded.bounded,
                 unbounded.enforced
             ),
-            (0, 0, 0, 0)
+            (0, 0, false, false)
         );
         assert_eq!(unbounded.entry_bytes, 48);
         let bounded = row_of(&MemoryRow {
@@ -560,7 +593,7 @@ mod tests {
                 bounded.bounded,
                 bounded.enforced
             ),
-            (2, 8192, 1, 1)
+            (2, 8192, true, true)
         );
         // SAFETY: the pointers are the static strings the row names.
         let (part, basis) =
@@ -575,13 +608,16 @@ mod tests {
     #[test]
     fn a_dial_holds_one_link_and_a_listener_its_engines_bound() {
         let limits = SessionLimits::defaults();
-        assert_eq!(links_of(None, true, &limits), Some(1));
+        assert_eq!(links_of(None, true, 0, &limits), Some(1));
         #[cfg(feature = "engine-tokio")]
-        assert_eq!(links_of(Some("tcp/127.0.0.1:7447"), false, &limits), None);
+        assert_eq!(
+            links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
+            None
+        );
         #[cfg(not(feature = "engine-tokio"))]
         {
             assert_eq!(
-                links_of(Some("tcp/127.0.0.1:7447"), false, &limits),
+                links_of(Some("tcp/127.0.0.1:7447"), false, 0, &limits),
                 Some(wz_session_core::caps::MAX_FACES)
             );
             let mut lowered = SessionLimits::defaults();
@@ -591,24 +627,26 @@ mod tests {
             {
                 // A listener that dials nothing lends its dial role no link.
                 assert_eq!(
-                    links_of(Some("tcp/127.0.0.1:7447"), false, &lowered),
+                    links_of(Some("tcp/127.0.0.1:7447"), false, 0, &lowered),
                     Some(10)
                 );
                 // A listener that dials a peer holds it as one of its ten, as pico's does.
                 assert_eq!(
-                    links_of(Some("tcp/127.0.0.1:7447"), true, &lowered),
+                    links_of(Some("tcp/127.0.0.1:7447"), true, 0, &lowered),
                     Some(10)
                 );
                 assert_eq!(
-                    links_of(None, true, &lowered),
+                    links_of(None, true, 0, &lowered),
                     Some(1),
                     "a dial holds one link still"
                 );
+                // A peer that dials three endpoints, each a peer of its own, holds a link for each.
+                assert_eq!(links_of(None, true, 2, &lowered), Some(3));
             }
         }
         #[cfg(all(not(feature = "engine-tokio"), feature = "peer"))]
         assert_eq!(
-            links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, &limits),
+            links_of(Some("udp/224.0.0.224:7446#iface=lo"), false, 0, &limits),
             None
         );
     }

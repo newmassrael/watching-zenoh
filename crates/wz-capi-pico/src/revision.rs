@@ -13,16 +13,40 @@
 //!
 //! A tool that describes this library for a device it cannot run on reads the family, the revision
 //! and the layout arm from the artifact's bytes (`wz-abi-stamp`; `docs/target-build-contract.md`
-//! T6). The four layout values are the switches that change the size of a struct a pico program
+//! T6). The five layout values are the switches that change the size of a struct a pico program
 //! allocates, each documented where its feature is declared in `Cargo.toml`: a program links the
 //! library of the arm it compiled its header against.
 //!
 //! # When it moves
 //!
-//! One integer, bumped when something a consumer built against the previous number cannot survive:
-//! a removed or renamed wz-only door, or a changed meaning of one. A new door, and a new
-//! capability that a consumer opts into, do not move it. It starts at 1 because the library had no
-//! revision before this round, so there is no earlier number to be compatible with.
+//! One integer, which never moves back (rule V1 of `docs/design/zext-conventions.md`): it moves
+//! with every addition to the wz-own surface and every change of it, a door, a struct member, a
+//! constant or the meaning of one, so a program that needs what arrived at revision N asks for N
+//! or later. `zext/version.h` states the same number as `ZEXT_ABI_REVISION`, and
+//! `zext_version_info` answers it at run time (`crate::version_info`). Up to 10 it moved for
+//! the changes a consumer built against the previous number could not survive and for some
+//! additions, as each step below says; the conventions make every addition move it. It started
+//! at 1 because the library had no revision before, so there was no earlier number to be
+//! compatible with.
+//!
+//! # The ABI major
+//!
+//! The library's file carries the ABI major (rule V5: `<name>-1.dll`, the SONAME
+//! `lib<name>.so.1`). It moves only with a change a program built against the previous major
+//! cannot survive, and a library of a new major is a new file beside the old one. Within a major
+//! the doors a build of a capability exports never shrink.
+//!
+//! There is no freeze (rule R0 of `docs/design/zext-conventions.md`, the owner's ruling of
+//! 2026-12-04): a break is made whenever a better structure is found, and the commit that makes it
+//! moves this major and the revision together. `scripts/lib/capi_abi_baseline_gate.py` reads both
+//! constants with the Windows package script's own readers, the ones that name the DLL
+//! `<name>-<major>.dll` and fill its manifest, and refuses a break whose major did not move and an
+//! addition whose revision did not. The revision does not restart under a new major: it stays one
+//! monotone count, so "since revision N" names one surface whatever the major, and a program's
+//! `#if ZEXT_ABI_REVISION >= N` keeps its meaning when it is rebuilt against a later one.
+
+/// The ABI major: what a program compiled against `zext/version.h`'s `ZEXT_ABI_MAJOR` runs on.
+pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 
 /// The revision the stamp carries.
 ///
@@ -71,23 +95,87 @@
 ///
 /// It moved to 7 when the last structs without a `size_t` size first took one: the report of a
 /// step (`zext_session_step_report_t`), which had none, and the two structs a callback is handed
-/// whose size was a 32-bit word among their fields (`zext_decl_event_t`, `zext_stream_loss_t`).
+/// whose size was a 32-bit word among their fields (`zext_declaration_event_t`,
+/// `zext_stream_loss_t`).
 /// So a program built against 6 hands a report whose first field the library reads as its size,
 /// and reads an event or a loss at offsets they no longer have.
 ///
 /// It moved to 8 when `zext.h` named `ZEXT_ERR_NO_OWNED_ADDRESS`, the refusal of an open whose
 /// derived zid needs an own address the config does not name: an addition, so a program built
 /// against 7 keeps working and one built against 8 may test for the new code.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 8;
+///
+/// It moved to 9 with the Windows release library's doors and the admin space's arm. `zext.h`
+/// named `ZEXT_ERR_KEY_OUTSIDE_SET` and `ZEXT_ERR_KEY_ROLE_UNDECLARED`, the refusals of a key a
+/// closed key set does not hold and of a key whose role was not declared, and declared the doors
+/// of options for gets and declaration watches, publication options and publisher settings, link
+/// sets and their reads, put retry, channels in program memory, link facts and peers, history
+/// storage, session regions and tasks: each an addition behind its own capability, so a program
+/// built against 8 keeps working and one built against 9 may call what its build carries. And the
+/// stamp's layout took a fifth value, `admin_space`: zenoh-pico's admin space grows the open
+/// options a program allocates (`z_open_options_t` gains `auto_start_admin_space`), so a library
+/// with it and one without are two arms of the header, and a tool that reads the stamp tells them
+/// apart. No arm changed: the arm the C ABI froze on 2026-12-02 (`host-peer-ext`) keeps the admin
+/// space off, and the arm with it is a profile of its own (`host-peer-ext-admin`).
+///
+/// It moved to 10 when `zext.h` became an umbrella over the `zext/` headers and
+/// `zext/errors.h` named, as `ZEXT_ERR_*`, the eleven zenoh-pico codes a door returns that
+/// `zext.h` had documented only by their zenoh-pico spelling: each an alias of the same value,
+/// an addition, so a program built against 9 keeps working and one built against 10 may spell a
+/// door's refusals by the extension's own names.
+///
+/// It moved to 11 when a pico session's outbound key gate became its policy's
+/// (`outbound-key-canon`, off by default as zenoh-pico): `zext_session_facts_t` appends
+/// `outbound_key_canon` after its members, so the extension's replay doors judge a key by the
+/// session's gate, and `ZEXT_INTERFACE_MINOR` moves to 5. The core writes the session facts as far
+/// as the caller's `struct_size` holds them, so a program built against 10 keeps working and reads
+/// no gate, which is off.
+///
+/// It moved to 12 with the extension's final form, the one re-baseline before the first release
+/// (the owner's ruling R0, 2026-12-03; `docs/design/zext-conventions.md`). Every door, handle and
+/// struct of the `zext/` headers follows the conventions: functions alone under a capability's
+/// guard, a sized struct opened by `size_t struct_size` with no hidden padding, flags as `bool`,
+/// typed constants per family, `get_`/`set_` names, a closure for every callback with its
+/// context last, one options struct per write and get in place of the `_with_retry` and
+/// `_on_links` doors, a pointer type for every door and the four generic macros for every
+/// handle. These are breaks, not additions: no release was recorded before them, so the frozen
+/// baselines were rewritten once (`--rebase-before-first-release`), and a program built against
+/// 11 is rebuilt against 12. The extension interface's minor is 6 (the time base at 5, the
+/// session facts' outbound key gate at 6).
+///
+/// It moved to 13 when the doors of `zext_testing.h` went behind their own capability
+/// (`testing-doors`, off by default and refused in a release profile): the stamp names
+/// `WZ_FEATURE_TESTING_DOORS` and `zext/version.h` names `ZEXT_CAP_TESTING_DOORS` (104), both
+/// additions, so a program built against 12 keeps working and one built against 13 may ask
+/// whether the library carries the test doors. No release arm carries them.
+///
+/// It moved to 14 with the transfer doors (`zext/transfer.h`): one message cut into protected
+/// segments and joined again whole, behind `transfer-sender` (`ZEXT_CAP_TRANSFER_SENDER`, 105)
+/// and `transfer-receiver` (`ZEXT_CAP_TRANSFER_RECEIVER`, 106), both off by default. Every door,
+/// handle and constant is an addition, so a program built against 13 keeps working.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 14;
+
+/// The layout switches of the stamp, by its key for each and whether this build has it: the
+/// switches that change the size of a struct a pico program allocates. The bit of the switch at
+/// index `i` in `zext_version_info_t`'s `layout` is `1 << i` (`ZEXT_LAYOUT_*` of
+/// `zext/version.h`), so the stamp a tool reads from the artifact and the answer a program asks
+/// of it come from this one list.
+pub const LAYOUT_SWITCHES: [(&str, bool); 5] = [
+    ("multi_thread", cfg!(feature = "multi-thread")),
+    ("unstable_api", cfg!(feature = "unstable-api")),
+    ("local_subscriber", cfg!(feature = "local-subscriber")),
+    ("local_queryable", cfg!(feature = "local-queryable")),
+    ("admin_space", cfg!(feature = "admin-space")),
+];
 
 wz_abi_stamp::stamp!(
     family = "capi-pico",
     revision = WZ_CAPI_PICO_ABI_REVISION,
     layout = [
-        ("multi_thread", cfg!(feature = "multi-thread")),
-        ("unstable_api", cfg!(feature = "unstable-api")),
-        ("local_subscriber", cfg!(feature = "local-subscriber")),
-        ("local_queryable", cfg!(feature = "local-queryable")),
+        (LAYOUT_SWITCHES[0].0, LAYOUT_SWITCHES[0].1),
+        (LAYOUT_SWITCHES[1].0, LAYOUT_SWITCHES[1].1),
+        (LAYOUT_SWITCHES[2].0, LAYOUT_SWITCHES[2].1),
+        (LAYOUT_SWITCHES[3].0, LAYOUT_SWITCHES[3].1),
+        (LAYOUT_SWITCHES[4].0, LAYOUT_SWITCHES[4].1),
     ],
 );
 
@@ -96,9 +184,10 @@ wz_abi_stamp::stamp!(
 // (`wz_capi_pico_cdylib` in `wz-integration-tests`).
 //
 // And what it does beyond the zenoh-pico preset that a pico program observes: the tokio engine's
-// runtime answers a peer's Interest whatever is named, and the cooperative engine does where
-// `interest-answer` is built (`Cargo.toml`), so a harness holds a wildcard subscriber to the
-// preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
+// runtime answers a peer's Interest whatever is named, so a harness holds a wildcard subscriber to
+// the preset's behaviour, where no Interest is answered on a unicast face, or to the extension's.
+// The cooperative engine answers only where `interest-answer` is built (`Cargo.toml`) and the
+// session's policy of that name is on, which an open whose document states nothing leaves off.
 wz_abi_stamp::facts!(
     lists = [
         (
@@ -111,7 +200,7 @@ wz_abi_stamp::facts!(
         ),
         (
             wz_abi_stamp::BEYOND_PRESET_FACT,
-            if cfg!(any(feature = "engine-tokio", feature = "interest-answer")) {
+            if cfg!(feature = "engine-tokio") {
                 &[wz_abi_stamp::BEYOND_PRESET_INTEREST_ANSWER] as &[&str]
             } else {
                 &[] as &[&str]
@@ -146,7 +235,7 @@ mod tests {
             .list(wz_abi_stamp::BEYOND_PRESET_FACT)
             .expect("the note lists what the build does beyond the preset")
             .collect();
-        let answers = cfg!(any(feature = "engine-tokio", feature = "interest-answer"));
+        let answers = cfg!(feature = "engine-tokio");
         assert_eq!(
             beyond,
             if answers {

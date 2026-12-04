@@ -117,27 +117,38 @@ fn a_hellos_unknown_mandatory_extension_is_the_presets_to_refuse() {
     let mandatory = hello_with_ext(0x15);
     for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
         assert!(
-            read_hello(&plain, rule).is_some(),
+            read_hello(&plain, rule, crate::ext_admit::ChainRules::BUILD).is_some(),
             "{rule:?} refused a Hello whose extension is not mandatory"
         );
     }
     assert!(
-        read_hello(&mandatory, ScoutingExtRule::ReadPast).is_some(),
+        read_hello(
+            &mandatory,
+            ScoutingExtRule::ReadPast,
+            crate::ext_admit::ChainRules::BUILD
+        )
+        .is_some(),
         "the zenoh preset reads past a mandatory extension of a Hello"
     );
     assert!(
-        read_hello(&mandatory, ScoutingExtRule::Refuse).is_none(),
+        read_hello(
+            &mandatory,
+            ScoutingExtRule::Refuse,
+            crate::ext_admit::ChainRules::BUILD
+        )
+        .is_none(),
         "the zenoh-pico preset refuses a Hello carrying a mandatory extension"
     );
 }
 
-/// Both records a window keeps a Hello in take it or refuse it as the build's preset says: a Hello
-/// carrying an unknown mandatory extension is a scouted Hello and a table's exactly when the
-/// build's rule reads past it, and one carrying an extension that is not mandatory is both in
-/// every build. Turned red by a read of the chain under a rule other than
-/// `ScoutingExtRule::BUILD`.
+/// The heap list's read of a Hello follows the build's preset, and a table's the rule its host
+/// asked for, zenoh-pico's until it asks: a Hello carrying an unknown mandatory extension is a
+/// scouted Hello exactly when the build's rule reads past it and a table's exactly when the
+/// table's rule does, and one carrying an extension that is not mandatory is both under every
+/// rule; a Hello a table took under its rule reads back by it. Turned red by a heap read under a
+/// rule other than `ScoutingExtRule::BUILD`, or a table that stages or reads by the build's rule.
 #[test]
-fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
+fn a_windows_reads_of_a_hello_follow_their_rule() {
     use self::hello_table::HelloTable;
     use self::window::HelloRecord;
 
@@ -147,9 +158,81 @@ fn a_windows_reads_of_a_hello_follow_the_builds_rule() {
     assert_eq!(decode_scouted_hello(&mandatory).is_some(), taken);
     assert!(decode_scouted_hello(&plain).is_some());
     let mut table = alloc::boxed::Box::new(HelloTable::new());
-    // A survey: the Hellos advertise no locator, which a lookup would not take.
-    assert_eq!(table.stage(&mandatory, false), taken);
-    assert!(table.stage(&plain, false));
+    assert_eq!(
+        table.chains(),
+        ScoutingExtRule::Refuse,
+        "zenoh-pico's until asked"
+    );
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        table.read_chains_by(rule, crate::ext_admit::ChainRules::BUILD);
+        table.clear();
+        assert_eq!(table.chains(), rule, "a cleared table keeps its rule");
+        // A survey: the Hellos advertise no locator, which a lookup would not take.
+        let reads_past = rule == ScoutingExtRule::ReadPast;
+        assert_eq!(table.stage(&mandatory, false), reads_past, "{rule:?}");
+        if reads_past {
+            table.commit();
+            assert!(
+                table
+                    .first()
+                    .and_then(|hello| hello.read(&mut []))
+                    .is_some(),
+                "a Hello taken under its rule reads back by it"
+            );
+        }
+        assert!(table.stage(&plain, false), "{rule:?}");
+    }
+}
+
+/// A table judges each Hello's chain by the rules its host asks for, zenoh-pico's until it asks:
+/// a Hello carrying an entry of the reserved encoding with the `M` bit clear is taken under
+/// zenoh-pico's rules and refused under C33's, under either scouting rule, and one taken reads
+/// back by the rules it was taken by. Turned red by a read or a table that judges a Hello's chain
+/// by `ChainRules::BUILD` and not by the rules it is handed.
+#[cfg(feature = "ext-body-rules")]
+#[test]
+fn a_windows_reads_of_a_hello_judge_its_chain_by_the_rules_asked() {
+    use self::hello_table::HelloTable;
+    use self::window::HelloRecord;
+    use crate::ext_admit::ChainRules;
+
+    let reserved = hello_with_ext(0x6F);
+    let mut table = alloc::boxed::Box::new(HelloTable::new());
+    assert_eq!(
+        table.chain_rules(),
+        ChainRules::Pico,
+        "zenoh-pico's until asked"
+    );
+    for rule in [ScoutingExtRule::ReadPast, ScoutingExtRule::Refuse] {
+        assert!(
+            read_hello(&reserved, rule, ChainRules::Pico).is_some(),
+            "{rule:?}"
+        );
+        assert!(
+            read_hello(&reserved, rule, ChainRules::Body).is_none(),
+            "{rule:?}"
+        );
+        for (rules, taken) in [(ChainRules::Pico, true), (ChainRules::Body, false)] {
+            table.read_chains_by(rule, rules);
+            table.clear();
+            assert_eq!(
+                table.chain_rules(),
+                rules,
+                "a cleared table keeps its rules"
+            );
+            assert_eq!(table.stage(&reserved, false), taken, "{rule:?} {rules:?}");
+            if taken {
+                table.commit();
+                assert!(
+                    table
+                        .first()
+                        .and_then(|hello| hello.read(&mut []))
+                        .is_some(),
+                    "a Hello taken under its rules reads back by them"
+                );
+            }
+        }
+    }
 }
 
 /// Without the verdicts a window keeps one count of what it did not take, read as the total.
@@ -160,6 +243,19 @@ fn without_verdicts_a_window_counts_what_it_did_not_take_in_one_count() {
     let mut counts = IgnoredCounts::default();
     counts.count_one();
     counts.count_one();
+    assert_eq!(counts.total(), 2);
+}
+
+/// A datagram a window read for no verdict (its `scout-rx-verdicts` policy off) is counted in one
+/// count beside the verdicts, and the total holds both. Turned red by a total that leaves the
+/// unread count out.
+#[cfg(feature = "scout-rx-verdicts")]
+#[test]
+fn a_datagram_read_for_no_verdict_is_counted_in_the_total() {
+    let mut counts = IgnoredCounts::default();
+    counts.count_one();
+    counts.count(&ScoutRxIgnored::SelfEcho);
+    assert_eq!(counts.self_echo, 1);
     assert_eq!(counts.total(), 2);
 }
 

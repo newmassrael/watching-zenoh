@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":93,"key":"kind","values":[...],
+ *     {"name":"fields","revision":97,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -2323,7 +2323,7 @@ extern "C" {
  * calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 68
+#define WZ_DISSECT_ABI_REVISION 70
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -2866,8 +2866,8 @@ int wz_dissect_pcap_census_bounded(const unsigned char *bytes, size_t len,
  * could change the answer, and `!=` and `not` with it: a description that
  * states no name, an id two sections of the file name differently (a flow
  * keeps the id and not the section), a direction read off more interfaces
- * than a flow keeps (four, `ids_more`), a classic pcap or a file with no
- * descriptions, and a serial line. An interface that is named decides where
+ * than a flow keeps (four, `interface_ids_more`), a classic pcap or a
+ * file with no descriptions, and a serial line. An interface that is named decides where
  * it can: `iface == eth0` is `yes` on a row read off eth0 and off an
  * unnamed interface. The names are read against the capture as it is when the
  * door is called, and a door that keeps a memory between calls begins it again
@@ -3095,7 +3095,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * answers the same question through wz_dissect_live_session_table, with the
  * same document; its limits are the handle's, chosen at open.
  *
- *     {"document":{"name":"session_table","revision":17},"ok":true,
+ *     {"document":{"name":"session_table","revision":18},"ok":true,
  *      "sessions":[{"initiator":"a1a1a1a1","acceptor":"b2b2b2b2","link":"tcp",
  *                   "phase":"established","encrypted":"clear",
  *                   "first_seen_ts_ns":"1700000000000000000",
@@ -3675,7 +3675,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *
  *   "network":[{"direction":"a","packets":40,"ttl":{"min":64,"max":64},
  *               "rst_ttl":null,"vlan_ids":[10],"interface_ids":[0],
- *               "ids_more":false,
+ *               "vlan_ids_more":false,"interface_ids_more":false,
  *               "ip_checksum":{"valid":40,"invalid":0,"absent":0},
  *               "transport_checksum":{"valid":40,"invalid":0,"absent":0,
  *                                     "partial":0},
@@ -3688,7 +3688,11 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * packet; a datagram reassembled from IP fragments has no one header and
  * gives no TTL. `vlan_ids` are the VLAN ids of the outermost 802.1Q or 802.1ad
  * tags and `interface_ids` the capture interfaces the packets were read off,
- * four of each at most, `ids_more` saying either list left one out. The two
+ * four of each at most, `vlan_ids_more` and `interface_ids_more`
+ * (field-document revision 94, row_facts 34) saying their own list left one
+ * out: a fifth VLAN moves `vlan_ids_more` and not `interface_ids_more`. Their
+ * union `ids_more`, which said either, was announced at revision 95 (row_facts
+ * 35) and dropped at 96 (row_facts 36). The two
  * checksum objects count each packet's verdict, as `health.streams` counts the
  * capture's (`partial` is a transport checksum left to the sender's offload).
  * `reassembled` counts the datagrams that arrived as IP fragments; `over_mtu`
@@ -7155,7 +7159,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":93,"key":"state",
+ *     "value_families":[{"name":"fields","revision":97,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -8815,6 +8819,56 @@ int wz_dissect_live_census(const wz_dissect_live *h, const char *selector,
  * and no string. The document is a `char*` released by wz_dissect_string_free. */
 int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
 
+/* (ABI 69) -- THE SESSION TABLE ROWS THAT MOVED AFTER A CURSOR.
+ *
+ * wz_dissect_live_session_table writes every row at every call; a consumer
+ * that redraws a table of many sessions once a second reads them all to find
+ * the few that changed. This door writes only those:
+ *
+ *     {"document":{"name":"session_table","revision":18},"ok":true,
+ *      "window":{"after_seq":C,"through_seq":T,"whole":false},
+ *      "sessions":[{"row_id":R,"change_seq":S,"initiator":...},...],
+ *      "gone":[{"row_id":R,"change_seq":S},...],
+ *      "excluded":[...],"dropped_by_limits":{...},
+ *      "evicted_stream_anomalies":{...}}
+ *
+ * Each row is written whole, as wz_dissect_live_session_table writes it,
+ * behind two numbers. `row_id` names the row across calls: given the first
+ * time the row is written, never given to another. A session's row is named
+ * by its two zids; a row of one flow whose session is not known is named by
+ * the flow, and a flow a ceiling dropped and the capture opened again is
+ * another row. `change_seq` is the number of the last change to the row's
+ * text, from one counter that only moves forward.
+ *
+ * THE CURSOR. Pass 0 first, then the `window.through_seq` the last document
+ * gave you. The rows written are the ones whose `change_seq` is past the
+ * cursor, in the table's order; a row you hold and are not told of reads as
+ * it did. A row that LEFT the table after the cursor -- a ceiling dropped its
+ * flows, the containers that held them were released, or its one flow now
+ * stands in a session's row -- is listed under `gone` with the change
+ * sequence it left at: drop it.
+ *
+ * WHOLE. `window.whole` is true when the document is the whole table and
+ * you replace what you hold with it: a cursor of 0 (whose rows are
+ * wz_dissect_live_session_table's, in its order), a cursor this handle never
+ * handed back, and a cursor so old that a row which left after it is no
+ * longer remembered. Then `gone` is empty. `excluded`,
+ * `dropped_by_limits` and `evicted_stream_anomalies` are the full door's,
+ * always.
+ *
+ * WHAT IT COSTS. The table is built and each row written as for the full
+ * door; each row's text is digested and compared with the digest held for
+ * it, and only the rows that moved go into the document. The handle keeps one digest per row
+ * and one entry per row that left until a cursor passes it.
+ *
+ * `h` is not const: the call moves the handle's memory of what it has
+ * written. One memory per handle, so two consumers stepping one handle each
+ * need their own cursor and must read `whole`. WZ_DISSECT_ERR_INVALID_ARG
+ * for a null `h` or `out`, and no string. The document is a `char*`
+ * released by wz_dissect_string_free. */
+int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
+                                        char **out);
+
 /* R2453 (ABI 16) — THE FEED ENDED: spend the patience a capture's last packet
  * spends.
  *
@@ -9542,7 +9596,8 @@ int wz_dissect_live_row_facts_since(wz_dissect_live *h,
  * holds none (a document is never empty: the last one was taken, fitted the first
  * buffer, or its call failed). When `cap` is at least that, `out` holds it and the
  * handle lets it go; when it is less, nothing is written and the handle keeps it.
- * The next wz_dissect_live_row_facts_since replaces it, taken or not.
+ * The next wz_dissect_live_row_facts_since (or its flagged form) replaces it,
+ * taken or not.
  *
  * @bound cap buffer-capacity -- the size of YOUR buffer, as for
  * wz_dissect_live_row_facts_since: below the length nothing is written.
@@ -9551,6 +9606,127 @@ int wz_dissect_live_row_facts_since(wz_dissect_live *h,
  * non-zero `cap`. */
 int wz_dissect_live_row_facts_take(wz_dissect_live *h, unsigned char *out,
                                    size_t cap, size_t *needed);
+
+/* (ABI 69) -- the flags of wz_dissect_live_row_facts_since_flagged, below.
+ * A bit this build does not know is WZ_DISSECT_ERR_INVALID_ARG with `needed`
+ * 0, never a quiet document without it: a caller built against a later header
+ * asked for something this library cannot do.
+ *
+ * @unknown ROW caller-supplied */
+#define WZ_DISSECT_ROW_FACTS_CHANGED_HEADS 1u
+/* (ABI 70) Keys written as numbers; see NUMBERED KEYS below. A library that
+ * reports a revision below 70 refuses this bit with WZ_DISSECT_ERR_INVALID_ARG. */
+#define WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS 2u
+
+/* (ABI 69) -- wz_dissect_live_row_facts_since WITH FLAGS, and with
+ * WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, WITHOUT THE FLOW HEADS YOU ALREADY HOLD.
+ *
+ * With `flags` 0 it is wz_dissect_live_row_facts_since, byte for byte: that
+ * door is this one's body called with none. The buffer, the take, the memory,
+ * the window and every error are that door's.
+ *
+ * WHAT IT IS FOR. A since-document writes every flow that has a row in its
+ * window, and each flow object opens with its HEAD: every member but
+ * `messages` and the counts of it (`messages_shown`, `messages_omitted`,
+ * and on a datagram flow the disagreement counts). On a capture of many flows
+ * that each gain a row or two per step, the heads are most of the document,
+ * and almost none of them changed since the consumer was last handed them.
+ *
+ * THE SHORT FLOW. With WZ_DISSECT_ROW_FACTS_CHANGED_HEADS, a flow whose head
+ * reads exactly as the head this door last handed you for the same
+ * `list_id` is written as
+ *
+ *     {"list_id":N,"head_unchanged":true,"messages":[...],<the counts>}
+ *
+ * and you put the head you hold back around `messages` and the counts.
+ * Every other flow is written whole, as with `flags` 0, and its head
+ * replaces the one you hold. "Last handed you" means a document that reached
+ * you: so every head is written again after a document you left in the
+ * handle and never took (wz_dissect_live_row_facts_take), a call the progress
+ * callback stopped, another declaration text, a cursor below the last
+ * document's window.through_seq, and a container that does not extend the
+ * last one.
+ *
+ * WHAT IT COSTS. A flow the handle has not changed since its head was last
+ * written, under the same session and readings, is proven unchanged without
+ * writing the head. A head that also reads what lies outside its flow (a
+ * packet comment, or a fragment chain naming a key expression) is written
+ * into a scratch and compared by digest, which costs the write and saves the
+ * bytes. The handle keeps one digest and one stamp per flow it handed out.
+ *
+ * THE FLOW'S IDENTITY IS ITS `list_id`, the same number
+ * wz_dissect_record.list_id carries: given the first time the handle sees
+ * the flow, never given to another, and kept while other flows are dropped
+ * around it. A flow a ceiling dropped and the capture opened again under the
+ * same key is a NEW flow with a new `list_id`, so a head held under the old
+ * one is never put around the new one's rows.
+ *
+ * THE ORDER OF FLOWS. `stream_flows` and `datagram_flows` list the flows in
+ * the order the handle first saw them. A dropped flow leaves its list and the
+ * others keep their order; a new flow is added at the end. A flow's place in
+ * a document is therefore not its identity: key what you hold by `list_id`.
+ *
+ * (ABI 70) NUMBERED KEYS. With WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS the same
+ * document is written with most of its key text left out. On a capture of
+ * small messages a row is mostly key text: measured on one long TCP session
+ * of 24-byte pushes under a declared key expression, a row was 1,122 bytes
+ * and 890 of them were the names of its members, the same few dozen spelled
+ * again on every row and every carried record. The rule, which is the whole
+ * of the form:
+ *
+ *   - the top-level map, and every map reached from it through maps alone
+ *     (`document`, `window`, `dropped_by_limits`, ...), keep their text
+ *     keys, so the document is named before the table is read;
+ *   - every key of a map with an array anywhere above it (a flow, a row, a
+ *     carried record, a row's `sn`, ...) is either text, which reads as
+ *     itself, or an unsigned integer `i`, which reads as the text the
+ *     top-level map `keys` gives `i` (a name the capture supplied stays
+ *     text);
+ *   - `keys` is the top-level map's LAST member (the map has one member
+ *     more than without the bit): a map from each number this document uses,
+ *     ascending, to its text;
+ *   - every value, every array and every map's member order is the text-key
+ *     document's, and the document's revision is that document's.
+ *
+ * So the consumer's algorithm is:
+ *
+ *     table = doc["keys"]                  // the last member: number -> text
+ *     for every map with an array above it, at any depth:
+ *         for every member (k, v):  name = k if k is text, else table[k]
+ *
+ * and a reader that writes each integer key back as its text and drops `keys`
+ * has the document `flags` without this bit writes, byte for byte. A reader
+ * that decodes the whole item reads the table after the rows; a reader that
+ * streams skips to it first (every length is definite). Read the table from
+ * each document: the numbers are this library's, the same from one document
+ * to the next, but another build may number a key otherwise.
+ *
+ * The handle's memory holds one form: a call with the bit after one without
+ * it (or the reverse) begins the memory again, as another declaration text
+ * does, so that document writes every head. It combines with
+ * WZ_DISSECT_ROW_FACTS_CHANGED_HEADS.
+ *
+ * The writer writes the numbers as it goes and the table once at the end, in
+ * the one pass that writes the text-key document. Measured on the capture
+ * above in an optimised build, per row over 20,000 rows asked 2,000 at a
+ * time, over five passes on a shared machine with the two forms taking turns
+ * to be asked first: the document 1,124 bytes without the bit and 358 with
+ * it; the door's time 5.4 to 7.3 us without and 4.6 to 6.2 us with, lower in
+ * every pass; a plain decode of the document into owned values in Rust 4.2
+ * to 5.5 us without and 1.9 to 2.5 us with. A document of a few rows of
+ * unlike messages carries its table each time and can be the longer.
+ *
+ * @bound max_rows work-ceiling -- as for wz_dissect_live_row_facts_since.
+ *
+ * @bound cap buffer-capacity -- the size of YOUR buffer, as for
+ * wz_dissect_live_row_facts_since: below the length nothing is written.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG also for a bit of `flags` this build does not
+ * know. `h` is not const, for wz_dissect_live_fields_since's reason. */
+int wz_dissect_live_row_facts_since_flagged(
+    wz_dissect_live *h, const unsigned char *bytes, size_t len,
+    const char *declarations, uint64_t after_seq, uint64_t max_rows,
+    uint32_t flags, unsigned char *out, size_t cap, size_t *needed);
 
 /* (ABI 42) -- THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
  *

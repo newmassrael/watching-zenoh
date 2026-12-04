@@ -38,15 +38,12 @@ fn the_sessions_lock_is_taken_inside_a_faces_lend() {
 
 /// A face is tried under the session's lock, the way a step sends, and a wait on it there fails,
 /// which leaves the lock held to the step and free after it. A build whose values all lie under
-/// the session's one lock (no value locks) makes a face's lend no wait, so it runs there; so does
-/// a wait in a build of the host's own locks (`host-sys`), whose runtime (`host-lock-sys`) is a
-/// library's without `std` and keeps the mark on no thread-local. Turned red by a check that
-/// refuses a try under the session's lock, or one that lets a wait through (`CoreGuard`'s mark),
-/// or fails a lend that cannot wait, or fails a wait where the build keeps no mark.
+/// the session's one lock makes a face's lend no wait, so it runs there. Turned red by a check
+/// that refuses a try under the session's lock, or one that lets a wait through (`CoreGuard`'s
+/// mark), or fails a lend that cannot wait.
 #[cfg(feature = "threads")]
 #[test]
 fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
-    use wz_runtime_coop::sync::LockKind;
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let place = face_holding(5);
@@ -60,10 +57,9 @@ fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
         );
     });
     assert_eq!(tried, Lend::Lent(5));
-    let marked = !cfg!(feature = "host-sys");
     assert_eq!(
         waited,
-        Some(<SessionLock as LockKind>::WAITS && marked),
+        Some(FacePlace::<SessionLock, u32>::WAITS),
         "a wait on a face under the session's lock fails where a face's lend waits and is marked"
     );
     assert!(engine.session_is_free(), "the step let the lock go");
@@ -80,7 +76,7 @@ fn a_face_is_tried_and_not_waited_on_under_the_sessions_lock() {
 /// session and lets the slot go. Turned red by a take of the session's lock that marks no rank
 /// (`CoreLock::lock`), which lets the step's wait through to wait on the read for ever, or by a try
 /// under it that fails.
-#[cfg(all(feature = "threads", debug_assertions, not(feature = "host-sys")))]
+#[cfg(feature = "threads")]
 #[test]
 fn a_step_holding_the_session_fails_its_wait_on_a_slot_a_read_holds() {
     use crate::form::{lock_ranked, try_lock_ranked, PlacedLock, StateLock};

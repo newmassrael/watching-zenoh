@@ -187,7 +187,7 @@ static int last_is(const zext_loaned_instance_keyer_t *k, size_t instance, uint3
     size_t expected_len = encode_reading(expected, sensor, level);
     uint8_t value[VALUE_ROOM];
     size_t value_len = 0;
-    if (zext_instance_keyer_last(k, instance, value, sizeof value, &value_len) != Z_OK) return 0;
+    if (zext_instance_keyer_get_last(k, instance, value, sizeof value, &value_len) != Z_OK) return 0;
     return value_len == expected_len && memcmp(value, expected, expected_len) == 0;
 }
 
@@ -222,15 +222,15 @@ int main(void) {
     if (!zext_internal_instance_keyer_check(&keyer)) return ex_finish();
     const zext_loaned_instance_keyer_t *k = zext_instance_keyer_loan(&keyer);
     size_t instances = 0;
-    CHECK(zext_instance_keyer_instances(k, &instances) == Z_OK && instances == INSTANCES,
+    CHECK(zext_instance_keyer_get_instances(k, &instances) == Z_OK && instances == INSTANCES,
           "the keyer makes %zu instances, not %d", instances, INSTANCES);
 
     /* Before anything arrived: no last value yet, and no instance past the lists. */
     uint8_t value[VALUE_ROOM];
     size_t value_len = 99;
-    CHECK(zext_instance_keyer_last(k, 0, value, sizeof value, &value_len) == Z_CHANNEL_NODATA && value_len == 0,
+    CHECK(zext_instance_keyer_get_last(k, 0, value, sizeof value, &value_len) == Z_CHANNEL_NODATA && value_len == 0,
           "instance 0 had a last value before its first reading");
-    CHECK(zext_instance_keyer_last(k, INSTANCES, value, sizeof value, &value_len) == Z_EINVAL,
+    CHECK(zext_instance_keyer_get_last(k, INSTANCES, value, sizeof value, &value_len) == Z_EINVAL,
           "an instance the keyer has not was not refused");
 
     char locator[64];
@@ -277,14 +277,16 @@ int main(void) {
             /* The last value of each instance, copied out of the program's storage. */
             CHECK(last_is(k, 0, 7, 12), "the last value of instance 0 is not sensor 7 level 12");
             CHECK(last_is(k, 1, 9, 21), "the last value of instance 1 is not sensor 9 level 21");
-            uint64_t undecodable = 99, absent = 99, not_listed = 99;
-            CHECK(zext_instance_keyer_counts(k, &undecodable, &absent, &not_listed) == Z_OK, "counts");
-            CHECK(undecodable == 0 && absent == 0 && not_listed == 1,
+            zext_instance_keyer_counts_t counts = {.struct_size = sizeof(zext_instance_keyer_counts_t)};
+            counts.undecodable = counts.absent = counts.not_listed = 99;
+            CHECK(zext_instance_keyer_get_counts(k, &counts) == Z_OK, "counts");
+            CHECK(counts.undecodable == 0 && counts.absent == 0 && counts.not_listed == 1,
                   "the drops counted are %llu undecodable, %llu absent, %llu not listed, not 0, 0, 1",
-                  (unsigned long long)undecodable, (unsigned long long)absent, (unsigned long long)not_listed);
+                  (unsigned long long)counts.undecodable, (unsigned long long)counts.absent,
+                  (unsigned long long)counts.not_listed);
             /* A copy into too little room says how long the value is. */
             value_len = 0;
-            CHECK(zext_instance_keyer_last(k, 0, value, 1, &value_len) == _Z_ERR_OVERFLOW && value_len > 1,
+            CHECK(zext_instance_keyer_get_last(k, 0, value, 1, &value_len) == _Z_ERR_OVERFLOW && value_len > 1,
                   "a copy into one byte was not refused with the value's length");
             ex_close(&dialer);
         }

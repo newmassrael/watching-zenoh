@@ -208,11 +208,11 @@ impl CountKind for Atomic {
 
     #[inline]
     fn new_local<T>(value: T) -> Self::Local<T> {
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            crate::cs::HostMutex::new(value)
+            wz_host_sync::in_place::Mutex::new(value)
         }
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             critical_section::Mutex::new(core::cell::RefCell::new(value))
         }
@@ -220,11 +220,11 @@ impl CountKind for Atomic {
 
     #[inline]
     fn with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> U {
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            local.with(f)
+            local.with_called(f)
         }
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             crate::cs::with(|cs| f(&mut local.borrow(cs).borrow_mut()))
         }
@@ -232,11 +232,11 @@ impl CountKind for Atomic {
 
     #[inline]
     fn try_with_local<T, U>(local: &Self::Local<T>, f: impl FnOnce(&mut T) -> U) -> Option<U> {
-        #[cfg(feature = "host-lock")]
+        #[cfg(any(unix, windows))]
         {
-            local.try_with(f)
+            local.try_lock().map(|mut value| f(&mut value))
         }
-        #[cfg(not(feature = "host-lock"))]
+        #[cfg(not(any(unix, windows)))]
         {
             crate::cs::with(|cs| {
                 local

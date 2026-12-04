@@ -219,6 +219,10 @@ pub struct OpenInput<'a> {
     pub config: CoopConfig<Counted>,
     /// Its endpoints' texts, which the open reads and writes into its rows.
     pub endpoints: OpenEndpoints<'a>,
+    /// What a link states apart from the session's, by its endpoint (`link-settings`): moved into
+    /// the session, which reads it where each link is made.
+    #[cfg(feature = "link-settings")]
+    pub link_settings: wz_session_core::link_settings::LinkStatements,
 }
 
 /// What a host's open reads its session's config from, once: the input, handed to `open`, whose
@@ -246,6 +250,9 @@ impl<F: FnOnce() -> CoopConfig> OpenSource for F {
                 },
                 reading: as_written,
             },
+            // A host's maker of a config states no link apart from the session's.
+            #[cfg(feature = "link-settings")]
+            link_settings: wz_session_core::link_settings::LinkStatements::new(),
         })
     }
 }

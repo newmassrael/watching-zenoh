@@ -19,7 +19,7 @@
 //! inbound query is decoded from its attachment
 //! ([`decode_alignment_query`]),
 //! answered by the kernel, and every response emitted on the reply seam
-//! ([`ReplyOut::reply_keyed_attached`]):
+//! ([`AnswerParts::keyed_attached`](wz_session_core::query_sink::AnswerParts::keyed_attached)):
 //! the serialized
 //! [`AlignmentReply`] rides
 //! the reply attachment, the retrieved value (if any) rides the payload. It
@@ -96,12 +96,13 @@
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use wz_session_core::query_sink::AnswerParts;
 
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::sample::EncodingHint;
 use wz_storage::storage_aligner::wire::{
@@ -228,11 +229,11 @@ fn answer_alignment_into<B: StorageBackend>(
     state: &Arc<Mutex<StorageState<B>>>,
     config: &ReplicationConfig,
     local_zid: &[u8],
-    view: &dyn QueryView,
+    view: &QueryRef<'_>,
     out: &mut dyn ReplyOut,
     now: u64,
 ) {
-    let query_bytes = match view.attachment() {
+    let query_bytes = match view.attachment {
         Some(bytes) => bytes,
         // zenoh skips a query with an empty attachment
         // (`plugins/zenoh-plugin-storage-manager/src/replication/core.rs`
@@ -261,16 +262,21 @@ fn answer_alignment_into<B: StorageBackend>(
         let staged = match &response.value {
             // A Put Retrieval: the stored value rides the payload (+ encoding),
             // the AlignmentReply rides the attachment.
-            Some(value) => out.reply_keyed_attached(
-                view.keyexpr(),
+            Some(value) => out.send(AnswerParts::keyed_attached(
+                view.keyexpr,
                 &value.payload,
-                value.encoding.as_ref(),
+                value.encoding.as_ref().map(Into::into),
                 &attachment,
-            ),
+            )),
             // A metadata-only reply (Discovery / Intervals / SubIntervals /
             // EventsMetadata / a Delete Retrieval): an empty-payload Put
             // carrying only the AlignmentReply attachment.
-            None => out.reply_keyed_attached(view.keyexpr(), &[], None, &attachment),
+            None => out.send(AnswerParts::keyed_attached(
+                view.keyexpr,
+                &[],
+                None,
+                &attachment,
+            )),
         };
         if let Err(e) = staged {
             log::error!("Failed to reply to Query: {e:?}");
@@ -322,7 +328,7 @@ where
         let queryable = session.declare_queryable(
             keyexpr,
             QueryableOptions::default().with_allowed_origin(Locality::Remote),
-            move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 // `now` is read at answer time for the Hot-era upper bound a
                 // `Diff` answer needs; the pure core is tested with a fixed one.
                 answer_alignment_into(&state, &config, &local_zid, view, out, wall_clock_ntp64());
@@ -660,7 +666,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::query_sink::BorrowedQuery;
     use wz_session_core::reply_sink::{BorrowedReply, ReplyKind};
     use wz_session_core::sample::TimestampHint;
     use wz_storage::storage_backend::MemoryStorage;
@@ -669,12 +674,12 @@ mod tests {
         ReplicationConfig::new("demo/**", None, 20, 5, 6, 30, 250)
     }
 
-    /// One recorded `reply_keyed_attached` emit:
+    /// One recorded `AnswerParts::keyed_attached` emit:
     /// `(keyexpr, payload, encoding packed_id, attachment bytes)`. Factored to
     /// a `type` per `clippy::type_complexity`.
     type RecordedReply = (String, Vec<u8>, Option<u32>, Vec<u8>);
 
-    /// A reply recorder capturing each `reply_keyed_attached` emit.
+    /// A reply recorder capturing each `AnswerParts::keyed_attached` emit.
     #[derive(Default)]
     struct RecordingReplies {
         keyed_attached: Vec<RecordedReply>,
@@ -682,30 +687,27 @@ mod tests {
     }
 
     impl ReplyOut for RecordingReplies {
-        fn reply(&mut self, _payload: &[u8]) {
-            self.plain += 1;
-        }
-        fn reply_del(&mut self) {}
-        fn reply_err(
+        fn send(
             &mut self,
-            _encoding_id: Option<u32>,
-            _schema: Option<&[u8]>,
-            _payload: &[u8],
-        ) {
-        }
-        fn reply_keyed_attached(
-            &mut self,
-            keyexpr: &str,
-            payload: &[u8],
-            encoding: Option<&EncodingHint>,
-            attachment: &[u8],
+            parts: wz_session_core::query_sink::AnswerParts<'_>,
         ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            self.keyed_attached.push((
-                keyexpr.to_string(),
-                payload.to_vec(),
-                encoding.map(|e| e.packed_id),
-                attachment.to_vec(),
-            ));
+            // A Put with an attachment is the aligner's own answer; any other Put is plain.
+            match (parts.body.bytes(), parts.attachment) {
+                (Some(payload), Some(attachment)) => self.keyed_attached.push((
+                    parts.key.unwrap_or_default().to_string(),
+                    payload.to_vec(),
+                    parts.encoding.map(|e| e.packed_id),
+                    attachment.to_vec(),
+                )),
+                (Some(_), None) => self.plain += 1,
+                (None, _) => {}
+            }
+            Ok(())
+        }
+        fn send_err(
+            &mut self,
+            _parts: wz_session_core::query_sink::ErrParts<'_>,
+        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
             Ok(())
         }
         fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
@@ -715,17 +717,10 @@ mod tests {
         }
     }
 
-    fn query_view<'a>(keyexpr: &'a str, attachment: Option<&'a [u8]>) -> BorrowedQuery<'a> {
-        BorrowedQuery {
-            keyexpr,
-            parameters: None,
+    fn query_view<'a>(keyexpr: &'a str, attachment: Option<&'a [u8]>) -> QueryRef<'a> {
+        QueryRef {
             attachment,
-            source_info: None,
-            payload: None,
-            encoding: None,
-            rid: 1,
-            is_local: false,
-            qos: wz_session_core::sample::QosLevel::DEFAULT,
+            ..QueryRef::new(1, keyexpr, wz_session_core::sample::QosLevel::DEFAULT)
         }
     }
 
@@ -786,7 +781,7 @@ mod tests {
         );
         assert_eq!(
             out.plain, 0,
-            "the aligner only emits via reply_keyed_attached"
+            "the aligner only emits via AnswerParts::keyed_attached"
         );
     }
 
@@ -817,7 +812,7 @@ mod tests {
         assert_eq!(
             out.keyed_attached.len(),
             expected.len(),
-            "one reply_keyed_attached per kernel response"
+            "one AnswerParts::keyed_attached per kernel response"
         );
         for (got, response) in out.keyed_attached.iter().zip(expected.iter()) {
             assert_eq!(&got.0, &ke, "reply keyexpr is the query keyexpr");

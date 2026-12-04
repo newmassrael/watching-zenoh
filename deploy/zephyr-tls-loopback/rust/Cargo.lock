@@ -687,6 +687,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-cdylib-build"
+version = "0.1.0"
+
+[[package]]
 name = "wz-codecs"
 version = "0.1.0"
 dependencies = [
@@ -699,6 +703,14 @@ name = "wz-heap"
 version = "0.1.0"
 dependencies = [
  "wz-runtime-core",
+]
+
+[[package]]
+name = "wz-host-sync"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys",
 ]
 
 [[package]]
@@ -726,6 +738,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "wz-heap",
+ "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
 ]
@@ -769,6 +782,7 @@ dependencies = [
  "cc",
  "cmake",
  "dunce",
+ "wz-cdylib-build",
  "wz-runtime-coop",
  "wz-session-core",
 ]

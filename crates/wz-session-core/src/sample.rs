@@ -353,6 +353,12 @@ impl EncodingHint {
         }
     }
 
+    /// The owned hint of an encoding read where it lies, as a record holds it: its packed id and
+    /// its schema's bytes, the schema copied ([`EncodingRef::to_hint`]).
+    pub fn of((packed_id, schema): (u32, Option<&[u8]>)) -> Self {
+        EncodingRef { packed_id, schema }.to_hint()
+    }
+
     /// The schema as text, when it is UTF-8; `None` when there is none or it
     /// is not UTF-8. For a reader that can only show text and says so when it
     /// cannot (a capture row writes `schema_hex` then).
@@ -407,6 +413,15 @@ pub struct EncodingRef<'a> {
     pub packed_id: u32,
     /// The schema's bytes, as `EncodingHint::schema`.
     pub schema: Option<&'a [u8]>,
+}
+
+/// The encoding a hint holds, read where it holds it: what an answer that names an owned hint
+/// carries ([`crate::query_sink::AnswerParts`]).
+#[cfg(feature = "alloc")]
+impl<'a> From<&'a EncodingHint> for EncodingRef<'a> {
+    fn from(hint: &'a EncodingHint) -> Self {
+        hint.view()
+    }
 }
 
 impl<'a> EncodingRef<'a> {
@@ -995,39 +1010,42 @@ impl Sample {
     /// as the view of a received sample does: then the retained sample is a second
     /// reference to the storage the frame arrived in, which stays out of its pool
     /// until the retained sample is dropped.
+    ///
+    /// The view is read into its record ([`SampleRef::of`](crate::sink::SampleRef::of)), and the
+    /// record is what is kept ([`Self::from_record`]).
     pub fn from_view(view: &dyn crate::sink::SampleView) -> Self {
-        let mut sample = match view.kind() {
+        Self::from_record(&crate::sink::SampleRef::of(view))
+    }
+
+    /// Keep the sample `record` is: every part copied, or a second reference taken to the storage
+    /// a part lies in where the record names it (`payload_shared`, `attachment_shared`). The owned
+    /// hints are made from the record's parts.
+    pub fn from_record(record: &crate::sink::SampleRef<'_>) -> Self {
+        let mut sample = match record.kind {
             SampleKind::Put => Self::new_put_shared(
-                view.keyexpr(),
-                view.payload_shared()
+                record.keyexpr,
+                record
+                    .payload_shared
                     .cloned()
-                    .unwrap_or_else(|| RxBytes::from(view.payload().to_vec())),
+                    .unwrap_or_else(|| RxBytes::from(record.payload.to_vec())),
             ),
-            SampleKind::Del => Self::new_del(view.keyexpr()),
+            SampleKind::Del => Self::new_del(record.keyexpr),
         };
-        sample.reliability = view.reliability();
-        // A view that holds the timestamp and the encoding only where they lie gives their parts.
-        sample.timestamp = view.timestamp().cloned().or_else(|| {
-            view.timestamp_parts()
-                .and_then(|(time, zid)| TimestampHint::new(time, zid))
-        });
-        sample.encoding = view.encoding().cloned().or_else(|| {
-            view.encoding_parts()
-                .map(|(packed_id, schema)| EncodingHint {
-                    packed_id,
-                    schema: schema.map(<[u8]>::to_vec),
-                })
-        });
-        sample.qos = view.qos();
-        sample.attachment = view
-            .attachment_shared()
+        sample.reliability = record.reliability;
+        sample.timestamp = record
+            .timestamp
+            .and_then(|(time, zid)| TimestampHint::new(time, zid));
+        sample.encoding = record.encoding.map(EncodingHint::of);
+        sample.qos = record.qos;
+        sample.attachment = record
+            .attachment_shared
             .cloned()
-            .or_else(|| view.attachment().map(|bytes| RxBytes::from(bytes.to_vec())));
-        sample.source_info = view.source_info().cloned();
+            .or_else(|| record.attachment.map(|bytes| RxBytes::from(bytes.to_vec())));
+        sample.source_info = record.source_info.cloned();
         #[cfg(feature = "pubsub-ts-stack")]
         {
-            sample.ts_stack = view.ts_stack().cloned();
-            sample.routed = view.routed();
+            sample.ts_stack = record.ts_stack.cloned();
+            sample.routed = record.routed;
         }
         sample
     }
@@ -2029,6 +2047,104 @@ mod tests {
             attachment.as_ptr(),
             "and it is the very bytes the live sample holds, not a copy of them"
         );
+    }
+
+    /// A kept sample holds every part of its record: the payload and the attachment copied when
+    /// the record names no storage they lie in, the timestamp and the encoding as hints made of
+    /// their parts. Turned red by a part `Sample::from_record` drops or reads off another.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_kept_sample_holds_every_part_of_its_record() {
+        let zid = [0x31u8, 0x32];
+        let source = SourceInfo::new(&[0x51], 4, 9);
+        let mut record = crate::sink::SampleRef::new(
+            "demo/kept",
+            b"pay",
+            SampleKind::Put,
+            Reliability::BestEffort,
+        );
+        record.timestamp = Some((70, &zid[..]));
+        record.encoding = Some((5, Some(&b"sch"[..])));
+        record.qos = Some(QosLevel::from_raw(0x1a));
+        record.attachment = Some(&b"att"[..]);
+        record.source_info = Some(&source);
+
+        let kept = Sample::from_record(&record);
+
+        assert_eq!(kept.keyexpr.as_str(), "demo/kept");
+        assert_eq!(kept.payload.as_slice(), b"pay");
+        assert_eq!(kept.kind, SampleKind::Put);
+        assert_eq!(kept.reliability, Reliability::BestEffort);
+        assert_eq!(kept.timestamp, TimestampHint::new(70, &zid));
+        assert_eq!(
+            kept.encoding,
+            Some(EncodingHint {
+                packed_id: 5,
+                schema: Some(b"sch".to_vec()),
+            })
+        );
+        assert_eq!(kept.qos, Some(QosLevel::from_raw(0x1a)));
+        assert_eq!(
+            kept.attachment.as_ref().map(RxBytes::as_slice),
+            Some(&b"att"[..])
+        );
+        assert_eq!(kept.source_info, Some(source));
+    }
+
+    /// An owned encoding made of its parts holds the packed id and a copy of the schema, and no
+    /// schema when the parts name none.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn an_owned_encoding_made_of_its_parts_holds_them() {
+        let schema = b"utf8".to_vec();
+        let hint = EncodingHint::of((9, Some(&schema)));
+        assert_eq!(hint.packed_id, 9);
+        assert_eq!(hint.schema.as_deref(), Some(&b"utf8"[..]));
+        assert_ne!(hint.schema.as_ref().map(Vec::as_ptr), Some(schema.as_ptr()));
+        assert_eq!(
+            EncodingHint::of((8, None)),
+            EncodingHint {
+                packed_id: 8,
+                schema: None,
+            }
+        );
+    }
+
+    /// A Del record is kept as a Del, its payload not read. Turned red by a Del kept as a Put.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_kept_del_is_a_del() {
+        let record =
+            crate::sink::SampleRef::new("demo/gone", b"", SampleKind::Del, Reliability::Reliable);
+        let kept = Sample::from_record(&record);
+        assert_eq!(kept.kind, SampleKind::Del);
+        assert_eq!(kept.keyexpr.as_str(), "demo/gone");
+    }
+
+    /// A record that names the storage its payload and attachment lie in is kept as second
+    /// references to that storage, not as copies. Turned red by `from_record` copying a part
+    /// the record names shared.
+    #[cfg(feature = "rx-shared-bytes")]
+    #[test]
+    fn a_kept_sample_shares_what_its_record_names_shared() {
+        let frame = RxBytes::lend(b"xxPAYyyATTzz".to_vec());
+        let payload = frame.subslice(2..5).expect("a range of the frame");
+        let attachment = frame.subslice(7..10).expect("a range of the frame");
+        let mut record = crate::sink::SampleRef::new(
+            "demo/shared",
+            payload.as_slice(),
+            SampleKind::Put,
+            Reliability::Reliable,
+        );
+        record.attachment = Some(attachment.as_slice());
+        record.payload_shared = Some(&payload);
+        record.attachment_shared = Some(&attachment);
+
+        let kept = Sample::from_record(&record);
+
+        assert_eq!(kept.payload.as_ptr(), payload.as_ptr());
+        let got = kept.attachment.as_ref().expect("the attachment is kept");
+        assert_eq!(got.as_ptr(), attachment.as_ptr());
     }
 
     /// A view that only borrows its attachment has nothing to share, so retaining

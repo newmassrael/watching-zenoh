@@ -290,7 +290,6 @@ fn a_history_subscriber_is_told_the_tokens_alive_when_it_asked() {
 /// as the session numbers its entities in turn; the declaration's own id is checked to be that
 /// one. The CONTROL is the call itself: the history handed the callback the token the probe
 /// heard. Turned red by a history call whose end lets go of no row.
-#[cfg(not(wz_round))]
 #[test]
 fn a_history_subscriber_undeclared_from_its_history_is_let_go_of_before_its_declaration_returns() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -420,7 +419,7 @@ fn a_lost_link_takes_the_routers_tokens_and_a_new_one_is_told_the_sessions() {
 /// and the subscribers' table binds only a token no pending snapshot names. The CONTROL is the
 /// announced token, which the subscriber hears. Turned red by a lend that tells a claimed token
 /// to the subscribers too, or that claims a token no snapshot asked for.
-#[cfg(all(feature = "liveliness-get", not(wz_round)))]
+#[cfg(feature = "liveliness-get")]
 #[test]
 fn a_token_answering_a_snapshot_is_the_snapshots_and_an_announced_one_the_subscribers() {
     use wz_capi_port::ReplyCallback;

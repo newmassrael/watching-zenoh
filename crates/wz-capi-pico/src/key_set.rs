@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The closed key set a C program states for the sessions a config opens
+//! (`zext_config_set_key_set`), wz's own and declared in `zext.h`: the keys the image handles, the
+//! entities it declares on them and which of them a message on each key reaches, as the arrays
+//! `wz_session_core::key_catalogue::KeyCatalogue` reads.
+//!
+//! The library is built once for every program, so a program's table cannot be generated into it:
+//! the program hands its arrays at run time, in its own memory, and the door judges the whole table
+//! when it is handed (`KeyCatalogue::try_new`), so a table a session holds is one whose reads
+//! cannot go out of range. The arrays are borrowed, not copied, as the rows of
+//! `zext_config_set_entity_links` are: no heap and no limit, which a build with no heap needs. A
+//! session whose `key-set` policy resolves `closed` takes a peer's message, a key a peer
+//! declares, a reply and a local declaration only as the table admits them; `z_open` refuses a
+//! config that states a table its session would not ask (`key-set` open).
+
+use core::ffi::c_char;
+use core::mem::{align_of, offset_of, size_of};
+
+use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue};
+
+use crate::abi::z_loaned_config_t;
+use crate::config::ConfigState;
+use crate::entity_kind::zext_entity_kind_t;
+use crate::ffi::guarded;
+use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK};
+use crate::sized_in::{read_in, SizedIn};
+
+/// One entity of a key set: its kind (`ZEXT_ENTITY_*`) and the key it is declared on, the key's
+/// place in the sorted key table.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_key_set_entity_t {
+    /// One of the `ZEXT_ENTITY_*` kinds.
+    pub kind: zext_entity_kind_t,
+    /// Zero; a row whose byte is set is refused.
+    pub reserved: u8,
+    /// The key's place in the sorted key table.
+    pub key: u16,
+}
+
+// The entity rows are read in place as the catalogue's own: the same bytes at the same places,
+// the reserved byte where the catalogue's row has its padding.
+const _: () = {
+    assert!(size_of::<zext_key_set_entity_t>() == size_of::<EntityRow>());
+    assert!(align_of::<zext_key_set_entity_t>() == align_of::<EntityRow>());
+    assert!(offset_of!(zext_key_set_entity_t, kind) == offset_of!(EntityRow, kind));
+    assert!(offset_of!(zext_key_set_entity_t, reserved) == 1);
+    assert!(offset_of!(zext_key_set_entity_t, key) == offset_of!(EntityRow, key));
+    assert!(size_of::<EntityId>() == size_of::<u16>());
+    assert!(align_of::<EntityId>() == align_of::<u16>());
+};
+
+/// A closed key set as a program lays it out: every key's bytes joined in sorted key order and
+/// where each ends, the selection offsets and members (`key_count * 5 + 1` offsets, a key's cells
+/// in the kind order of the `ZEXT_ENTITY_*` values), and the entity rows, ascending by kind and
+/// then key. Sized by the program (`struct_size` first); the whole struct is its base.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct zext_key_set_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Every key's bytes, in key order, UTF-8 and not NUL-terminated.
+    pub text: *const c_char,
+    /// How many bytes `text` holds.
+    pub text_len: usize,
+    /// Where each key ends in `text`.
+    pub ends: *const u16,
+    /// How many keys the set has.
+    pub key_count: usize,
+    /// The selection offsets.
+    pub offsets: *const u16,
+    /// How many offsets there are.
+    pub offset_count: usize,
+    /// The selected entities, each its row in `entities`.
+    pub members: *const u16,
+    /// How many members there are.
+    pub member_count: usize,
+    /// The entity rows.
+    pub entities: *const zext_key_set_entity_t,
+    /// How many entities the set declares.
+    pub entity_count: usize,
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and all zero is a set of no key: null arrays of no
+// element.
+unsafe impl SizedIn for zext_key_set_t {
+    const BASE: usize = size_of::<Self>();
+}
+
+/// The `count` elements `at` points to, borrowed for as long as the program keeps them:
+/// `Z_ERR_NULL` for a null array of some elements, `Z_EINVAL` for one not aligned for them.
+///
+/// # Safety
+/// With a `count` above 0, `at` is null or points to `count` readable elements, which stay
+/// readable and unchanged while a config or a session holding them stands.
+unsafe fn borrowed<T>(at: *const T, count: usize) -> Result<&'static [T], ZResult> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if at.is_null() {
+        return Err(Z_ERR_NULL);
+    }
+    if !at.is_aligned() {
+        return Err(Z_EINVAL);
+    }
+    // SAFETY: the caller's, and `at` is neither null nor misaligned here.
+    Ok(unsafe { core::slice::from_raw_parts(at, count) })
+}
+
+/// The table `set` lays out, judged whole: `Z_ERR_NULL` for an array of some elements that is
+/// null, `Z_EINVAL` for text that is not UTF-8, a kind no `ZEXT_ENTITY_*` names, or arrays
+/// that break a property of a table (`KeyCatalogue::try_new`); `ZEXT_ERR_UNSUPPORTED` for a row
+/// whose reserved byte is set, a byte a later revision may give a meaning.
+///
+/// # Safety
+/// As [`zext_config_set_key_set`] states of the arrays `set` points to.
+unsafe fn judged(set: &zext_key_set_t) -> Result<KeyCatalogue<'static>, ZResult> {
+    // SAFETY (each array): the caller's.
+    let text = unsafe { borrowed(set.text.cast::<u8>(), set.text_len) }?;
+    let ends = unsafe { borrowed(set.ends, set.key_count) }?;
+    let offsets = unsafe { borrowed(set.offsets, set.offset_count) }?;
+    let members = unsafe { borrowed(set.members.cast::<EntityId>(), set.member_count) }?;
+    let rows = unsafe { borrowed(set.entities, set.entity_count) }?;
+    let text = core::str::from_utf8(text).map_err(|_| Z_EINVAL)?;
+    if rows.iter().any(|row| row.reserved != 0) {
+        return Err(ZEXT_ERR_UNSUPPORTED);
+    }
+    if rows
+        .iter()
+        .any(|row| EntityKind::of_index(row.kind).is_none())
+    {
+        return Err(Z_EINVAL);
+    }
+    // SAFETY: a row of the program's is laid out as the catalogue's (asserted above), its reserved
+    // byte the catalogue's padding, and every kind byte names a kind, so each row is a valid
+    // `EntityRow`; the borrow is the rows'.
+    let entities: &'static [EntityRow] =
+        unsafe { core::slice::from_raw_parts(rows.as_ptr().cast::<EntityRow>(), rows.len()) };
+    KeyCatalogue::try_new(text, ends, offsets, members, entities).map_err(|_| Z_EINVAL)
+}
+
+/// Hand `config` the closed key set `set` lays out: a session opened from the config whose
+/// `key-set` policy resolves `closed` takes a peer's message, a key a peer declares, a reply and
+/// a local declaration only as the set admits them, and refuses a local declaration on a key
+/// outside it with `ZEXT_ERR_KEY_OUTSIDE_SET` and one in a role the set does not declare on its
+/// key with `ZEXT_ERR_KEY_ROLE_UNDECLARED`. The arrays are borrowed, not copied: they stay
+/// readable and unchanged while the config or a session opened from it stands. A NULL `set` takes
+/// the set back; a second call replaces the first.
+///
+/// `Z_OK`; `Z_ERR_NULL` for a NULL config or a NULL array of some elements; `Z_EINVAL` for a
+/// `struct_size` short of the struct; `Z_EINVAL` for a table that is not one;
+/// `ZEXT_ERR_UNSUPPORTED` for a row whose reserved byte is set. A refused call
+/// leaves the config as it was. `z_open` refuses with `Z_ERR_CONFIG_INVALID_VALUE` a config with a
+/// set whose session resolves `key-set` open.
+///
+/// # Safety
+/// `config` must be null or a live loaned config; `set` null or a struct of `struct_size`
+/// readable bytes, whose arrays are null or readable for their counts and stay readable and
+/// unchanged while the config or a session opened from it stands.
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_set_key_set(
+    config: *mut z_loaned_config_t,
+    set: *const zext_key_set_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's: `config` is null or a live loaned config.
+        if config.is_null() || unsafe { (*config).handle.is_null() } {
+            return Z_ERR_NULL;
+        }
+        // SAFETY: as above, and not null here.
+        let state = unsafe { &mut *((*config).handle as *mut ConfigState) };
+        if set.is_null() {
+            state.key_set = None;
+            return Z_OK;
+        }
+        // SAFETY: the caller's: `set` is a struct of `struct_size` readable bytes.
+        let set = match unsafe { read_in(set) } {
+            Ok(set) => set,
+            Err(code) => return code,
+        };
+        // SAFETY: the caller's, of the arrays.
+        match unsafe { judged(&set) } {
+            Ok(catalogue) => {
+                state.key_set = Some(catalogue);
+                Z_OK
+            }
+            Err(code) => code,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::result::Z_EINVAL;
+
+    // Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes: a publisher on the second, and no
+    // entity on the first, a key of the set all the same. A key's cells are publisher, subscriber,
+    // queryable, querier, token; the publisher selects key 1 alone.
+    static TEXT: &[u8] = b"lab/ks/outlab/ks/pub";
+    static ENDS: [u16; 2] = [10, 20];
+    static OFFSETS: [u16; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+    static MEMBERS: [u16; 1] = [0];
+    static ENTITIES: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
+        kind: crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+        reserved: 0,
+        key: 1,
+    }];
+
+    /// The two-key set of these tests, as a program lays it out.
+    fn two_keys() -> zext_key_set_t {
+        zext_key_set_t {
+            struct_size: size_of::<zext_key_set_t>(),
+            text: TEXT.as_ptr().cast(),
+            text_len: TEXT.len(),
+            ends: ENDS.as_ptr(),
+            key_count: ENDS.len(),
+            offsets: OFFSETS.as_ptr(),
+            offset_count: OFFSETS.len(),
+            members: MEMBERS.as_ptr(),
+            member_count: MEMBERS.len(),
+            entities: ENTITIES.as_ptr(),
+            entity_count: ENTITIES.len(),
+        }
+    }
+
+    /// `state` as the loaned config the door is handed.
+    fn loaned(state: &mut ConfigState) -> z_loaned_config_t {
+        z_loaned_config_t {
+            handle: core::ptr::from_mut(state).cast(),
+            _pad: [core::ptr::null_mut(); 3],
+        }
+    }
+
+    /// The door handed `set` on `state`.
+    fn handed(state: &mut ConfigState, set: *const zext_key_set_t) -> ZResult {
+        let mut config = loaned(state);
+        // SAFETY: `config` is a live loaned config of this frame; `set` is null or a struct of
+        // the test's, its arrays static.
+        unsafe { zext_config_set_key_set(&mut config, set) }
+    }
+
+    /// The door keeps a table it judges whole, reads it as the arrays lay it out, a NULL set
+    /// takes it back, and the size rule of a sized struct holds. Turned red by a door that keeps
+    /// no table, reads a kind byte as another kind, or reads past `struct_size`.
+    #[test]
+    fn the_door_keeps_a_table_it_judges_whole_and_a_null_set_takes_it_back() {
+        let mut state = ConfigState::default();
+        let set = two_keys();
+        assert_eq!(handed(&mut state, &set), Z_OK);
+        let catalogue = state.key_set.expect("the table is kept");
+        assert_eq!(catalogue.key_count(), 2);
+        assert_eq!(catalogue.entity_count(), 1);
+        let key = catalogue
+            .find_exact("lab/ks/pub")
+            .expect("a key of the set");
+        assert!(catalogue.find_entity(EntityKind::Publisher, key).is_some());
+        assert!(catalogue.find_entity(EntityKind::Subscriber, key).is_none());
+        assert!(catalogue.find_exact("lab/ks/other").is_none());
+        assert_eq!(handed(&mut state, core::ptr::null()), Z_OK);
+        assert!(state.key_set.is_none(), "a NULL set takes the table back");
+        crate::sized_in::the_size_rule_holds(&set, Z_OK, |at| handed(&mut state, at));
+    }
+
+    /// Each fault is refused by its code and the config keeps the table it held: a NULL config, a
+    /// NULL array of some elements, text that is not UTF-8, a kind past the last, a row whose
+    /// reserved byte is set, keys out of order, a struct short of the struct. Turned red by a door
+    /// that keeps a refused table, takes a kind or reserved byte unjudged, or answers a fault by
+    /// another code.
+    #[test]
+    fn each_fault_is_refused_by_its_code_and_the_config_keeps_its_table() {
+        static BAD_TEXT: [u8; 20] = *b"lab/ks/outlab/ks/p\xFFb";
+        static BAD_KIND: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
+            kind: 5,
+            reserved: 0,
+            key: 1,
+        }];
+        static RESERVED_SET: [zext_key_set_entity_t; 1] = [zext_key_set_entity_t {
+            kind: crate::entity_kind::ZEXT_ENTITY_PUBLISHER,
+            reserved: 1,
+            key: 1,
+        }];
+        static UNSORTED: &[u8] = b"lab/ks/publab/ks/out";
+        let mut state = ConfigState::default();
+        assert_eq!(handed(&mut state, &two_keys()), Z_OK);
+        let faults: [(zext_key_set_t, ZResult, &str); 6] = [
+            (
+                zext_key_set_t {
+                    ends: core::ptr::null(),
+                    ..two_keys()
+                },
+                Z_ERR_NULL,
+                "a NULL array of some keys",
+            ),
+            (
+                zext_key_set_t {
+                    text: BAD_TEXT.as_ptr().cast(),
+                    ..two_keys()
+                },
+                Z_EINVAL,
+                "text that is not UTF-8",
+            ),
+            (
+                zext_key_set_t {
+                    entities: BAD_KIND.as_ptr(),
+                    ..two_keys()
+                },
+                Z_EINVAL,
+                "a kind past the last",
+            ),
+            (
+                zext_key_set_t {
+                    entities: RESERVED_SET.as_ptr(),
+                    ..two_keys()
+                },
+                ZEXT_ERR_UNSUPPORTED,
+                "a row whose reserved byte is set",
+            ),
+            (
+                zext_key_set_t {
+                    text: UNSORTED.as_ptr().cast(),
+                    ..two_keys()
+                },
+                Z_EINVAL,
+                "keys out of order",
+            ),
+            (
+                zext_key_set_t {
+                    struct_size: size_of::<usize>(),
+                    ..two_keys()
+                },
+                Z_EINVAL,
+                "a struct short of the struct",
+            ),
+        ];
+        for (set, code, case) in faults {
+            assert_eq!(handed(&mut state, &set), code, "{case}");
+            let held = state.key_set.expect("the table it held is kept");
+            assert_eq!(
+                held.find_exact("lab/ks/pub").map(|key| key.index()),
+                Some(1),
+                "{case}"
+            );
+        }
+        let mut config = z_loaned_config_t {
+            handle: core::ptr::null_mut(),
+            _pad: [core::ptr::null_mut(); 3],
+        };
+        // SAFETY: a config of no handle is the case under test; the set is the test's.
+        assert_eq!(
+            unsafe { zext_config_set_key_set(&mut config, &two_keys()) },
+            Z_ERR_NULL
+        );
+        // SAFETY: a NULL config is the case under test.
+        assert_eq!(
+            unsafe { zext_config_set_key_set(core::ptr::null_mut(), &two_keys()) },
+            Z_ERR_NULL
+        );
+    }
+
+    /// Sessions of the cooperative engine opened through `z_open`, which installs the gate.
+    #[cfg(all(
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "config-policy",
+        feature = "config-limits"
+    ))]
+    mod sessions {
+        use core::ffi::CStr;
+        use std::ffi::CString;
+
+        use super::*;
+        use crate::abi::z_loaned_keyexpr_t;
+        use crate::config_policy::zext_config_set_policy;
+        use crate::result::{
+            ZEXT_ERR_KEY_OUTSIDE_SET, ZEXT_ERR_KEY_ROLE_UNDECLARED, Z_ERR_CONFIG_INVALID_VALUE,
+        };
+        use crate::{
+            z_close, z_closure_sample, z_closure_sample_move, z_config_default, z_config_loan_mut,
+            z_config_move, z_declare_publisher, z_declare_subscriber, z_open,
+            z_owned_closure_sample_t, z_owned_config_t, z_owned_publisher_t, z_owned_session_t,
+            z_owned_subscriber_t, z_publisher_drop, z_publisher_move, z_session_drop,
+            z_session_loan, z_session_loan_mut, z_session_move, zp_config_insert,
+            Z_CONFIG_LISTEN_KEY,
+        };
+
+        /// A config that listens on a free port, its `key-set` stated `key_set`, handed the
+        /// two-key set when `with_set`.
+        unsafe fn config_of(key_set: &CStr, with_set: bool) -> z_owned_config_t {
+            let locator = CString::new(format!(
+                "tcp/127.0.0.1:{}",
+                wz_runtime_tokio_test_support::free_port()
+            ))
+            .expect("a locator");
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            assert_eq!(
+                zp_config_insert(
+                    z_config_loan_mut(&mut config),
+                    Z_CONFIG_LISTEN_KEY,
+                    locator.as_ptr()
+                ),
+                Z_OK
+            );
+            assert_eq!(
+                zext_config_set_policy(
+                    z_config_loan_mut(&mut config),
+                    c"key-set".as_ptr(),
+                    key_set.as_ptr(),
+                ),
+                Z_OK,
+                "the test build's domain of key-set holds {key_set:?}"
+            );
+            if with_set {
+                assert_eq!(
+                    zext_config_set_key_set(z_config_loan_mut(&mut config), &two_keys()),
+                    Z_OK
+                );
+            }
+            config
+        }
+
+        fn key(text: &'static str) -> z_loaned_keyexpr_t {
+            z_loaned_keyexpr_t::borrowed(text.as_ptr(), text.len())
+        }
+
+        /// What `z_declare_publisher` answers on `text`, the publisher dropped when declared.
+        unsafe fn publisher_on(session: &z_owned_session_t, text: &'static str) -> ZResult {
+            let mut publisher: z_owned_publisher_t = core::mem::zeroed();
+            let code = z_declare_publisher(
+                z_session_loan(session),
+                &mut publisher,
+                &key(text),
+                core::ptr::null(),
+            );
+            z_publisher_drop(z_publisher_move(&mut publisher));
+            code
+        }
+
+        /// From C through `z_open`: a closed session handed the set refuses a publisher on a key
+        /// outside it (`ZEXT_ERR_KEY_OUTSIDE_SET`) and a subscriber on a key the set declares
+        /// only a publisher on (`ZEXT_ERR_KEY_ROLE_UNDECLARED`), and declares the publisher the
+        /// set declares. Turned red by an open that hands the engine no set, a gate over the
+        /// build's policy, or a refusal answered by another code.
+        #[test]
+        fn a_closed_session_refuses_what_its_set_does_not_declare_and_declares_what_it_does() {
+            // SAFETY: every pointer is to a live value of this frame; each owned block starts
+            // null and is dropped once below.
+            unsafe {
+                let mut config = config_of(c"closed", true);
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                    Z_OK
+                );
+                assert_eq!(
+                    publisher_on(&session, "lab/ks/elsewhere"),
+                    ZEXT_ERR_KEY_OUTSIDE_SET
+                );
+                let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+                assert_eq!(
+                    z_closure_sample(&mut closure, None, None, core::ptr::null_mut()),
+                    Z_OK
+                );
+                let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+                assert_eq!(
+                    z_declare_subscriber(
+                        z_session_loan(&session),
+                        &mut subscriber,
+                        &key("lab/ks/pub"),
+                        z_closure_sample_move(&mut closure),
+                        core::ptr::null(),
+                    ),
+                    ZEXT_ERR_KEY_ROLE_UNDECLARED
+                );
+                assert_eq!(publisher_on(&session, "lab/ks/pub"), Z_OK);
+                z_close(z_session_loan_mut(&mut session), core::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+            }
+        }
+
+        /// A set stated on a session whose `key-set` is open is refused at `z_open` with
+        /// `Z_ERR_CONFIG_INVALID_VALUE`; the CONTROL, the same config with no set, opens and
+        /// admits every key. Turned red by an open that takes a set it would not ask.
+        #[test]
+        fn a_set_on_an_open_session_is_refused_at_the_open() {
+            // SAFETY: as above.
+            unsafe {
+                let mut config = config_of(c"open", true);
+                let mut session: z_owned_session_t = core::mem::zeroed();
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                    Z_ERR_CONFIG_INVALID_VALUE
+                );
+                let mut config = config_of(c"open", false);
+                assert_eq!(
+                    z_open(&mut session, z_config_move(&mut config), core::ptr::null()),
+                    Z_OK
+                );
+                assert_eq!(publisher_on(&session, "lab/ks/elsewhere"), Z_OK);
+                z_close(z_session_loan_mut(&mut session), core::ptr::null());
+                z_session_drop(z_session_move(&mut session));
+            }
+        }
+    }
+}

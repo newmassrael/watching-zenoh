@@ -5,7 +5,7 @@
 //!
 //! [`PosixTcpSocket`] is the socket `wz_runtime_coop::stream_link` is written against
 //! ([`StreamSocket`]), and [`PosixTcpDial`] the dial a stack opens it with ([`StreamDial`]); the
-//! session's link over it is that module's `StreamDriver`. [`PosixTcpListener`] is the other
+//! session's link over it is that module's `StreamFlow`. [`PosixTcpListener`] is the other
 //! direction ([`StreamListen`]): the port a node accepts connections on, yielding the same
 //! socket. Nothing here allocates: the socket is a file descriptor and its two ends.
 //!
@@ -386,24 +386,6 @@ impl StreamSocket for PosixTcpSocket {
     fn lost_cause_of(error: &PosixNetError) -> wz_session_core::link::LostCause {
         wz_session_core::link::LostCause::OsError(error.errno().unwrap_or(0))
     }
-
-    type Link<
-        B: wz_runtime_coop::link_storage::RxStore + 'static,
-        X: wz_runtime_coop::link_storage::TxStore + 'static,
-        W: wz_runtime_coop::session_drive::InputWaiter,
-    >
-        = wz_runtime_coop::stream_link::StreamDriver<
-        Self,
-        B,
-        X,
-        wz_runtime_coop::stream_link::LengthPrefix,
-        W,
-    >
-    where
-        Self: 'static;
-
-    // Every stream of this type is a descriptor it opened, which `input_wait` names.
-    const NAMES_INPUT_WAIT: bool = true;
 
     fn ends(&self) -> StreamEnds<'_> {
         StreamEnds::Ip {
@@ -795,25 +777,21 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        /// A link a stack whose owner waits for every link makes over a TCP stream names that
-        /// stream's wait to its owner though nothing was set on it: every stream of this type
-        /// names one. Turned red by `NAMES_INPUT_WAIT` left out for this socket, whose link then
-        /// names no wait until `wait_by_owner` is called.
+        /// A link its stack set to be waited on by its owner, over a TCP stream, names that
+        /// stream's descriptor to its owner. Turned red by a stream of this type whose
+        /// `input_wait` names nothing, whose link then stays waited for in its own loop.
         #[cfg(feature = "alloc")]
         #[test]
-        fn a_stream_link_its_owner_waits_for_names_the_streams_wait_unasked() {
-            use wz_runtime_coop::link_storage::HeapTx;
-            use wz_runtime_coop::session_drive::{SessionDatagramLink, WaitedByOwner};
+        fn a_stream_link_its_owner_waits_for_names_the_streams_wait() {
+            use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
+            use wz_runtime_coop::session_drive::SessionDatagramLink;
             use wz_runtime_coop::stream_link::link_over;
 
             let (near, _far) = pair();
             let named = crate::net::wait_on(near.fd);
             assert!(named.is_some(), "CONTROL: an opened stream names its descriptor");
-            let link = link_over::<_, _, _, WaitedByOwner>(
-                near,
-                std::vec![0u8; 4096],
-                HeapTx::new(2, 2048),
-            );
+            let tx: TxRegion = TxRegion::heap(2, 2048);
+            let link = link_over(near, RxRegion::own(std::vec![0u8; 4096]), tx).waited_by_owner();
             assert_eq!(link.input_wait(), named);
         }
     }
@@ -844,15 +822,15 @@ mod tests {
         #[test]
         fn a_link_that_owes_the_stream_is_woken_by_room_and_writes_the_rest() {
             use std::time::{Duration, Instant};
-            use wz_runtime_coop::link_storage::HeapTx;
+            use wz_runtime_coop::link_storage::TxRegion;
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionDatagramLink};
-            use wz_runtime_coop::stream_link::StreamDriver;
+            use wz_runtime_coop::stream_link::StreamFlow;
             use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
             use wz_session_core::reliability::Reliability;
 
             let (near, mut far) = pair();
             let link =
-                StreamDriver::with_buffers(near, 4096, HeapTx::new(2, 2048)).waited_by_owner();
+                StreamFlow::with_buffers(near, 4096, TxRegion::heap(2, 2048)).waited_by_owner();
             let on = link.input_wait().expect("the owner's wait");
             let waits = crate::net::PosixWaits;
 

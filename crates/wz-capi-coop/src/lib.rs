@@ -47,8 +47,8 @@
 //! `no_std` with `alloc`, so the pico C ABI on an MCU runs on this engine and not on a copy of it
 //! (`docs/upstream-parity.md` section 5a). What the engine asks of an operating system (its mutex,
 //! its read task's thread, its sleep) is `wz-platform`'s `os`; the `std` feature, on by default,
-//! gives it the host's, and the runtime's critical sections the process's lock (`host-lock`).
-//! Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
+//! gives it the host's, and the runtime's critical sections no lock (`single-context`): the
+//! engine reaches each runtime only under the session's lock. Without it the image supplies both: the kernel's answers to `os` and a `critical-section`
 //! implementation. Scouting with a socket for each interface (`scout`) and a group joined on the
 //! host's sockets (`group-host`) ask a host's multicast sockets and its interface table, which
 //! `wz-runtime-posix` gives without `std`; scouting over one datagram socket of the stack, as
@@ -111,16 +111,12 @@ compile_error!(
      with `scout-datagram` over its own stack"
 );
 
-// What holds an accepted link's input back from the work form's task until the face is up; a read
-// that steps each face where it lies brings the face up before it reads past the handshake.
-#[cfg(all(feature = "listen", wz_round))]
-mod admission_gate;
 // The memory a session's open reserves for what its limits size, and the rows it is laid out by.
 pub mod arena;
 // The calls the engine's rows are made through, as the round and the queries' plane name them:
 // only a build that keeps one of them names them. A get's call is its row's, read by the round
 // where the build keeps one and by the read that hands each record out otherwise.
-#[cfg(any(wz_round, feature = "queryable"))]
+#[cfg(feature = "queryable")]
 mod calls;
 mod engine;
 // The one block a session's open takes: its state, its engine's place and, where the build fixes
@@ -246,32 +242,29 @@ mod form;
 /// the engine opens its links over is counted by (`counted_by`) before it is handed to the open.
 /// One task's count where one thread steps the session, or where the build gives no value a lock
 /// of its own; one face's where several threads drive the session's faces, each face's link
-/// handles moved between threads with the face whole. The terms are the form's
-/// (`wz_value_locks`, the build script's), whose lock kind counts a link's parts so. Each part
+/// handles moved between threads with the face whole. The terms are the form's (`threads`
+/// without the round, which the build script keeps where the target has no host's lock), whose
+/// lock kind counts a link's parts so. Each part
 /// made of the tables the open lent and of nothing else: the open lends them before any link
 /// opens, so no stack of the engine names the heap for a link's cell or buffers.
-#[cfg(all(feature = "threads", wz_value_locks, not(wz_on_use)))]
+#[cfg(all(feature = "threads", not(wz_one_lock), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneFace>;
 /// How the handles on the parts of one link of the engine's sessions are counted: one task's,
 /// each part made of the tables the open lent.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), not(wz_on_use)))]
+#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), not(wz_on_use)))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnLent<wz_runtime_coop::link_cells::OneTask>;
 /// How the handles on the parts of one link of the engine's sessions are counted where the tables
 /// take their memory on use: one face's, each part made on the heap as its link opens, so no stack
 /// and no transport of the session names a table of cells.
-#[cfg(all(feature = "threads", wz_value_locks, wz_on_use))]
+#[cfg(all(feature = "threads", not(wz_one_lock), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneFace>;
 /// One task's, each part made on the heap as its link opens.
-#[cfg(all(not(all(feature = "threads", wz_value_locks)), wz_on_use))]
+#[cfg(all(not(all(feature = "threads", not(wz_one_lock))), wz_on_use))]
 pub type LinkCount = wz_runtime_coop::link_cells::OnHeap<wz_runtime_coop::link_cells::OneTask>;
 #[cfg(feature = "group-host")]
 pub mod host_group;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 pub mod open_source;
-// What the session hands its callbacks after its lock: one table a round, read where the records lie.
-// A build that puts nothing in it (`wz_round`, the crate's build script) has none.
-#[cfg(wz_round)]
-pub mod round;
 #[cfg(feature = "scout")]
 pub mod scout;
 #[cfg(feature = "scout-datagram")]
@@ -298,12 +291,28 @@ pub use wz_runtime_coop::raweth_group;
 #[cfg(all(test, feature = "std"))]
 mod tests;
 
+/// Whether this build carries out a publish's admission retry (policy
+/// `publisher-admission-retry`): with `admission-retry`, on the arm whose faces' legs are sent
+/// apart, of a build that takes faces on its ports. Any other build refuses a stated retry by
+/// name, whatever the session's policy.
+pub const CARRIES_ADMISSION_RETRY: bool = cfg!(all(
+    feature = "admission-retry",
+    wz_face_places,
+    feature = "listen"
+));
+
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
+/// Why the share of the rows kept for history caches a session states was refused.
+#[cfg(feature = "queryable")]
+pub use engine::HistoryShareRefused;
+/// Why a door of the read task run on the program's thread refused.
+#[cfg(feature = "threads")]
+pub use engine::ProgramTaskRefused;
 pub use engine::{
-    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, EndpointAt,
-    EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds, OpenUntil, Refusal,
-    StepReport,
+    ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks, DialSet,
+    EndpointAt, EndpointRefusal, EngineHold, KeyWireFormRefused, OpenError, OpenKeyIds,
+    OpenPersistence, OpenRetry, OpenUntil, Refusal, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
@@ -312,6 +321,13 @@ pub use engine::{
 pub use engine::{EngineHandle, RowClaim, RowsRefused};
 /// Why the session's runtime had no task for a link or a group ([`OpenError::NoTask`]).
 pub use wz_runtime_coop::executor::SpawnRefusal;
+
+/// Whether the messages this engine hands out name the node at the far end of the link each came
+/// over (`wz_session_core::link_peer`): the read hands each record out as it reads it and knows
+/// its face in every form, so an ABI answers each message's peer where an engine of another path
+/// answers the doors unsupported.
+#[cfg(feature = "link-peer")]
+pub const LINK_PEER_CARRIED: bool = true;
 /// The grammar this engine reads an endpoint's text with when it dials or listens on it, and the
 /// protocols a locator it reads names: what an ABI reads an endpoint with when it answers for an
 /// open of this engine without opening it.

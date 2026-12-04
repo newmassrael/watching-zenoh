@@ -68,7 +68,7 @@ use crate::prelude::*;
 
 use crate::ffi::{guard_val, guarded};
 use crate::result::{
-    ZResult, Z_ERR_GENERIC, Z_ERR_INVALID, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_CLOSED,
+    ZResult, Z_EINVAL, Z_ERR_GENERIC, Z_ERR_OVERFLOW, Z_OK, Z_RES_CHANNEL_CLOSED,
     Z_RES_CHANNEL_NODATA,
 };
 
@@ -101,7 +101,7 @@ struct RcBlock {
 pub unsafe extern "C" fn _z_rc_init(cnt: *mut *mut c_void) -> ZResult {
     guarded(|| {
         if cnt.is_null() {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         }
         let block = match crate::bytes::try_box(RcBlock {
             strong: AtomicUsize::new(1),
@@ -132,7 +132,7 @@ unsafe fn rc_block<'a>(cnt: *mut c_void) -> Option<&'a RcBlock> {
 pub unsafe extern "C" fn _z_rc_increase_strong(cnt: *mut c_void) -> ZResult {
     guarded(|| {
         let Some(block) = rc_block(cnt) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if block.strong.fetch_add(1, Ordering::Relaxed) >= RC_MAX_COUNT {
             return Z_ERR_OVERFLOW;
@@ -146,7 +146,7 @@ pub unsafe extern "C" fn _z_rc_increase_strong(cnt: *mut c_void) -> ZResult {
 pub unsafe extern "C" fn _z_rc_increase_weak(cnt: *mut c_void) -> ZResult {
     guarded(|| {
         let Some(block) = rc_block(cnt) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         if block.weak.fetch_add(1, Ordering::Relaxed) >= RC_MAX_COUNT {
             return Z_ERR_OVERFLOW;
@@ -208,7 +208,7 @@ pub unsafe extern "C" fn _z_rc_decrease_weak(cnt: *mut *mut c_void) -> bool {
 pub unsafe extern "C" fn _z_rc_weak_upgrade(cnt: *mut c_void) -> ZResult {
     guarded(|| {
         let Some(block) = rc_block(cnt) else {
-            return Z_ERR_INVALID;
+            return Z_EINVAL;
         };
         let mut prev = block.strong.load(Ordering::Relaxed);
         while prev != 0 && prev < RC_MAX_COUNT {
@@ -223,7 +223,7 @@ pub unsafe extern "C" fn _z_rc_weak_upgrade(cnt: *mut c_void) -> ZResult {
                 Err(actual) => prev = actual,
             }
         }
-        Z_ERR_INVALID
+        Z_EINVAL
     })
 }
 
@@ -501,7 +501,7 @@ const RING_MT_BYTES: usize = core::mem::size_of::<RingMtLayout>();
 #[inline(never)]
 unsafe fn install(slot: *mut c_void, capacity: usize, size: usize) -> ZResult {
     if slot.is_null() {
-        return Z_ERR_INVALID;
+        return Z_EINVAL;
     }
     // Zero the WHOLE struct first: the padding is never read by this crate but
     // it is `memcpy`d around by pico's inline code, and leaving it as
@@ -678,7 +678,7 @@ unsafe fn take_one(
 /// `slot` must be null or an initialised collection.
 unsafe fn close(slot: *mut c_void) -> ZResult {
     let Some(channel) = channel(slot) else {
-        return Z_ERR_INVALID;
+        return Z_EINVAL;
     };
     let mut state = channel.state.lock();
     state.closed = true;

@@ -79,6 +79,7 @@ pub fn fixture_session_init_params() -> SessionInitParams {
             .expect("32-byte test key satisfies >= 32 invariant")
             .into(),
         region: None,
+        key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
     }
 }
 
@@ -130,6 +131,7 @@ pub fn zenoh_interop_session_init_params(
             .expect("32-byte test key satisfies >= 32 invariant")
             .into(),
         region: None,
+        key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
     }
 }
 
@@ -626,6 +628,7 @@ pub async fn establish_capability_pair_between(
         init_offer,
         resp_offer,
         apply_offer,
+        |_| {},
         |recorder| -> Arc<dyn BoxedLinkDriver + Send + Sync> { recorder },
     )
     .await
@@ -648,6 +651,7 @@ pub async fn establish_pair_with_responder_engine(
         false,
         false,
         |_| {},
+        |_| {},
         |recorder| -> Arc<dyn BoxedLinkDriver + Send + Sync> { recorder },
     )
     .await
@@ -662,7 +666,19 @@ pub async fn establish_pair_through(
     resp_zid: u8,
     wrap: impl FnOnce(Arc<LifecycleRecordingDriver>) -> Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> EstablishedPair {
-    establish_pair(init_zid, resp_zid, false, false, |_| {}, wrap)
+    establish_pair_through_with(init_zid, resp_zid, |_| {}, wrap).await
+}
+
+/// [`establish_pair_through`] whose responding session is opened with the parameters `params`
+/// writes over the fixture's: a test of what that session's queue does (its expiry policy, say)
+/// states it here, before the session is made.
+pub async fn establish_pair_through_with(
+    init_zid: u8,
+    resp_zid: u8,
+    params: impl FnOnce(&mut SessionInitParams),
+    wrap: impl FnOnce(Arc<LifecycleRecordingDriver>) -> Arc<dyn BoxedLinkDriver + Send + Sync>,
+) -> EstablishedPair {
+    establish_pair(init_zid, resp_zid, false, false, |_| {}, params, wrap)
         .await
         .0
 }
@@ -728,6 +744,7 @@ async fn establish_pair(
     init_offer: bool,
     resp_offer: bool,
     apply_offer: impl Fn(&Arc<SessionLinkActions>),
+    resp_params: impl FnOnce(&mut SessionInitParams),
     wrap_resp: impl FnOnce(Arc<LifecycleRecordingDriver>) -> Arc<dyn BoxedLinkDriver + Send + Sync>,
 ) -> (EstablishedPair, SessionFsmEngine) {
     let init_driver = Arc::new(LifecycleRecordingDriver::default());
@@ -748,12 +765,9 @@ async fn establish_pair(
     };
     let resp_actions = {
         let outbound = wrap_resp(resp_driver.clone());
-        let a = new_session_actions(
-            outbound,
-            fixture_params_with_zid(resp_zid),
-            TokioTime::new(),
-        )
-        .expect("the heap has room");
+        let mut params = fixture_params_with_zid(resp_zid);
+        resp_params(&mut params);
+        let a = new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
         if resp_offer {
             apply_offer(&a);
         }

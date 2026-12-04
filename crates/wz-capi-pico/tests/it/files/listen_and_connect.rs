@@ -7,7 +7,7 @@
 //! The real zenoh-pico accepts the pair: `_z_locators_by_config` refuses it only in a build with
 //! `Z_FEATURE_UNICAST_PEER == 0`, and otherwise forces the mode to peer for any listen config and
 //! goes on (`vendor/zenoh-pico/src/net/session.c` @
-//! `static z_result_t _z_locators_by_config(`). This ABI refused it with `Z_ERR_INVALID` and a
+//! `static z_result_t _z_locators_by_config(`). This ABI refused it with `Z_EINVAL` and a
 //! comment calling it a follow-up, though the core has run a session that listens and dials since
 //! R3067; the refusal stood for want of a witness, not of a runtime.
 //!
@@ -30,7 +30,7 @@ use wz_capi_pico::{
     z_session_loan_mut, z_session_move, z_string_data, z_string_len, z_subscriber_move,
     z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_ERR_INVALID, Z_OK,
+    Z_CONFIG_LISTEN_KEY, Z_EINVAL, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 
@@ -133,7 +133,7 @@ fn a_session_that_states_listen_and_connect_listens_and_dials() {
             (Z_CONFIG_CONNECT_KEY, port_dialled),
         ])
         .unwrap_or_else(|rc| {
-            panic!("a config with listen and connect fails the open with {rc} (Z_ERR_INVALID is {Z_ERR_INVALID})")
+            panic!("a config with listen and connect fails the open with {rc} (Z_EINVAL is {Z_EINVAL})")
         });
 
         let ctx = Box::into_raw(Box::new(SetCtx { seen: seen.clone() })) as *mut c_void;

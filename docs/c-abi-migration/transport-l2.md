@@ -418,6 +418,48 @@ machines it replaces, and those four are deleted, at the SCE pin move that gener
 3. The due seam's shape: the earliest pending delayed send as one value of the session's clock, and the
    entry that fires what has passed.
 
+## 6.10 The ruling on one machine per transport (owner-delegated, 2026-12-03)
+
+The question put (section 8): is a transport one machine, and of what. 6.4 already ruled that one
+compiled machine serves a unicast link and a group. This ruling fixes the machine's shape and when the
+code may stop waiting for it. Decided, by the statechart's own composition rules (Harel 1987, sections
+2 and 6; W3C SCXML 1.0, sections 3.3 and 3.11), whatever the cost:
+
+1. **One document, one instance per row.** `sources/session/proposed/transport.scxml` is the one
+   transport chart. Each row of the face table that is a transport (a unicast link with its session, a
+   group, a member of a group) runs its own instance, and the row's kind is the event that starts the
+   instance (`link.open` or `link.taken`, `group.create`, `member.discovered`, as the document's `Idle` reads
+   them today). The rows' number is
+   known only at run time, so they are instances, not parallel regions of one session-wide instance:
+   a parallel region is static.
+2. **A link and its session are one machine, by refinement.** The session's handshake states are
+   substates of the link's `Opening` and `Accepting`, its `Established` and `Closing` are the
+   link's. Two charts that trade events over an internal queue to hold one life are retired: one life,
+   one configuration, one set of delayed sends (the 2026-11-25 ruling on deadlines per state is this).
+3. **What two kinds share is one superstate, not two copies.** A unicast peer and a group member are
+   both a peer heard on a lease (6.4 item 2): `lease.check` and its lazy re-arm are written once, on a
+   superstate both `Established` and `MemberActive` sit in. The keep-alive and the JOIN beacon share
+   the transmit-side superstate the same way, the beacon's payload being the group's advertisement.
+   The document as written holds `lease.check` in `Established` and the member's lapse apart; it is
+   restructured to this before SCE's review.
+4. **The host's words are data, not events.** `heard_ms` and `sent_ms` are written by the host with no
+   event and no timer operation (6.8 question 1); the chart reads them in guards. The due seam is the
+   earliest pending delayed send as one value of the session's clock (6.8 question 3).
+5. **Compiled, not interpreted.** The chart ships as SCE's compiled form (ADR 0168; the delayed sends
+   are its stage 2 class). It moves up beside the four documents it replaces at the SCE pin move that
+   compiles it, and those four, their generated forms and their table-engine instances are deleted in
+   that commit. No image carries both.
+6. **The contract is zenoh-pico's.** The chart adds no behaviour a preset can see beyond what 6.4
+   already ruled; a capability that removes a delayed send (`transport-keepalive`) removes it by
+   `sce:requires` on the `<send>` and its `<cancel>` (6.8 question 2), not by a second chart.
+
+What waits and what does not. The code that does not depend on the compiled form goes now: a member
+row's columns, the admission's one compare before the scan and the per-row resets (`multicast-parity.md`
+MP2, its row half) are written over `PeerRx` as they would be under the chart, with the member's
+machine still the table-engine instance it is today. The instance's replacement by a state byte of the
+compiled chart (MP2's machine half, U5-7) is part of TR6's pin move. Until that move, TR4's due column
+stays the one wait's source.
+
 ## 6.9 TR2c read to the code: the second group transmit path is the MCU pump's
 
 The standalone emit is not only scaffolding. The MCU group pump (`crates/wz-session-mcu/src/group_drive.rs`
@@ -512,5 +554,5 @@ read on the merged branch.
   explain runs whose SHAs differ from this base.
 - Row T's session bodies and the area rule: moving a body to its area is not a cut and is not counted
   as one.
-- TR6 needs SCE's compiled machines (ADR 0168 stage 1) and an owner's ruling on one machine per
-  transport; neither is this lane's to decide.
+- TR6 needs SCE's compiled machines (ADR 0168, the delayed sends of its stage 2 class). The machine's
+  shape is ruled in section 6.10.

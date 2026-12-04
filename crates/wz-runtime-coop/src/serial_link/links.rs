@@ -46,7 +46,7 @@ use super::{SerialDevice, SerialOpen};
 use crate::ip_link::{PlacesLink, SerialKind};
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{
-    BufferSource, RxBuffer, RxOf, RxStore, TxBuffer, TxLender, TxOf, TxStore,
+    BufferSource, RxOf, RxRegion, RxStore, TxLender, TxOf, TxRegion, TxStore,
 };
 use crate::session_drive::{
     LinkListener, LinkOpenError, ListenerBeside, Locator, OpenedLink, PendingDial, SerialLine,
@@ -89,8 +89,8 @@ const fn payload_bound(capacity: usize) -> usize {
 /// written by the next step, and the wire buffer takes no other frame until it is.
 pub struct SerialDriver<
     D: SerialDevice,
-    B: RxStore = RxBuffer,
-    T: TxStore = TxBuffer,
+    B: RxStore = RxRegion,
+    T: TxStore = TxRegion,
     M: CountKind = OneTask,
 > {
     line: LineLease<D, M>,
@@ -281,7 +281,7 @@ impl<D: SerialDevice, B: RxStore, T: TxStore, M: CountKind> SerialDriver<D, B, T
         self.filled.set(filled);
         // Nothing of the link's own is left in a pooled buffer: it goes back for any link to read
         // into.
-        if B::POOLED && filled == 0 {
+        if rx.pooled() && filled == 0 {
             rx.idle();
         }
         handed
@@ -1086,6 +1086,29 @@ where
     fn lend_cells(&mut self, cells: N::Cells) {
         self.shape.cells = cells;
         self.links.lend_cells(cells);
+    }
+
+    // A serial link writes no stream of the policy's: the stack it wraps is told.
+    #[cfg(feature = "tx-stream-owed")]
+    fn owe_streams(&mut self, owes: bool) {
+        self.links.owe_streams(owes);
+    }
+
+    // A serial dial is the stack's own; the stack it wraps is told.
+    #[cfg(feature = "dial-in-flight")]
+    fn dial_in_flight(&mut self, in_flight: bool) {
+        self.links.dial_in_flight(in_flight);
+    }
+
+    // A dial the wrapped stack plans reads its endpoint as that stack was told.
+    #[cfg(feature = "dial-address-reader")]
+    fn read_dial_addresses(&mut self, reads: bool) {
+        self.links.read_dial_addresses(reads);
+    }
+
+    #[cfg(feature = "dial-address-reader")]
+    fn reads_dial_addresses(&self) -> bool {
+        self.links.reads_dial_addresses()
     }
 
     #[cfg(feature = "udp-listen")]

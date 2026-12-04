@@ -35,6 +35,10 @@ pub fn handshake_replies() -> [Vec<u8>; 2] {
     ]
 }
 
+/// The node the far end of [`handshake_replies`] names in its InitAck: what a session that
+/// opened over those replies reports as the node at the far end of its link.
+pub const FAR_ZID: [u8; 4] = wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
+
 /// The units of `data`: each behind its two-byte little-endian length, the framing a stream
 /// link reads, and the last one cut short where the input ends.
 pub fn units(data: &[u8]) -> Units<'_> {

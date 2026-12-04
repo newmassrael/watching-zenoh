@@ -26,7 +26,11 @@
 //! open at once. On the heap policy no row lies in static memory: an open takes a row of the heap
 //! when the table holds no vacant one, and the table keeps it, generation and all, for the next
 //! open, so the sessions open at once have no bound but the heap's, as zenoh-pico allocates each
-//! session it opens. Where a session lays its own tables (lent from its arena at the open, or in a
+//! session it opens. On a host whose rows come from its pages (`host-pages`) the rows the table
+//! grows by are carved from the system's fresh pages, a page holding the rows of many opens, and
+//! none is a block of the allocator: a row is never given back, so one of the allocator's would be
+//! held by the program once its last session closed, where zenoh-pico's program holds nothing of
+//! its heap. Where a session lays its own tables (lent from its arena at the open, or in a
 //! region the build laid out) is another axis and decides nothing here. No row is ever given back
 //! on either policy, so a reach names its row by where it lies, and the row stands for as long as
 //! the process.
@@ -42,7 +46,6 @@
 //! reach and its engine. What takes the rows' lock and is asked of more than one place (a claim, a
 //! claim let go of unfilled, a close) is one body out of line, so the lock is laid out once for it.
 
-use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -90,7 +93,8 @@ struct UnderLock<T>(UnsafeCell<T>);
 
 // SAFETY: the word is reached only through `get` and `set`, which take what the rows' one lock
 // lends while it is held, so no two threads reach it at once; the words kept so are the place of an
-// engine that is `Send + Sync` (`RowClaim::fill`), rows of the heap, which are `Sync`, and a flag.
+// engine that is `Send + Sync` (`RowClaim::fill`), rows the table grew by, which are `Sync`, a flag,
+// and where the run of pages the rows are carved from goes on.
 unsafe impl<T: Copy> Sync for UnderLock<T> {}
 
 impl<T: Copy> UnderLock<T> {
@@ -160,7 +164,7 @@ impl Row {
     }
 }
 
-/// A row the heap policy took from the heap, and the row the table took before it. Never given
+/// A row the heap policy grew the table by, and the row the table grew by before it. Never given
 /// back, so a reach of it is a reach of a row for as long as the process.
 struct GrownRow {
     row: Row,
@@ -169,53 +173,133 @@ struct GrownRow {
 
 #[cfg(all(test, feature = "std"))]
 std::thread_local! {
-    /// The rows of the heap the claims of this thread took (`RowClaim::rows_taken_here`).
+    /// The blocks of the heap the rows of this thread's claims and counts took
+    /// (`RowClaim::rows_taken_here`).
     static ROWS_TAKEN_HERE: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
 impl GrownRow {
-    /// `count` vacant rows of the heap at their first generation, in one block, each linked before
-    /// the next and the last before `next`: the first of them, or `None`, nothing taken, when the
-    /// heap has no room for the block. Never given back, as a row taken for an open is not.
-    fn vacant_block(count: usize, next: Option<&'static GrownRow>) -> Option<&'static Self> {
-        // A layout of no bytes takes no block.
-        let place = wz_session_core::on_use::take_block(Layout::array::<Self>(count).ok()?, false)?
-            .cast::<Self>();
+    /// `count` rows at their first generation, marked `mark`, each linked before the next and the
+    /// last before `next`: the first of them, or `None`, nothing taken, when there is no room for
+    /// them all ([`RowPlaces::take`]). Never given back, as no row of the table is.
+    fn linked(
+        locked: &Locked,
+        count: usize,
+        mark: u32,
+        next: Option<&'static GrownRow>,
+    ) -> Option<&'static Self> {
         let mut first = next;
-        for at in (0..count).rev() {
-            // SAFETY: the heap gave `place` for `count` rows, each aligned for a `GrownRow`, and
-            // `at` is one of them; each is written once here and never given back, so the row it
-            // lends stands for as long as the process.
+        for place in RowPlaces::take(locked, count)? {
+            // SAFETY: a place `RowPlaces` lends is aligned for a `GrownRow`, lent once and never
+            // given back; it is written once here, so the row it lends stands for as long as the
+            // process.
             let row = unsafe {
-                let row = place.as_ptr().add(at);
-                row.write(Self {
-                    row: Row::marked(0),
+                place.as_ptr().write(Self {
+                    row: Row::marked(mark),
                     next: UnderLock::new(first),
                 });
-                &*row
+                place.as_ref()
             };
             first = Some(row);
         }
         first
     }
+}
 
-    /// A row of the heap claimed for the open that asked for it, at its first generation, linked
-    /// before `next`; `None` when the heap has no room for it.
-    fn claimed(next: Option<&'static GrownRow>) -> Option<&'static Self> {
-        // A grown row is not of zero bytes, so no block is a refusal of the heap.
-        let place = wz_session_core::on_use::take_block(Layout::new::<Self>(), false)?;
+/// The places of the rows a table grows by, lent once each: one run of them, or two where a run of
+/// fresh pages starts past what was left of the last one.
+struct RowPlaces {
+    runs: [(NonNull<GrownRow>, usize); 2],
+}
+
+impl Iterator for RowPlaces {
+    type Item = NonNull<GrownRow>;
+
+    fn next(&mut self) -> Option<NonNull<GrownRow>> {
+        let (at, left) = self.runs.iter_mut().find(|(_, left)| *left > 0)?;
+        let place = *at;
+        // SAFETY: the run holds `left` places from `place` on, so one past it is inside the run or
+        // its end.
+        *at = unsafe { place.add(1) };
+        *left = left.checked_sub(1)?;
+        Some(place)
+    }
+}
+
+/// The heap: the rows of a claim or a count in one block of the global allocator.
+#[cfg(not(feature = "host-pages"))]
+impl RowPlaces {
+    /// `count` places in one block of the heap; `None`, nothing taken, for none, or when the heap
+    /// has no room for the block.
+    fn take(_locked: &Locked, count: usize) -> Option<Self> {
+        // A layout of no bytes takes no block.
+        let block = wz_session_core::on_use::take_block(
+            core::alloc::Layout::array::<GrownRow>(count).ok()?,
+            false,
+        )?
+        .cast::<GrownRow>();
         #[cfg(all(test, feature = "std"))]
         ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
-        let place = place.cast::<Self>();
-        // SAFETY: the heap gave `place` for a `GrownRow`, aligned for it; it is written once here
-        // and never given back, so the row it lends stands for as long as the process.
-        unsafe {
-            place.as_ptr().write(Self {
-                row: Row::marked(CLAIMED),
-                next: UnderLock::new(next),
-            });
-            Some(place.as_ref())
+        Some(Self {
+            runs: [(block, count), (NonNull::dangling(), 0)],
+        })
+    }
+}
+
+/// What is left of the last run of the host's pages the rows were carved from: where its next place
+/// lies and how many places it has. One for the process, carved under the rows' lock by every table.
+#[cfg(feature = "host-pages")]
+#[derive(Clone, Copy)]
+struct PagesLeft {
+    at: NonNull<GrownRow>,
+    places: usize,
+}
+
+#[cfg(feature = "host-pages")]
+static PAGES_LEFT: UnderLock<PagesLeft> = UnderLock::new(PagesLeft {
+    at: NonNull::dangling(),
+    places: 0,
+});
+
+// A run of pages starts on a page, so each place carved from it is aligned for a row.
+#[cfg(feature = "host-pages")]
+const _: () = assert!(core::mem::align_of::<GrownRow>() <= wz_host_sync::pages::ALIGN);
+
+/// The host's fresh pages: a row is never given back, so one of the allocator's would be a block
+/// the program still holds once its last session closed. The places are carved from what is left
+/// of the last run, and a run of fresh pages is mapped for those it lacks.
+#[cfg(feature = "host-pages")]
+impl RowPlaces {
+    /// `count` places, what is left of the last run first; `None`, nothing taken and nothing
+    /// carved, when the system maps no pages for those it lacks.
+    fn take(locked: &Locked, count: usize) -> Option<Self> {
+        let left = PAGES_LEFT.get(locked);
+        let carved = left.places.min(count);
+        let lacking = count.checked_sub(carved)?;
+        // SAFETY: `carved` is at most the places the run has left from `left.at`.
+        let mut rest = PagesLeft {
+            at: unsafe { left.at.add(carved) },
+            places: left.places.checked_sub(carved)?,
+        };
+        let mut fresh = (NonNull::dangling(), 0);
+        if lacking > 0 {
+            let row = core::mem::size_of::<GrownRow>();
+            let bytes = lacking
+                .checked_mul(row)?
+                .checked_next_multiple_of(wz_host_sync::pages::ALIGN)?;
+            let past = bytes.checked_div(row)?.checked_sub(lacking)?;
+            let base = wz_host_sync::pages::reserve(bytes)?.cast::<GrownRow>();
+            fresh = (base, lacking);
+            rest = PagesLeft {
+                // SAFETY: the run holds `lacking` places and `past` more.
+                at: unsafe { base.add(lacking) },
+                places: past,
+            };
         }
+        PAGES_LEFT.set(locked, rest);
+        Some(Self {
+            runs: [(left.at, carved), fresh],
+        })
     }
 }
 
@@ -264,18 +348,18 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
             if !GROWS || self.held.get(locked) {
                 return None;
             }
-            // Taken of the heap with the lock held: the allocator takes no lock of the rows, and a
-            // claim is one taking of the lock, whichever row it finds.
-            let grown = GrownRow::claimed(self.grown.get(locked))?;
+            // Grown with the lock held: neither the allocator nor the system's pages take a lock of
+            // the rows, and a claim is one taking of the lock, whichever row it finds.
+            let grown = GrownRow::linked(locked, 1, CLAIMED, self.grown.get(locked))?;
             self.grown.set(locked, Some(grown));
             Some(RowClaim { row: &grown.row })
         })
     }
 
-    /// Hold the table to `sessions` rows ([`RowClaim::hold_to`]): on the heap policy the rows it
-    /// lacks are taken of the heap now, in one block, and the table takes none after; the rows past
-    /// the count are withheld from the opens. Refused while a session holds a row, and when the
-    /// heap has no room for the block; either way the table is as it was.
+    /// Hold the table to `sessions` rows ([`RowClaim::hold_to`]): on the heap policy the table
+    /// grows by the rows it lacks now, at once, and by none after; the rows past the count are
+    /// withheld from the opens. Refused while a session holds a row, and when there is no room for
+    /// the rows it lacks; either way the table is as it was.
     fn hold_to(&'static self, sessions: usize) -> Result<(), RowsRefused> {
         ROWS_LOCK.with(|locked| {
             let locked: &Locked = locked;
@@ -285,7 +369,7 @@ impl<const FIXED: usize, const GROWS: bool> EngineRows<FIXED, GROWS> {
             if GROWS {
                 let rows = self.rows(locked).count();
                 if let Some(lacking) = sessions.checked_sub(rows).filter(|&lacking| lacking > 0) {
-                    let first = GrownRow::vacant_block(lacking, self.grown.get(locked))
+                    let first = GrownRow::linked(locked, lacking, 0, self.grown.get(locked))
                         .ok_or(RowsRefused::NoMemory)?;
                     self.grown.set(locked, Some(first));
                 }
@@ -483,7 +567,8 @@ pub enum RowsRefused {
     /// A session holds a row of the table, or an open has claimed one: the count would leave it
     /// out while it is open.
     Open,
-    /// The heap had no room for the rows the count asks.
+    /// There was no room for the rows the count asks: the heap's, or on a host whose rows come
+    /// from its pages (`host-pages`), the system's.
     NoMemory,
 }
 
@@ -523,9 +608,10 @@ impl RowClaim {
         ENGINES.let_go_of_count()
     }
 
-    /// How many rows of the heap the claims of the calling thread took. The process's table takes
-    /// one only for a claim that finds none it kept vacant, which the opens of every thread decide,
-    /// so a test that counts the allocations of an open on its own thread sets the row apart.
+    /// How many blocks of the heap the rows of the calling thread's claims and counts took: one
+    /// for a claim that finds no row the table kept vacant, which the opens of every thread decide,
+    /// so a test that counts the allocations of an open on its own thread sets the row apart. None
+    /// where the rows come from the host's pages (`host-pages`).
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn rows_taken_here() -> u64 {
         ROWS_TAKEN_HERE.with(core::cell::Cell::get)
@@ -899,6 +985,65 @@ mod tests {
         assert_eq!(TABLE.hold_to(usize::MAX), Err(RowsRefused::NoMemory));
         assert_eq!(grown(&TABLE), 0, "nothing was taken of the heap");
         assert!(!refuses(&TABLE), "the table is held to no count");
+    }
+
+    /// On a host whose rows come from its pages, a heap table grows with nothing of the allocator:
+    /// two hundred opens at once, past what one page holds, each on a row of its own, and a second
+    /// table held to as many, its rows carved past them. The CONTROL is a value boxed under the
+    /// same count, which the count sees. Turned red by a row taken of the allocator (`RowPlaces`
+    /// of the heap built beside `host-pages`), or a carve that lends a place twice (`rest` left
+    /// where it was in `RowPlaces::take`).
+    #[cfg(feature = "host-pages")]
+    #[test]
+    fn a_heap_table_on_the_hosts_pages_grows_with_nothing_of_the_allocator() {
+        use crate::tests::redial_heap::counted;
+        static TABLE: EngineRows<0, true> = EngineRows::new();
+        static HELD: EngineRows<0, true> = EngineRows::new();
+        const OPENS: usize = 200;
+        let mut claims: Vec<Option<RowClaim>> = Vec::with_capacity(OPENS);
+        let mut held = Err(RowsRefused::Open);
+        let allocations = counted(|| {
+            for _ in 0..OPENS {
+                claims.push(TABLE.claim());
+            }
+            held = HELD.hold_to(OPENS);
+        });
+        assert_eq!(
+            allocations, 0,
+            "the table grew with nothing of the allocator"
+        );
+        assert!(claims.iter().all(Option::is_some), "every open took a row");
+        assert_eq!(held, Ok(()), "the count's rows were carved");
+        assert_eq!(grown(&TABLE), OPENS, "a row for each open");
+        assert_eq!(grown(&HELD), OPENS, "a row for each session of the count");
+        let mut places: Vec<usize> = ROWS_LOCK.with(|locked| {
+            let locked: &Locked = locked;
+            TABLE
+                .rows(locked)
+                .chain(HELD.rows(locked))
+                .map(Row::at)
+                .collect()
+        });
+        assert!(
+            places
+                .iter()
+                .all(|at| at % core::mem::align_of::<GrownRow>() == 0),
+            "each row is aligned for one"
+        );
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(
+            places.len(),
+            2 * OPENS,
+            "each row lies in a place of its own"
+        );
+        drop(claims);
+        assert!(HELD.let_go_of_count());
+        assert_eq!(
+            counted(|| drop(std::hint::black_box(Box::new(0_u64)))),
+            1,
+            "CONTROL: the count sees an allocation"
+        );
     }
 
     /// A count asked while a session holds a row, or while an open has claimed one, is refused,

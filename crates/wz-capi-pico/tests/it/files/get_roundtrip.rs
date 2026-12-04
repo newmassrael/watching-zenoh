@@ -69,7 +69,7 @@ use wz_capi_pico::{
 };
 
 use wz_capi_core::runtime::observer::ApplicationLayerObserver;
-use wz_capi_core::runtime::query_sink::{QueryView, ReplyOut};
+use wz_capi_core::runtime::query_sink::{QueryRef, ReplyOut};
 use wz_capi_core::runtime::runtime_impl::TokioTime;
 use wz_capi_core::runtime::session::{QueryableOptions, TokioSession};
 use wz_capi_core::runtime::session_glue::{
@@ -123,7 +123,7 @@ unsafe extern "C" fn on_reply(reply: *mut z_loaned_reply_t, ctx: *mut c_void) {
         return;
     }
     if z_sample_kind(sample) != Z_SAMPLE_KIND_PUT {
-        fail("z_sample_kind must report PUT for a reply_keyed answer");
+        fail("z_sample_kind must report PUT for a keyed answer");
         return;
     }
     let payload: *const z_loaned_bytes_t = z_sample_payload(sample);
@@ -296,6 +296,7 @@ fn init_params(whatami: WhatAmI) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32-byte key").into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -387,8 +388,12 @@ fn native_peer(endpoint: String, behaviour: PeerBehaviour, ready_tx: mpsc::Sende
             .declare_queryable(
                 KEYEXPR.to_owned(),
                 QueryableOptions::new().with_complete(true),
-                move |view: &dyn QueryView, out: &mut dyn ReplyOut| {
-                    out.reply_keyed(view.keyexpr(), &reply_bytes).unwrap();
+                move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                    out.send(wz_capi_core::runtime::query_sink::AnswerParts::keyed(
+                        view.keyexpr,
+                        &reply_bytes,
+                    ))
+                    .unwrap();
                 },
             )
             .expect("declare the native queryable");
@@ -1147,7 +1152,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
     let _program = crate::programs::admit();
     use std::sync::atomic::AtomicU64;
     use wz_capi_pico::time_base::{
-        zext_config_time_base, zext_owned_time_base_t, zext_time_base_advanced,
+        zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_advanced,
         zext_time_base_drop, zext_time_base_loan, zext_time_base_move, zext_time_base_new,
         zext_time_base_t,
     };
@@ -1178,7 +1183,7 @@ fn c_get_on_a_time_base_completes_only_when_the_programs_time_passes_its_timeout
             Z_OK
         );
         assert_eq!(
-            zext_config_time_base(z_config_loan_mut(&mut cfg), zext_time_base_loan(&time_base)),
+            zext_config_set_time_base(z_config_loan_mut(&mut cfg), zext_time_base_loan(&time_base)),
             Z_OK
         );
         let mut zs: z_owned_session_t = std::mem::zeroed();

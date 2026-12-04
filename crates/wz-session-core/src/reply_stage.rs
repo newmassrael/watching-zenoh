@@ -86,6 +86,14 @@ impl<'a> TimestampParts<'a> {
     }
 }
 
+/// [`TimestampParts::of`], for an answer that names an owned hint.
+#[cfg(feature = "alloc")]
+impl<'a> From<&'a TimestampHint> for TimestampParts<'a> {
+    fn from(hint: &'a TimestampHint) -> Self {
+        Self::of(hint)
+    }
+}
+
 /// A timestamp a node minted for a reply its handler did not stamp: the time and the node's
 /// identity, held inline (a zid is at most 16 bytes on the wire), so minting one allocates nothing
 /// and a build without a heap can mint it.
@@ -127,18 +135,8 @@ pub trait ReplyClock {
     fn next_stamp(&self) -> Option<ReplyStamp>;
 }
 
-/// The body of a staged data reply, borrowed.
-#[derive(Clone, Copy)]
-pub enum PartsBody<'a> {
-    /// A Put with these payload bytes.
-    Put(&'a [u8]),
-    /// A Del: no payload.
-    Del,
-    /// A Put whose payload is a buffer of shared memory, staged as the handle and
-    /// not as a copy of its bytes.
-    #[cfg(feature = "transport-shm")]
-    Shared(&'a crate::extshm::ShmSendHandle),
-}
+/// The body of a staged data reply, borrowed: the body of the answer it was staged from.
+pub use crate::query_sink::PartsBody;
 
 /// What kind of reply is staged, borrowed.
 #[derive(Clone, Copy)]

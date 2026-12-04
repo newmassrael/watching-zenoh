@@ -230,6 +230,9 @@ impl From<SendWireError> for LivelinessGetError {
             // "no wire bytes emitted", which this one breaks.
             SendWireError::FragmentTxBudgetExhausted => LivelinessGetError::FragmentChainAbandoned,
             SendWireError::HeldConduit => LivelinessGetError::HeldConduit,
+            // An Interest its link did not take within its deadline, the session kept: the
+            // transport did not take it now, as above.
+            SendWireError::Expired => LivelinessGetError::NotEstablished,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.
@@ -393,6 +396,9 @@ impl From<SendWireError> for QueryAliasError {
             // "no wire bytes emitted", which this one breaks.
             SendWireError::FragmentTxBudgetExhausted => QueryAliasError::FragmentChainAbandoned,
             SendWireError::HeldConduit => QueryAliasError::HeldConduit,
+            // A query its link did not take within its deadline, the session kept: the
+            // transport did not take it now.
+            SendWireError::Expired => QueryAliasError::TransportUnavailable,
             // A link that refuses a frame it lends no slot for exists only in a lend-only build,
             // which this crate refuses to be built in (`lib.rs`): the arm keeps the match whole
             // there, so the refusal stays the one error such a build reports.

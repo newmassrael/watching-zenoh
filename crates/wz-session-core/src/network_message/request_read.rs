@@ -75,13 +75,14 @@ impl<'f> RequestExts<'f> {
 /// chain (the hook leaves it to no rule): such a Request is `Unjudged` past its own chain, as the
 /// owned message's rule says of a body the build does not name.
 pub(super) fn read_request_view<'f>(
+    rules: crate::ext_admit::ChainRules,
     cursor: &mut SceCursor<'f>,
     out: &mut RequestRead<'f>,
 ) -> Result<ExtAdmission, CodecError> {
     #[cfg(feature = "storage-profile")]
-    let mut hook = ChainAdmission::request(&mut out.exts);
+    let mut hook = ChainAdmission::request(rules, &mut out.exts);
     #[cfg(not(feature = "storage-profile"))]
-    let mut hook = ChainAdmission::new(ExtCarrier::Network(NetworkEnvelope::Request));
+    let mut hook = ChainAdmission::new(rules, ExtCarrier::Network(NetworkEnvelope::Request));
     RequestView::decode_with(cursor, &mut out.view, &mut hook)?;
     // A Put or a Del, named by what it is not: the codec names those arms only where some crate
     // of the build asks `wz-codecs/request-put-del`, which a build of this crate without it may.
@@ -106,7 +107,8 @@ mod tests {
     fn reading(bytes: &[u8]) -> Result<(RequestView<'_>, usize, ExtAdmission), CodecError> {
         let mut cursor = SceCursor::new(bytes);
         let mut read = RequestRead::default();
-        let admission = read_request_view(&mut cursor, &mut read)?;
+        let admission =
+            read_request_view(crate::ext_admit::ChainRules::BUILD, &mut cursor, &mut read)?;
         Ok((read.view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -118,7 +120,8 @@ mod tests {
         let mut cursor = SceCursor::new(bytes);
         let mut view = RequestView::default();
         RequestView::decode_into(&mut cursor, &mut view)?;
-        let admission = super::super::request_view_admission(&view);
+        let admission =
+            super::super::request_view_admission(crate::ext_admit::ChainRules::BUILD, &view);
         Ok((view, bytes.len() - cursor.remaining(), admission))
     }
 
@@ -222,10 +225,18 @@ mod tests {
         for first in &all {
             for second in &all {
                 let mut read = RequestRead::default();
-                let first_read = read_request_view(&mut SceCursor::new(first), &mut read);
+                let first_read = read_request_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(first),
+                    &mut read,
+                );
                 assert!(first_read.is_ok(), "{first:02x?}: {first_read:?}");
-                let again = read_request_view(&mut SceCursor::new(second), &mut read)
-                    .map(|verdict| (read.view.clone(), verdict));
+                let again = read_request_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(second),
+                    &mut read,
+                )
+                .map(|verdict| (read.view.clone(), verdict));
                 let fresh = reading(second).map(|(view, _, verdict)| (view, verdict));
                 assert_eq!(again, fresh, "{first:02x?} then {second:02x?}");
             }
@@ -244,13 +255,25 @@ mod tests {
         let all = shapes();
         for shape in &all {
             let mut read = RequestRead::default();
-            let verdict = read_request_view(&mut SceCursor::new(shape), &mut read);
+            let verdict = read_request_view(
+                crate::ext_admit::ChainRules::BUILD,
+                &mut SceCursor::new(shape),
+                &mut read,
+            );
             assert!(verdict.is_ok(), "{shape:02x?}: {verdict:?}");
             assert_eq!(read.exts, RequestExts::walked(&read.view), "{shape:02x?}");
             for first in &all {
                 let mut held = RequestRead::default();
-                let _ = read_request_view(&mut SceCursor::new(first), &mut held);
-                let verdict = read_request_view(&mut SceCursor::new(shape), &mut held);
+                let _ = read_request_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(first),
+                    &mut held,
+                );
+                let verdict = read_request_view(
+                    crate::ext_admit::ChainRules::BUILD,
+                    &mut SceCursor::new(shape),
+                    &mut held,
+                );
                 assert!(verdict.is_ok(), "{first:02x?} then {shape:02x?}");
                 assert_eq!(held.exts, read.exts, "{first:02x?} then {shape:02x?}");
             }

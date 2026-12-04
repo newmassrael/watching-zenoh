@@ -1070,11 +1070,12 @@ impl ChainHeaders for ReceivedExtChain {
     feature = "codec-keep-alive"
 ))]
 pub(crate) fn collect_handshake_ext_chain<'a>(
+    rules: crate::ext_admit::ChainRules,
     mid: u8,
     mut walked: impl Iterator<Item = wz_codecs::ext_entry::ExtEntryView<'a>>,
     entries: &mut ExtChainOwned,
 ) -> Result<(), crate::parse_error::InboundParseError> {
-    collect_walk(mid, &mut walked, entries)
+    collect_walk(rules, mid, &mut walked, entries)
 }
 
 /// [`collect_handshake_ext_chain`] over the walk as a trait object, compiled once for the four
@@ -1087,6 +1088,7 @@ pub(crate) fn collect_handshake_ext_chain<'a>(
 ))]
 #[inline(never)]
 fn collect_walk<'a>(
+    rules: crate::ext_admit::ChainRules,
     mid: u8,
     walked: &mut dyn crate::ext_view::EntryWalk<'a>,
     entries: &mut ExtChainOwned,
@@ -1098,14 +1100,14 @@ fn collect_walk<'a>(
         let read = reads_received_ext(entry.header);
         #[cfg(not(feature = "session-slot"))]
         let read = true;
-        keep_handshake_entry(mid, &entry, read, entries)?;
+        keep_handshake_entry(rules, mid, &entry, read, entries)?;
     }
     Ok(())
 }
 
 /// One entry of a received handshake chain into the chain the message holds
 /// (`collect_handshake_ext_chain`), kept when `read` says the build reads its extension. On
-/// `session-slot` every entry is judged by its header for the message `mid` names, kept or not,
+/// `session-slot` every entry is judged by `rules` by its header for the message `mid` names, kept or not,
 /// and the first refused header is what the chain holds of the rest; a kept entry supersedes the
 /// one of its identity kept before it, which no reader reads, since a repeated extension is read
 /// by its last entry as upstream reads it ([`RECEIVED_EXT_KINDS`]). Every other build keeps the
@@ -1119,6 +1121,7 @@ fn collect_walk<'a>(
 ))]
 #[inline(never)]
 fn keep_handshake_entry(
+    rules: crate::ext_admit::ChainRules,
     mid: u8,
     entry: &wz_codecs::ext_entry::ExtEntryView<'_>,
     read: bool,
@@ -1126,13 +1129,14 @@ fn keep_handshake_entry(
 ) -> Result<(), crate::parse_error::InboundParseError> {
     #[cfg(not(feature = "session-slot"))]
     {
-        let _ = (mid, read);
+        let _ = (rules, mid, read);
         entries.push(received_entry(entry)?);
     }
     #[cfg(feature = "session-slot")]
     {
         if entries.refused_header.is_none()
             && crate::ext_admit::judge_ext_chain(
+                rules,
                 crate::ext_admit::ExtCarrier::Transport(mid),
                 [entry.header],
             )

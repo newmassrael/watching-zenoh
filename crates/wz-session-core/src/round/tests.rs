@@ -61,6 +61,7 @@ impl SampleCall for Call {
             ColumnOut::Held(at) => format!("held {at}"),
             ColumnOut::Miss { nb, .. } => format!("miss {nb}"),
             ColumnOut::Ask(ask) => format!("ask {}", ask.tag),
+            ColumnOut::Job(job) => format!("job {job:?}"),
         };
         self.log.note(format!("{} {out}", self.row));
     }
@@ -410,29 +411,9 @@ unsafe fn fan_out<C: RoundCalls<Subscriber = Call>>(
     }
 }
 
-/// A query on `key` with no parameters.
-struct Query(&'static str);
-
-impl QueryView for Query {
-    fn keyexpr(&self) -> &str {
-        self.0
-    }
-
-    fn parameters(&self) -> Option<&[u8]> {
-        None
-    }
-
-    fn attachment(&self) -> Option<&[u8]> {
-        None
-    }
-
-    fn rid(&self) -> RequestId {
-        5
-    }
-
-    fn qos(&self) -> QosLevel {
-        QosLevel::DEFAULT
-    }
+/// A query on `key` with no part but its key.
+fn query(key: &'static str) -> QueryRef<'static> {
+    QueryRef::new(5, key, QosLevel::DEFAULT)
 }
 
 /// A reply on `key` with no payload.
@@ -464,12 +445,9 @@ impl ReplyView for Reply {
 struct Answers(Arc<Log>);
 
 impl AnswersQueries<Kept> for Answers {
-    fn answer_query(&self, call: &Call, query: &dyn QueryView, generation: u64) {
-        self.0.note(format!(
-            "{} query {} {generation}",
-            call.row,
-            query.keyexpr()
-        ));
+    fn answer_query(&self, call: &Call, query: &QueryRef<'_>, generation: u64) {
+        self.0
+            .note(format!("{} query {} {generation}", call.row, query.keyexpr));
     }
 }
 
@@ -851,7 +829,7 @@ fn a_query_is_held_where_queries_are_kept_and_refused_where_they_are_not() {
     };
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let taken = unsafe {
-        let taken = kept.offer_query(call, &Query("q/1"), 9);
+        let taken = kept.offer_query(call, &query("q/1"), 9);
         kept.seal();
         taken
     };
@@ -866,7 +844,7 @@ fn a_query_is_held_where_queries_are_kept_and_refused_where_they_are_not() {
         log: log.clone(),
     };
     // SAFETY: as above.
-    let taken = unsafe { lean.offer_query(call, &Query("q/2"), 9) };
+    let taken = unsafe { lean.offer_query(call, &query("q/2"), 9) };
     assert!(!taken);
     assert_eq!(log.ended(), 2, "the refused query's call is ended");
     assert_eq!(lean.counts().held_over, 1);
@@ -890,7 +868,7 @@ fn a_round_told_to_answer_no_more_hands_its_query_to_none() {
     };
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let taken = unsafe {
-        let taken = kept.offer_query(call, &Query("q/1"), 9);
+        let taken = kept.offer_query(call, &query("q/1"), 9);
         kept.seal();
         taken
     };
@@ -1445,9 +1423,9 @@ fn a_query_for_two_queryables_is_one_record_owing_both() {
     // SAFETY: the test is the round's one writer, as a holder of the session's lock is.
     let taken = unsafe {
         let taken = [
-            kept.offer_query(call(3), &Query("q/1"), 9),
-            kept.offer_query(call(4), &Query("q/1"), 9),
-            kept.offer_query(call(5), &Query("q/1"), 8),
+            kept.offer_query(call(3), &query("q/1"), 9),
+            kept.offer_query(call(4), &query("q/1"), 9),
+            kept.offer_query(call(5), &query("q/1"), 8),
         ];
         kept.seal();
         taken

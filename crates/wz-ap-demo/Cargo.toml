@@ -504,7 +504,7 @@ locator-iface = ["wz/locator-iface"]
 #
 # The only demo key this round needs. `--query-params` and `--reply-err` reach
 # their atoms through SIGNATURE-STABLE surfaces (`QueryMetadata.parameters` is an
-# ungated pub field; `ReplyOut::reply_err` is ungated on the trait), so their
+# ungated pub field; `ReplyOut::send_err` is ungated on the trait), so their
 # argv paths compile in every feature set and their inertness is decided
 # downstream at the atoms' own cfg sites. `--query-attachment` cannot: it needs
 # the `attachment` MODULE, which does not exist when the gate is off, so this key
@@ -966,7 +966,7 @@ pubsub-delete = ["routing-peer", "wz/pubsub-delete"]
 # compiled out = silent NOP) + the facade forward; the atom is active <=> its own
 # cfg site in run_router_hat (mirrors router-connect-reconcile / router-multicast-faces).
 adminspace-router-linkstate = ["router-hat-router", "wz/adminspace-router-linkstate"]
-# The node's resource snapshot, hosted at `wz/@/<zid>/snapshot` beside the capacity report on the
+# The node's resource snapshot, hosted at `zext/@/<zid>/snapshot` beside the capacity report on the
 # router host, which is the host that has the admin space to serve it from.
 resource-snapshot = ["adminspace-router-linkstate", "wz/resource-snapshot"]
 

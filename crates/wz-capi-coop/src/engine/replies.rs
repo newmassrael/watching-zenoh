@@ -31,6 +31,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         face: HeldFace,
         reply: &dyn ReplyView,
     ) {
+        // Named before the admission, which may hold the reply for its get's consolidation and
+        // hand it out at the get's end, with what it held.
+        #[cfg(feature = "link-peer")]
+        let linked = wz_session_core::link_peer::LinkedReply {
+            inner: reply,
+            link_peer: link_peer_of(&held.0.session.faces, face),
+        };
+        #[cfg(feature = "link-peer")]
+        let reply: &dyn ReplyView = &linked;
         let call = held.0.hand().admit_reply(face, reply);
         self.hand_admitted(held, call, reply);
     }
@@ -68,7 +77,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         keyexpr: &str,
     ) {
         let reply = token_reply(interest_id, keyexpr);
-        let call = held.0.hand().admit_token(face, interest_id, &reply);
-        self.hand_admitted(held, call, &reply);
+        #[cfg(feature = "link-peer")]
+        let linked = wz_session_core::link_peer::LinkedReply {
+            inner: &reply,
+            link_peer: link_peer_of(&held.0.session.faces, face),
+        };
+        #[cfg(feature = "link-peer")]
+        let handed: &dyn ReplyView = &linked;
+        #[cfg(not(feature = "link-peer"))]
+        let handed: &dyn ReplyView = &reply;
+        let call = held.0.hand().admit_token(face, interest_id, handed);
+        self.hand_admitted(held, call, handed);
     }
 }

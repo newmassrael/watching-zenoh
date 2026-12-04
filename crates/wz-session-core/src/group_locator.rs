@@ -30,12 +30,10 @@ use core::net::{IpAddr, SocketAddr};
 
 use crate::address_text::{read_ip_addr, read_socket_addr};
 use crate::caps::MAX_GROUP_ENDPOINT_LEN;
+use crate::endpoint::{read_endpoint, Scheme};
 #[cfg(feature = "multicast-locator-keys")]
 use crate::locator_grammar::parse_dscp_value;
-use crate::locator_grammar::{config_value, config_values, split_locator_parts};
-
-/// The scheme of a UDP multicast group's endpoint.
-const UDP_GROUP_PREFIX: &str = "udp/";
+use crate::locator_grammar::{config_value, config_values};
 /// `iface=<name-or-address>` (zenoh `BIND_INTERFACE`): the key whose presence in a `udp/`
 /// endpoint's config span makes the endpoint a group pico's listen opens.
 pub const IFACE_KEY: &str = "iface";
@@ -291,10 +289,16 @@ impl fmt::Display for GroupLocatorError {
 /// A `reth/` endpoint, in a build with the raweth transport, is read as zenoh-pico reads one
 /// (`raweth_link::parse_reth_locator`), to its own bound,
 /// `MAX_RAWETH_ENDPOINT_LEN`, since it carries a table a UDP group's endpoint does not.
+///
+/// The text is read by the one reader of an endpoint ([`read_endpoint`]), its scheme told by the
+/// tag. Out of line: an engine's open of a group calls it, and in line the grammar of the text
+/// and of its keys was a copy of its own there.
+#[inline(never)]
 pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorError> {
+    let parts = read_endpoint(endpoint);
     #[cfg(feature = "transport-link-raweth")]
-    if let Some(body) = endpoint.strip_prefix("reth/") {
-        kept_metadata(split_locator_parts(body).metadata)?;
+    if parts.scheme == Scheme::Reth {
+        kept_metadata(parts.metadata)?;
         return crate::raweth_link::parse_reth_locator(endpoint)
             .map(GroupLocator::RawEth)
             .map_err(|e| match e {
@@ -305,10 +309,9 @@ pub fn parse_group_locator(endpoint: &str) -> Result<GroupLocator, GroupLocatorE
     if endpoint.len() > MAX_GROUP_ENDPOINT_LEN {
         return Err(GroupLocatorError::TooLong);
     }
-    let body = endpoint
-        .strip_prefix(UDP_GROUP_PREFIX)
-        .ok_or(GroupLocatorError::NotAGroup)?;
-    let parts = split_locator_parts(body);
+    if parts.scheme != Scheme::Udp {
+        return Err(GroupLocatorError::NotAGroup);
+    }
     let group = read_socket_addr(parts.address.as_bytes())
         .filter(|group| group.ip().is_multicast())
         .ok_or(GroupLocatorError::NotAGroup)?;
@@ -481,12 +484,18 @@ mod tests {
         }
     }
 
-    /// Only a `udp/` locator of a multicast address names a group.
+    /// Only a `udp/` locator of a multicast address names a group, the scheme read whole and in
+    /// its case by the endpoint's one reader. Turned red by a scheme told by a prefix of its name,
+    /// by its case, or past the locator's end.
     #[test]
     fn an_endpoint_that_names_no_udp_group_is_refused() {
         for endpoint in [
             "udp/127.0.0.1:7447#iface=lo",
             "tcp/239.1.2.3:7447",
+            "udpx/239.1.2.3:7447",
+            "UDP/239.1.2.3:7447",
+            "udp?rel=0/239.1.2.3:7447",
+            "/239.1.2.3:7447",
             "udp/239.1.2.3",
             "udp/group.example:7447",
             "not a locator",

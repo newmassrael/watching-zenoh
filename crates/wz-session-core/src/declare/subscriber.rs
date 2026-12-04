@@ -1358,6 +1358,52 @@ mod tests {
         assert!(!reg.has_matching("home/temp"));
     }
 
+    /// A retraction is told with the key its id was declared on, read off the row the table lets
+    /// go of, under the id the entity was told by: an observer that judges a declaration by its
+    /// key judges the retraction by the same key. An observer of the bare id is told the id
+    /// (the CONTROL). Turned red by an `apply_undeclared` that drops the row before it tells
+    /// the observers, which then hear an empty key.
+    #[test]
+    fn a_retraction_is_told_with_the_key_its_id_was_declared_on() {
+        let mut reg = RemoteSubscriberRegistry::new();
+        let told: Arc<Mutex<Vec<(u64, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let told_for_cb = told.clone();
+        reg.on_subscriber_undeclared_sink(BoxedUndeclSink::of_view(move |undecl| {
+            told_for_cb
+                .lock()
+                .unwrap()
+                .push((undecl.id(), undecl.keyexpr().to_string()));
+        }))
+        .expect("no quota is stated on this table");
+        let ids: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let ids_for_cb = ids.clone();
+        reg.on_subscriber_undeclared(move |id| ids_for_cb.lock().unwrap().push(id))
+            .expect("no quota is stated on this table");
+
+        let declare = |id: u64, key: &str| {
+            DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(id, 0, Some(key)))
+        };
+        let undeclare =
+            |id: u64| DeclareOwnedVariant::CodecZenohUndeclSubscriber(undecl_subscriber(id));
+        reg.dispatch_declare(&declare(7, "home/temp"), &HashMap::new());
+        reg.dispatch_declare(&declare(8, "home/hum"), &HashMap::new());
+        reg.dispatch_declare(&undeclare(8), &HashMap::new());
+        reg.dispatch_declare(&undeclare(7), &HashMap::new());
+        assert_eq!(
+            *told.lock().unwrap(),
+            vec![(8, "home/hum".to_string()), (7, "home/temp".to_string())]
+        );
+        assert_eq!(*ids.lock().unwrap(), vec![8, 7], "CONTROL: the bare id");
+
+        // An entity declared under two ids is told gone under the first, with its key.
+        told.lock().unwrap().clear();
+        reg.dispatch_declare(&declare(1, "home/door"), &HashMap::new());
+        reg.dispatch_declare(&declare(2, "home/door"), &HashMap::new());
+        reg.dispatch_declare(&undeclare(2), &HashMap::new());
+        reg.dispatch_declare(&undeclare(1), &HashMap::new());
+        assert_eq!(*told.lock().unwrap(), vec![(1, "home/door".to_string())]);
+    }
+
     /// The same keyexpr under another id after a withdrawal is news again.
     #[test]
     fn a_keyexpr_declared_again_after_its_withdrawal_is_told_again() {

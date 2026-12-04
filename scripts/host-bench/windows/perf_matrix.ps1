@@ -457,6 +457,17 @@ function Read-Text([string]$path) {
     }
 }
 
+# The file name of a package's DLL of $library: the one library's carries the ABI major its manifest states
+# (pico_windows_package.py dll_file), the split form's keep their link's name.
+function Get-PackageDll($manifest, [string]$library) {
+    if ($manifest.form -ne 'single') { return "$library.dll" }
+    $major = $manifest.wz.abi_major
+    if (($major -isnot [long] -and $major -isnot [int]) -or $major -lt 1) {
+        Fail "the package's manifest states no ABI major its library is named with"
+    }
+    return "$library-$major.dll"
+}
+
 function Get-Prop($object, [string]$name) {
     if ($null -eq $object) { return $null }
     $property = $object.PSObject.Properties[$name]
@@ -1287,7 +1298,7 @@ function Invoke-Build {
     if ($manifest.target -ne $script:PlanDoc.package.target) { Fail "the package's target $($manifest.target) is not the plan's" }
     Reset-Directory $script:BinDir
     foreach ($library in @($manifest.libraries)) {
-        Copy-Item -LiteralPath (Join-Path $top "release\bin\$library.dll") -Destination $script:BinDir
+        Copy-Item -LiteralPath (Join-Path $top "release\bin\$(Get-PackageDll $manifest $library)") -Destination $script:BinDir
     }
 
     # Arm W's udp build: arm W's build with the udp/ listener, which the plan held to arm W's (windows_udp_plan),
@@ -1307,7 +1318,7 @@ function Invoke-Build {
     if ($udpManifest.target -ne $script:PlanDoc.package.target) { Fail "the udp package's target $($udpManifest.target) is not the plan's" }
     Reset-Directory $script:UdpBinDir
     foreach ($library in @($udpManifest.libraries)) {
-        Copy-Item -LiteralPath (Join-Path $udpTop "release\bin\$library.dll") -Destination $script:UdpBinDir
+        Copy-Item -LiteralPath (Join-Path $udpTop "release\bin\$(Get-PackageDll $udpManifest $library)") -Destination $script:UdpBinDir
     }
 
     # Arm P: pico configured as capability_cost_gate.pico_reference_tree configures it, in a fresh tree, since

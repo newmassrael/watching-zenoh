@@ -463,8 +463,8 @@ fn facts(n: u8) -> PeerFacts {
 }
 
 /// Take place `at` of a table of peers for a group's face, its row tagged `tag`.
-fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, P: Storage>(
-    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, N, P>>,
+fn put_group<S: PlaceStore<Place>, const N: usize, const PN: usize, const FN: usize, P: Storage>(
+    table: &mut FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
     at: usize,
     dropped: &Rc<Cell<u32>>,
 ) {
@@ -772,14 +772,63 @@ fn a_faces_peer_is_found_by_its_address_on_that_face_alone() {
 }
 
 /// The ports of the peers of face place `at` that stand, in the order they came.
-fn peer_ports<S: PlaceStore<Place>, const N: usize, const PN: usize, P: Storage>(
-    table: &FaceTable<Place, S, N, (), PeerRows<PN, N, P>>,
+fn peer_ports<
+    S: PlaceStore<Place>,
+    const N: usize,
+    const PN: usize,
+    const FN: usize,
+    P: Storage,
+>(
+    table: &FaceTable<Place, S, N, (), PeerRows<PN, FN, P>>,
     at: usize,
 ) -> std::vec::Vec<u16> {
     table
         .peers_of(at)
         .map(|(_, facts)| facts.addr.port())
         .collect()
+}
+
+/// A chain of peers is held by a face from its first peer to its last, not kept for each place: a
+/// table of one chain over three places holds one face's peers at once and refuses another face's
+/// first peer while it does, and that face takes the chain once the last peer of the first went,
+/// by its drop or with its face. Turned red by a chain kept at each place (`PeerRows::add` reading
+/// the place as the chain), or a chain kept after its face's last peer went (`PeerRows::free`) or
+/// after its face went (`PeerRows::let_go_of`).
+#[test]
+fn a_face_holds_a_chain_of_peers_from_its_first_peer_to_its_last() {
+    let dropped = Rc::new(Cell::new(0));
+    let (mut lender, _) = arena(4096);
+    let store = strided(&mut lender, 3, 0);
+    let mut table = FaceTable::<Place, _, 3, (), PeerRows<4, 1>>::made_by(store, ());
+    put_group(&mut table, 1, &dropped);
+    put_group(&mut table, 2, &dropped);
+    let a = table.add_peer(2, facts(1)).expect("the free chain");
+    let b = table.add_peer(2, facts(2)).expect("the face's own chain");
+    assert!(
+        table.add_peer(1, facts(3)).is_none(),
+        "the one chain is face 2's"
+    );
+    assert!(table.drop_peer(2, a));
+    assert!(
+        table.add_peer(1, facts(3)).is_none(),
+        "CONTROL: face 2 holds a peer still"
+    );
+    assert!(table.drop_peer(2, b));
+    let c = table
+        .add_peer(1, facts(3))
+        .expect("the chain face 2's last peer gave back");
+    assert!(
+        table.add_peer(2, facts(4)).is_none(),
+        "the one chain is face 1's"
+    );
+    assert_eq!(peer_ports(&table, 1), [3]);
+    assert!(peer_ports(&table, 2).is_empty());
+    assert!(table.let_go(1));
+    assert!(table.peer(c).is_none(), "face 1's peer went with it");
+    table
+        .add_peer(2, facts(4))
+        .expect("the chain face 1 gave back as it went");
+    assert_eq!(peer_ports(&table, 2), [4]);
 }
 
 /// The rows of a face table's peers lie apart from the table, lent from the session's arena, so the

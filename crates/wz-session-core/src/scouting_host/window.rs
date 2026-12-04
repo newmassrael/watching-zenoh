@@ -5,7 +5,7 @@
 //! sockets.
 //!
 //! The machine is the SCE document's (`sources/session/scouting.scxml`); its actions write plain
-//! values the window holds ([`WindowActions`]): the Scout `scout_emit` stages, and the counts
+//! values the window holds (`WindowActions`): the Scout `scout_emit` stages, and the counts
 //! of what each action did. Where the window keeps the Hellos it takes is not the window's: a host
 //! hands its record ([`HelloRecord`]) to each call that records, so the window holds no borrow of
 //! it, and its actions reach nothing. `record_hello_and_emit` marks the staged Hello taken (its
@@ -122,6 +122,12 @@ pub struct ScoutWindow {
     machine: ScoutingMachine<WindowActions>,
     ignored: IgnoredCounts,
     started_ms: u64,
+    /// Whether a datagram not taken is read for its verdict ([`Self::read_verdicts`]): every
+    /// window of a build with `scout-rx-verdicts` reads them until its host says otherwise, the
+    /// pico ABI's under its session's policy of that name. Off, the datagram is counted in one
+    /// count, as zenoh-pico names one error.
+    #[cfg(feature = "scout-rx-verdicts")]
+    verdicts: bool,
 }
 
 impl ScoutWindow {
@@ -138,7 +144,24 @@ impl ScoutWindow {
             )),
             ignored: IgnoredCounts::default(),
             started_ms: 0,
+            #[cfg(feature = "scout-rx-verdicts")]
+            verdicts: true,
         }
+    }
+
+    /// Read each datagram the window does not take for its verdict when `verdicts`, and count it
+    /// in one count otherwise: the `scout-rx-verdicts` policy of the window's session, which only
+    /// a build with the switch can turn on.
+    pub fn read_verdicts(&mut self, verdicts: bool) {
+        #[cfg(feature = "scout-rx-verdicts")]
+        {
+            self.verdicts = verdicts;
+        }
+        #[cfg(not(feature = "scout-rx-verdicts"))]
+        debug_assert!(
+            !verdicts,
+            "a build without scout-rx-verdicts holds the policy off"
+        );
     }
 
     /// The window's parameters.
@@ -205,12 +228,17 @@ impl ScoutWindow {
         }
     }
 
-    /// Count one datagram the window did not take, under its verdict with `scout-rx-verdicts`,
+    /// Count one datagram the window did not take, under its verdict with `scout-rx-verdicts`
+    /// where the window reads them, and in one count otherwise,
     /// said at the severity the verdict means here: our own Scout, another node's and a peer with
     /// no address are ordinary on a group, a datagram that does not decode or names no scouting
     /// message is not.
     #[cfg(feature = "scout-rx-verdicts")]
     fn not_taken(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) {
+        if !self.verdicts {
+            self.ignored.count_one();
+            return;
+        }
         let why = classify_ignored_scout_rx(self.params().zid.as_deref().unwrap_or(&[]), bytes);
         match &why {
             ScoutRxIgnored::Undecodable => {

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A session's closed key set as its open resolved its `key-set` policy: the catalogue the ABI
+//! holds for it before the open (`CoopEngine::hold_key_set`) is the gate a local declaration is
+//! asked of once the open has installed it, a closed session holding none admits no key, and an
+//! open one admits every key whatever it holds. The keys are synthetic.
+
+use wz_capi_port::{Refusal, SessionEngine};
+use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
+use wz_session_core::key_gate::Refusal as KeyRefusal;
+use wz_session_core::policy::{KeySet, SessionPolicy};
+
+use super::sim::{Sim, SimEngine};
+use crate::EngineHold;
+use crate::{CoopEngine, OpenKeyIds, OpenUntil};
+
+// Two keys, "lab/ks/out" and "lab/ks/pub", sorted by bytes ('o' before 'p'): a publisher on the
+// second, and no entity on the first, a key of the set all the same.
+const TEXT: &str = "lab/ks/outlab/ks/pub";
+const ENDS: [u16; 2] = [10, 20];
+const ENTITIES: [EntityRow; 1] = [EntityRow::new(EntityKind::Publisher, KeyId::new(1))];
+// A key's cells are publisher, subscriber, queryable, querier, token; the publisher selects
+// key 1 alone.
+const OFFSETS: [u16; 11] = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+const MEMBERS: [EntityId; 1] = [EntityId::new(0)];
+const CATALOGUE: KeyCatalogue<'static> =
+    match KeyCatalogue::try_new(TEXT, &ENDS, &OFFSETS, &MEMBERS, &ENTITIES) {
+        Ok(table) => table,
+        Err(_) => panic!("the test catalogue is a table"),
+    };
+
+/// A session of `sim` under `key_set`, holding `held` before its open, taken as far as its
+/// first dial: nothing of a peer is needed to ask its gate.
+fn opened(
+    sim: &Sim,
+    key_set: KeySet,
+    held: Option<KeyCatalogue<'static>>,
+) -> EngineHold<SimEngine> {
+    use crate::open_source::OpenSource;
+    let config = sim.config();
+    let mut policy: SessionPolicy = crate::engine::resolve_policy(&config);
+    policy
+        .select_key_set(key_set)
+        .expect("a host build allows both values");
+    let storage = crate::arena::OpenStorage {
+        memory: &crate::arena::AllocatorMemory,
+        plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+    };
+    (move || config)
+        .open_with(|input| {
+            CoopEngine::assemble(
+                sim.links(),
+                sim.clock(),
+                sim.entropy(),
+                input,
+                policy,
+                OpenKeyIds::none(),
+                storage,
+            )
+        })
+        .inspect(|engine| {
+            if let Some(catalogue) = held {
+                assert!(
+                    engine.hold_key_set(catalogue),
+                    "the first catalogue is held"
+                );
+                assert!(
+                    !engine.hold_key_set(KeyCatalogue::EMPTY),
+                    "a second is refused and the first kept"
+                );
+            }
+        })
+        .and_then(|engine| CoopEngine::open_assembled_until(engine, OpenUntil::DialBegun))
+        .expect("the session opens")
+}
+
+/// What the session's gate answers a local declaration of `kind` on `key`.
+fn asked(engine: &SimEngine, key: &str, kind: EntityKind) -> Result<(), Refusal> {
+    SessionEngine::admit_declared(engine, key, kind)
+}
+
+/// A closed session that holds a catalogue admits a declaration in a role the catalogue declares
+/// on its key, refuses a key outside it as outside and a role it does not declare as that role,
+/// and keeps the first catalogue it was handed. Turned red by an open that installs no gate
+/// (`Core::install_key_gates`), a gate over the build's policy in place of the session's, or a
+/// second catalogue that replaces the first.
+#[test]
+fn a_closed_session_asks_the_catalogue_it_held_before_its_open() {
+    let sim = Sim::new(1);
+    let engine = opened(&sim, KeySet::Closed, Some(CATALOGUE));
+    assert_eq!(asked(&engine, "lab/ks/pub", EntityKind::Publisher), Ok(()));
+    assert_eq!(
+        asked(&engine, "lab/ks/out", EntityKind::Publisher),
+        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
+            EntityKind::Publisher
+        ))),
+        "a key of the set no entity is declared on"
+    );
+    assert_eq!(
+        asked(&engine, "lab/ks/other", EntityKind::Subscriber),
+        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+    );
+    assert_eq!(
+        asked(&engine, "lab/ks/pub", EntityKind::Subscriber),
+        Err(Refusal::KeyNotDeclared(KeyRefusal::RoleNotDeclared(
+            EntityKind::Subscriber
+        )))
+    );
+}
+
+/// A closed session handed no catalogue admits no key, and an open one admits every key, the
+/// catalogue it holds asked of nothing. Turned red by a closed gate with no catalogue read as
+/// open, or an open policy that installs the catalogue it holds.
+#[test]
+fn a_closed_session_with_no_catalogue_admits_nothing_and_an_open_one_everything() {
+    let sim = Sim::new(2);
+    let closed = opened(&sim, KeySet::Closed, None);
+    assert_eq!(
+        asked(&closed, "lab/ks/pub", EntityKind::Publisher),
+        Err(Refusal::KeyNotDeclared(KeyRefusal::OutsideSet))
+    );
+    let open = opened(&sim, KeySet::Open, Some(CATALOGUE));
+    assert_eq!(asked(&open, "lab/ks/out", EntityKind::Subscriber), Ok(()));
+    assert_eq!(asked(&open, "lab/ks/pub", EntityKind::Querier), Ok(()));
+}

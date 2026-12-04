@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId,
-    QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
+    FilteredWrite, HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity,
+    QblId, QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
     SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
@@ -429,6 +429,16 @@ impl SessionEngine for RouterState {
         self.engine.entity_id()
     }
 
+    // The node's router holds no key gate: a closed key set is a session's tables', and a node
+    // admits every key its hosted entities are declared on.
+    fn admit_declared(
+        &self,
+        _keyexpr: &str,
+        _kind: wz_session_core::key_gate::EntityKind,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// A peer's key is its place among the node's faces.
     fn next_peer(&self, from: u64) -> Option<(u64, PeerIdentity)> {
         self.forwarder
@@ -546,7 +556,9 @@ impl SessionEngine for RouterState {
                 allowed_origin,
                 sink,
             } => self.declare_subscription(keyexpr, allowed_origin, sink),
+            // The router keeps no rows for history caches: a cache's queryable is any queryable.
             EntityOrder::Queryable {
+                history: _,
                 complete,
                 allowed_origin,
                 sink,
@@ -808,12 +820,12 @@ impl SessionEngine for RouterState {
         &self,
         filter: FilterId,
         payload: &[u8],
-        opts: Option<&PublishOptions>,
+        write: FilteredWrite<'_>,
     ) -> FilteredPut {
         // The node's filters hold nothing back; a bare write is answered for the caller to send
         // the general way. A write goes on the key its filter's record keeps, as it names it; a
         // filter gone has no entity to write for.
-        let Some(opts) = opts else {
+        let FilteredWrite::Options(opts) = write else {
             return FilteredPut::NotPlain;
         };
         match self.engine.filter_wire(filter) {
@@ -1138,7 +1150,7 @@ impl RouterState {
             complete,
             allowed_origin,
             Box::new(
-                move |query: &dyn wz_session_core::query_sink::QueryView,
+                move |query: &wz_session_core::query_sink::QueryRef<'_>,
                       out: &mut dyn wz_session_core::query_sink::ReplyOut| {
                     deliveries.within(|| sink.call(query, out, &*holder));
                 },
