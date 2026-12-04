@@ -218,7 +218,7 @@ const RUST_ESCAPES: [(char, char); 7] = [
 ];
 
 /// Resolve the escapes a Rust string literal carries, line continuation included.
-fn unescape_rust_string(lit: &str) -> String {
+pub(crate) fn unescape_rust_string(lit: &str) -> String {
     let chars: Vec<char> = lit.chars().collect();
     let mut out = String::new();
     let (mut i, n) = (0, chars.len());
