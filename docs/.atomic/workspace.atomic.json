@@ -13478,6 +13478,43 @@
         "The Windows release package build is rerun on the Windows host at the landed SHA (x64 then x86, both release profiles)",
         "No lane compiled wz-capi-port with key-set-closed per landing: the coop key_set leg does, run by digest only; a release-profile cargo check per landing would have caught the assertion"
       ]
+    },
+    "Round 4943": {
+      "decision_summary": "Repay the Layer C0 and C1 reds that no live lane owned on main 39f216f248, each at its cause rather than at its symptom.\n\n- framing_refusal_reachability_gate read only a `LostCause::` literal and searched past the refusal's own braces. Since e44aa3b8bd the io arms of poll_framed derive their cause through `lost_of_io`, so the gate took the next arm's PeerClosed. It now reads the cause inside the refusal's own literal and resolves a derived cause through a declared deriver whose body it checks.\n- anyke_reader_gate declared reply_keyexpr.rs as pico's reader. b0692ad8e2 moved pico's reading beside zenoh's in session-core's selector_params.rs. The owner table now maps one file to the two readings it holds.\n- The transfer sender left its options' reserved bytes unread (pico_option_field_reader). It now refuses a set reserved byte with ZEXT_ERR_UNSUPPORTED, as the e2e sender does, so a later field can take those bytes.\n- The ticker test that stops a job on another host thread (17d52d8b71) cannot run in the simulated world, which is bound to one thread. It takes a system row.\n- script_exercise_census did not read `timeout <d> <cmd>` or `if <cmd>` as invocations, so it called scripts/qemu-arm.sh unexercised. Reading them also showed that provision-zephyr.sh is run by kit-lane.sh, so its DECLARED row went stale.\n- qemu_guest_clock_gate cites its round, and it and its Rust port exempt the port's own fixtures.\n- prose_dep_graph: D3-7's sentence now states wz-platform's dependency in ticked roles. The wz-plan port table row is declared as no package claim.\n- Count guards: C1af shm_buffer 8 -> 10 and shm_auth_segment 24 -> 25 / 27 -> 28, C1co tls os-host 4 -> 7, C1l layer3_reassembly_rx 4 -> 3 on both arms. Each was printed by its own command.\n- The merge with main kept two LendRecv aliases, because main's 75119f1d08 named the same type. This branch's copy is dropped.",
+      "changes_bullets": [
+        "scripts/lib/framing_refusal_reachability_gate.py: the cause is read inside the refusal's literal, DERIVED maps lost_of_io to OsError and is checked against the deriver's body, and the selftest gains a mutated deriver.",
+        "scripts/lib/anyke_reader_gate.py: OWNERS maps a file to a tuple of readings, and the reader count is the sum.",
+        "crates/wz-capi-pico/src/transfer_sender.rs and crates/wz-capi-core/include/zext/transfer.h: sender_options refuses set reserved bytes, documented in both, with the test a_reserved_byte_set_is_refused.",
+        "docs/deterministic-tests/system-layer.tsv and crates/wz-capi-coop/src/tests/ticker.rs: a system row and a module doc that names the exception.",
+        "scripts/lib/script_exercise_census.py: the `timeout` prefix and `if` are read as command starts, with selftest fixtures for both, and provision-zephyr.sh's stale DECLARED row is dropped.",
+        "scripts/lib/qemu_guest_clock_gate.py and tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs: an R4906 citation and an EXEMPT row for the Rust port.",
+        "docs/design/d3-one-call-path.md and scripts/lib/prose_dep_graph_gate.py: the D3-7 sentence and one UNRESOLVED_DECLARED row.",
+        "scripts/run-ci.sh: five count guards."
+      ],
+      "verification_bullets": [
+        "These gates were run on the branch head and passed. Where a gate has a selftest, it was run too and passed.",
+        "framing_refusal_reachability_gate: check and selftest, 6 of 6 mutations red.",
+        "anyke_reader_gate: check and selftest.",
+        "pico_option_field_reader_gate: check.",
+        "deterministic_test_layer_gate: check.",
+        "script_exercise_census: check, and selftest 69 of 69 arms.",
+        "gate_provenance_lint: 318 of 318 gates.",
+        "qemu_guest_clock_gate: check and selftest.",
+        "prose_dep_graph_gate: check and selftest.",
+        "cargo test -p wz-capi-pico --features transfer-sender --lib transfer_sender: 12 passed.",
+        "cargo clippy -p wz-capi-pico --features transfer-sender --all-targets -D warnings: clean.",
+        "cargo test -p wz-verify qemu_guest_clock: 5 passed.",
+        "Before this branch merged main, run-ci --layer C1af passed (rc 0) and clippy -p wz-runtime-coop --all-targets was clean. After the merge, erased_socket.rs is main's file byte for byte.",
+        "cargo fmt --check passed for wz-capi-pico and wz-capi-coop. count_guard_lint passed after the guard changes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Layer C1bz: 58 broken doc links across 11 crates on 90e89497d3 (a link to a private item, or an unresolved one), not repaid here.",
+        "wz-session-core's OAM arm calls transport_read_hook in builds that do not define it (wz-tls-mbedtls slot set). The fix-maybe-1204 lane holds a fix (cf182dcc60).",
+        "The wz-verify lanes port gates from the Python. The framing refusal port reads the cause the old way and will need the same change."
+      ]
     }
   },
   "inventory_entries": {
