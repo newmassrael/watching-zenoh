@@ -29,12 +29,15 @@ port gates side by side and merge without a conflict.
 
    `python()` is the script's path from the root. The gate's name (its command-line word and
    its file's stem) is derived from it; a test (`gates::tests`) fails when the two disagree.
-3. The command line. The default `Gate::main` mirrors the argparse of a script that takes
-   `--check`, `--selftest` and (with `fn lists() -> true`) `--list [NAME]`: abbreviations,
-   `ap.error` texts and exit 2 included, with the script's file name as the program name. A
-   script whose argparse differs overrides `main(&self, cx, argv)` and mirrors its own, word for
-   word; `argv` is the script's argv without the program name. A script that `run-ci.sh` or
-   the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
+3. The command line. A port states its script's argparse as a table in `Gate::cli`
+   (`wz_corpus::argparse::Cli`: the description, each `add_argument` as an `Arg` in the
+   script's order, each mutually exclusive group, the epilog), copying every string from the
+   script; `argparse` reads the argv and prints help, usage and every `ap.error` text as
+   CPython 3.12 does. The default `Gate::main` parses with it, then runs `--selftest`, `--list`
+   (with `fn lists() -> true`) or `--check`, and gives the script's own `ap.error` when none is
+   given. A script whose `main` does more overrides `main(&self, cx, argv)` too, parses with
+   `self.cli()` and calls `Cli::error` for its own `ap.error`; `argv` is the script's argv
+   without the program name. A script that `run-ci.sh` or the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
    `parity --all` use.
 4. Exit codes. `Report::code` is the script's exit code, whatever it is: 0, 1, 2 for argparse,
    and any other the script returns (some exit 3). Keep every one.
@@ -52,16 +55,31 @@ port gates side by side and merge without a conflict.
      `wz_corpus::py` (and `crate::text` for the gates' own `repr` of lists and tuples).
    - Python source read as syntax: `wz_corpus::pyparse` and `ast`; YAML: `wz_corpus::yaml`;
      a shell script's functions: `wz_corpus::shell`.
+   - `xml.etree.ElementTree.fromstring` / `parse` and the `ParseError` text they raise:
+     `wz_corpus::xml::fromstring` (a `str`) and `xml::parse` (bytes). A document it does not
+     model (a non-ASCII name in UTF-8, an encoding expat leaves to Python's codecs, an entity
+     expansion past its bounds) is `XmlError::Unsupported`, never a guess.
 8. Inputs. Read through the one `Corpus` of the process (`cx.corpus()`), never the disk or a
    process of your own, so gates run together share one read of everything:
    - Rust sources: `SourceFile::stripped` (comments blanked by the language's lexer, where the
      Python used `rust_comments.strip_comments`), `syntax`, `Corpus::test_only_files`.
    - TOML: `Corpus::toml(path)` (tomllib's tables, keys in file order). JSON:
-     `Corpus::json(path)` (`json.load`, keys in file order).
+     `Corpus::json(path)` (`json.loads` of the file's bytes: keys in file order, numbers as
+     written; what it refuses that Python reads is listed at `py::json_loads`). A file's
+     SHA-256: `Corpus::sha256(path)` (`hashlib.sha256(bytes).hexdigest()`); of other bytes,
+     `py::sha256_hex`.
    - `cargo metadata`: `Corpus::cargo_metadata(dir, args)`, with the directory the script ran
      cargo in and its exact arguments; it runs once per directory and argument list per process
      and hands back the exit code, both streams and the parsed JSON.
+   - `cargo tree`: `Corpus::cargo_tree(dir, args)`, held the same way (once per directory and
+     argument list per process, exit code and both streams).
    - Any other file: `Corpus::text(path)` / `read(path)`; git's listing: `Corpus::entries`.
+   - A submodule's files (`vendor/zenoh-pico`, `vendor/sce`): `Corpus::submodule(path)`, a
+     corpus of the submodule's own HEAD, or none when it is not checked out, where the script
+     says so.
+   - A tree outside the repository (the pinned upstream checkout): `Corpus::external(root)`,
+     read through git when `root` is a checkout's top level and by a walk of the disk
+     otherwise, once per root per process. The gate that reads it decides which root.
 9. Differences. A difference you cannot or should not remove (the Python is wrong for Rust, an
    input it reads that the corpus reads otherwise) is listed, numbered, in the file's `//!` doc
    comment, with the case that shows it. A difference not listed there is a defect of the port.
@@ -70,7 +88,47 @@ port gates side by side and merge without a conflict.
     the file with `rustfmt --edition 2021 wz-verify/src/gates/<module>.rs` (`cargo fmt` reaches
     only the modules it finds through `mod` declarations, and the registry declares the gates
     inside an `include!`). The main session runs `wz-verify parity <module>` against the
-    script on the real tree.
+    script on the real tree. Parity reproduces the production invocation, `python3
+    scripts/lib/<module>.py ARGS` with the root as the working directory, as `run-ci.sh` calls it.
+11. Drivers stay outside. A mode of a script that drives a tool over build outputs (`objdump`,
+    `nm`, `size`, an ELF or image reader) is not ported: wz-verify reads the tree, never a build.
+    The port refuses that mode with exit 2 and one line on stderr that names the script still
+    serving it (`<prog>: error: --elf is served by scripts/lib/<module>.py`), and its own
+    selftest covers the refusal. Its row in the table below says which modes stay with the
+    script.
+
+## Follow-ups in ported gates
+
+`pyre` no longer does what some ports were written around: a `\b` or `\B` runs off the
+backtracking VM wherever the regex crate or a literal search can carry it, a search the engine
+cannot complete is an error (a panic naming the pattern and the file in the plain methods),
+never "no match", and `pyre::escape` escapes what CPython 3.12's `re.escape` escapes. The
+workarounds below are now redundant. Each is a change to its gate's file, made by the lane that
+owns the gate, with the gate's tests and its parity run on the real tree; none is made here.
+
+- `bounded_output_parity`: `word_search`, which tries each occurrence of a word with the rest
+  of the pattern anchored there. The script's patterns (`\bfn name\s*...\(`, `STR_CONST`
+  with its leading `\b`) go back to `pyre` as written.
+- `self_counted_table_gate`: `grown_before`, which reads the one character of the script's
+  `(?<![A-Za-z0-9_.])` beside each occurrence of the name instead of searching. The
+  look-behind still puts the script's `grown` pattern on the VM; what changed is that reaching
+  the backtrack limit is now an error, not a silent miss, so the script's
+  `grown.search(text, pos, endpos)` can run through `pyre` and a file too large for it stops
+  the gate instead of passing it.
+- `ext_identity_gate`: the patterns on the linear engine (`ID_READ`, `SCXML_ID_ENTRY`,
+  `FN_DECL`, `TEST_ATTR`, `TEST_MOD_DECL`, with `@W`/`@S` classes and look-behinds and
+  `\b` rewritten as consumed characters), and difference 2 of its doc comment. They go back
+  to the script's patterns on `pyre`, on the same terms as `grown_before` for the
+  look-behind in `ID_READ`.
+- `packet_fixture_lint`: `at_word_start`, which finds Python's `\b` before a pattern by
+  hand. The script's `\bfill_\w*checksum\s*\(`, `\bfn\s+...` and `\bassert_ne!\s*\(`
+  go back to `pyre` with their `\b`.
+- `crossimpl_corpus`: `re_escape`, its own copy of `re.escape`. `pyre::escape` replaces it.
+
+One more waits on `wz_corpus::xml`: `sce_feature_model` carries an in-file reader (`Xml`,
+`well_formed`) for its selftest's well-formedness arm, and difference 3 of its doc comment;
+`xml::fromstring` replaces both. `deploy_sessions`, not ported yet, reads its documents
+through `xml` from the start.
 
 ## The work list
 

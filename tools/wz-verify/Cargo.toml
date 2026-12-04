@@ -31,14 +31,19 @@ ra-ap-rustc_lexer = "=0.186.0"
 # token its byte range in the file, the coordinate the lexer's blanked text shares.
 syn = { version = "2.0.118", features = ["full", "visit"] }
 proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
-regex = "1.12.4"
+# The engine every pattern the regex crate can write runs on (wz-corpus's pyre), so no \b of
+# those runs on a backtracking VM.
+regex = "=1.13.2"
 sha1_smol = "1.0.1"
 toml = "0.9.12"
 # Python's semantics where an output depends on them (wz-corpus's pyre, py, yaml, pytok): `re`
 # as fancy-regex reads it, dicts in insertion order, PyYAML's safe_load and `\N{...}` names.
 fancy-regex = "0.19"
 indexmap = "2"
-serde_json = { version = "1", features = ["preserve_order"] }
+# JSON as json.loads reads it: objects keep their key order and numbers their text, so an
+# integer of any size is exact. Pinned exactly: a parser that moves is a gate whose input moved.
+serde_json = { version = "=1.0.154", features = ["preserve_order", "arbitrary_precision"] }
 unicode_names2 = "4"
 yaml-rust2 = { version = "0.11", default-features = false }
-sha2 = "0.10"
+# hashlib.sha256, for the planner's digests and a file's SHA-256 (wz-corpus). Pinned exactly.
+sha2 = "=0.10.9"

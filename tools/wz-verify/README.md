@@ -23,9 +23,12 @@ tools/wz-verify/
                         lazy per-file views (text, TOML, JSON), cargo metadata once per question
     git.rs              git as git_tree.py runs it; one cat-file --batch per commit
     scratch.rs          temporary directories and fixture repositories
-    py.rs, pyre.rs      Python's str, os.path, json.dumps and re, where an output depends on them
+    py.rs, pyre.rs      Python's str, os.path, json.dumps, textwrap.wrap and re, where an output
+                        depends on them
+    argparse.rs         CPython 3.12's argparse over a table a port declares: parse, help, errors
     pytok.rs, pyparse.rs, ast.rs   a Python 3.12 parser
     yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
+    xml.rs              xml.etree.ElementTree over expat: the tree, or ParseError's text
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
     syntax.rs           items, structs, test-only spans, module declarations, by syn
     cfg.rs              cfg predicates, derived Default, #[path]
@@ -41,13 +44,14 @@ tools/wz-verify/
   wz-plan/              the lane planner of RFC 0001 (its own README)
 ```
 
-**wz-corpus.** A `Corpus` is the files git says a tree has: for a work tree, the tracked files
-and the untracked ones git does not ignore (`git ls-files --stage`, `--others
---exclude-standard`, minus `--deleted`); for a commit, the blobs of its tree (`git ls-tree -r`,
-contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
+**wz-corpus.** A `Corpus` is the files git says a tree has, the content a commit of it carries:
+for a work tree, the tracked files, a staged addition included, with their working-tree content
+(`git ls-files --stage`, minus `--deleted`; a file git does not track is no part of it); for a
+commit, the blobs of its tree (`git ls-tree -r`, contents through one `git cat-file --batch`). Its `entries` are git's listing (a submodule's
 gitlink too) in git's order, the path table the planner reads; its `files` are the blobs in path
 order. `toml` and `json` read a file once, keys in the file's order as `tomllib` and `json` keep
-them; `cargo_metadata(dir, args)` runs one `cargo metadata` per directory and argument list.
+them; `cargo_metadata(dir, args)` and `cargo_tree(dir, args)` run one cargo per subcommand,
+directory and argument list.
 The git blob id is each file's content digest (`SourceFile::blob_id`). Each view of a file is computed on first use and at most once per
 process (`OnceLock`): its text, the text stripped with literals kept or blanked, its line index,
 its syntax; `Corpus::test_only_files` once per directory. `Corpus::par_map` spreads a gate's
@@ -61,8 +65,9 @@ gives and a line number all name the same place.
 exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and lists it in
 `gates::ALL`, so a port adds one file and edits no list. `Gate::python` is the script's path;
 `Gate::main` takes the script's own argv and returns what it prints and its exit code (0 pass,
-1 fail, 2 usage, and any other the script gives). Its default mirrors the argparse of a gate that
-takes `--check`, `--selftest` and `--list`, with the script's name as the program name.
+1 fail, 2 usage, and any other the script gives). Its default reads the argv with the table
+`Gate::cli` gives (`wz_corpus::argparse`, CPython 3.12's argparse over a declared table) and runs
+`--selftest`, `--list` or `--check`, with the script's name as the program name.
 
 ```
 wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
@@ -80,18 +85,18 @@ question. What this tool saves comes from one process lexing and parsing each fi
 
 The Python gates stay authoritative. Parity is shown by running both on the same tree and
 diffing the bytes. `wz-verify parity <module> [-- ARGS...]` does it for one gate: it runs
-`python3 -I scripts/lib/<module>.py ARGS` in the root and the gate in process, compares stdout,
+`python3 scripts/lib/<module>.py ARGS` in the root and the gate in process, compares stdout,
 stderr and the exit code byte for byte, prints the first differing line of each stream, and exits
 0 when all three agree, 1 otherwise. `wz-verify parity --all` does it for every registered gate
 with its `check_args` (the scripts run side by side, the gates over one corpus). By hand:
 
 ```
 for g in policy_read_gate limit_read_gate; do
-  python3 -I scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
+  python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
   tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
   cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
 done
-python3 -I scripts/lib/limit_read_gate.py --list >py.list
+python3 scripts/lib/limit_read_gate.py --list >py.list
 tools/wz-verify/target/release/wz-verify limit_read_gate --list >rs.list; cmp py.list rs.list
 ```
 
@@ -140,15 +145,18 @@ Test-only code (`subsystem_spawn_gate.cfg_test_spans`, `cfg_test_files`):
 
 Population and inputs:
 
-12. The population is what git lists (tracked, plus untracked and not ignored); Python walks
-    the disk and skips only directories named `target` and `.git`. An ignored `.rs` file under
-    `crates/` is read by Python and not here.
+12. The population is the content a commit carries: the tracked files, a staged addition
+    included, read from the disk. Python walks the disk and skips only directories named
+    `target` and `.git`. An untracked or an ignored `.rs` file under `crates/` is read by
+    Python and not here.
 13. `limit-read` reads only `id`, `storage` and `read` of each `[[limit]]`, with a TOML parser;
     validating the whole declaration is `wz_config.py`'s own gate.
 14. A file the grammar cannot read as items, statements or an expression fails the gate with
     its line; Python reads such a file by regex.
-15. `-h` prints the usage line only; argparse prints the description and every option's help
-    as well. A usage error is argparse's, word for word, with the script's name as the program.
+15. `-h` prints argparse's help, word for word, for a port that states its script's table in
+    `Gate::cli`; a port that has not prints the options without their help strings or the
+    description. Help wraps at `COLUMNS` less 2, else 78; Python asks the terminal when
+    `COLUMNS` is unset, which for a gate's piped stdout is 80 as well.
 
 ## Porting further gates
 

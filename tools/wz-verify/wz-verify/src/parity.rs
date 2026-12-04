@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `wz-verify parity`: a gate against the script it ports, on the same tree and the same
-//! arguments. The script runs as `python3 -I <script> ARGS` in the root; the gate runs in this
-//! process. Their stdout, their stderr and their exit codes are compared byte for byte, and the
+//! arguments. The script runs as the wiring runs it, `python3 <script> ARGS` in the root (as
+//! `scripts/run-ci.sh` calls it), so a sibling module of `scripts/lib` imports as it does there;
+//! the gate runs in this process. Their stdout, their stderr and their exit codes are compared byte for byte, and the
 //! first line where each stream differs is printed.
 //!
 //!     wz-verify [--root DIR] parity <gate> [-- ARGS...]
@@ -31,10 +32,9 @@ pub struct Run {
     pub code: Option<i32>,
 }
 
-/// The script `script` (relative to `root`) as `python3 -I` runs it in `root`.
+/// The script `script` (relative to `root`) as the wiring runs it: `python3 <script>` in `root`.
 pub fn python(root: &Path, script: &str, args: &[String]) -> Run {
     let done = Command::new("python3")
-        .arg("-I")
         .arg(script)
         .args(args)
         .current_dir(root)
@@ -217,7 +217,7 @@ pub fn command(cx: &Context, all: &'static [&'static dyn Gate], args: &[String])
 
 #[cfg(test)]
 mod tests {
-    use super::{compare, first_difference, pairs, Run};
+    use super::{compare, first_difference, pairs, python, Run};
     use crate::gate::{Context, Gate, Report};
 
     struct Named(&'static str);
@@ -286,6 +286,31 @@ mod tests {
         };
         let (equal, text) = compare("a_gate", &signal, &run("", "", 0));
         assert!(!equal && text.ends_with("  exit: python (a signal), rust 0\n"));
+    }
+
+    #[test]
+    fn a_script_runs_as_the_wiring_runs_it_and_imports_its_sibling() {
+        let dir = wz_corpus::scratch::TempDir::new("wz-parity-").unwrap();
+        let lib = dir.path.join("scripts/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("sibling_helper.py"), "WORD = 'from the sibling'\n").unwrap();
+        std::fs::write(
+            lib.join("a_gate.py"),
+            "import os, sys\nimport sibling_helper\nprint(sibling_helper.WORD, sys.argv[1:])\nprint(os.getcwd() == os.path.realpath(sys.argv[2]))\nsys.exit(3)\n",
+        )
+        .unwrap();
+        let root = dir.path.to_string_lossy().into_owned();
+        let ran = python(
+            &dir.path,
+            "scripts/lib/a_gate.py",
+            &strings(&["--check", &root]),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            format!("from the sibling ['--check', '{root}']\nTrue\n")
+        );
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
+        assert_eq!(ran.code, Some(3));
     }
 
     #[test]
