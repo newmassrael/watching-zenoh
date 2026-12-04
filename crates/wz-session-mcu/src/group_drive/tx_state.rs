@@ -21,7 +21,7 @@ use core::sync::atomic::Ordering;
 
 use wz_session_core::limits::{MaxMulticastRepliesHeld, SessionLimits};
 use wz_session_core::link::SessionRuntime;
-use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_MAX_BYTES};
+use wz_session_core::multicast_join::{encode_join_into_slice, JOIN_WRITTEN_MAX_BYTES};
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
@@ -82,9 +82,11 @@ pub trait GroupTxAnswers {
     /// How many replies were dropped for want of a slot or of room on the socket.
     fn dropped(&self) -> u32;
 
-    /// Write into `on` the next number of each conduit and channel, what the group's JOIN
-    /// advertises: the numbers the walk handed over, and on the lane of a frame the driver holds
-    /// that frame's own, so a member told them still takes it when it leaves.
+    /// Write into `on` the next number of each conduit and channel the group's JOIN states (each
+    /// priority's where the group carries priorities, the default conduit's otherwise,
+    /// `MulticastTxConduits::take_next`): the numbers the walk handed over, and on the lane of a
+    /// frame the driver holds that frame's own, so a member told them still takes it when it
+    /// leaves.
     fn advertised(&self, on: &mut MulticastTxConduits);
 
     /// Hand `send` the group's JOIN as the state states it now: every conduit's open frame
@@ -493,12 +495,9 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
     }
 
     fn advertised(&self, on: &mut MulticastTxConduits) {
-        for wire in 0..Priority::NUM {
-            let priority = Priority::from_wire(wire as u8);
-            for reliable in [true, false] {
-                on.set_next(priority, reliable, self.tx.next_sn(priority, reliable));
-            }
-        }
+        on.take_next(self.params.is_qos, |priority, reliable| {
+            self.tx.next_sn(priority, reliable)
+        });
         #[cfg(feature = "multicast-send-hold")]
         self.driver.held_lanes(&mut |lane| {
             on.set_next(
@@ -517,7 +516,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxAnswers for GroupTxCore<R, D> {
         }
         let mut written = MulticastTxConduits::new(mask_from_res(self.params.seq_num_res));
         self.advertised(&mut written);
-        let mut beacon = [0u8; JOIN_MAX_BYTES];
+        let mut beacon = [0u8; JOIN_WRITTEN_MAX_BYTES];
         let Some(join) = encode_join_into_slice(&self.params, &written, &mut beacon)
             .ok()
             .and_then(|len| beacon.get(..len))
