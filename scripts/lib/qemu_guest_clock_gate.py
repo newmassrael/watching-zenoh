@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""No register item -- QEMU starts only through scripts/qemu-arm.sh, which decides the guest's clock.
+"""R4906 (no register item) -- QEMU starts only through scripts/qemu-arm.sh, which decides the guest's
+clock.
 
 The design is `docs/deterministic-tests.md` section 12.
 
@@ -61,6 +62,7 @@ SUFFIXES = (".sh", ".py", ".rs", ".toml", ".yml", ".yaml")
 EXEMPT = {
     "scripts/lib/zephyr_board_table_gate.py": "a fixture of run-ci.sh text its selftest parses; nothing runs it",
     "scripts/lib/qemu_guest_clock_gate.py": "this gate's own fixtures",
+    "tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs": "the Rust port of this gate: its own fixtures",
 }
 
 _START = re.compile(

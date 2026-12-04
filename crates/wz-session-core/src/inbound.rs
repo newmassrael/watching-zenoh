@@ -1356,7 +1356,7 @@ pub fn parse_inbound(bytes: &[u8]) -> Result<InboundFrame, InboundParseError> {
 ///
 /// A handshake chain the fixed profile keeps a bounded part of is judged as it is read, by the
 /// build's rules ([`ChainRules::BUILD`](crate::ext_admit::ChainRules::BUILD)): this is the read
-/// of a reader with no session. A session reads by its own ([`parse_inbound_consuming_under`]).
+/// of a reader with no session. A session reads by its own (`parse_inbound_consuming_under`).
 pub fn parse_inbound_consuming(bytes: &[u8]) -> Result<(InboundFrame, usize), InboundParseError> {
     parse_inbound_consuming_under(crate::ext_admit::ChainRules::BUILD, bytes)
 }
@@ -1437,7 +1437,7 @@ pub fn parse_inbound_consuming_in(
 /// [`parse_inbound_consuming`] that writes the message into `out` and returns where it ended:
 /// the session's receive, which keeps the message in one slot of its own frame and lends it to
 /// each step that reads it (see `parse_unit_into`). What is judged as it is read is judged by
-/// `rules`, the session's ([`parse_inbound_consuming_under`]).
+/// `rules`, the session's (`parse_inbound_consuming_under`).
 pub fn parse_inbound_consuming_into(
     rules: crate::ext_admit::ChainRules,
     bytes: &[u8],

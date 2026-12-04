@@ -795,6 +795,16 @@ pub fn localhost_cert_key_pem() -> (String, String) {
     (issued.cert.pem(), issued.key_pair.serialize_pem())
 }
 
+/// A fresh self-signed certificate and its private key, PEM `(cert_pem, key_pem)`, whose only
+/// names are `names`: for a dial whose roots vouch for the certificate and whose name check must
+/// still refuse it, the name dialled being none of these.
+#[cfg(feature = "tls-fixtures")]
+pub fn named_cert_key_pem(names: &[&str]) -> (String, String) {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    let issued = rcgen::generate_simple_self_signed(names).expect("generate a self-signed cert");
+    (issued.cert.pem(), issued.key_pair.serialize_pem())
+}
+
 /// A self-signed certificate and its private key, PEM `(cert_pem, key_pem)`, that stops being
 /// valid at `not_after` (to the second; X.509 carries no finer time). Its names are `localhost`
 /// and the address `127.0.0.1`, so a numeric loopback dial verifies against it whether the dialer

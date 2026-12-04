@@ -18,4 +18,5 @@ path = "src/main.rs"
 [dependencies]
 wz-corpus = { workspace = true }
 regex = { workspace = true }
+serde_json = { workspace = true }
 toml = { workspace = true }

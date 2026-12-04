@@ -16,7 +16,7 @@
 //! under a cooperative loop: its outbound half the session core's
 //! [`BoxedLinkDriver`](wz_session_core::link::BoxedLinkDriver), its inbound half the cooperative
 //! drive loop's [`SessionDatagramLink`](wz_runtime_coop::session_drive::SessionDatagramLink). The
-//! stacks over this socket are `crate::links::ZephyrLinks` on the heap profile and [`ZephyrStack`]
+//! stacks over this socket are `crate::links::ZephyrLinks` on the heap profile and `ZephyrStack`
 //! on the slot one.
 //!
 //! Zephyr's net stack runs its RX path on its own threads, so there is no

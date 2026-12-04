@@ -5014,8 +5014,8 @@ pub enum HistoryShareRefused {
 }
 
 /// Why a door of the read task run on the program's thread refused
-/// ([`CoopEngine::arm_program_reader`], [`CoopEngine::run_program_reader`],
-/// [`CoopEngine::cancel_program_reader`]).
+/// (`CoopEngine::arm_program_reader`, `CoopEngine::run_program_reader`,
+/// `CoopEngine::cancel_program_reader`).
 #[cfg(feature = "threads")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramTaskRefused {
@@ -16935,7 +16935,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         match self.live() {
             Some(mut core) => tables_mut(&mut core.0.session.app)
                 .admit_declared(keyexpr, kind)
-                .map_err(Declined::KeyNotDeclared),
+                .map_err(Declined::from),
             None => Ok(()),
         }
     }
@@ -18000,19 +18000,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopDrive<L, C> {
         self.engine_ref().share_history_queryables(share)
     }
 
-    /// [`CoopEngine::arm_program_reader`].
+    /// `CoopEngine::arm_program_reader`.
     #[cfg(feature = "threads")]
     pub fn arm_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().arm_program_reader()
     }
 
-    /// [`CoopEngine::run_program_reader`].
+    /// `CoopEngine::run_program_reader`.
     #[cfg(feature = "threads")]
     pub fn run_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().run_program_reader()
     }
 
-    /// [`CoopEngine::cancel_program_reader`].
+    /// `CoopEngine::cancel_program_reader`.
     #[cfg(feature = "threads")]
     pub fn cancel_program_read_task(&self) -> Result<(), ProgramTaskRefused> {
         self.engine_ref().cancel_program_reader()

@@ -59,6 +59,7 @@ use crate::session_drive::{
     WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, RowCell, SessionEntropy, SessionHandle};
+use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_session_core::caps;
@@ -583,25 +584,25 @@ impl<T: TransportFaces> TransportState<T> {
             .find_map(|group| group.answer_sink(generation))
     }
 
-    /// Begin a dial of `endpoint`, which the network answers later: of the address it names, or of
-    /// a host it names at the addresses the network resolves it to, the one dial of every
+    /// Begin a dial of `peer`'s endpoint, which the network answers later: of the address it names,
+    /// or of a host it names at the addresses the network resolves it to, the one dial of every
     /// endpoint ([`LinkSupervisor::begin_dial`]). Refused with why when the endpoint does not
     /// parse, names a host no dial of a name reaches over these links, or the network refuses the
     /// dial at once; the caller, which knows which endpoint it handed, names it.
     // Always inlined: the dial role and a face added by the program each begin a dial, in the one
     // cold body of the faces' dial, which writes each refusal into its answer once.
     #[inline(always)]
-    pub fn begin_dial(&self, endpoint: &str) -> Result<Begun<DialOf<T>>, Refusal> {
+    pub fn begin_dial(&self, peer: DialPeer<'_>) -> Result<Begun<DialOf<T>>, Refusal> {
         // Over the stack its endpoint states, where the links hold more than one
         // (`link-settings`).
         #[cfg(feature = "link-settings")]
         {
             self.links
-                .begin_dial_on(endpoint, self.carrier_of(endpoint))
+                .begin_dial_on(peer, self.carrier_of(peer.endpoint()))
         }
         #[cfg(not(feature = "link-settings"))]
         {
-            self.links.begin_dial(endpoint)
+            self.links.begin_dial(peer)
         }
     }
 
@@ -862,7 +863,9 @@ impl<T: TransportFaces> TransportState<T> {
         answer: &mut AnswerOf<T>,
         dialled: &mut Option<DialEndpoint>,
     ) -> FaceStep {
-        let FaceRead { role, input } = self.links.read_face(rows, at, id, now_us, answer, dialled);
+        let FaceRead { role, input } =
+            self.links
+                .read_face(rows, at, id, now_us, answer, dialled, &self.endpoints);
         // The face is read out of line, so its role is a value here; a table of the dial role's
         // face alone holds no other role, which this step then knows when compiled.
         let role = if <FaceRowsOf<T> as FacePlaces<T::Face, CountOf<T>>>::TAKES {
@@ -1053,8 +1056,8 @@ impl<T: TransportFaces> TransportState<T> {
         at: usize,
         row: usize,
     ) -> Result<AnswerOf<T>, Refusal> {
-        let begun = self.begin_dial(self.endpoints.dial_text(row))?;
-        Ok(self.links.ask_dial(faces, at, begun))
+        let begun = self.begin_dial(DialPeer::in_row(self.endpoints.dial_text(row), row))?;
+        Ok(self.links.ask_dial(faces, at, begun, row, &self.endpoints))
     }
 
     /// The link a dial of `endpoint` answered with, or why it is none: the endpoint and the

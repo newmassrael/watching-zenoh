@@ -160,6 +160,7 @@ pub struct SourceFile {
     syntax: OnceLock<Result<Syntax>>,
     toml: OnceLock<Result<toml::Table>>,
     json: OnceLock<Result<serde_json::Value>>,
+    sha256: OnceLock<String>,
 }
 
 impl SourceFile {
@@ -175,6 +176,7 @@ impl SourceFile {
             syntax: OnceLock::new(),
             toml: OnceLock::new(),
             json: OnceLock::new(),
+            sha256: OnceLock::new(),
         }
     }
 
@@ -261,25 +263,33 @@ impl SourceFile {
             .map_err(Clone::clone)
     }
 
-    /// The file read as JSON the way `json.load` reads it: every object keeps its keys in the
-    /// order the file states them, and a key stated twice keeps its first place and its last
-    /// value.
+    /// The file read as JSON the way `json.loads` reads its bytes ([`crate::py::json_loads`]):
+    /// the codec its BOM or its zero bytes name, every object's keys in the order the file
+    /// states them, a key stated twice keeping its first place and its last value, and every
+    /// number its text.
     pub fn json(&self) -> Result<&serde_json::Value> {
         let bytes = self.bytes()?;
         self.json
             .get_or_init(|| {
-                serde_json::from_slice(bytes)
+                crate::py::json_loads(bytes)
                     .map_err(|e| Error::new(format!("{}: is not JSON: {e}", self.path)))
             })
             .as_ref()
             .map_err(Clone::clone)
     }
+
+    /// `hashlib.sha256(bytes).hexdigest()` of the file's bytes, computed once.
+    pub fn sha256(&self) -> Result<&str> {
+        let bytes = self.bytes()?;
+        Ok(self.sha256.get_or_init(|| crate::py::sha256_hex(bytes)))
+    }
 }
 
-/// What one `cargo metadata` printed, as a Python gate's `subprocess.run(..., text=True)` hands
-/// it back: both streams decoded with universal newlines, and the exit code.
+/// What one cargo run (`cargo metadata`, `cargo tree`) printed, as a Python gate's
+/// `subprocess.run(..., text=True)` hands it back: both streams decoded with universal newlines,
+/// and the exit code.
 #[derive(Debug)]
-pub struct CargoMetadata {
+pub struct CargoRun {
     /// The exit code; none when a signal ended cargo.
     pub code: Option<i32>,
     pub stdout: String,
@@ -287,8 +297,11 @@ pub struct CargoMetadata {
     json: OnceLock<std::result::Result<serde_json::Value, String>>,
 }
 
-impl CargoMetadata {
-    /// `json.loads(stdout)`, keys in cargo's order; parsed once.
+/// The run of `cargo metadata`, by the name its ports know.
+pub type CargoMetadata = CargoRun;
+
+impl CargoRun {
+    /// `json.loads(stdout)` of a run that prints JSON, keys in cargo's order; parsed once.
     pub fn json(&self) -> std::result::Result<&serde_json::Value, String> {
         self.json
             .get_or_init(|| serde_json::from_str(&self.stdout).map_err(|e| e.to_string()))
@@ -297,11 +310,19 @@ impl CargoMetadata {
     }
 }
 
-/// A run of `cargo metadata` a corpus holds: the directory it runs in and its arguments.
-type CargoKey = (String, Vec<String>);
+/// A cargo run a corpus holds: its subcommand, the directory it runs in and its arguments.
+type CargoKey = (&'static str, String, Vec<String>);
 
 /// Each run asked of a corpus, answered once.
-type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoMetadata>>>>>;
+type CargoRuns = HashMap<CargoKey, Arc<OnceLock<Result<Arc<CargoRun>>>>>;
+
+/// Each tree outside the repository asked of a process, read once.
+type Externals = HashMap<PathBuf, Arc<OnceLock<Result<Arc<Corpus>>>>>;
+
+static EXTERNAL: OnceLock<Mutex<Externals>> = OnceLock::new();
+
+/// Each submodule asked of a corpus, read once.
+type Submodules = HashMap<String, Arc<OnceLock<Result<Option<Arc<Corpus>>>>>>;
 
 /// One path of a tree's listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -337,9 +358,11 @@ struct Revision {
 
 /// The files of a tree.
 ///
-/// A work tree is its tracked files and the untracked ones git does not ignore, read from the
-/// disk; a commit is the blobs of its tree object. Either way the population is what git says it
-/// is, so a build directory or a scratch file never enters it.
+/// The population is the content a commit carries, since a gate judges what will land. A work
+/// tree is its tracked files (the index, so a staged addition too) with their working-tree
+/// content; a file git does not track, ignored or not, is no part of it. A commit is the blobs
+/// of its tree object. Either way the population is what git says it is, so a build directory
+/// or a scratch file never enters it.
 pub struct Corpus {
     root: Option<PathBuf>,
     revision: Option<Revision>,
@@ -349,10 +372,12 @@ pub struct Corpus {
     index: HashMap<String, usize>,
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
     cargo: Mutex<CargoRuns>,
+    submodules: Mutex<Submodules>,
 }
 
 impl Corpus {
-    /// The work tree of the repository whose top level is `root`.
+    /// The work tree of the repository whose top level is `root`: every path of the index,
+    /// read from the disk, except one deleted from the disk.
     pub fn work_tree(root: &Path) -> Result<Corpus> {
         let format = git(root, &["rev-parse", "--show-object-format"])?;
         if String::from_utf8_lossy(&format).trim() != "sha1" {
@@ -362,7 +387,6 @@ impl Corpus {
             )));
         }
         let staged = git(root, &["ls-files", "-z", "--stage"])?;
-        let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
         let deleted = git(root, &["ls-files", "-z", "--deleted"])?;
         let deleted: BTreeSet<String> = entries(&deleted).collect();
         let mut listed: BTreeMap<String, Entry> = BTreeMap::new();
@@ -387,10 +411,6 @@ impl Corpus {
             };
             listed.insert(path.to_string(), entry);
         }
-        for path in entries(&others).filter(|path| !path.ends_with('/')) {
-            let mode = untracked_mode(&root.join(&path));
-            listed.insert(path, Entry::Blob { mode });
-        }
         let store = Arc::new(Store::WorkTree {
             root: root.to_path_buf(),
         });
@@ -398,6 +418,79 @@ impl Corpus {
             .iter()
             .filter(|(_, entry)| entry.is_blob())
             .map(|(path, _)| SourceFile::new(path.clone(), Arc::clone(&store), None))
+            .collect();
+        Ok(Corpus::of(
+            Some(root.to_path_buf()),
+            None,
+            listed.into_iter().collect(),
+            files,
+        ))
+    }
+
+    /// A tree outside the repository (the pinned upstream zenoh checkout), read once per root
+    /// per process; which root to read is the caller's question. A root that is the top level
+    /// of a git checkout is read as [`Corpus::work_tree`] reads one. Any other directory is
+    /// every file under it, found by a walk of the disk that skips `.git` and does not descend
+    /// through a symbolic link to a directory; a symbolic link to a file is listed with mode
+    /// `120000` and read through.
+    pub fn external(root: &Path) -> Result<Arc<Corpus>> {
+        let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let cell = {
+            let mut memo = EXTERNAL
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(memo.entry(key.clone()).or_default())
+        };
+        cell.get_or_init(|| {
+            let corpus = if is_checkout_top(&key) {
+                Corpus::work_tree(&key)?
+            } else {
+                Corpus::walk(&key)?
+            };
+            Ok(Arc::new(corpus))
+        })
+        .clone()
+    }
+
+    /// Every file under `root`, by a walk of the disk ([`Corpus::external`]).
+    fn walk(root: &Path) -> Result<Corpus> {
+        let unreadable = |path: &Path, e: std::io::Error| {
+            Error::new(format!("{}: cannot be read: {e}", path.display()))
+        };
+        let mut listed: BTreeMap<String, Entry> = BTreeMap::new();
+        let mut pending = vec![(root.to_path_buf(), String::new())];
+        while let Some((dir, prefix)) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).map_err(|e| unreadable(&dir, e))? {
+                let entry = entry.map_err(|e| unreadable(&dir, e))?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == ".git" {
+                    continue;
+                }
+                let path = if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                let kind = entry
+                    .file_type()
+                    .map_err(|e| unreadable(&entry.path(), e))?;
+                if kind.is_dir() {
+                    pending.push((entry.path(), path));
+                } else if kind.is_symlink() && entry.path().is_dir() {
+                    continue;
+                } else {
+                    let mode = disk_mode(&entry.path());
+                    listed.insert(path, Entry::Blob { mode });
+                }
+            }
+        }
+        let store = Arc::new(Store::WorkTree {
+            root: root.to_path_buf(),
+        });
+        let files = listed
+            .keys()
+            .map(|path| SourceFile::new(path.clone(), Arc::clone(&store), None))
             .collect();
         Ok(Corpus::of(
             Some(root.to_path_buf()),
@@ -523,6 +616,7 @@ impl Corpus {
             index,
             test_only: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
+            submodules: Mutex::new(HashMap::new()),
         }
     }
 
@@ -610,6 +704,37 @@ impl Corpus {
             .collect()
     }
 
+    /// The tree of the submodule whose gitlink is `path` (`vendor/zenoh-pico`), as a corpus of
+    /// its own: the blobs of the submodule's own HEAD, its own tracked set, which is what the
+    /// gitlink records when the superproject commits it. The checkout is the one under this
+    /// corpus's root, whatever commit this tree's gitlink names. None when the tree has no
+    /// gitlink at `path` or the submodule is not checked out (its directory is not the top level
+    /// of a checkout), so a gate can say "not checked out" where its script does. Read once per
+    /// path per corpus.
+    pub fn submodule(&self, path: &str) -> Result<Option<Arc<Corpus>>> {
+        let Some(root) = &self.root else {
+            return Ok(None);
+        };
+        if !matches!(self.entries.get(path), Some(Entry::Gitlink { .. })) {
+            return Ok(None);
+        }
+        let cell = {
+            let mut memo = self
+                .submodules
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            Arc::clone(memo.entry(path.to_string()).or_default())
+        };
+        cell.get_or_init(|| {
+            let dir = root.join(path);
+            if !is_checkout_top(&dir) {
+                return Ok(None);
+            }
+            Corpus::commit(&dir, "HEAD").map(|corpus| Some(Arc::new(corpus)))
+        })
+        .clone()
+    }
+
     /// The file at `path` read as TOML ([`SourceFile::toml`]), once; none for a path that is no
     /// file of the tree.
     pub fn toml(&self, path: &str) -> Result<Option<&toml::Table>> {
@@ -622,13 +747,30 @@ impl Corpus {
         self.file(path).map(SourceFile::json).transpose()
     }
 
+    /// The SHA-256 of the file at `path` ([`SourceFile::sha256`]); none for a path that is no
+    /// file of the tree.
+    pub fn sha256(&self, path: &str) -> Result<Option<&str>> {
+        self.file(path).map(SourceFile::sha256).transpose()
+    }
+
     /// `cargo metadata <args>` run in `dir` (relative to the root, "" for the root itself), run
     /// at most once per corpus for one directory and one argument list: every gate of a process
     /// that asks the same question shares one answer. A run that cargo refuses is an answer too
     /// (its `code` and `stderr`); the error is a corpus that has no work tree to run in, or a
     /// cargo that could not be started.
     pub fn cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoMetadata>> {
+        self.cargo("metadata", dir, args)
+    }
+
+    /// `cargo tree <args>` run in `dir`, held as [`Corpus::cargo_metadata`] holds its runs:
+    /// once per corpus for one directory and one argument list, a refusal being an answer too.
+    pub fn cargo_tree(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
+        self.cargo("tree", dir, args)
+    }
+
+    fn cargo(&self, subcommand: &'static str, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
         let key: CargoKey = (
+            subcommand,
             dir.to_string(),
             args.iter().map(|arg| arg.to_string()).collect(),
         );
@@ -639,17 +781,17 @@ impl Corpus {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             Arc::clone(runs.entry(key).or_default())
         };
-        cell.get_or_init(|| self.run_cargo_metadata(dir, args).map(Arc::new))
+        cell.get_or_init(|| self.run_cargo(subcommand, dir, args).map(Arc::new))
             .clone()
     }
 
-    fn run_cargo_metadata(&self, dir: &str, args: &[&str]) -> Result<CargoMetadata> {
+    fn run_cargo(&self, subcommand: &str, dir: &str, args: &[&str]) -> Result<CargoRun> {
         let root = match (&self.root, &self.revision) {
             (Some(root), None) => root,
             _ => {
-                return Err(Error::new(
-                    "cargo metadata reads a work tree, and this corpus has none",
-                ))
+                return Err(Error::new(format!(
+                    "cargo {subcommand} reads a work tree, and this corpus has none"
+                )))
             }
         };
         let cwd = if dir.is_empty() {
@@ -658,14 +800,14 @@ impl Corpus {
             root.join(dir)
         };
         let done = std::process::Command::new("cargo")
-            .arg("metadata")
+            .arg(subcommand)
             .args(args)
             .current_dir(&cwd)
             .stdin(std::process::Stdio::null())
             .output()
-            .map_err(|e| Error::new(format!("cargo metadata in {}: {e}", cwd.display())))?;
+            .map_err(|e| Error::new(format!("cargo {subcommand} in {}: {e}", cwd.display())))?;
         let text = |bytes: &[u8]| py::universal_newlines(&py::decode_replace(bytes));
-        Ok(CargoMetadata {
+        Ok(CargoRun {
             code: done.status.code(),
             stdout: text(&done.stdout),
             stderr: text(&done.stderr),
@@ -722,7 +864,10 @@ impl Corpus {
             .map_or(1, |n| n.get())
             .min(files.len());
         if workers <= 1 {
-            return files.iter().map(|file| f(file)).collect();
+            return files
+                .iter()
+                .map(|file| crate::pyre::reading(&file.path, || f(file)))
+                .collect();
         }
         let next = AtomicUsize::new(0);
         let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
@@ -735,7 +880,7 @@ impl Corpus {
                             let Some(file) = files.get(i) else {
                                 return got;
                             };
-                            got.push((i, f(file)));
+                            got.push((i, crate::pyre::reading(&file.path, || f(file))));
                         }
                     })
                 })
@@ -751,6 +896,36 @@ impl Corpus {
         });
         done.sort_by_key(|(i, _)| *i);
         done.into_iter().map(|(_, value)| value).collect()
+    }
+}
+
+/// The mode git would list the file at `path` with.
+fn disk_mode(path: &Path) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return "100644".to_string();
+    };
+    if meta.file_type().is_symlink() {
+        return "120000".to_string();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return "100755".to_string();
+        }
+    }
+    "100644".to_string()
+}
+
+/// Whether `dir` is the top level of a checkout of its own: an uninitialised submodule is an
+/// empty directory, which git reads as part of the superproject.
+fn is_checkout_top(dir: &Path) -> bool {
+    let Ok(top) = git_line(dir, &["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    match (std::fs::canonicalize(dir), std::fs::canonicalize(&top)) {
+        (Ok(dir), Ok(top)) => dir == top,
+        _ => false,
     }
 }
 
@@ -795,24 +970,6 @@ pub fn glob_regex(pattern: &str) -> std::result::Result<Re, String> {
         }
     }
     Ok(Re::new(&out, pyre::NONE))
-}
-
-/// The mode `git add` would list an untracked file with.
-fn untracked_mode(path: &Path) -> String {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return "100644".to_string();
-    };
-    if meta.file_type().is_symlink() {
-        return "120000".to_string();
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 != 0 {
-            return "100755".to_string();
-        }
-    }
-    "100644".to_string()
 }
 
 /// The NUL-separated entries of a `-z` listing.
@@ -933,7 +1090,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_tree_is_what_git_tracks_and_does_not_ignore() {
+    fn a_work_tree_is_what_a_commit_of_it_carries() {
         let repo = Scratch::new("worktree");
         repo.write(".gitignore", "target/\n");
         repo.write("src/lib.rs", "fn a() {}\n");
@@ -941,13 +1098,19 @@ mod tests {
         repo.git(&["add", "."]);
         repo.git(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]);
         repo.write("src/new.rs", "fn n() {}\n");
+        repo.write("src/staged.rs", "fn s() {}\n");
+        repo.git(&["add", "src/staged.rs"]);
+        repo.write("src/staged.rs", "fn s2() {}\n");
         repo.write("target/debug/build.rs", "fn b() {}\n");
         repo.write("src/lib.rs", "fn changed() {}\n");
         std::fs::remove_file(repo.root().join("src/gone.rs")).unwrap();
 
         let corpus = Corpus::work_tree(repo.root()).unwrap();
         let paths: Vec<_> = corpus.files().iter().map(|f| f.path()).collect();
-        assert_eq!(paths, [".gitignore", "src/lib.rs", "src/new.rs"]);
+        // The untracked src/new.rs is no part of it; the staged addition is, as it is on disk.
+        assert_eq!(paths, [".gitignore", "src/lib.rs", "src/staged.rs"]);
+        assert!(!corpus.entries().contains_key("src/new.rs"));
+        assert_eq!(corpus.text("src/staged.rs").unwrap(), Some("fn s2() {}\n"));
         let lib = corpus.file("src/lib.rs").unwrap();
         assert_eq!(lib.text().unwrap(), "fn changed() {}\n");
         assert_eq!(
@@ -1016,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn a_work_tree_lists_its_gitlinks_and_the_mode_of_an_untracked_file() {
+    fn a_work_tree_lists_its_gitlinks_and_the_mode_of_a_staged_file() {
         let fx = Fixture::new();
         fx.commit(
             &[("a.txt", Some("a\n"))],
@@ -1025,12 +1188,14 @@ mod tests {
         // An uninitialised submodule is an empty directory in a checkout.
         std::fs::create_dir_all(fx.root().join("vendor/sub")).unwrap();
         std::fs::write(fx.root().join("new.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(fx.root().join("untracked.txt"), "u\n").unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let path = fx.root().join("new.sh");
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        crate::git::git(fx.root(), &["add", "new.sh"]).unwrap();
         let corpus = Corpus::work_tree(fx.root()).unwrap();
         let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
         assert_eq!(listed, ["a.txt", "new.sh", "vendor/sub"]);
@@ -1044,6 +1209,154 @@ mod tests {
         );
         assert!(corpus.file("vendor/sub").is_none());
         assert_eq!(corpus.commit_id(), None);
+    }
+
+    /// A repository of its own at `dir`, with one commit of `files`.
+    fn nested_repo(dir: &Path, files: &[(&str, &str)]) -> String {
+        std::fs::create_dir_all(dir).unwrap();
+        crate::git::git(dir, &["init", "-q"]).unwrap();
+        for (path, text) in files {
+            let target = dir.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
+        crate::git::git(dir, &["add", "."]).unwrap();
+        crate::git::git(
+            dir,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "sub",
+            ],
+        )
+        .unwrap();
+        crate::git::git_line(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn a_submodule_is_its_own_head_and_none_when_not_checked_out() {
+        let fx = Fixture::new();
+        let head = nested_repo(
+            &fx.root().join("vendor/sub"),
+            &[("include/a.h", "int a;\n"), ("README", "sub\n")],
+        );
+        fx.commit(
+            &[("top.txt", Some("t\n"))],
+            &[
+                ("vendor/sub", Some(&head)),
+                ("vendor/absent", Some(&"3".repeat(40))),
+            ],
+        );
+        // Not checked out: an empty directory, as a checkout leaves an uninitialised submodule.
+        std::fs::create_dir_all(fx.root().join("vendor/absent")).unwrap();
+        // What the submodule's HEAD does not carry is no part of it.
+        std::fs::write(fx.root().join("vendor/sub/include/a.h"), "int edited;\n").unwrap();
+        std::fs::write(fx.root().join("vendor/sub/untracked.h"), "u\n").unwrap();
+
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let sub = corpus
+            .submodule("vendor/sub")
+            .unwrap()
+            .expect("checked out");
+        let paths: Vec<_> = sub.files().iter().map(|f| f.path()).collect();
+        assert_eq!(paths, ["README", "include/a.h"]);
+        assert_eq!(sub.text("include/a.h").unwrap(), Some("int a;\n"));
+        assert_eq!(sub.commit_id(), Some(head.as_str()));
+        assert!(std::sync::Arc::ptr_eq(
+            &sub,
+            &corpus.submodule("vendor/sub").unwrap().unwrap()
+        ));
+        assert!(corpus.submodule("vendor/absent").unwrap().is_none());
+        assert!(corpus.submodule("vendor/gone").unwrap().is_none());
+        assert!(corpus.submodule("top.txt").unwrap().is_none());
+        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
+        let from_commit = commit
+            .submodule("vendor/sub")
+            .unwrap()
+            .expect("checked out");
+        assert_eq!(from_commit.text("include/a.h").unwrap(), Some("int a;\n"));
+        assert!(Corpus::in_memory([("a", "")])
+            .submodule("a")
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn an_external_directory_is_every_file_a_walk_finds_and_is_read_once() {
+        let dir = crate::scratch::TempDir::new("wz-external-").unwrap();
+        let root = dir.path.clone();
+        std::fs::create_dir_all(root.join("src/deep")).unwrap();
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        std::fs::write(root.join("src/deep/b.rs"), "fn b() {}\n").unwrap();
+        std::fs::write(root.join("src/b-c.rs"), "").unwrap();
+        // A repository nested in the walked tree: its files are walked, its .git is not.
+        nested_repo(&root.join("nested"), &[("n.txt", "n\n")]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap();
+            let exec = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(root.join("run.sh"), exec).unwrap();
+            std::os::unix::fs::symlink(root.join("a.txt"), root.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(root.join("src"), root.join("src-link")).unwrap();
+        }
+
+        let corpus = Corpus::external(&root).unwrap();
+        let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
+        #[cfg(unix)]
+        assert_eq!(
+            listed,
+            [
+                "a.txt",
+                "link.txt",
+                "nested/n.txt",
+                "run.sh",
+                "src/b-c.rs",
+                "src/deep/b.rs"
+            ]
+        );
+        #[cfg(not(unix))]
+        assert_eq!(
+            listed,
+            ["a.txt", "nested/n.txt", "src/b-c.rs", "src/deep/b.rs"]
+        );
+        assert_eq!(corpus.text("src/deep/b.rs").unwrap(), Some("fn b() {}\n"));
+        assert_eq!(corpus.entries()["a.txt"].mode(), "100644");
+        #[cfg(unix)]
+        {
+            assert_eq!(corpus.entries()["run.sh"].mode(), "100755");
+            assert_eq!(corpus.entries()["link.txt"].mode(), "120000");
+            assert_eq!(corpus.text("link.txt").unwrap(), Some("a\n"));
+        }
+        assert!(std::sync::Arc::ptr_eq(
+            &corpus,
+            &Corpus::external(&root).unwrap()
+        ));
+        assert!(Corpus::external(&root.join("absent")).is_err());
+    }
+
+    #[test]
+    fn an_external_checkout_is_read_as_a_work_tree() {
+        let fx = Fixture::new();
+        fx.commit(&[("src/lib.rs", Some("fn a() {}\n"))], &[]);
+        std::fs::write(fx.root().join("untracked.rs"), "fn u() {}\n").unwrap();
+        let corpus = Corpus::external(fx.root()).unwrap();
+        let listed: Vec<_> = corpus.entries().keys().map(String::as_str).collect();
+        assert_eq!(listed, ["src/lib.rs"]);
+        assert_eq!(corpus.commit_id(), None);
+        // A directory inside a checkout is no checkout of its own: it is walked.
+        let below = Corpus::external(&fx.root().join("src")).unwrap();
+        let listed: Vec<_> = below.entries().keys().map(String::as_str).collect();
+        assert_eq!(listed, ["lib.rs"]);
     }
 
     #[test]
@@ -1069,6 +1382,29 @@ mod tests {
         assert_eq!(inner, ["y", "b"]);
         assert!(corpus.toml("bad.toml").is_err());
         assert_eq!(corpus.toml("absent.toml").unwrap(), None);
+    }
+
+    #[test]
+    fn json_reads_the_bytes_as_json_loads_and_sha256_is_hashlibs() {
+        let corpus = Corpus::in_memory([
+            ("bom.json", "\u{feff}{\"k\": 12345678901234567890123}"),
+            ("abc.txt", "abc"),
+            ("nan.json", "[NaN]"),
+        ]);
+        let value = corpus.json("bom.json").unwrap().unwrap();
+        assert_eq!(value["k"].to_string(), "12345678901234567890123");
+        let refused = corpus.json("nan.json").unwrap_err().to_string();
+        assert!(refused.starts_with("nan.json: is not JSON: "), "{refused}");
+        let digest = corpus.sha256("abc.txt").unwrap().unwrap();
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(std::ptr::eq(
+            digest,
+            corpus.sha256("abc.txt").unwrap().unwrap()
+        ));
+        assert_eq!(corpus.sha256("absent.txt").unwrap(), None);
     }
 
     #[test]
@@ -1113,5 +1449,44 @@ mod tests {
         assert!(Corpus::in_memory([("a", "")])
             .cargo_metadata("", &args)
             .is_err());
+    }
+
+    #[test]
+    fn cargo_tree_runs_once_per_directory_and_arguments_apart_from_metadata() {
+        let fx = Fixture::new();
+        fx.commit(
+            &[
+                (
+                    "w/Cargo.toml",
+                    Some("[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n"),
+                ),
+                ("w/src/lib.rs", Some("")),
+            ],
+            &[],
+        );
+        let corpus = Corpus::work_tree(fx.root()).unwrap();
+        let args = ["--offline", "--prefix", "none"];
+        let first = corpus.cargo_tree("w", &args).unwrap();
+        assert_eq!(first.code, Some(0), "{}", first.stderr);
+        assert!(
+            first.stdout.starts_with("probe v0.1.0 ("),
+            "{}",
+            first.stdout
+        );
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &corpus.cargo_tree("w", &args).unwrap()
+        ));
+        let metadata = corpus.cargo_metadata("w", &args).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&first, &metadata));
+        assert_ne!(metadata.code, Some(0));
+        let refused = corpus.cargo_tree("absent", &args).unwrap_err();
+        assert!(refused.to_string().contains("cargo tree in"), "{refused}");
+        let commit = Corpus::commit(fx.root(), "HEAD").unwrap();
+        let none = commit.cargo_tree("w", &args).unwrap_err();
+        assert!(
+            none.to_string().starts_with("cargo tree reads a work tree"),
+            "{none}"
+        );
     }
 }

@@ -53,7 +53,7 @@ impl SlotBook {
         Self { lent: Cell::new(0) }
     }
 
-    /// The first slot below `count` (held to [`LENT_SLOTS`]) that is not out, for a frame behind
+    /// The first slot below `count` (held to `LENT_SLOTS`) that is not out, for a frame behind
     /// `headroom` bytes in slots of `stride` bytes: `None` when a slot could not hold a byte of
     /// frame past the headroom or every slot is out. Marks nothing: a slot of a pool is lent only
     /// once its memory is claimed ([`Self::lend`]).
@@ -235,7 +235,7 @@ enum RegionBytes<F: CellFlag> {
 }
 
 /// A link's outbound memory: `count` slots of `stride` bytes, and the book of which are out. One
-/// form for every holder of the bytes ([`RegionBytes`]): the heap ([`Self::heap`]), a buffer of a
+/// form for every holder of the bytes (`RegionBytes`): the heap (`Self::heap`), a buffer of a
 /// table cut into slots ([`Self::slotted`], [`Self::whole`]), a pool the session's links share
 /// (`LinkTables::claim`) or the link's own slot under the session's count.
 pub struct TxRegion<F: CellFlag = Cell<bool>> {
@@ -448,7 +448,7 @@ enum RxBytes<F: CellFlag> {
 }
 
 /// A link's receive memory: the one buffer it reads a batch or a datagram into, in one form for
-/// every holder of the bytes ([`RxBytes`]): the heap (`Self::own`), a buffer of a table
+/// every holder of the bytes (`RxBytes`): the heap (`Self::own`), a buffer of a table
 /// ([`Self::table`], [`Self::counted`]) or a place in a pool the session's links share
 /// ([`Self::pooled`]). The facts about what the bytes are stay the link's; only the bytes are
 /// the region's.

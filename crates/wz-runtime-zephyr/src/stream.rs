@@ -24,6 +24,7 @@ use core::cell::Cell;
 use core::ffi::{c_int, c_void};
 use core::mem::size_of;
 use core::net::SocketAddr;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::{LinkOpenError, LinkProto};
 use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket};
@@ -43,8 +44,9 @@ pub struct ZephyrTcpSocket {
     peer: SocketAddr,
     /// The last [`StreamSocket::wait_readable`] returned with bytes queued, and no read has taken
     /// them since: the next read needs no second `poll`. Only the one thread that drives the
-    /// link touches the socket.
-    readable: Cell<bool>,
+    /// link touches it, so it orders nothing; it is atomic because a socket a session of several
+    /// threads holds is shared with the waits made on it from another (`HoldsSocket`).
+    readable: AtomicBool,
     /// The descriptor's close, shared with every wait made on it from another thread
     /// (`crate::fd`).
     _close: crate::fd::FdClose,
@@ -104,7 +106,7 @@ impl ZephyrTcpSocket {
             fd,
             local: to,
             peer: to,
-            readable: Cell::new(false),
+            readable: AtomicBool::new(false),
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
@@ -131,7 +133,7 @@ impl ZephyrTcpSocket {
             fd,
             local: UNNAMED,
             peer: UNNAMED,
-            readable: Cell::new(false),
+            readable: AtomicBool::new(false),
             _close: crate::fd::FdClose::new(fd),
         };
         set_nodelay(fd)?;
@@ -193,12 +195,18 @@ impl StreamSocket for ZephyrTcpSocket {
 
     fn wait_readable(&self, timeout_ms: c_int) {
         // A failed wait is a quiet socket here: the read that follows reports the error.
-        self.readable
-            .set(self.poll_readable(timeout_ms).unwrap_or(false));
+        self.readable.store(
+            self.poll_readable(timeout_ms).unwrap_or(false),
+            Ordering::Relaxed,
+        );
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ZephyrNetError> {
-        if !self.readable.replace(false) && !self.poll_readable(0)? {
+        // A load and a store rather than a swap: one thread touches the flag, and a target with
+        // no compare-and-swap has the two.
+        let was_readable = self.readable.load(Ordering::Relaxed);
+        self.readable.store(false, Ordering::Relaxed);
+        if !was_readable && !self.poll_readable(0)? {
             return Ok(None);
         }
         // SAFETY: `buf` is live and writable for its length. `poll` said a read will not block.

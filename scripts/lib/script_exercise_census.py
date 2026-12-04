@@ -209,11 +209,6 @@ DECLARED: dict[str, tuple[str, str]] = {
         "run by that job and selftested in Layer C0",
         "run by hand, or through bx on a build host, to read a red of pico-upstream-windows",
     ),
-    "scripts/provision-zephyr.sh": (
-        "provisions the Zephyr workspace and SDK at the pins ci.yml states; the hosted jobs "
-        "provision with steps of their own",
-        "run by bx as the zephyr tools' install (bx.toml), and by hand with --check",
-    ),
     "scripts/qnx-toolchain-env.sh": (
         "sourced at a QNX SDP the caller provides; no lane has one",
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
@@ -427,8 +422,11 @@ def workflow_shell(text: str) -> str:
 
 _INTERPRETER = r"(?<![\w.-])(?:python3?(?:\.\d+)?|bash|sh|source|exec)(?:\s+-[A-Za-z]+)*\s+"
 _COMMAND = (
-    r"(?:(?P<bol>^\s*)|[;&|]\s*|\$\(\s*|!\s+|\b(?:then|do|else)\s+|=\(\s*)"
+    r"(?:(?P<bol>^\s*)|[;&|]\s*|\$\(\s*|!\s+|\b(?:then|do|else|if)\s+|=\(\s*)"
     r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:\.\s+)?"
+    # `timeout <duration>` runs the command after it: the lanes start QEMU as
+    # `timeout 40 scripts/qemu-arm.sh ...`, and that line is the wrapper's invocation.
+    r"(?:timeout\s+(?:-[-\w=]+\s+)*\"?\$?\{?[\w.]+\}?\"?\s+)?"
     r"(?:\"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?\"?\s+)?"
 )
 _ASSIGNED = r"\b[A-Za-z_][A-Za-z0-9_]*="
@@ -765,6 +763,8 @@ _FIXTURE_RUN_CI = (
     "        python3 scripts/lib/awk.py\n"
     "    ' \"$f\"\n"
     "    bash dup.sh\n"
+    "    timeout 40 scripts/lib/timed.sh -x\n"
+    '    if timeout "$t" scripts/lib/iffed.sh; then :; fi\n'
     "    cp x.sh scripts/lib/copied.sh\n"
     "    _runci_legs_close\n"
     "}\n"
@@ -816,6 +816,8 @@ _FIXTURE: dict[str, str] = {
     "scripts/lib/e.sh": "true\n",
     "scripts/lib/subst.py": "pass\n",
     "scripts/inline.sh": "true\n",
+    "scripts/lib/timed.sh": "true\n",
+    "scripts/lib/iffed.sh": "true\n",
     "scripts/lib/block.py": "pass\n",
     "scripts/action.sh": "true\n",
     "scripts/lib/commented.py": "pass\n",
@@ -875,6 +877,8 @@ _EXPECT = {
         "scripts/lib/subst.py",
         "scripts/lib/called.sh",
         "scripts/inline.sh",
+        "scripts/lib/timed.sh",
+        "scripts/lib/iffed.sh",
         "scripts/lib/block.py",
         "scripts/action.sh",
     ),
