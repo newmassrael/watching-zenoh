@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Re-anchor the stack call contracts on the bodies they name today. Five QueryView rules go: a query is the QueryRef record since the S11 records, and reading its fields is no call through a register. Three reply rules move to ReplyOut's send and send_err, record-walk-each-pulled moves to the one lend_slot body that 50e6d5ca1d left, and tls-ring-claim to the ring's lent claim. The cold-put and engine-clock rules were sound at the pinned SCE; they read broken only in a checkout whose vendor/sce had not been updated.
+'''
+changes = '''
+- deploy: every stack call contract anchors on a line of today's tree
+'''
+verification = '''
+Every one of the 63 anchored rules was read against the files git ls-files --recurse-submodules lists: 0 broken anchors, 149 rules, no duplicate id. The stack-bound lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
