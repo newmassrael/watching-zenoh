@@ -975,11 +975,16 @@ impl SessionEngine for SharedSession {
         }
         // Refused past the session's pending gets, as `get`'s is.
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
+        // Registered on the token its callback names, as `get`'s is.
+        let mut callback = callback;
+        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
+        let fan = token_fan.as_deref().or(fan);
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get`'s does, and its place.
+        // Each leg holds a count of the get's one callback, as `get`'s does, its fan and its place.
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback,
+            _fan: token_fan.clone(),
             _place: place,
         });
         // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
@@ -1159,6 +1164,10 @@ impl SharedSession {
         // A get past the session's pending gets is refused before anything is asked, its
         // callback let go of here (`crate::pending_gets`).
         let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
+        // A get its callback names a token of is registered on it before any leg is asked.
+        let mut callback = callback;
+        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
+        let fan = token_fan.as_deref().or(fan);
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
         let fan = own.as_deref().or(fan);
@@ -1174,6 +1183,7 @@ impl SharedSession {
         // hold the get open; it is not counted. The get's place goes with the callback.
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback,
+            _fan: token_fan.clone(),
             _place: place,
         });
         let mut issued = 0;
@@ -1242,8 +1252,13 @@ impl SharedSession {
             .pending_liveliness_gets
             .admit()
             .ok_or(Refusal::TableFull)?;
+        // Registered on the token its callback names, as a query's is.
+        let mut callback = callback;
+        let token_fan = wz_capi_port::cancellation::fan_of_callback(&mut callback)?;
+        let fan = token_fan.as_deref().or(fan);
         let callback = Arc::new(crate::pending_gets::PlacedGet {
             callback: self.live_gets.counted(callback),
+            _fan: token_fan.clone(),
             _place: place,
         });
         let mut leg = || self.face_leg(&callback);

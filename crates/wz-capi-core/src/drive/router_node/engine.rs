@@ -894,8 +894,14 @@ impl SessionEngine for RouterState {
         &self,
         ask: wz_capi_port::GetAsk<'_, '_>,
         fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
+        mut callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        // The node keeps no row of a get to keep a fan in beside its callback, and its callers
+        // hand the fan they keep: a callback that names a token is refused, since its get could
+        // not be cancelled by it.
+        if callback.take_token().is_some() {
+            return Err(Refusal::NotBuilt);
+        }
         match ask.of {
             wz_capi_port::GetOf::Query(opts) => {
                 // An owner's get is given a fan of its own, which its owner's undeclaration
@@ -967,8 +973,12 @@ impl SessionEngine for RouterState {
         opts: &QueryOptionsOf<'_>,
         value: wz_session_core::extshm::ShmSendHandle,
         fan: Option<&CancellableFan>,
-        callback: ReplyCallback,
+        mut callback: ReplyCallback,
     ) -> Result<usize, Refusal> {
+        // A callback that names a token is refused, as a query's `get` refuses it.
+        if callback.take_token().is_some() {
+            return Err(Refusal::NotBuilt);
+        }
         // Refused when it states what the router does not read, as a query's `get` is.
         StatementNotHonoured::of_query(opts)?;
         // The node keeps the query's options past the call: the slots the caller lent are copied.

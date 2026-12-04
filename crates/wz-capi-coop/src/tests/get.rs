@@ -763,6 +763,155 @@ fn a_token_ends_each_get_its_fans_name_and_no_other() {
     });
 }
 
+/// [`ask`] with a C program's closure that names `token` (`ReplyCallback::cancelled_by`), as
+/// the pico door asks a get of no told end: the caller keeps no fan, and the engine registers the
+/// get's own, in its row, on the token.
+fn ask_under_token<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+    engine: &CoopEngine<L, C>,
+    keyexpr: &str,
+    opts: &QueryOptions,
+    token: &Strong<CancellationToken>,
+) -> (Result<usize, Refusal>, Arc<Mutex<Leg>>) {
+    use std::ffi::c_void;
+    /// # Safety
+    /// `context` is the closure's `Ends`, standing until its drop.
+    unsafe fn record(_call: wz_capi_port::CCall, context: *mut c_void, view: &dyn ReplyView) {
+        // SAFETY: the caller's.
+        let ends = unsafe { &*context.cast::<Ends>() };
+        ends.0.lock().unwrap().replies.push((
+            view.kind(),
+            view.keyexpr().to_owned(),
+            view.payload().to_vec(),
+        ));
+    }
+    unsafe extern "C" fn called(_argument: *const c_void, _context: *mut c_void) {}
+    unsafe extern "C" fn dropped(context: *mut c_void) {
+        // SAFETY: the context is the box made below, dropped once, by the closure's drop.
+        drop(unsafe { Box::from_raw(context.cast::<Ends>()) });
+    }
+    let leg = Arc::new(Mutex::new(Leg::default()));
+    let context = Box::into_raw(Box::new(Ends::mint(&leg))).cast::<c_void>();
+    // SAFETY: `record` reads the context as the `Ends` it is, from any thread, and `dropped`
+    // lets it go once, after the last call.
+    let callback = unsafe { ReplyCallback::c(record, Some(called), context, Some(dropped), None) };
+    let Ok(callback) = callback.cancelled_by(TokenRef::shared(token.clone())) else {
+        panic!("a C program's closure carries its token");
+    };
+    let issued = engine.get(
+        wz_capi_port::GetAsk {
+            keyexpr,
+            wire: &WireKey::literal(),
+            of: wz_capi_port::GetOf::Query(opts),
+        },
+        None,
+        callback,
+    );
+    (issued, leg)
+}
+
+/// A get whose callback names a token cancelled already is refused as cancelled within the call,
+/// its callback dropped once and no query sent, as zenoh-pico's `_z_query` answers
+/// `Z_ERR_CANCELLED` with no Query on the wire. The CONTROL is a get of no token asked after
+/// it, answered with its own reply, the one query the peer saw. Turned red by an engine that
+/// asks the legs of a get it could not register (the peer sees two queries), that answers
+/// another refusal, or that keeps the refused get's callback.
+#[test]
+fn a_get_under_a_cancelled_token_is_refused_cancelled_with_nothing_asked() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let asked_before = router.seen(|seen| seen.queries);
+        let token = CancellationToken::new().expect("a token place is free");
+        token.cancel();
+        let (issued, refused) = ask_under_token(&engine, "demo/g/a", &remote_get(), &token);
+        assert_eq!(issued, Err(Refusal::Cancelled));
+        assert!(
+            ended(&refused),
+            "the refused get's callback is dropped within the call"
+        );
+        assert_eq!(refused.lock().unwrap().minted, 1);
+        let (issued, later) = ask(&engine, "demo/g/b", &remote_get(), None, None);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the later get to end", || ended(&later));
+        assert_eq!(
+            later.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/b".to_owned(), b"r".to_vec())],
+            "CONTROL: the later get is answered"
+        );
+        assert_eq!(
+            router.seen(|seen| seen.queries) - asked_before,
+            1,
+            "the peer saw the later get's query alone"
+        );
+        assert!(refused.lock().unwrap().replies.is_empty());
+        assert_eq!(token.active(), 0);
+    });
+}
+
+/// A get whose callback names a token is registered on it by the engine, its fan in the get's
+/// row, so the token's cancel ends it with no step, and returns only once its callback is
+/// dropped: nothing is handed after. Turned red by an engine that drops the callback's token
+/// (the get stands past the cancel, or the token counts no fan while the get stands).
+#[test]
+fn a_get_under_a_token_is_ended_by_its_cancel_through_the_fan_in_its_row() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Silence);
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, leg) = ask_under_token(&engine, "demo/g/a", &remote_get(), &token);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            token.active(),
+            1,
+            "the get's fan is registered while it stands"
+        );
+        assert!(!ended(&leg), "CONTROL: open before the cancel");
+        token.cancel();
+        let leg = leg.lock().unwrap();
+        assert!(leg.ended, "cancel returns once the callback is dropped");
+        assert!(leg.replies.is_empty(), "{:?}", leg.replies);
+        assert_eq!(token.active(), 0);
+    });
+}
+
+/// A get under a token that its answer ended takes its fan off the token as its row is retired,
+/// before the row leaves its slot: the token counts it until the row is let go of, and a later
+/// get under the same token, whose row may take the same slot, is the one its cancel ends. Turned
+/// red by a retirement that leaves the fan listed where the row lay (the later cancel walks a
+/// list through the slot the later get's row took and never ends, or reaches what is no longer
+/// a fan).
+#[test]
+fn a_get_under_a_token_ended_by_its_answer_leaves_the_token_its_later_gets_alone() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
+        let token = CancellationToken::new().expect("a token place is free");
+        let (issued, answered) = ask_under_token(&engine, "demo/g/a", &remote_get(), &token);
+        assert_eq!(issued, Ok(1));
+        sim.reads_until(&engine, "the answered get to end", || ended(&answered));
+        assert_eq!(
+            answered.lock().unwrap().replies,
+            vec![(ReplyKind::Put, "demo/g/a".to_owned(), b"r".to_vec())]
+        );
+        assert_eq!(
+            token.active(),
+            0,
+            "the fan went with the answered get's row"
+        );
+        let (issued, later) = ask_under_token(&engine, "demo/g/b", &remote_get(), &token);
+        assert_eq!(issued, Ok(1));
+        assert_eq!(
+            token.active(),
+            1,
+            "CONTROL: the later get's fan is registered"
+        );
+        token.cancel();
+        assert!(ended(&later), "the cancel ended the later get");
+        assert!(later.lock().unwrap().replies.is_empty());
+        assert_eq!(token.active(), 0);
+    });
+}
+
 /// The gets one owner asked ([`ReplyCallback::of_owner`]): the tag each handed back at its end.
 #[derive(Default)]
 struct Owner {
