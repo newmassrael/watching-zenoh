@@ -5,10 +5,19 @@
 //! `str.isspace`, `\w` a letter, a number or `_`, `$` without MULTILINE also before a final
 //! newline). `match`, `fullmatch`, `search`, `findall`, `finditer` and `sub` keep Python's
 //! anchoring and group rules.
+//!
+//! A search fails closed. An engine that cannot complete a search (fancy_regex's backtracking
+//! VM past its limit) is never read as "no match": each `try_` method hands the error back,
+//! naming the pattern and the file ([`reading`]), and the method without the prefix panics
+//! with that message, so a gate that cannot read a file refuses instead of passing.
 
+use std::cell::RefCell;
+use std::fmt;
 use std::sync::OnceLock;
 
 use fancy_regex::Regex;
+
+use crate::tree::{Error, Result};
 
 /// The characters Python's `\s` matches in a str pattern, as the body of a class.
 const SPACE: &str = r"\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
@@ -42,6 +51,7 @@ pub const NONE: Flags = Flags {
 /// One compiled Python pattern.
 #[derive(Debug)]
 pub struct Re {
+    pattern: String,
     search: Regex,
     anchored: Regex,
     full: Regex,
@@ -88,7 +98,24 @@ pub fn unicode_alnum(c: char) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| Regex::new(r"\A[\p{L}\p{N}]\z").expect("a fixed class compiles"));
     let mut buf = [0u8; 4];
-    re.is_match(c.encode_utf8(&mut buf)).unwrap_or(false)
+    match re.is_match(c.encode_utf8(&mut buf)) {
+        Ok(found) => found,
+        Err(e) => panic!("pyre: the class of a letter or number cannot be matched: {e}"),
+    }
+}
+
+thread_local! {
+    /// The file a search of this thread reads, when its caller said ([`reading`]).
+    static SOURCE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `path` named as the file its searches read, so a search that cannot be
+/// completed names the file as well as the pattern.
+pub fn reading<T>(path: &str, f: impl FnOnce() -> T) -> T {
+    let before = SOURCE.with(|source| source.replace(Some(path.to_string())));
+    let out = f();
+    SOURCE.with(|source| *source.borrow_mut() = before);
+    out
 }
 
 impl Re {
@@ -105,6 +132,7 @@ impl Re {
         let search = build(rust.clone());
         let groups = search.captures_len() - 1;
         Re {
+            pattern: pattern.to_string(),
             anchored: build(format!(r"\A(?:{rust})")),
             full: build(format!(r"\A(?:{rust})\z")),
             search,
@@ -112,39 +140,61 @@ impl Re {
         }
     }
 
-    fn caps<'t>(re: &Regex, text: &'t str, at: usize) -> Option<Caps<'t>> {
-        let found = re.captures_from_pos(text, at).ok().flatten()?;
-        let spans = (0..found.len())
-            .map(|i| found.get(i).map(|m| (m.start(), m.end())))
-            .collect();
-        Some(Caps { spans, text })
+    /// The pattern as it was written.
+    pub fn pattern(&self) -> &str {
+        &self.pattern
     }
 
-    /// `re.search`.
-    pub fn search<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
-        Re::caps(&self.search, text, 0)
+    /// Why a search of `text` could not be completed: the engine's error, never "no match".
+    fn refusal(&self, text: &str, e: impl fmt::Display) -> Error {
+        let source = SOURCE.with(|source| source.borrow().clone());
+        let source = source.unwrap_or_else(|| format!("a text of {} byte(s)", text.len()));
+        Error::new(format!(
+            "{source}: the pattern {:?} cannot be searched: {e}",
+            self.pattern
+        ))
     }
 
-    /// `re.match`.
-    pub fn match_<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
-        Re::caps(&self.anchored, text, 0)
+    /// The value of a search, or a panic that names the pattern and the file: a search that
+    /// cannot be completed is no answer.
+    fn answer<T>(result: Result<T>) -> T {
+        result.unwrap_or_else(|e| panic!("pyre: {e}"))
     }
 
-    /// `re.fullmatch`.
-    pub fn fullmatch<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
-        Re::caps(&self.full, text, 0)
+    fn caps<'t>(&self, re: &Regex, text: &'t str, at: usize) -> Result<Option<Caps<'t>>> {
+        let found = re
+            .captures_from_pos(text, at)
+            .map_err(|e| self.refusal(text, e))?;
+        Ok(found.map(|found| {
+            let spans = (0..found.len())
+                .map(|i| found.get(i).map(|m| (m.start(), m.end())))
+                .collect();
+            Caps { spans, text }
+        }))
     }
 
-    pub fn is_match(&self, text: &str) -> bool {
-        self.search(text).is_some()
+    /// `re.search`; an error when the engine cannot complete it.
+    pub fn try_search<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
+        self.caps(&self.search, text, 0)
     }
 
-    /// `re.finditer`: an empty match moves the search one character on.
-    pub fn finditer<'t>(&self, text: &'t str) -> Vec<Caps<'t>> {
+    /// `re.match`; an error when the engine cannot complete it.
+    pub fn try_match<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
+        self.caps(&self.anchored, text, 0)
+    }
+
+    /// `re.fullmatch`; an error when the engine cannot complete it.
+    pub fn try_fullmatch<'t>(&self, text: &'t str) -> Result<Option<Caps<'t>>> {
+        self.caps(&self.full, text, 0)
+    }
+
+    /// `re.finditer`: an empty match moves the search one character on; an error when the
+    /// engine cannot complete it.
+    pub fn try_finditer<'t>(&self, text: &'t str) -> Result<Vec<Caps<'t>>> {
         let mut out = Vec::new();
         let mut at = 0;
         while at <= text.len() {
-            let Some(m) = Re::caps(&self.search, text, at) else {
+            let Some(m) = self.caps(&self.search, text, at)? else {
                 break;
             };
             let (s, e) = (m.start(), m.end());
@@ -155,35 +205,73 @@ impl Re {
             };
             out.push(m);
         }
-        out
+        Ok(out)
     }
 
-    /// `re.findall` of a pattern with no group or one: the whole match, or the group.
-    pub fn findall(&self, text: &str) -> Vec<String> {
+    /// `re.findall` of a pattern with no group or one; an error when the engine cannot
+    /// complete it.
+    pub fn try_findall(&self, text: &str) -> Result<Vec<String>> {
         assert!(
             self.groups <= 1,
             "findall of a pattern with several groups returns tuples"
         );
-        self.finditer(text)
+        Ok(self
+            .try_finditer(text)?
             .iter()
             .map(|m| m.g(self.groups).to_string())
-            .collect()
+            .collect())
     }
 
-    /// `re.sub` with a function.
-    pub fn sub(&self, text: &str, mut repl: impl FnMut(&Caps) -> String) -> String {
+    /// `re.sub` with a function; an error when the engine cannot complete it.
+    pub fn try_sub(&self, text: &str, mut repl: impl FnMut(&Caps) -> String) -> Result<String> {
         let mut out = String::new();
         let mut last = 0;
-        for m in self.finditer(text) {
+        for m in self.try_finditer(text)? {
             out.push_str(&text[last..m.start()]);
             out.push_str(&repl(&m));
             last = m.end();
         }
         out.push_str(&text[last..]);
-        out
+        Ok(out)
     }
 
-    /// `re.sub` with a fixed text.
+    /// `re.search`. A search the engine cannot complete panics with the pattern and the file
+    /// (`try_search` hands the error back instead).
+    pub fn search<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
+        Re::answer(self.try_search(text))
+    }
+
+    /// `re.match`; panics as [`Re::search`] does.
+    pub fn match_<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
+        Re::answer(self.try_match(text))
+    }
+
+    /// `re.fullmatch`; panics as [`Re::search`] does.
+    pub fn fullmatch<'t>(&self, text: &'t str) -> Option<Caps<'t>> {
+        Re::answer(self.try_fullmatch(text))
+    }
+
+    pub fn is_match(&self, text: &str) -> bool {
+        self.search(text).is_some()
+    }
+
+    /// `re.finditer`; panics as [`Re::search`] does.
+    pub fn finditer<'t>(&self, text: &'t str) -> Vec<Caps<'t>> {
+        Re::answer(self.try_finditer(text))
+    }
+
+    /// `re.findall` of a pattern with no group or one: the whole match, or the group; panics
+    /// as [`Re::search`] does.
+    pub fn findall(&self, text: &str) -> Vec<String> {
+        Re::answer(self.try_findall(text))
+    }
+
+    /// `re.sub` with a function; panics as [`Re::search`] does.
+    pub fn sub(&self, text: &str, repl: impl FnMut(&Caps) -> String) -> String {
+        Re::answer(self.try_sub(text, repl))
+    }
+
+    /// `re.sub` with a fixed text; panics as [`Re::search`] does.
     pub fn sub_str(&self, text: &str, with: &str) -> String {
         self.sub(text, |_| with.to_string())
     }
@@ -402,6 +490,31 @@ mod tests {
         assert!(Re::new(&escape("a.b-c/d"), NONE)
             .fullmatch("a.b-c/d")
             .is_some());
+    }
+
+    #[test]
+    fn pyre_an_engine_limit_is_an_error_never_no_match() {
+        // Overlapping alternatives the backtracking VM runs (the lookahead keeps the pattern
+        // off the automaton) exhaust its backtrack limit on 40 repetitions of "ab".
+        let re = Re::new(r"(a|b|ab)*(?=c)", NONE);
+        let text = "ab".repeat(40);
+        let refused = re.try_search(&text).unwrap_err().to_string();
+        assert!(refused.contains("(a|b|ab)*(?=c)"), "{refused}");
+        assert!(refused.starts_with("a text of 80 byte(s): "), "{refused}");
+        let named = reading("crates/x/src/lib.rs", || re.try_finditer(&text));
+        let named = named.unwrap_err().to_string();
+        assert!(
+            named.starts_with("crates/x/src/lib.rs: the pattern"),
+            "{named}"
+        );
+        assert!(re.try_sub(&text, |_| String::new()).is_err());
+        assert!(re.try_match(&text).is_err());
+        let panicked = std::panic::catch_unwind(|| re.search(&text)).unwrap_err();
+        let said = panicked
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default();
+        assert!(said.starts_with("pyre: a text of 80 byte(s): "), "{said}");
     }
 
     #[test]

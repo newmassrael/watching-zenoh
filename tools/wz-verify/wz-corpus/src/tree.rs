@@ -834,7 +834,10 @@ impl Corpus {
             .map_or(1, |n| n.get())
             .min(files.len());
         if workers <= 1 {
-            return files.iter().map(|file| f(file)).collect();
+            return files
+                .iter()
+                .map(|file| crate::pyre::reading(&file.path, || f(file)))
+                .collect();
         }
         let next = AtomicUsize::new(0);
         let mut done: Vec<(usize, T)> = std::thread::scope(|scope| {
@@ -847,7 +850,7 @@ impl Corpus {
                             let Some(file) = files.get(i) else {
                                 return got;
                             };
-                            got.push((i, f(file)));
+                            got.push((i, crate::pyre::reading(&file.path, || f(file))));
                         }
                     })
                 })
