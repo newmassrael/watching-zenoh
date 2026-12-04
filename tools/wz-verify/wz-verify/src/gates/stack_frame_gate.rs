@@ -26,7 +26,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
+use wz_corpus::ast::{C, K};
 use wz_corpus::py;
+use wz_corpus::pyparse;
 use wz_corpus::pyre::{self, Re};
 
 use crate::gate::{prog, Context, Gate, Report};
@@ -497,6 +499,63 @@ pub fn declared_stack(image: &Image, cx: &Context) -> Result<i64, String> {
         ));
     }
     Ok(stack)
+}
+
+/// The committed worst chain of each image of the script's `IMAGES`, in its order: `(key, peak)`,
+/// the peak none where no figure is committed. Read from the script's own syntax, the place a
+/// reading is committed with its reason, so no second copy of the figures can drift from it.
+pub(crate) fn committed_peaks(source: &str) -> Result<Vec<(String, Option<i64>)>, String> {
+    let tree = pyparse::parse(source).map_err(|e| format!("the script does not parse ({e})"))?;
+    let mut found = None;
+    for &node in tree.body() {
+        let (targets, value) = match tree.kind(node) {
+            K::Assign { targets, value } => (targets.clone(), Some(*value)),
+            K::AnnAssign { target, value, .. } => (vec![*target], *value),
+            _ => continue,
+        };
+        if targets.iter().any(|&t| tree.name_id(t) == Some("IMAGES")) {
+            found = value;
+        }
+    }
+    let Some(value) = found else {
+        return Err("the script assigns no IMAGES at module level".to_string());
+    };
+    let (K::Tuple { elts, .. } | K::List { elts, .. }) = tree.kind(value) else {
+        return Err("IMAGES is not a tuple literal".to_string());
+    };
+    let mut out = Vec::new();
+    for &image in elts {
+        let K::Call { keywords, .. } = tree.kind(image) else {
+            return Err("an entry of IMAGES is not a call".to_string());
+        };
+        let (mut key, mut peak) = (None, None);
+        for &keyword in keywords {
+            let K::Keyword {
+                arg: Some(arg),
+                value,
+            } = tree.kind(keyword)
+            else {
+                continue;
+            };
+            match (arg.as_str(), tree.kind(*value)) {
+                ("key", K::Constant(C::Str(s))) => key = Some(s.clone()),
+                ("peak", K::Constant(C::Int(Some(n)))) => {
+                    peak =
+                        Some(i64::try_from(*n).map_err(|_| "a peak is past 64 bits".to_string())?)
+                }
+                ("peak", K::Constant(C::None)) => {}
+                ("key" | "peak", _) => {
+                    return Err(format!("an entry of IMAGES gives `{arg}` as no literal"))
+                }
+                _ => {}
+            }
+        }
+        let Some(key) = key else {
+            return Err("an entry of IMAGES names no key".to_string());
+        };
+        out.push((key, peak));
+    }
+    Ok(out)
 }
 
 /// `--population`: every image's declared stack, read once.
