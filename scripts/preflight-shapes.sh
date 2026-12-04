@@ -9,8 +9,9 @@
 #   bash scripts/preflight-shapes.sh --all       the shapes of every lane
 #   bash scripts/preflight-shapes.sh --lanes L,M the shapes of the lanes named (the ids
 #                                                gate_ledger.py plan --ids-out writes)
-#   bash scripts/preflight-shapes.sh --plan      the shapes, each lane's reading and every part of a
-#                                                lane not derived, of the same lanes; run nothing
+#   bash scripts/preflight-shapes.sh --plan      the shapes, each lane's reading, every part of a
+#                                                lane not derived and the time the shapes are
+#                                                expected to take, of the same lanes; run nothing
 #   bash scripts/preflight-shapes.sh --check     run nothing; 1 while a lane (of every lane) is not
 #                                                wholly derived
 #   bash scripts/preflight-shapes.sh --selftest  the reader's selftest (a fixture; spawns nothing)
@@ -24,6 +25,9 @@
 # says the shapes compile; the lanes stay the verdict. By default only the lanes the branch moved
 # and no pass covers are read, the set scripts/verify-once.sh runs (scripts/lib/gate_ledger.py
 # plan): a shape is compiled where its lane is to run, and no more.
+#
+# Each run's seconds a shape are appended to wz-preflight-history.jsonl in the clone's git common
+# directory (machine-local, never committed); --plan reads them for its TIME lines.
 #
 # The shapes are read from HEAD and bx sends the working state, so a dirty or untracked tree is
 # refused (as scripts/verify-once.sh refuses it). A lane's value that a python program of the tree
@@ -39,7 +43,7 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
 usage() {
-    sed -n '7,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '7,18p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 action=run
@@ -100,6 +104,7 @@ esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+history="$(git rev-parse --path-format=absolute --git-common-dir)/wz-preflight-history.jsonl"
 
 # The lanes verify-once would run: those the branch moved with no pass at their digest.
 if [[ "$select" == changed ]]; then
@@ -132,7 +137,8 @@ fi
 if [[ "$action" == plan ]]; then
     before="$(git status --porcelain)"
     plan_rc=0
-    python3 -I scripts/lib/preflight_shapes.py plan ${lane_args[@]+"${lane_args[@]}"} || plan_rc=$?
+    python3 -I scripts/lib/preflight_shapes.py plan --history "$history" ${lane_args[@]+"${lane_args[@]}"} \
+        || plan_rc=$?
     if [[ "$(git status --porcelain)" != "$before" ]]; then
         echo "preflight-shapes: a program the plan ran to read a lane's value changed the tree:" >&2
         git status --short >&2
@@ -172,5 +178,11 @@ echo "preflight-shapes: $count shape(s) in one \`bx --checks preflight\` call"
 bx_rc=0
 "$bx_bin" --checks preflight --results "$work/results.jsonl" -- cat "$work/units.jsonl" || bx_rc=$?
 echo "preflight-shapes: bx --checks ended $bx_rc; one line a shape, a failure first"
+report_rc=0
 python3 -I scripts/lib/preflight_shapes.py report --units "$work/units.jsonl" \
-    --results "$work/results.jsonl"
+    --results "$work/results.jsonl" || report_rc=$?
+if [[ -f "$work/results.jsonl" ]]; then
+    python3 -I scripts/lib/preflight_shapes.py record --results "$work/results.jsonl" --history "$history" \
+        || echo "preflight-shapes: this run's shape times were not recorded in $history" >&2
+fi
+exit "$report_rc"
