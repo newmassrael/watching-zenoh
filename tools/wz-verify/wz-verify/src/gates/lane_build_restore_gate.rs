@@ -721,9 +721,9 @@ mod tests {
 
     #[test]
     fn lane_build_restore_gate_reports_a_drifted_restore_over_a_corpus() {
-        let script =
-            "layer_z_zenohd_interop() {\n    cargo build -p wz-ap-demo --features a,b\n    \
-                      cargo build -p wz-ap-demo --features a\n}\n";
+        let script = "layer_z_zenohd_interop() {\n    \
+            cargo build -p wz-ap-demo --features session-extqos,session-extshm\n    \
+            cargo build -p wz-ap-demo --features session-extqos\n}\n";
         let corpus = Corpus::in_memory([("scripts/run-ci.sh", script)]);
         let report = check(&corpus, "scripts/run-ci.sh");
         assert_eq!(report.code, 1);
