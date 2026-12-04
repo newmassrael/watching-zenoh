@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Repay the red of the bounded-output parity gate on main. The session table's foot, which writes the dropped_by_limits key, moved out of session_table_json into push_table_foot, which both session-table doors call; the gate's emitter row now names the shared foot, as its rows for the census and field documents already record for the same kind of move.
+'''
+changes = '''
+- gates: the session table's key is graded where the shared foot writes it
+'''
+verification = '''
+bounded_output_parity.py exits 0 on the tree: 8 bounded readers pinned to their tests and 4 emitters rendering the key. Every other lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
