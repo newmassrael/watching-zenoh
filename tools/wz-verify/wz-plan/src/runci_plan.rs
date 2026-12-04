@@ -8,6 +8,7 @@
 //! planner runs from, never from the tree it plans, so they are constants here too; the test
 //! `runci_plan_tables_match_the_python_modules` holds them to the modules of this checkout.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -98,7 +99,115 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "WZ_C1CS_PART",
         &["python3", "scripts/lib/capability_cost_gate.py", "--parts"],
     ),
+    (
+        "C0",
+        "WZ_C0_PART",
+        &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"],
+    ),
 ];
+
+/// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
+pub const LEG_PARTED: &[&str] = &["C0"];
+
+/// One `_runci_leg` statement: its first and last line, its name and its `--after` legs.
+type LegStatement = (usize, usize, String, Vec<String>);
+
+/// `leg_statements`: each `_runci_leg` statement of a lane body, continuation lines joined.
+pub fn leg_statements(body: &str) -> Vec<LegStatement> {
+    static START: OnceLock<Re> = OnceLock::new();
+    let start = START.get_or_init(|| Re::new(r"^\s*_runci_leg\s", pyre::NONE));
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if start.match_(lines[i]).is_none() {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while py::rstrip(lines[j]).ends_with('\\') && j + 1 < lines.len() {
+            j += 1;
+        }
+        let joined = lines[i..=j]
+            .iter()
+            .map(|l| py::rstrip(l).trim_end_matches('\\'))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words: Vec<&str> = joined.split_whitespace().collect();
+        let name = words.get(1).map(|w| w.to_string()).unwrap_or_default();
+        let deps = if words.len() > 3 && words[2] == "--after" {
+            words[3]
+                .split(',')
+                .filter(|d| !d.is_empty())
+                .map(str::to_string)
+                .collect()
+        } else {
+            vec![]
+        };
+        out.push((i, j, name, deps));
+        i = j + 1;
+    }
+    out
+}
+
+/// `leg_parts`: the legs joined by `--after`, each part named by its first leg, in order.
+pub fn leg_parts(body: &str) -> IndexMap<String, Vec<String>> {
+    let legs = leg_statements(body);
+    let mut parent: IndexMap<String, String> = IndexMap::new();
+    fn find(parent: &mut IndexMap<String, String>, x: &str) -> String {
+        let mut x = x.to_string();
+        while parent[&x] != x {
+            let up = parent[&parent[&x]].clone();
+            parent.insert(x.clone(), up.clone());
+            x = up;
+        }
+        x
+    }
+    for (_, _, name, deps) in &legs {
+        parent.entry(name.clone()).or_insert_with(|| name.clone());
+        for d in deps {
+            if parent.contains_key(d) {
+                let a = find(&mut parent, name);
+                let b = find(&mut parent, d);
+                if a != b {
+                    parent.insert(a, b);
+                }
+            }
+        }
+    }
+    let mut parts: IndexMap<String, Vec<String>> = IndexMap::new();
+    let mut named: IndexMap<String, String> = IndexMap::new();
+    for (_, _, name, _) in &legs {
+        let root = find(&mut parent, name);
+        let first = named.entry(root).or_insert_with(|| name.clone()).clone();
+        let members = parts.entry(first).or_default();
+        if !members.contains(name) {
+            members.push(name.clone());
+        }
+    }
+    parts
+}
+
+/// `leg_slice`: the lane body less every leg statement of another part; Err for no such part.
+pub fn leg_slice(body: &str, part: &str) -> Result<String, String> {
+    let parts = leg_parts(body);
+    let Some(keep) = parts.get(part) else {
+        return Err(format!("no part {part} among the legs of the lane"));
+    };
+    let mut drop: HashSet<usize> = HashSet::new();
+    for (i, j, name, _) in leg_statements(body) {
+        if !keep.contains(&name) {
+            drop.extend(i..=j);
+        }
+    }
+    Ok(body
+        .split('\n')
+        .enumerate()
+        .filter(|(n, _)| !drop.contains(n))
+        .map(|(_, l)| l)
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
 
 /// `armed_oracle_census.ROWS`: flag -> (test file, oracles of (kind, name)).
 pub const CENSUS_ROWS: &[(&str, &str, &[(&str, &str)])] = &[
@@ -725,7 +834,47 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::parse_runci;
+    use super::{leg_parts, leg_slice, parse_runci};
+
+    const LEDGER: &str = concat!(
+        "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1\n",
+        "    _runci_leg a.selftest -- python3 scripts/lib/a.py --selftest\n",
+        "    _runci_leg a --after a.selftest -- python3 scripts/lib/a.py --check\n",
+        "    _runci_leg b -- \\\n        python3 scripts/lib/b.py\n",
+        "    _runci_leg c.selftest -- python3 scripts/lib/c.py --selftest\n",
+        "    _runci_leg d -- python3 scripts/lib/d.py\n",
+        "    _runci_leg c --after c.selftest,d -- python3 scripts/lib/c.py\n",
+        "    _runci_legs_close\n",
+    );
+
+    #[test]
+    fn runci_plan_leg_parts_join_the_legs_one_leans_on() {
+        let parts = leg_parts(LEDGER);
+        let got: Vec<(&str, Vec<&str>)> = parts
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("a.selftest", vec!["a.selftest", "a"]),
+                ("b", vec!["b"]),
+                ("c.selftest", vec!["c.selftest", "d", "c"]),
+            ]
+        );
+        let sliced = leg_slice(LEDGER, "b").expect("part b");
+        assert_eq!(
+            sliced.split('\n').collect::<Vec<_>>(),
+            vec![
+                "    _runci_legs_open C9 \"${WZ_C9_PART:-}\" || return 1",
+                "    _runci_leg b -- \\",
+                "        python3 scripts/lib/b.py",
+                "    _runci_legs_close",
+                "",
+            ]
+        );
+        assert!(leg_slice(LEDGER, "nope").is_err());
+    }
 
     #[test]
     fn runci_plan_split_leaves_the_dispatch_lines_out_of_the_top() {

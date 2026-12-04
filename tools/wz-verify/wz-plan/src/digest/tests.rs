@@ -895,3 +895,88 @@ fn digest_tier_findings_refuse_an_opaque_presubmit_lane() {
         "{got:?}"
     );
 }
+
+#[test]
+fn digest_a_ledger_part_reads_its_own_legs_alone() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    // The fixture's lane G becomes C0, the lane `runci_plan::LEG_PARTED` names, with two legs that
+    // read different inputs.
+    assert!(runci_plan::LEG_PARTED.contains(&"C0"));
+    let runci = RUNCI_FIXTURE
+        .replace(
+            "layer_g_gate() {\n    python3 scripts/lib/gate.py || return 1\n",
+            "layer_g_gate() {\n    _runci_legs_open C0 \"${WZ_C0_PART:-}\" || return 1\n    _runci_leg one -- python3 scripts/lib/gate.py\n    _runci_leg two -- \\\n        python3 scripts/lib/build.py\n    _runci_legs_close\n",
+        )
+        .replace("run_layer G layer_g_gate", "run_layer C0 layer_g_gate");
+    assert!(runci.contains("_runci_leg two") && runci.contains("run_layer C0 layer_g_gate"));
+    let decl = DECL_FIXTURE.replace("id = \"G\"", "id = \"C0\"");
+    let ci = CI_FIXTURE.replace("--layer G", "--layer C0");
+    let mut files = fixture();
+    for (path, text) in files.iter_mut() {
+        if path == RUNCI {
+            *text = runci.clone();
+        } else if path == lane_decl::DECL_PATH {
+            *text = decl.clone();
+        } else if path == WORKFLOW {
+            *text = ci.clone();
+        }
+    }
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = files
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let plain = fx.commit(&first_files, &links);
+    let table = fx.commit(&[("deploy/table.json", Some("{\"moved\": 1}\n"))], &[]);
+    let core = fx.commit(
+        &[("crates/core/src/inner.rs", Some("pub fn i() { 3; }\n"))],
+        &[],
+    );
+    let mut dg = Digester::new(fx.root());
+    let mut at = |rev: &str, lane: &str| -> String {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    let (one_plain, one_table, one_core) = (
+        at(&plain, "C0:one"),
+        at(&table, "C0:one"),
+        at(&core, "C0:one"),
+    );
+    let (two_plain, two_table, two_core) = (
+        at(&plain, "C0:two"),
+        at(&table, "C0:two"),
+        at(&core, "C0:two"),
+    );
+    assert_ne!(
+        one_plain, one_table,
+        "part one reads the table its gate names"
+    );
+    assert_eq!(
+        one_table, one_core,
+        "part one reads no crate part two builds"
+    );
+    assert_eq!(
+        two_plain, two_table,
+        "part two reads no table part one's gate names"
+    );
+    assert_ne!(two_table, two_core, "part two reads the crate it builds");
+    let mut dg = Digester::new(fx.root());
+    assert!(
+        matches!(
+            dg.digest(&plain, "C0:three", Some(reader), None),
+            Err(Error::Digest(_))
+        ),
+        "a part the ledger does not have has no digest"
+    );
+}
