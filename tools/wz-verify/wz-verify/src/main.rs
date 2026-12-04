@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `wz-verify`: the static gates that read the Rust corpus, over one shared corpus.
+//! `wz-verify`: watching-zenoh's static gates, ported from Python, over one shared corpus.
 //!
-//!     wz-verify [--root DIR] policy-read [--check] [--selftest]
-//!     wz-verify [--root DIR] limit-read [--check] [--selftest] [--list [LIMIT]]
+//!     wz-verify [--root DIR] <gate> [ARGS...]
 //!     wz-verify [--root DIR] run <gate>...
+//!     wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
+//!     wz-verify list
 //!
-//! A gate's subcommand takes the flags of the Python gate it ports and prints what it prints, so
-//! a byte diff of the two outputs is the parity check. `run` holds several gates to the tree in
-//! one process, which lexes and parses each file once for all of them. The tree is the git top
-//! level of the current directory unless `--root` names one.
+//! `<gate>` is the Python module's name (`policy_read_gate`). It takes the script's own
+//! arguments and prints what the script prints, with the script's exit code, so a byte diff of
+//! the two outputs is the parity check. `run` holds several gates to the tree in one process,
+//! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
+//! once for all of them. `parity` runs a gate and its script on the same arguments and compares
+//! the bytes (`parity.rs`). `list` names every gate and the script it ports. The tree is the git
+//! top level of the current directory unless `--root` names one.
 
 mod decl;
 mod gate;
-mod limit_read;
-mod policy_read;
+mod gates;
+mod parity;
 mod text;
 
 use std::io::Write;
@@ -24,12 +28,11 @@ use std::process::{Command, ExitCode};
 
 use gate::{Context, Gate, Report};
 
-/// Every gate, by the name its subcommand takes.
-const GATES: &[&dyn Gate] = &[&policy_read::PolicyRead, &limit_read::LimitRead];
-
-const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [--check] [--selftest] [--list [NAME]]
+const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
        wz-verify [--root DIR] run <gate>...
-gates: policy-read, limit-read";
+       wz-verify [--root DIR] parity <gate> [-- ARGS...] | --all
+       wz-verify list
+a gate is named by its Python module; `wz-verify list` names them all";
 
 fn main() -> ExitCode {
     ExitCode::from(cli(std::env::args().skip(1).collect()))
@@ -53,13 +56,16 @@ fn cli(args: Vec<String>) -> u8 {
         }
     }
     let Some(command) = args.next() else {
-        return usage_error("wz-verify", "name a gate, or run");
+        return usage_error("wz-verify", "name a gate, run, parity or list");
     };
     if command == "-h" || command == "--help" {
         println!("{USAGE}");
         return 0;
     }
     let rest: Vec<String> = args.collect();
+    if command == "list" {
+        return list(&rest);
+    }
     let root = match root.map_or_else(toplevel, Ok) {
         Ok(root) => root,
         Err(message) => return usage_error("wz-verify", &message),
@@ -68,72 +74,35 @@ fn cli(args: Vec<String>) -> u8 {
     if command == "run" {
         return run(&cx, &rest);
     }
+    if command == "parity" {
+        return parity::command(&cx, gates::ALL, &rest);
+    }
     match gate(&command) {
-        Some(gate) => run_gate(gate, &cx, &rest),
+        Some(gate) => emit(gate.main(&cx, &rest)),
         None => usage_error("wz-verify", &format!("no gate is called {command}")),
     }
 }
 
+/// The gate whose Python module is `name`.
 fn gate(name: &str) -> Option<&'static dyn Gate> {
-    GATES.iter().copied().find(|gate| gate.name() == name)
+    gates::ALL.iter().copied().find(|gate| gate.name() == name)
 }
 
-/// One gate, as its Python command line runs it: `--selftest` first, then `--list`, then
-/// `--check`.
-fn run_gate(gate: &dyn Gate, cx: &Context, args: &[String]) -> u8 {
-    let prog = format!("wz-verify {}", gate.name());
-    let usage = if gate.lists() {
-        format!("usage: {prog} [-h] [--check] [--selftest] [--list [LIMIT]]")
-    } else {
-        format!("usage: {prog} [-h] [--check] [--selftest]")
-    };
-    let (mut check, mut selftest, mut list) = (false, false, None);
-    let mut i = 0;
-    while i < args.len() {
-        let arg = args[i].as_str();
-        match arg {
-            "--check" => check = true,
-            "--selftest" => selftest = true,
-            "-h" | "--help" => {
-                println!("{usage}");
-                return 0;
-            }
-            "--list" if gate.lists() => match args.get(i + 1) {
-                Some(next) if !next.starts_with('-') => {
-                    list = Some(next.clone());
-                    i += 1;
-                }
-                _ => list = Some(String::new()),
-            },
-            _ => match arg.strip_prefix("--list=") {
-                Some(which) if gate.lists() => list = Some(which.to_string()),
-                _ => {
-                    eprintln!("{usage}");
-                    return usage_error(&prog, &format!("unrecognized arguments: {arg}"));
-                }
-            },
-        }
-        i += 1;
+/// Every gate and the script it ports, one per line.
+fn list(args: &[String]) -> u8 {
+    if let Some(extra) = args.first() {
+        return usage_error("wz-verify list", &format!("takes no argument: {extra}"));
     }
-    if selftest {
-        return emit(gate.selftest(cx));
+    let mut out = String::new();
+    for gate in gates::ALL {
+        out.push_str(&format!("{} {}\n", gate.name(), gate.python()));
     }
-    if let Some(which) = list {
-        return emit(gate.list(cx, &which));
-    }
-    if !check {
-        eprintln!("{usage}");
-        let wanted = if gate.lists() {
-            "state --check, --selftest or --list"
-        } else {
-            "state --check or --selftest"
-        };
-        return usage_error(&prog, wanted);
-    }
-    emit(gate.check(cx))
+    let _ = std::io::stdout().lock().write_all(out.as_bytes());
+    0
 }
 
-/// Several gates' `--check` over one corpus, in the order named; failed when any fails.
+/// Several gates, each with the arguments `scripts/run-ci.sh` gives it, over one corpus, in the
+/// order named; the highest exit code of them.
 fn run(cx: &Context, names: &[String]) -> u8 {
     if names.is_empty() {
         return usage_error("wz-verify run", "name the gates to run");
@@ -147,16 +116,24 @@ fn run(cx: &Context, names: &[String]) -> u8 {
     }
     gates
         .into_iter()
-        .map(|gate| emit(gate.check(cx)))
+        .map(|gate| emit(gate.main(cx, &default_args(gate))))
         .fold(0, u8::max)
 }
 
-/// Print a report; its exit status.
+/// The arguments `run` gives a gate.
+fn default_args(gate: &dyn Gate) -> Vec<String> {
+    gate.check_args()
+        .iter()
+        .map(|arg| arg.to_string())
+        .collect()
+}
+
+/// Print a report; its exit code.
 fn emit(report: Report) -> u8 {
     // A closed pipe on either stream ends the printing, not the verdict.
     let _ = std::io::stdout().lock().write_all(report.stdout.as_bytes());
     let _ = std::io::stderr().lock().write_all(report.stderr.as_bytes());
-    u8::from(report.failed)
+    report.code
 }
 
 fn usage_error(prog: &str, message: &str) -> u8 {
@@ -178,27 +155,51 @@ fn toplevel() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{gate, run_gate, GATES};
+    use super::{cli, gate};
     use crate::gate::Context;
+    use crate::gates::ALL;
     use std::path::PathBuf;
 
     #[test]
-    fn every_gate_is_found_by_its_name_once() {
-        for g in GATES {
-            assert_eq!(gate(g.name()).unwrap().name(), g.name());
+    fn every_gate_is_found_by_its_python_module_once() {
+        for g in ALL {
+            assert_eq!(gate(g.name()).unwrap().python(), g.python());
         }
-        let mut names: Vec<_> = GATES.iter().map(|g| g.name()).collect();
-        names.dedup();
-        assert_eq!(names, ["policy-read", "limit-read"]);
+        assert!(gate("policy_read_gate").is_some());
+        assert!(gate("policy-read").is_none());
         assert!(gate("nothing").is_none());
     }
 
     #[test]
     fn a_gate_without_a_mode_or_with_a_flag_it_does_not_take_is_a_usage_error() {
         let cx = Context::new(PathBuf::from("/nonexistent"));
-        let policy = gate("policy-read").unwrap();
-        assert_eq!(run_gate(policy, &cx, &[]), 2);
-        assert_eq!(run_gate(policy, &cx, &["--list".to_string()]), 2);
-        assert_eq!(run_gate(policy, &cx, &["--bogus".to_string()]), 2);
+        let policy = gate("policy_read_gate").unwrap();
+        let none = policy.main(&cx, &[]);
+        assert_eq!(none.code, 2);
+        assert_eq!(
+            none.stderr,
+            "usage: policy_read_gate.py [-h] [--check] [--selftest]\n\
+             policy_read_gate.py: error: state --check or --selftest\n"
+        );
+        assert_eq!(policy.main(&cx, &["--list".to_string()]).code, 2);
+        let bogus = policy.main(&cx, &["--bogus".to_string(), "x".to_string()]);
+        assert_eq!(bogus.code, 2);
+        assert!(bogus
+            .stderr
+            .ends_with("error: unrecognized arguments: --bogus x\n"));
+    }
+
+    #[test]
+    fn the_command_line_refuses_an_unknown_gate_and_a_list_with_arguments() {
+        let root = || vec!["--root".to_string(), "/nonexistent".to_string()];
+        let mut unknown = root();
+        unknown.push("nothing".into());
+        assert_eq!(cli(unknown), 2);
+        let mut run = root();
+        run.extend(["run".to_string(), "nothing".to_string()]);
+        assert_eq!(cli(run), 2);
+        assert_eq!(cli(vec!["run".into()]), 2);
+        assert_eq!(cli(vec!["list".into(), "x".into()]), 2);
+        assert_eq!(cli(vec![]), 2);
     }
 }

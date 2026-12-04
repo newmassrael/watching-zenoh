@@ -6,11 +6,12 @@
 # crates/: it reads the tree as text and as syntax, and links nothing of wz.
 #
 # wz-corpus is the one reader of the corpus (enumeration through git, one lex and one parse of
-# each file per process); wz-verify is the gates over it and their command line. README.md
-# gives the structure and how parity with the Python gates is shown.
+# each file per process); wz-verify is the gates over it and their command line; wz-plan is
+# the lane planner of RFC 0001. README.md gives the structure and how parity with the Python
+# gates is shown.
 
 [workspace]
-members = ["wz-corpus", "wz-verify"]
+members = ["wz-corpus", "wz-verify", "wz-plan"]
 resolver = "2"
 
 [workspace.package]
@@ -33,3 +34,11 @@ proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
 regex = "1.12.4"
 sha1_smol = "1.0.1"
 toml = "0.9.12"
+# Python's semantics where an output depends on them (wz-corpus's pyre, py, yaml, pytok): `re`
+# as fancy-regex reads it, dicts in insertion order, PyYAML's safe_load and `\N{...}` names.
+fancy-regex = "0.19"
+indexmap = "2"
+serde_json = { version = "1", features = ["preserve_order"] }
+unicode_names2 = "4"
+yaml-rust2 = { version = "0.11", default-features = false }
+sha2 = "0.10"
