@@ -156,7 +156,7 @@ pub fn flush_latest<H: ReplyHold + ?Sized>(
 
 /// One held reply, read as a reply: whose it is, what it is, and its bytes (key, payload, schema,
 /// attachment, in that order) in the row. Its parts are copied out of the hold into a room of the
-/// caller's ([`HeldReplies::take_into`], [`Self::room`]), so it is delivered with no lock on the
+/// caller's ([`HeldView::take_into`], [`Self::room`]), so it is delivered with no lock on the
 /// hold.
 pub struct HeldReply<O, P: Storage> {
     /// The get the row holds a reply of; none for a free row of a hold, and for a room.
@@ -183,7 +183,7 @@ pub struct HeldReply<O, P: Storage> {
 }
 
 impl<O, P: Storage> HeldReply<O, P> {
-    /// A room a reply taken out of a hold is copied into ([`HeldReplies::take_into`]), owned by no
+    /// A room a reply taken out of a hold is copied into ([`HeldView::take_into`]), owned by no
     /// get, for its caller to hand out with no lock on the hold.
     pub fn room() -> Self {
         Self::empty(None)

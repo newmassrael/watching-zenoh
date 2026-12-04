@@ -397,7 +397,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold the peer's table to the `MAX_REMOTE_DECLS` the creator of the session's tables
     /// resolved: a declaration of a NEW id that would leave more than `quota` admits is refused
-    /// and counted as a full table refuses it ([`Self::refusals`]); those held are kept.
+    /// and counted as a full table refuses it (`refusals`); those held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_to(&mut self, quota: crate::limits::MaxRemoteDeclsHeld) {
         self.quota = quota;
@@ -405,7 +405,7 @@ impl<P: Storage> RemoteDeclPeer<P> {
 
     /// Hold the peer's table to the `MAX_KEYEXPR_BYTES` the creator of the session's tables
     /// resolved: a declaration whose keyexpr is longer than `quota` admits is refused and counted
-    /// ([`Self::refusals`]); those held are kept.
+    /// (`refusals`); those held are kept.
     #[cfg(feature = "storage-profile")]
     pub fn limit_keys_to(&mut self, quota: crate::limits::MaxKeyexprBytesHeld) {
         self.key_quota = quota;

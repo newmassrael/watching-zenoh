@@ -80,15 +80,14 @@ pub use wz_session_mcu::{admin_host, connect_manager};
 // The record of a node's lifecycle decisions, for an image that sizes or measures its rings.
 pub use wz_session_mcu::decision_log;
 pub mod driver;
-// lwIP's UDP socket as the engine's datagram socket, and the slot profile's stack over it: the
-// engine's own `IpStack`, whose link every session of the profile holds.
-#[cfg(feature = "session-slot")]
+// lwIP's UDP socket as the engine's datagram socket, and the engine's stacks over it: the slot
+// profile's `IpStack` and the heap profile's `IpLinks`, whose link every session holds.
 pub mod datagram;
-// The lwIP stack's links, as the shell's `SessionLinks` seam: a socket bound on
-// a port for an acceptor, on a free port for an initiator.
+// The lwIP stack a node's session sockets are bound in: a socket bound on a port for an
+// acceptor, on a free port for an initiator.
 pub mod links;
-// The same links as a closed set whose links one owner holds, for a session spawned over them
-// with nothing counted on its link.
+// A link over lwIP's driver that one owner holds, for a test that drives a session over the
+// driver.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub mod owned_links;
 // R311lt — the MCU multicast drive loop (no_std mirror of the AP
@@ -146,6 +145,8 @@ mod two_session_tests;
 ))]
 mod tx_pool_session_tests;
 
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub use datagram::{lwip_ip_links, LwipIpLink, LwipIpLinks};
 pub use driver::LwipUdpDriver;
 pub use links::LwipLinks;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]

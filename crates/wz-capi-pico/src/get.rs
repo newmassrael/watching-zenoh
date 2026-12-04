@@ -2255,7 +2255,7 @@ pub unsafe extern "C" fn z_reply_err_encoding(
 }
 
 /// An owned error reply of a loaned one (pico `z_reply_err_clone`): a copy of one lent to a
-/// callback, one owner more of one kept already ([`clone_reply_marshal`]).
+/// callback, one owner more of one kept already (`clone_reply_marshal`).
 ///
 /// # Safety
 /// `dst` must be valid and writable; `src` must be null or a live loaned reply
@@ -2396,7 +2396,7 @@ pub unsafe extern "C" fn z_internal_reply_err_check(err: *const z_owned_reply_er
 /// An owned reply of a loaned one (pico `z_reply_clone`): a copy of one lent to a callback, one
 /// owner more of one kept already.
 ///
-/// Routed through the SAME [`clone_reply_marshal`] `z_reply_take_from_loaned` uses, so the two
+/// Routed through the SAME `clone_reply_marshal` `z_reply_take_from_loaned` uses, so the two
 /// cannot diverge.
 ///
 /// # Safety

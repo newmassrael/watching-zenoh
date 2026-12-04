@@ -1654,9 +1654,9 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         query: &wz_session_core::wire::parts::QueryOwned,
         replies: &mut wz_session_core::reply_stage::ReplyStage<S>,
     ) -> usize {
-        let (_, queryables) = self.state.app.tables.queries_mut();
+        let (_, mut queryables) = self.state.app.tables.queries_mut();
         wz_session_core::query::ask_local_queryables(
-            queryables,
+            &mut queryables,
             &mut self.state.delivery,
             envelope,
             keyexpr,
@@ -1788,10 +1788,15 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return Ok(None);
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face.peer.subscribers().mapping_spaces_over(own);
-        face.peer
-            .queries
-            .pin_request_in_place(record, spaces, room, finals)
+        // The aliases are read and the queries written in one lend of the peer's tables, so the
+        // spaces the pinned query keeps borrow only the aliases.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            queries,
+            ..
+        } = face.peer.views_mut();
+        let spaces = subscribers.into_shared().mapping_spaces_over(own);
+        queries.pin_request_in_place(record, spaces, room, finals)
     }
 
     /// The peer token of the Declare of face `face` that `record` lends, read over the frame and
@@ -1827,9 +1832,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             return TokenLent::Nothing;
         };
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&app.tables);
-        let spaces = face
-            .peer
-            .subscribers()
+        // The aliases are read and the tokens written in one lend of the peer's tables.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            mut tokens,
+            ..
+        } = face.peer.views_mut();
+        let spaces = subscribers
+            .into_shared()
             .mapping_spaces_over(own)
             .from_sender(record.sender());
         // An alive token answering a pending liveliness get is that get's alone; a token whose
@@ -1859,12 +1869,8 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
                 return TokenLent::Nothing;
             }
         }
-        let told = face.peer.tokens_mut().take_token_view(
-            &declare.body,
-            spaces,
-            declare.interest_id.is_some(),
-            news,
-        );
+        let told =
+            tokens.take_token_view(&declare.body, spaces, declare.interest_id.is_some(), news);
         if told {
             TokenLent::News
         } else {
@@ -2040,8 +2046,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             false,
         )?;
         let own = wz_session_core::pubsub::LocalSubscribers::own_space(&self.state.app.tables);
-        let spaces = set.peer.subscribers().mapping_spaces_over(own);
-        set.peer.queries.pin_request(request, spaces, room, finals)
+        // As `Self::pin_request`: one lend of the peer's tables, read and written apart.
+        let wz_session_core::peer_tables::PeerTablesMut {
+            subscribers,
+            queries,
+            ..
+        } = set.peer.views_mut();
+        let spaces = subscribers.into_shared().mapping_spaces_over(own);
+        queries.pin_request(request, spaces, room, finals)
     }
 
     /// A member's Interest of the group whose face is `face`, lent where its frame lies

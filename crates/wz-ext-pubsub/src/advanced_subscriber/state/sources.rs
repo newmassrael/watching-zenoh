@@ -92,7 +92,7 @@ impl SourceTag {
     #[cfg(any(test, feature = "engine-host"))]
     pub(crate) const WORD_BITS: u32 = SLOT_BITS + u32::BITS;
 
-    /// The tag as one word of at most [`Self::WORD_BITS`] bits, which a get's row keeps and its end
+    /// The tag as one word of at most `Self::WORD_BITS` bits, which a get's row keeps and its end
     /// hands back: the slot in the low `SLOT_BITS`, the generation above them.
     pub fn word(self) -> u64 {
         // A slot is below the table's rows, which fit the slot's bits (asserted below).

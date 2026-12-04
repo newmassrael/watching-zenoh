@@ -3703,7 +3703,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
-    /// ([`Self::alias_refusals`]), and the aliases already held are kept, as a lowered soft
+    /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
     /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
     /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
     /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it
@@ -4077,7 +4077,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// `PeerAllowance::class_of` of the zid, or `None`
     /// for a peer the image does not declare. A closed image that declares its peers allows a message
     /// from a peer with no class nothing; an image that declares none ignores the class. Forgotten with
-    /// the peer ([`Self::forget_peer`]).
+    /// the peer (`forget_peer`).
     pub fn set_class(&mut self, class: Option<ClassId>) {
         self.class = class;
         // The key gate is asked with the class, so an answer kept under another one may not hold.
@@ -4148,7 +4148,7 @@ impl<P: Storage> SubscriberPeer<P> {
 
     /// Install the key ids every node of the deployment shares: from now on an id that neither
     /// the peer's space nor ours holds is read in the dictionary, on every plane that resolves
-    /// through [`Self::mapping_spaces`]. Installed by the engine that opened the session, before
+    /// through `mapping_spaces`. Installed by the engine that opened the session, before
     /// its link carries anything; a second install replaces the first.
     #[cfg(feature = "shared-key-ids")]
     pub fn set_shared_key_ids(&mut self, ids: crate::shared_key_ids::SharedKeyIds) {
@@ -4237,7 +4237,7 @@ impl<P: Storage> SubscriberPeer<P> {
     /// Hold the peer's alias table to the `MAX_PEER_KEYEXPR_ALIASES` the creator of the
     /// session's tables resolved: a `DeclKexpr` for a NEW id that would leave more aliases than
     /// `quota` admits is refused and counted as a full table refuses it
-    /// ([`Self::alias_refusals`]), and the aliases already held are kept, as a lowered soft
+    /// (`alias_refusals`), and the aliases already held are kept, as a lowered soft
     /// limit keeps what it holds. A table that holds no alias and whose rows are counted when it is
     /// made is counted to `quota` too ([`PeerIds::recount`]), so a quota above the build's
     /// (a group's face, which holds every member's) has the rows to hold it, and to the rows it

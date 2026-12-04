@@ -631,7 +631,7 @@ fn answer_token_interests<S>(
     use wz_session_core::declare::local_token::{DeclResponseItem, TokenAnswers};
     observer.read_parts(|app, face| {
         let mut answers: TokenAnswers = TokenAnswers::default();
-        let spaces = face.subscribers().mapping_spaces();
+        let spaces = face.subscribers.mapping_spaces();
         // A lent Interest is taken by its kind, as the session core's own planes take it.
         if let IterationEvent::InPlace(record) = event {
             answers.answer_record(app.local_tokens, &record, spaces);
@@ -5477,6 +5477,12 @@ mod held_keys;
 #[cfg(feature = "group-host")]
 mod host_group;
 mod in_place;
+// The joins of a teardown made on a host thread while a step lets a place go on another.
+#[cfg(all(
+    feature = "threads",
+    any(feature = "query", all(feature = "advanced", feature = "ticker"))
+))]
+mod joins_host;
 // The closed key set a session asks its declarations of (`CoopEngine::hold_key_set`).
 #[cfg(feature = "key-set-closed")]
 mod key_set;

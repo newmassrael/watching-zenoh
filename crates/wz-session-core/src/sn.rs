@@ -877,6 +877,29 @@ impl MulticastTxConduits {
         }
     }
 
+    /// The `(priority)` conduit, read: as [`Self::select_mut`] picks it.
+    #[inline]
+    fn select(&self, _priority: crate::qos::Priority) -> &TxSn {
+        #[cfg(feature = "transport-qos")]
+        {
+            _priority.of(&self.conduits)
+        }
+        #[cfg(not(feature = "transport-qos"))]
+        {
+            &self.conduit
+        }
+    }
+
+    /// The SN the next mint on the `(priority, reliable)` conduit takes, read and not taken.
+    pub fn next(&self, priority: crate::qos::Priority, reliable: bool) -> Sn {
+        let conduit = self.select(priority);
+        if reliable {
+            conduit.next_reliable
+        } else {
+            conduit.next_best_effort
+        }
+    }
+
     /// Mint the next SN for a `(priority, reliable)` conduit: the current `next_*`
     /// on THAT conduit, advanced one step. Under a non-qos multicast session the
     /// emit seam passes `Priority::DEFAULT` and there is one conduit, so behavior

@@ -51,7 +51,7 @@ impl SlotBook {
         Self { lent: Cell::new(0) }
     }
 
-    /// The first slot below `count` (held to [`LENT_SLOTS`]) that is not out, for a frame behind
+    /// The first slot below `count` (held to `LENT_SLOTS`) that is not out, for a frame behind
     /// `headroom` bytes in slots of `stride` bytes: `None` when a slot could not hold a byte of
     /// frame past the headroom or every slot is out. Marks nothing: a slot of a pool is lent only
     /// once its memory is claimed ([`Self::lend`]).
@@ -234,7 +234,7 @@ enum RegionBytes<F: CellFlag> {
 
 /// A link's outbound memory: `count` slots of `stride` bytes, and the book of which are out with
 /// the session, between a slot's grant and its send or abort ([`SlotBook`]). One form for every
-/// holder of the bytes ([`RegionBytes`]): the heap ([`Self::heap`]), a buffer of a
+/// holder of the bytes (`RegionBytes`): the heap (`Self::heap`), a buffer of a
 /// table cut into slots ([`Self::slotted`], [`Self::whole`]), a pool the session's links share
 /// (`LinkTables::claim`) or the link's own slot under the session's count.
 pub struct TxRegion<F: CellFlag = Cell<bool>> {
@@ -537,6 +537,58 @@ pub(crate) fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize
     (slots.max(SESSION_TX_SLOTS), slot_len)
 }
 
+/// What a stack asks of the outbound slots of a link of its own: how many, and how long each, a
+/// slot as long as the link's receive buffer where no length is stated. By default at least the
+/// slots a session needs of its link whatever the count says ([`Self::for_link`]); where the stack
+/// states it, the count and no more ([`Self::exactly`]).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TxAsk {
+    slots: usize,
+    slot_len: usize,
+    exact: bool,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl TxAsk {
+    /// `slots` slots of `slot_len` bytes, at least the slots a session needs of its link
+    /// (`SESSION_TX_SLOTS`): what [`TxRegion::for_link`] holds.
+    pub const fn for_link(slots: usize, slot_len: usize) -> Self {
+        Self {
+            slots,
+            slot_len,
+            exact: false,
+        }
+    }
+
+    /// `slots` slots of `slot_len` bytes and no more, at least one, though they be fewer than a
+    /// session needs of its link: a frame the session asks a slot for while it holds every one is
+    /// refused as one the link lends no slot for (`LinkDropCause::NoTxSlot`). What a stack whose
+    /// socket copies each datagram out as it is sent states, so a link does not hold slots that
+    /// stand idle between sends.
+    pub const fn exactly(slots: usize, slot_len: usize) -> Self {
+        Self {
+            slots: if slots == 0 { 1 } else { slots },
+            slot_len,
+            exact: true,
+        }
+    }
+
+    /// The slots, and the length of each, of a link whose receive buffer is `rx_len` bytes.
+    pub(crate) fn shape(self, rx_len: usize) -> (usize, usize) {
+        if self.exact {
+            let slot_len = if self.slot_len == 0 {
+                rx_len
+            } else {
+                self.slot_len
+            };
+            (self.slots, slot_len)
+        } else {
+            link_shape(self.slots, self.slot_len, rx_len)
+        }
+    }
+}
+
 /// Where a region's receive bytes lie and who gives them back.
 enum RxBytes<F: CellFlag> {
     /// No bytes: the link's socket lends each datagram where it queued it
@@ -566,7 +618,7 @@ enum RxBytes<F: CellFlag> {
 }
 
 /// A link's receive memory: the one buffer it reads a batch or a datagram into, in one form for
-/// every holder of the bytes ([`RxBytes`]): the heap (`Self::own`), a buffer of a table
+/// every holder of the bytes (`RxBytes`): the heap (`Self::own`), a buffer of a table
 /// ([`Self::table`], [`Self::counted`]) or a place in a pool the session's links share
 /// ([`Self::pooled`]). The facts about what the bytes are stay the link's; only the bytes are
 /// the region's.

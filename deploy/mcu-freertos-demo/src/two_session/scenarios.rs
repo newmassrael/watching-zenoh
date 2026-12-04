@@ -43,7 +43,7 @@ use wz::session_lwip::multicast_drive::{
     spawn_multicast_session_seeded, GroupTransmit, GroupTransport, LwipMulticastDriver,
     MulticastSeed,
 };
-use wz::session_lwip::{session_actions, spawn_session, LwipLinks};
+use wz::session_lwip::{lwip_ip_links, session_actions, spawn_session, LwipLinks};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
 use wz_codecs::push::PushViewVariant;
 use wz_session_core::close_reason::CloseReason;
@@ -308,7 +308,7 @@ impl TwoSessions {
             .ok_or_else(|| String::from("the heap has no room for the runtime"))?;
         let local = CoopLocalSet::try_new(&runtime)
             .ok_or_else(|| String::from("the heap has no room for the local set"))?;
-        let links = LwipLinks::new(link.clone());
+        let links = lwip_ip_links(LwipLinks::new(link.clone()));
         let policy = resolve_policy();
         let limits = resolve_limits();
 

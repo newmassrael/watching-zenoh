@@ -406,7 +406,7 @@ pub(crate) fn begin_frame(
         any(feature = "session-unicast", feature = "session-multicast")
     )
 ))]
-fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
+pub(crate) fn write_frame_head<K: sce_forge_runtime::codec::SceSink>(
     w: &mut K,
     sn: u64,
     parent_flags: u8,

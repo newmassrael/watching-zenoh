@@ -2109,7 +2109,7 @@ mod tests {
         let at = (core::net::IpAddr::from([239, 255, 91, 81]), 47_481);
         let found = window::first(
             &clock,
-            scout_ask(at, 3, None, 100, &policy),
+            ScoutAsk::under(at, 3, None, 100, &policy),
             &policy,
             &limits,
         )

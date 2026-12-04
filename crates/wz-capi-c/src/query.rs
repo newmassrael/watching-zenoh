@@ -1342,7 +1342,7 @@ pub unsafe extern "C" fn z_query_payload(
 
 /// The query VALUE's encoding (zenoh-c `z_query_encoding`).
 ///
-/// NEVER null for a live query — see [`QueryMarshal::encoding`] for why an absent
+/// NEVER null for a live query — see `QueryMarshal::encoding` for why an absent
 /// ext reports the default rather than NULL.
 ///
 /// # Safety

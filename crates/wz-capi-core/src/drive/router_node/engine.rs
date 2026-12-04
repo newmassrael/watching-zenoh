@@ -1063,7 +1063,7 @@ impl RouterState {
         }
     }
 
-    /// [`Self::answering_handler`], for a host that marks no delivery of its own around the
+    /// `Self::answering_handler`, for a host that marks no delivery of its own around the
     /// callbacks the node calls for it.
     pub fn query_handler(&self, sink: QueryableSink) -> QueryHandler {
         Box::new(self.answering_handler(sink))

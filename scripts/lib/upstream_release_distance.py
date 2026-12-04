@@ -924,6 +924,23 @@ def body_changes(old: dict, new: dict) -> list[str]:
     return lines
 
 
+def toolchain_disagreement(body: dict, key: str, channel: str) -> str | None:
+    """Why `channel` is not what the snapshot `body` records for `key` (`<repo>@<ref>`),
+    or `None` when it is, or when the snapshot holds no answer for `key`.
+
+    The recorded channel is what the build machines are given (`[tools.rust-upstream-zenoh]`
+    in bx.toml reads it from the snapshot), and a provisioning script reads the channel from
+    the checkout it builds; this is where the two are held to each other. A ref no pin names
+    has no answer to be held to, so a build of another release is not refused here.
+    """
+    toolchains = body["toolchains"]
+    if key not in toolchains or toolchains[key] == channel:
+        return None
+    recorded = toolchains[key] if toolchains[key] is not None else "no toolchain"
+    return (f"the checkout of {key} declares toolchain {channel}, and "
+            f"{SNAPSHOT.relative_to(ROOT)} records {recorded} for it")
+
+
 def declared_toolchains(repos: dict[str, str], pins: dict[str, str],
                         tc_fetch=None) -> tuple[set[str], list[str]]:
     """The channels the pinned releases declare, plus failures.
@@ -1470,6 +1487,24 @@ def selftest() -> int:
     if body_changes(fx_body, fx_body) or body_changes(fx_body, moved) != ["a/one: published v4"]:
         bad += 1
         print(f"  selftest FAIL: body_changes gave {body_changes(fx_body, moved)}")
+    # The channel a provisioning script reads from its checkout, held to the record: the
+    # recorded one and an unrecorded ref pass, another channel and a checkout that declares
+    # one where the release recorded none are refused, naming both sides.
+    no_tc = {**fx_body, "toolchains": {**fx_body["toolchains"], "a/two@v2": None}}
+    for label, key, channel, want in (
+        ("the recorded channel", "a/one@v1", "1.97.1", None),
+        ("a ref no pin names", "a/one@v3", "1.85.0", None),
+        ("another channel", "a/one@v1", "1.97.0", ("1.97.0", "records 1.97.1")),
+        ("a channel where none is recorded", "a/two@v2", "1.97.1", ("1.97.1", "records no toolchain")),
+    ):
+        snap_cases += 1
+        why = toolchain_disagreement(no_tc, key, channel)
+        if want is None and why is not None:
+            bad += 1
+            print(f"  selftest FAIL: {label} was refused: {why}")
+        elif want is not None and (why is None or not all(w in why for w in want)):
+            bad += 1
+            print(f"  selftest FAIL: {label} gave {why!r}, which does not name {want}")
 
     if bad:
         print(f"upstream-release-distance selftest: FAIL ({bad})")
@@ -1560,6 +1595,29 @@ def watch() -> int:
     return 0
 
 
+def agrees(key: str, channel: str) -> int:
+    """`--agrees`: 0 when the snapshot records `channel` for `key` or records nothing for it.
+
+    Called by the scripts that build an upstream oracle with that release's own toolchain
+    (`build-zenohd.sh`, `install-zenoh-c-arm.sh`), so that the channel a build machine was
+    provisioned with and the one the build asks for are one fact. No network, no `gh`.
+    """
+    try:
+        body = load_snapshot()
+    except Unmeasurable as exc:
+        print(f"upstream-release-distance --agrees: FAIL — {exc}", file=sys.stderr)
+        return 1
+    why = toolchain_disagreement(body, key, channel)
+    if why is None:
+        return 0
+    print(f"upstream-release-distance --agrees: FAIL — {why}.", file=sys.stderr)
+    print("    The build machines are given the recorded channel ([tools.rust-upstream-zenoh]"
+          " in bx.toml), so a build asking for another finds none there.", file=sys.stderr)
+    print("    Run `python3 scripts/lib/upstream_release_distance.py --fetch` and commit"
+          " the snapshot.", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     mode = ap.add_mutually_exclusive_group()
@@ -1568,6 +1626,8 @@ def main() -> int:
                       help="write the snapshot from the live releases API (needs gh)")
     mode.add_argument("--watch", action="store_true",
                       help="fail when upstream differs from the snapshot (needs gh)")
+    mode.add_argument("--agrees", nargs=2, metavar=("REPO@REF", "CHANNEL"),
+                      help="fail when the snapshot records another toolchain for REPO@REF")
     args = ap.parse_args()
     if args.selftest:
         return selftest()
@@ -1575,6 +1635,8 @@ def main() -> int:
         return fetch_snapshot()
     if args.watch:
         return watch()
+    if args.agrees:
+        return agrees(*args.agrees)
     return verdict()
 
 

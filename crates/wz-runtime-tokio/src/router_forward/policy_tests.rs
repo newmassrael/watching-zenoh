@@ -198,7 +198,7 @@ fn a_nodes_own_session_reaches_its_own_entities_as_its_snapshot_says() {
             "demo/q",
             true,
             Locality::Any,
-            Box::new(move |_: &dyn QueryView, _: &mut dyn ReplyOut| {
+            Box::new(move |_: &QueryRef<'_>, _: &mut dyn ReplyOut| {
                 *counted.lock().unwrap() += 1;
             }),
         );

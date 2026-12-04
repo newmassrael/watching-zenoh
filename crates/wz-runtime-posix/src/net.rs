@@ -279,7 +279,7 @@ fn drain(fd: c_int) {
 
 /// A wake of [`PosixWaits`]: a descriptor a wait polls, ready once a waker writes to it. It owns
 /// its descriptors and closes them when dropped; its waker is the write end's number and counts
-/// nothing ([`FD_WAKER`]), so it takes no memory.
+/// nothing (`FD_WAKER`), so it takes no memory.
 pub struct FdWake {
     read: c_int,
     write: c_int,

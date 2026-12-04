@@ -1093,7 +1093,7 @@ mod tests {
                 if let IterationEvent::InPlace(record) = event {
                     if let Some(d) = record.declare() {
                         std::assert_eq!(
-                            d.interest_id,
+                            d.interest_id.as_option().copied(),
                             Some(9),
                             "the DeclFinal terminates interest id 9"
                         );
@@ -1409,13 +1409,8 @@ mod tests {
         // of the node's parameters cuts the oversize message into more than one datagram behind
         // its first JOIN, so the round trip below exercises the Fragment RX arm, not the
         // whole-Frame arm (a single frame would ride the admitted-Frame path instead).
-        let probe = GroupTransmit::<FrozenClock>::new(
-            &self_params,
-            None,
-            &self_params.limits,
-            &wz_runtime_coop::gates::new_gates().expect("the heap has room"),
-        )
-        .expect("the heap takes the driver");
+        let probe = GroupTransmit::<FrozenClock>::new(&self_params, None, &self_params.limits)
+            .expect("the heap takes the driver");
         let mut captured = Captured::default();
         let put = multicast_put_literal("demo/mc", &payload).expect("build put");
         probe.send(&mut captured, &put);

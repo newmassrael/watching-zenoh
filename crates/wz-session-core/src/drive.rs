@@ -1199,8 +1199,8 @@ struct DatagramResume {
 /// on a session that reads its units as they arrive; on an established lean
 /// lowlatency session, a unit that is a bare network message batch is read the
 /// same way, the whole unit being the batch ([`DatagramPath::LowLatencyInPlace`]).
-/// Every unit's header is read once ([`read_unit`]) and the unit handed to the arm that reads it
-/// ([`dispatch_unit`]): a handshake, KeepAlive or Close at the front is read where it lies as one
+/// Every unit's header is read once (`read_unit`) and the unit handed to the arm that reads it
+/// (`dispatch_unit`): a handshake, KeepAlive or Close at the front is read where it lies as one
 /// transport message and judged ([`DatagramPath::Control`]); a `Frame` whose head does not decode
 /// or whose own extension chain must be refused takes the FSM's `framing.error` arm whole
 /// ([`DatagramPath::Refused`]); a Fragment on a path with no Router passes its gates and is

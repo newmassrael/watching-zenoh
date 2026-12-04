@@ -323,10 +323,7 @@ pub fn run_multicast_e2e_with_progress<C: ClockSource, S: FnMut(MulticastStage)>
         .map(|i| (i.wrapping_mul(13)) as u8)
         .collect();
     let peer = member_params(&policy);
-    // The other member's own gate table, its driver placed on a gate of it.
-    let Some(member_tx) = wz::runtime_coop::gates::new_gates()
-        .and_then(|gates| GroupTransmit::<C>::new(&peer, None, &peer.limits, &gates))
-    else {
+    let Some(member_tx) = GroupTransmit::<C>::new(&peer, None, &peer.limits) else {
         let _ = link.leave_multicast_group(group);
         return MulticastE2eReport::no_join();
     };

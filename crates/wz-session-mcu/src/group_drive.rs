@@ -312,9 +312,9 @@ mod stage;
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub use stage::{GroupLink, GroupLinkCell, GroupSender, HeldDriver};
-// A group's send socket as the driver of the link its transmit state sends on: reached through the
-// link the group's face shares, or through the transport its holder lends for a call.
+pub use stage::{GroupLink, GroupLinkCell, GroupSender, ReadyDriver};
+// A group's send socket as its send place reaches it: through the link the group's face shares, or
+// through the transport its holder lends for a call.
 mod driver;
 #[cfg(all(
     feature = "alloc",
@@ -322,17 +322,12 @@ mod driver;
     feature = "codec-push"
 ))]
 pub use driver::GroupDriver;
-#[cfg(feature = "alloc")]
-pub use driver::HeapBytes;
-pub use driver::{
-    FixedBytes, GroupLinkDriver, GroupPort, GroupSlots, HeldFrame, LentPort, FIXED_DATAGRAM_BYTES,
-    FIXED_TX_BYTES,
-};
+pub use driver::{GroupLinkDriver, GroupPort, LentPort, FIXED_DATAGRAM_BYTES};
 // The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
 mod lent_tx;
 #[cfg(feature = "session-slot")]
 pub use lent_tx::TransmitPlace;
-pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime, LentSink, LentStore};
+pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 
 /// R311ma/R311mb/R311md — the no_std multicast reply backing: the MCU
 /// [`MulticastReplyEnqueue`] provider for the shared generic
@@ -1119,7 +1114,7 @@ impl ExecutorPass {
 }
 
 /// How a pump keeps its own transmit state: on the heap form in memory of the heap, where
-/// `GroupTransmit::new` puts its driver, so that a pump sending through its holder's stage
+/// `GroupTransmit::new` puts its batch, so that a pump sending through its holder's stage
 /// instead (as every pump of the C ABI's group does) carries a pointer, not the whole state.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 type OwnTransmit<C> = alloc::boxed::Box<GroupTransmit<C>>;
@@ -1143,7 +1138,7 @@ enum PumpTx<C: ClockSource> {
     /// The pump's own (`OwnTransmit`), the pump's transport lent to its driver for each call
     /// that sends.
     Own(OwnTransmit<C>),
-    /// None could be made: the heap refused the driver's buffers or its cell, or the place of
+    /// None could be made: the heap refused the batch or the state, or the place of
     /// fixed size held another's. The session is lost at its open, before it sends anything.
     Unmade,
 }
@@ -1152,20 +1147,15 @@ impl<C: ClockSource> PumpTx<C> {
     /// The pump's own transmit state, framed by the datagram of `transport`.
     #[cfg(not(feature = "session-slot"))]
     fn own<T: GroupTransport>(params: &MulticastParams, transport: &T) -> Self {
-        // The driver is placed on a gate of a table of its own, which a heap that cannot make it
-        // leaves the pump without.
-        let Some(gates) = wz_runtime_coop::gates::new_gates() else {
-            return Self::Unmade;
-        };
-        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits, &gates);
-        // The state goes on the heap its driver went to; a heap that refuses it leaves none, as
-        // one that refuses the driver does.
+        let own = GroupTransmit::new(params, transport.frame_budget(), &params.limits);
+        // The state goes on the heap its batch went to; a heap that refuses it leaves none, as
+        // one that refuses the batch does.
         #[cfg(feature = "alloc")]
         let own = own.and_then(|own| wz_runtime_coop::kept::try_box(own).ok());
         own.map_or(Self::Unmade, Self::Own)
     }
 
-    /// [`Self::own`] with its driver in `place`.
+    /// [`Self::own`] with its batch in `place`.
     #[cfg(feature = "session-slot")]
     fn placed<T: GroupTransport>(
         place: &'static TransmitPlace,
@@ -1517,7 +1507,7 @@ impl<'a, C: ClockSource, T: GroupTransport, const MAX_PEERS: usize>
         Self::with_pass(table, cfg, policy, runtime, transport, ExecutorPass::Hosted)
     }
 
-    /// [`Self::new`] on the fixed-memory profile: the driver of the pump's transmit state in
+    /// [`Self::new`] on the fixed-memory profile: the batch of the pump's transmit state in
     /// `place`, which a cell of the image's table holds beside the pump.
     #[cfg(feature = "session-slot")]
     fn placed(
@@ -2219,8 +2209,8 @@ struct MulticastCell<C: ClockSource + 'static, T: GroupTransport + 'static, cons
     session: core::cell::UnsafeCell<core::mem::MaybeUninit<MulticastSession<T, MAX_PEERS>>>,
     runtime: core::cell::UnsafeCell<core::mem::MaybeUninit<CoopRuntime<C>>>,
     pump: core::cell::UnsafeCell<core::mem::MaybeUninit<MulticastPump<'static, C, T, MAX_PEERS>>>,
-    /// Where the driver of the pump's transmit state lies: placed when the pump is made, and given
-    /// back when the pump, which holds the last sink of it, is dropped.
+    /// Where the batch of the pump's transmit state lies: held when the pump is made, and given
+    /// back when the pump, which holds it, is dropped.
     transmit: TransmitPlace,
 }
 
