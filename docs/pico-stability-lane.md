@@ -146,18 +146,24 @@ traffic counts are runs of their own for the same reason.
 
 Which row a build is held to is the constant `MEMORY_TAKEN_AT_OPEN` at the top of the file, which a
 fixed-memory build sets from its feature; which calls allocate after the open is
-`Call::allocates_after_open`, the tokio engine's declarations and gets alone.
+`Call::allocates_after_open`, the tokio engine's declarations and gets alone. A heap build's answer
+to every point it reaches is the handler, since Rust's allocator API aborts on a failure the caller
+does not take as a result; the sweep shows where those points are and how many, call by call and
+engine by engine.
 
 What a call left behind is read by address, not as the count of every block the process holds:
 that count also takes in what the process makes once for its life outside the call (the runtime's
 threads, a lock table grown to their number, a keepalive's timer task that ends at its next wake),
 and it moves by a few from run to run on its own, so a run that held one more than the run with no
-failure was no reading of a leak. Two tests narrow the reading: one holds the allocator to it (a
-block made in a window and kept is counted, one let go of or made before is not, and one moved by a
+failure was no reading of a leak. A run waits up to ten seconds, one lease, for its call's blocks to
+be let go of. One that still leaves some is run twice more and held to the fewest: a block a
+failure leaves is left at every run of its point, while a runtime worker's buffer grown to a new
+high (its list of deferred wakes, kept for the thread's life) is grown in one run and not the next.
+The run of `z_open` opens and closes a whole pair first, so what the process makes at its first dial
+is made before the window. Two tests narrow the reading: one holds the allocator to it (a block
+made in a window and kept is counted, one let go of or made before is not, and one moved by a
 reallocation is counted where it moved), and one runs the tokio engine's declarations at three
-points inside their own tables four times each beside the runs with no failure. A heap build's answer to every point it reaches is the
-handler, since Rust's allocator API aborts on a failure the caller does not take as a result; the
-sweep shows where those points are and how many, call by call and engine by engine.
+points inside their own tables four times each beside the runs with no failure.
 
 ## What it detects
 
