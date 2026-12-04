@@ -201,8 +201,13 @@ on a finding.
   shipped file. Each shipped file (every DLL and import library, the headers and the
   configuration documents) is held to `shipped_names.py`, and one that holds a path of the build
   or an internal name refuses the package. The headers and the configuration documents are read as
-  text too (`shipped_text_findings`): a name of the core in their prose, a directory of the source
-  tree, and wz's header by its default name in a package that ships it under another, refuse it.
+  text too (`shipped_text_findings`): a directory of the source tree, and wz's header by its
+  default name in a package that ships it under another, refuse it. And no file of a package holds
+  a name of the core (`package_core_name_findings`, by the rules of a consumer's release check,
+  `shipped_names.CORE_NAME_RULES`): its name, a text's lines, a library's exports, imports and
+  strings, the package's own name, every one, the package's own words alone apart (its libraries,
+  its header, its crate and the licence it ships). `--build` refuses such a package and `--test`,
+  `--verify` and `--release` find it.
   wz's headers are written in wz's default names and shipped in the package's (`copy_text_named`),
   so a header names wz's header by the name the package gives it. Whether two builds give the same
   bytes is not measured here.
@@ -1310,11 +1315,40 @@ def thread_arm_findings(statement: object, header: str, exports: dict[str, list[
     return findings
 
 
+def package_core_name_findings(directory: pathlib.Path, manifest: dict) -> list[str]:
+    """The core's names in the package `directory` (`shipped_names.core_name_path_findings`): in its
+    own name and in every file it ships, the file's path included, a library's exports, imports and
+    strings alike. Only the words its manifest states as the package's own are no finding: the names
+    its maker gives it (its libraries, the package's name its first library begins, its header and
+    the crate that built it) and the licence it ships (`licence`), whose files are read for their
+    names alone. A manifest that states no licence is a finding."""
+    licence = manifest.get("licence")
+    words = ("notice_name", "spdx_id", "copyright")
+    if (not isinstance(licence, dict) or not all(isinstance(licence.get(word), str) for word in words)
+            or not isinstance(licence.get("files"), list)
+            or not all(isinstance(name, str) for name in licence["files"])):
+        return ["the manifest states no licence the package ships (`licence`)"]
+    try:
+        libraries = manifest_libraries(manifest)
+        header = manifest_ext_header(manifest)
+    except Refusal as err:
+        return [str(err)]
+    stated = manifest.get("crate")
+    crate = stated.get("name") if isinstance(stated, dict) else None
+    own = tuple(word for word in (*libraries, package_stem(libraries[0]), header,
+                                  crate if isinstance(crate, str) else "", *(licence[word] for word in words))
+                if word)
+    found = [f"the package's name: {shipped_names.CORE_NAME_KIND}: {name!r}"
+             for name in shipped_names.core_names(directory.name, own)]
+    return found + shipped_names.core_name_path_findings(directory, own, directory, licence["files"])
+
+
 def package_findings(directory: pathlib.Path) -> list[str]:
     """What keeps a package directory from being the package its manifest says: each file as the
     manifest lists it (`verify_findings`), then one threading arm in its build statement, its
     config.h and the exports of each build's first library (`thread_arm_findings`), since a
-    library of either arm has one file name."""
+    library of either arm has one file name, and the core's names in what it ships
+    (`package_core_name_findings`)."""
     findings = verify_findings(directory)
     if findings:
         return findings
@@ -1338,7 +1372,8 @@ def package_findings(directory: pathlib.Path) -> list[str]:
         exports = {rel: pe_exports(path.read_bytes()) for rel, path in dlls.items()}
     except (ValueError, Refusal) as err:
         return [f"its threading arm cannot be read: {err}"]
-    return thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
+    return (thread_arm_findings(statement, header_path.read_text(encoding="utf-8"), exports)
+            + package_core_name_findings(directory, manifest))
 
 
 def zip_time(epoch: int) -> tuple[int, int, int, int, int, int]:
@@ -2207,22 +2242,18 @@ def copy_text_named(src: pathlib.Path, dst: pathlib.Path, naming: Naming, licens
                    encoding="utf-8", newline="")
 
 
-def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming,
-                          licensing: Licensing | None = None) -> list[str]:
+def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming: Naming) -> list[str]:
     """What the headers and the configuration documents of the package staged in `stage`
     (`SHIPPED_TEXT_DIRS`) hold that a shipped file must not: `rule`'s findings, which every
-    shipped file is held to, and, read as text (`shipped_names.text_findings`), a name of the core
-    in prose, a directory of the source tree, and wz's header by its default name when the package
-    ships it under another. The library's names and the header's name the package gives are its
-    own."""
+    shipped file is held to, and, read as text (`shipped_names.text_findings`), a directory of the
+    source tree and wz's header by its default name when the package ships it under another. The
+    core's names are read in every file of the finished package (`package_core_name_findings`)."""
     absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
-    own = (tuple(rule.own) + (naming.library, naming.ext_library, naming.ext_header)
-           + (licensing.own if licensing is not None else ()))
     out: list[str] = []
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.path_findings(stage / directory, rule, stage)
-            out += shipped_names.text_path_findings(stage / directory, stage, own, absent)
+            out += shipped_names.text_path_findings(stage / directory, stage, absent)
     return out
 
 
@@ -2471,7 +2502,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         copy(src, stage / rel)
     for src in licensing.files:
         copy(src, stage / src.name)
-    found = shipped_text_findings(stage, ship_check, naming, licensing)
+    found = shipped_text_findings(stage, ship_check, naming)
     if found:
         raise Refusal("the headers and the configuration documents hold what a shipped file must not: "
                       + "; ".join(found))
@@ -2593,7 +2624,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     pico = pico_notice(stage)
     (stage / "THIRD-PARTY-NOTICES.md").write_text(
         render_notices(plan["said"], target, linked, compile_time, rust, pico, licensing, libraries,
-                       tuple(crate_name for crate_name, _, _ in graphs), major, naming.ext_header),
+                       # The additional library's graph is named by the library, as the package
+                       # names it, not by the core's crate that builds it.
+                       tuple(naming.ext_library if crate_name == EXT_CRATE else crate_name
+                             for crate_name, _, _ in graphs), major, naming.ext_header),
         encoding="utf-8", newline="\n")
 
     tree_clean = git("status", "--porcelain", "--untracked-files=no") == ""
@@ -2636,6 +2670,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     found = name_findings(manifest, stage.name, f"{name}.zip")
     if found:
         raise Refusal("the package is not named as its manifest makes it: " + "; ".join(found))
+    # A package ships no name of the core in any file, its name and its libraries' bytes included.
+    found = package_core_name_findings(stage, manifest)
+    if found:
+        raise Refusal("the package holds a name of the core: " + "; ".join(found))
 
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH") or git("show", "-s", "--format=%ct", "HEAD"))
     archive = out / f"{name}.zip"
@@ -3721,7 +3759,7 @@ def selftest() -> int:
            and named.ext_header == "pinned_ext.h" and named.manifest == pathlib.Path("/w/p/Cargo.toml").resolve()
            and named.ext_library == "pinned_more")
     expect("the additional library's default name holds no name of the core",
-           Naming().ext_library == "zext_pico" and not shipped_names.text_run_findings(Naming().ext_library))
+           Naming().ext_library == "zext_pico" and not shipped_names.core_names(Naming().ext_library))
     expect("a build that names nothing is named as wz's own library",
            naming_selection(["--form", "single"]) == (["--form", "single"], Naming()))
     for words, why in ((["--library", "9x"], "C identifier"), (["--library"], "once"),
@@ -3767,13 +3805,11 @@ def selftest() -> int:
             " * Part of zext.h, with what wz adds\n * (`vendor/zenoh-pico/CMakeLists.txt` @\n", encoding="utf-8")
         (stage / "config" / "t.json").write_text('{"x-wz-range": [0, 1]}\n', encoding="utf-8")
         found = [finding.split(": ")[:2] for finding in shipped_text_findings(stage, own_rule, renamed)]
-        expect(f"wz's header by its default name in a renamed package, the core's name in prose and a source "
-               f"directory in a header, and a schema keyword in the core's name, are findings ({found})",
-               found == [["include/zext/b.h", shipped_names.CORE_NAME_KIND],
-                         ["include/zext/b.h", shipped_names.ABSENT_KIND],
+        expect(f"wz's header by its default name in a renamed package and a source directory in a header, "
+               f"and a schema keyword in the core's name, are findings ({found})",
+               found == [["include/zext/b.h", shipped_names.ABSENT_KIND],
                          ["include/zext/b.h", shipped_names.SOURCE_DIRECTORY_KIND],
-                         ["config/t.json", "an internal name"],
-                         ["config/t.json", shipped_names.CORE_NAME_KIND]])
+                         ["config/t.json", "an internal name"]])
         default = pathlib.Path(tmp) / "default"
         (default / "include").mkdir(parents=True)
         (default / "include" / "zext.h").write_text("/* zext.h, the library wz_capi_pico */\n", encoding="utf-8")
@@ -4328,6 +4364,57 @@ def selftest() -> int:
     no_exports[directory_at:directory_at + 4] = b"\0\0\0\0"
     expect("an image with no export directory records no name and exports nothing",
            pe_export_table(bytes(no_exports)) == ("", []))
+    # The core's names in every file of a package: each surface is clean in a package of the maker's
+    # own words, and each holding one of the core's names is a finding of that file.
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = pathlib.Path(tmp) / "pinned-pico-0.1.0-p-windows-x64-split-nostd-0123456789"
+        for rel in ("release/bin", "release/lib", "include"):
+            (stage / rel).mkdir(parents=True)
+        made_by = {"form": "split", "libraries": ["pinned_pico", "pinned_more"], "headers": {"ext": "pinned_ext.h"},
+                   "crate": {"name": "pinned-lib", "manifest": "../p/Cargo.toml"},
+                   "licence": {"files": ["LICENSE"], "notice_name": "Pinned Pico",
+                               "spdx_id": "LicenseRef-pinned OR MIT", "copyright": "Copyright (c) 2026 a maker"}}
+        (stage / MANIFEST).write_text(render_json(made_by), encoding="utf-8")
+        (stage / "LICENSE").write_text("Pinned Pico's licence, which may say wz: its maker's words\n", encoding="utf-8")
+        clean = {
+            "include/pinned_ext.h": b"/* SPDX-License-Identifier: LicenseRef-pinned OR MIT */\n"
+                                    b"/* ZEXT_FEATURE_E2E_SENDER: pinned_pico.dll, built by pinned-lib */\n",
+            "release/bin/pinned_pico.dll": pe_with_tables(["KERNEL32.dll"], ["z_open", "zext_version"]),
+            "release/bin/pinned_more.dll": pe_with_tables(["pinned_pico.dll"], ["zext_e2e_sender_new"])
+            + "zext-only".encode("utf-16-le"),
+            "release/lib/pinned_more.lib": import_library([("zext_e2e_sender_new", "pinned_more.dll")]),
+        }
+        for rel, data in clean.items():
+            (stage / rel).write_bytes(data)
+        expect("a package of its maker's own words holds no name of the core: its texts, its file names, its "
+               "libraries' exports, imports and strings, its import library and the licence it ships",
+               package_core_name_findings(stage, made_by) == [])
+        for rel, data, surface in (
+                ("include/pinned_ext.h", b"/* what wz adds */\n", "text"),
+                ("include/wz_ext.h", b"/* the extension */\n", "file name"),
+                ("release/bin/pinned_pico.dll", pe_with_tables(["KERNEL32.dll"], ["z_open", "wz_version"]), "export"),
+                ("release/bin/pinned_more.dll", pe_with_tables(["wz_capi_pico.dll"], []), "import"),
+                ("release/bin/pinned_more.dll", pe_with_tables(["pinned_pico.dll"], []) + b"\0by watching-zenoh\0",
+                 "ASCII string"),
+                ("release/bin/pinned_more.dll", pe_with_tables(["pinned_pico.dll"], []) + "libWz".encode("utf-16-le"),
+                 "UTF-16LE string"),
+                ("release/lib/pinned_more.lib", import_library([("z_open", "wz_capi_pico.dll")]),
+                 "import library's entry")):
+            path = stage / rel
+            path.write_bytes(data)
+            found = package_core_name_findings(stage, made_by)
+            expect(f"the core's name in a package's {surface} is a finding of that file ({found})",
+                   found != [] and all(f.startswith(f"{rel}: {shipped_names.CORE_NAME_KIND}") for f in found))
+            if rel in clean:
+                path.write_bytes(clean[rel])
+            else:
+                path.unlink()
+        (stage.parent / "wz-pinned").mkdir()
+        expect("the package's own name is read, and a manifest that states no licence is a finding",
+               package_core_name_findings(stage.parent / "wz-pinned", made_by)
+               == [f"the package's name: {shipped_names.CORE_NAME_KIND}: 'wz'"]
+               and package_core_name_findings(stage, {**made_by, "licence": None})
+               == ["the manifest states no licence the package ships (`licence`)"])
     expect("the module definition names the DLL it ships as and marks each data export DATA",
            module_definition(shipped_as, export_rows)
            == 'LIBRARY "wz_capi_pico-1.dll"\nEXPORTS\n    z_open\n    zext_version DATA\n    z_close\n')
@@ -4911,6 +4998,7 @@ def selftest() -> int:
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
                             "built_from": built, "files": file_rows(stage),
                             "core": {"abi_revision": 1, "abi_major": major, "commit": built["commit"]},
+                            "licence": {"files": [], "notice_name": "n", "spdx_id": "MIT", "copyright": "c"},
                             **({"libraries": libraries} if "libraries" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
                 archive = out / f"{name}.zip"
