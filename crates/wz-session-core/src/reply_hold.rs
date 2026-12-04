@@ -467,23 +467,23 @@ where
     HeldColumn<O, P>: VecColumn<HeldReply<O, P>, Lend = ()>,
 {
     pub(crate) fn len(&mut self) -> usize {
-        self.lend(()).len()
+        self.lend(Default::default()).len()
     }
 
     pub(crate) fn is_empty(&mut self) -> bool {
-        self.lend(()).is_empty()
+        self.lend(Default::default()).is_empty()
     }
 
     pub(crate) fn of(&mut self, owner: O) -> HeldFor<'_, O, P> {
-        self.lend(()).of(owner)
+        self.lend(Default::default()).of(owner)
     }
 
     pub(crate) fn forget(&mut self, owner: O) {
-        self.lend(()).forget(owner);
+        self.lend(Default::default()).forget(owner);
     }
 
     pub(crate) fn take_into(&mut self, owner: O, room: &mut HeldReply<O, P>) -> bool {
-        self.lend(()).take_into(owner, room)
+        self.lend(Default::default()).take_into(owner, room)
     }
 }
 
