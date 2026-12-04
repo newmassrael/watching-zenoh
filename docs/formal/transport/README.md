@@ -134,16 +134,17 @@ First judged at SCE main 47a3e50b32b, with the chart's two modules regenerated b
 Appendix D gave `SentLater` a fourth argument). TLC held the chart over 54628 distinct states
 (depth 27), and each of the four violating runs broke what it takes out: exit order, entry
 order, a queue below its cutoff and delayed sends below theirs. The transport seam holds over
-12544 states and the session seam over 12. The admission refusals and the lease's preset axis
-changed the chart, so neither module of it records a count or a depth until its holding run is
-judged again with `--record`.
+12544 states and the session seam over 12. With the admission refusals and the lease's preset axis
+the chart has two models, one per setting of `lease-expiry-close`: TLC holds the silent one (the
+zenoh presets) over 89200 distinct states at depth 25 and the closing one (the pico presets) over
+108990 at depth 27, and each model's four violating runs break as declared.
 
 The symbolic run is not judged yet: Apalache 0.63.0 refuses to type the generated flat module
 (`st_entrySeq == <<"Idle">>`, a one-element sequence literal it reads as a tuple), so it records
 no depth. The module is SCE's output; the fix is SCE's, and the run stays declared.
 
-Not judged yet: the properties, which `formal properties` translated and wrote (each `In` names
-a state, each event an event of the chart) and stopped where it asks for TLC; and the bodies, whose
+Not judged yet: the properties, whose generated module SANY refuses at SCE 47a3e50b32b (the
+driver writes `{DOCUMENT_PREFIX}NoEvent` unsubstituted; fixed on SCE's side, waiting to land); and the bodies, whose
 seams manifest `formal seams` read with no problem in its declaration (it lists the actions of the
 chart no seam covers yet, since the chart imports neither seam) and stopped where it asks for Kani.
 

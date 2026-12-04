@@ -22,6 +22,8 @@
         {
           "config": "TransportChart.cfg",
           "expect": "holds",
+          "states": 89200,
+          "depth": 25,
           "outside": [
             "admission.auth_refused",
             "admission.link_cap",
@@ -249,6 +251,8 @@
         {
           "config": "TransportChartLeaseClose.cfg",
           "expect": "holds",
+          "states": 108990,
+          "depth": 27,
           "outside": [
             "admission.auth_refused",
             "admission.link_cap",
