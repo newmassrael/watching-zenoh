@@ -50,6 +50,7 @@ use wz_session_core::atomic_tx::{self, AtomicTxError};
 use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
 use wz_session_core::peer_target::{self, PeerTargetError};
 use wz_session_core::policy::SessionPolicy;
+use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{
     z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_moved_closure_query_t,
@@ -235,9 +236,9 @@ fn admit_atomic(stated: bool, policy: &SessionPolicy) -> Result<(), ZResult> {
 /// The bytes the engine names the node `id` by: the identity with its trailing zero bytes cut, as
 /// the wire carries it, which is what a face records and a target is matched against. An identity
 /// of zero bytes only has none.
-fn target_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
+fn target_bytes(id: &[u8; Z_ID_SIZE]) -> &[u8] {
     let len = id.iter().rposition(|b| *b != 0).map_or(0, |last| last + 1);
-    id[..len].to_vec()
+    &id[..len]
 }
 
 /// The code a refused target answers.
@@ -321,10 +322,14 @@ impl Stated for wz_capi_c_query_ext_t {
         };
         let links = restriction_of(ext.link_mask).map_err(link_refusal)?;
         // A target of no byte names no node, whatever the session: refused here.
-        let target_peer = (ext.has_target != 0).then(|| target_bytes(&ext.target.id));
-        if let Some(zid) = &target_peer {
+        let target_peer = if ext.has_target != 0 {
+            let zid = target_bytes(&ext.target.id);
             peer_target::check(zid).map_err(target_refusal)?;
-        }
+            // Cut at its last non-zero byte, a target of any byte is not all zero: a zid.
+            Some(SessionZid::new(zid).map_err(|_| Z_EINVAL)?)
+        } else {
+            None
+        };
         Ok(QueryStatement { links, target_peer })
     }
 
@@ -675,7 +680,7 @@ mod tests {
             super::admitted_by(Some(&query), &on),
             Ok(QueryStatement {
                 links: LinkRestriction::Any,
-                target_peer: Some(vec![0xc7, 0xd1]),
+                target_peer: Some(SessionZid::from([0xc7, 0xd1])),
             })
         );
         assert_eq!(
@@ -842,10 +847,10 @@ mod tests {
 
     #[test]
     fn a_target_is_the_identity_without_its_trailing_zero_bytes() {
-        assert_eq!(target_bytes(&some_id().id), vec![0xc7, 0xd1]);
+        assert_eq!(target_bytes(&some_id().id), [0xc7, 0xd1]);
         let mut inner = [0u8; Z_ID_SIZE];
         inner[1] = 0xd1;
-        assert_eq!(target_bytes(&inner), vec![0x00, 0xd1]);
+        assert_eq!(target_bytes(&inner), [0x00, 0xd1]);
         let mut full = [0x11u8; Z_ID_SIZE];
         full[15] = 0x22;
         assert_eq!(target_bytes(&full).len(), 16);
@@ -1005,7 +1010,7 @@ mod tests {
             target_on(),
             QueryStatement {
                 links: LinkRestriction::Any,
-                target_peer: Some(vec![0xc7, 0xd1]),
+                target_peer: Some(SessionZid::from([0xc7, 0xd1])),
             },
             query_statement(Some(&query)),
         );
@@ -1451,7 +1456,7 @@ mod node_tests {
         };
         let target_only = QueryStatement {
             links: LinkRestriction::Any,
-            target_peer: Some(vec![0x01]),
+            target_peer: Some(SessionZid::from([0x01])),
         };
 
         // SAFETY: a session this test opened and closes, loaned for each call; every owned

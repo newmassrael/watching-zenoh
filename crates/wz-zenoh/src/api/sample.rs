@@ -186,11 +186,12 @@ pub(crate) fn admit_atomic(_atomic: Atomic, _policy: &Policy) -> ZResult<()> {
     Ok(())
 }
 
-/// The bytes the engine names the node `zid` by: its identity at the size it has.
+/// The identity the engine names the node `zid` by, at the size it has.
 #[cfg(feature = "engine-tokio")]
-pub(crate) fn peer_bytes(zid: ZenohId) -> Vec<u8> {
+pub(crate) fn peer_zid(zid: ZenohId) -> wz_session_core::session_zid::SessionZid {
     let zid = zenoh_protocol::core::ZenohIdProto::from(zid);
-    zid.to_le_bytes()[..zid.size()].to_vec()
+    wz_session_core::session_zid::SessionZid::new(&zid.to_le_bytes()[..zid.size()])
+        .expect("a zenoh id is one to sixteen bytes and never zero")
 }
 
 /// Whether the session whose snapshot is `policy` lets a query name `peer`: no node always, one
@@ -201,7 +202,7 @@ pub(crate) fn admit_target(peer: TargetPeer, policy: &Policy) -> ZResult<()> {
     let Some(zid) = peer else {
         return Ok(());
     };
-    wz_session_core::peer_target::admit_by(Some(peer_bytes(zid).as_slice()), policy)
+    wz_session_core::peer_target::admit_by(Some(peer_zid(zid).as_slice()), policy)
         .map_err(|refusal| zerror!("{refusal}").into())
 }
 

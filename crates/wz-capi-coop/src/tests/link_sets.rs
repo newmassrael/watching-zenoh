@@ -1002,8 +1002,8 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
 
 /// A get limited to a link on a session whose policy is off, or addressed to one node where the
 /// build asks no get of one node, is refused by that statement, and its callback is never called.
-/// A build with `get-to-peer` asks a get addressed to a node, so there the target is one that
-/// names no node's identity, which every build refuses.
+/// A build with `get-to-peer` asks a get addressed to a node, and a target is a zid by its type,
+/// so there only the set is refused.
 #[cfg(feature = "query")]
 #[test]
 fn a_stated_get_is_refused_by_name_and_asks_no_link() {
@@ -1014,22 +1014,19 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
     let router = Router::start(CatchAll::Held);
     let engine = open(&router);
 
-    let unaddressed: &[u8] = if cfg!(feature = "get-to-peer") {
-        &[0; 3]
-    } else {
-        &[0xc3]
-    };
-    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    for (stated, named) in [
+    let addressed = (!cfg!(feature = "get-to-peer")).then(|| {
         (
-            QueryOptions::default().with_links(one_link()),
-            StatementNotHonoured::Links,
-        ),
-        (
-            QueryOptions::default().with_target_peer(unaddressed),
+            QueryOptions::default().with_target_peer([0xc3]),
             StatementNotHonoured::TargetPeer,
-        ),
-    ] {
+        )
+    });
+    let called = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    for (stated, named) in core::iter::once((
+        QueryOptions::default().with_links(one_link()),
+        StatementNotHonoured::Links,
+    ))
+    .chain(addressed)
+    {
         assert_eq!(
             engine.get(
                 wz_capi_port::GetAsk {

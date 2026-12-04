@@ -28,6 +28,7 @@ use crate::query_mode::{ConsolidationMode, QueryTarget};
 #[cfg(any(feature = "query-get", feature = "query-selector-parameters"))]
 use crate::reply_acceptance::ReplyKeyExpr;
 use crate::sample::{CarriedEncoding, EncodingHint, EncodingRef, QosLevel, SourceInfo};
+use crate::session_zid::SessionZid;
 
 /// R311y326 — the platform default per-query timeout, in milliseconds.
 ///
@@ -186,8 +187,9 @@ pub struct QueryOptionsOf<'a> {
     /// The one node the query is addressed to (policy `targeted-query`), by the identity its
     /// link's handshake gave it. `None` (the default, and upstream's behaviour) asks every link;
     /// a node goes out on that node's link only, with no session-local leg, and a node with no
-    /// link is not asked and the query is not widened ([`crate::peer_target`]).
-    pub target_peer: Option<Vec<u8>>,
+    /// link is not asked and the query is not widened ([`crate::peer_target`]). A zid by its type,
+    /// as a publish's target is, so a query that names a node holds no heap for it.
+    pub target_peer: Option<SessionZid>,
     /// Reply target hint propagated to the peer. `None` (default)
     /// elides the wire byte → zenoh-pico decodes
     /// `Z_QUERY_TARGET_DEFAULT` = `BEST_MATCHING`. `Some(target)`
@@ -472,7 +474,7 @@ impl<'a> QueryOptionsOf<'a> {
     }
 
     /// Address the query to the one node whose identity is `zid`.
-    pub fn with_target_peer(mut self, zid: impl Into<Vec<u8>>) -> Self {
+    pub fn with_target_peer(mut self, zid: impl Into<SessionZid>) -> Self {
         self.target_peer = Some(zid.into());
         self
     }

@@ -136,6 +136,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
+use wz_session_core::session_zid::SessionZid;
 use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
@@ -1298,7 +1299,7 @@ pub(crate) enum GetFrom {
         zs: *const z_loaned_session_t,
         keyexpr: *const z_loaned_keyexpr_t,
         options: *mut z_get_options_t,
-        addressed: Result<Option<Vec<u8>>, ZResult>,
+        addressed: Result<Option<SessionZid>, ZResult>,
         links: DoorLinks,
     },
     Querier {
@@ -1334,7 +1335,7 @@ pub(crate) struct GetSource<'a> {
 /// querier was limited to (`zext_get`, `zext_declare_querier`). None of them,
 /// for a get of the session.
 pub(crate) struct GetFor {
-    pub(crate) target_peer: Option<Vec<u8>>,
+    pub(crate) target_peer: Option<SessionZid>,
     pub(crate) filter: Option<wz_capi_port::FilterId>,
     pub(crate) links: LinkRestriction,
     /// What a wz door adds to its twin: where the get's end is told (`crate::get_end`).
@@ -1504,7 +1505,7 @@ unsafe fn session_source<'a>(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *const z_get_options_t,
-    addressed: Result<Option<Vec<u8>>, ZResult>,
+    addressed: Result<Option<SessionZid>, ZResult>,
     links: DoorLinks,
     closure: &mut CReplyClosure,
     token: &mut Option<Strong<CancellationToken>>,
