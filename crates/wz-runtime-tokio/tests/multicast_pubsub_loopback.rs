@@ -20,15 +20,16 @@
 //! deterministic decode/admission/fan logic is covered without a socket by
 //! the C1q `multicast_glue` unit tests.
 //!
-//! Gated on the data-plane feature union: the whole file is empty under
-//! the default set (no `transport-multicast`), so Layer C1's workspace
-//! test does not build it; the Layer M lane builds it with
-//! `--features transport-multicast` (codec-push / pubsub-put ride the
-//! default set).
+//! Gated on the data-plane feature union and the UDP link the group is
+//! joined over: the whole file is empty under the default set (no
+//! `transport-multicast`), so Layer C1's workspace test does not build it;
+//! the Layer M lane builds it with `--features transport-multicast`
+//! (codec-push / pubsub-put / transport-link-udp ride the default set).
 #![cfg(all(
     feature = "transport-multicast",
     feature = "codec-push",
-    feature = "pubsub-put"
+    feature = "pubsub-put",
+    feature = "transport-link-udp"
 ))]
 
 use std::net::{Ipv4Addr, SocketAddr};

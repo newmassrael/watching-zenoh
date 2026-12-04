@@ -8,6 +8,7 @@
 
 use wz_capi_port::{Refusal, SessionEngine};
 use wz_session_core::key_catalogue::{EntityId, EntityKind, EntityRow, KeyCatalogue, KeyId};
+use wz_session_core::key_gate::Refusal as KeyRefusal;
 use wz_session_core::policy::{KeySet, SessionPolicy};
 
 use super::sim::{Sim, SimEngine};

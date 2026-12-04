@@ -1691,16 +1691,9 @@ pub use wz_session_core::link::{
 /// What a link ended by `error` lost its link for: the host's number the error carries, read by
 /// the one table both engines read a socket's failure through (`wz_link_cause`); for an error that
 /// carries none, the kind `std` names it by where that kind is one of the table's, and otherwise a
-/// failure with no number. Built where its callers are: a face pump's TCP or UDP link, and the
-/// tests of a link over the program's transport.
-#[cfg(any(
-    all(
-        feature = "transport-unicast",
-        feature = "transport-link-tcp",
-        any(unix, windows)
-    ),
-    all(test, feature = "transport-link-app")
-))]
+/// failure with no number. Built where its callers are: a TCP link's framed poll and a face pump's
+/// link, and a UDP link's driver and pipeline (a link over the program's transport is a TCP one).
+#[cfg(any(feature = "transport-link-tcp", feature = "transport-link-udp"))]
 pub(crate) fn lost_of_io(error: &std::io::Error) -> LostCause {
     // The end of a link over the program's transport, told as the cause its end was decided by.
     #[cfg(feature = "transport-link-app")]

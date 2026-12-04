@@ -46,7 +46,7 @@ fn subscribe(
     let into = delivered.clone();
     let declares_before = router.seen(|s| s.declares);
     let subscriber = EngineSubscriber::declare(engine, "demo/data", options, move |sample| {
-        into.lock().unwrap().push(sample.view().payload()[0]);
+        into.lock().unwrap().push(sample.view().payload[0]);
     })
     .expect("the subscriber declares on the cooperative engine");
     until(engine, "the router to see the subscription", || {
