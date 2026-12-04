@@ -97,6 +97,39 @@ port gates side by side and merge without a conflict.
     selftest covers the refusal. Its row in the table below says which modes stay with the
     script.
 
+## Follow-ups in ported gates
+
+`pyre` no longer does what some ports were written around: a `\b` or `\B` runs off the
+backtracking VM wherever the regex crate or a literal search can carry it, a search the engine
+cannot complete is an error (a panic naming the pattern and the file in the plain methods),
+never "no match", and `pyre::escape` escapes what CPython 3.12's `re.escape` escapes. The
+workarounds below are now redundant. Each is a change to its gate's file, made by the lane that
+owns the gate, with the gate's tests and its parity run on the real tree; none is made here.
+
+- `bounded_output_parity`: `word_search`, which tries each occurrence of a word with the rest
+  of the pattern anchored there. The script's patterns (`\bfn name\s*...\(`, `STR_CONST`
+  with its leading `\b`) go back to `pyre` as written.
+- `self_counted_table_gate`: `grown_before`, which reads the one character of the script's
+  `(?<![A-Za-z0-9_.])` beside each occurrence of the name instead of searching. The
+  look-behind still puts the script's `grown` pattern on the VM; what changed is that reaching
+  the backtrack limit is now an error, not a silent miss, so the script's
+  `grown.search(text, pos, endpos)` can run through `pyre` and a file too large for it stops
+  the gate instead of passing it.
+- `ext_identity_gate`: the patterns on the linear engine (`ID_READ`, `SCXML_ID_ENTRY`,
+  `FN_DECL`, `TEST_ATTR`, `TEST_MOD_DECL`, with `@W`/`@S` classes and look-behinds and
+  `\b` rewritten as consumed characters), and difference 2 of its doc comment. They go back
+  to the script's patterns on `pyre`, on the same terms as `grown_before` for the
+  look-behind in `ID_READ`.
+- `packet_fixture_lint`: `at_word_start`, which finds Python's `\b` before a pattern by
+  hand. The script's `\bfill_\w*checksum\s*\(`, `\bfn\s+...` and `\bassert_ne!\s*\(`
+  go back to `pyre` with their `\b`.
+- `crossimpl_corpus`: `re_escape`, its own copy of `re.escape`. `pyre::escape` replaces it.
+
+One more waits on `wz_corpus::xml`: `sce_feature_model` carries an in-file reader (`Xml`,
+`well_formed`) for its selftest's well-formedness arm, and difference 3 of its doc comment;
+`xml::fromstring` replaces both. `deploy_sessions`, not ported yet, reads its documents
+through `xml` from the start.
+
 ## The work list
 
 Every gate script `scripts/run-ci.sh` or `.githooks/pre-push` names
