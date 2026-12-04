@@ -119,7 +119,7 @@ pub const SESSION_PORT: u16 = 7460;
 /// UDP port the reactive crafted peer binds to.
 pub const PEER_PORT: u16 = 7461;
 /// The lease both ends of the e2e state, in ms: the acceptor in its parameters
-/// ([`acceptor_params`]) and the reactive peer in its `OpenSyn`, so each holds the
+/// (`acceptor_params`) and the reactive peer in its `OpenSyn`, so each holds the
 /// other to the same time. A peer that stated 0 ms was expired by the first read of a
 /// clock that moved, which a board's clock does and the host tests' frozen clock never
 /// did: the QEMU image closed the session with `Close(EXPIRED)` right after its

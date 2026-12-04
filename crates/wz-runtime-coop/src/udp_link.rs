@@ -520,8 +520,8 @@ pub fn datagram_ends_fit<S: DatagramSocket>(socket: &S, peer: Option<SocketAddr>
 /// ([`LinkBody::Datagram`](crate::link_body::LinkBody::Datagram)).
 ///
 /// Who waits for the link's input is a fact of the link, set where the stack made it
-/// ([`Self::wait_by_owner`]): a link its owner waits for has no wait of its own, and its service
-/// reads what is queued and nothing else.
+/// (`Self::wait_by_owner`, on the heap profile): a link its owner waits for has no wait of its
+/// own, and its service reads what is queued and nothing else.
 ///
 /// The socket is held in the place `P` its composer states ([`crate::erased_socket`]).
 pub struct DatagramFlow<P, C: CellFlag = Cell<bool>> {

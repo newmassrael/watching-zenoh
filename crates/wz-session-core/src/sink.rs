@@ -43,11 +43,11 @@ use crate::sample_kind::SampleKind;
 /// The sample the session hands its subscribers, as one value: each part a borrow of where it
 /// lies (the datagram a link lent, a rejoined message, the session's key arena, a frame of the
 /// dispatch, an owned sample) or a value read off it. A producer makes one
-/// ([`crate::sample::Sample::record`], [`PlainSample::record`], [`Self::new`] for loose bytes)
+/// (`Sample::record`, `PlainSample::record`, [`Self::new`] for loose bytes)
 /// and a consumer reads its fields.
 ///
 /// The timestamp and the encoding are held as their parts; a keeper that wants the owned hints
-/// makes them from the parts ([`Self::timestamp_hint`], [`Self::encoding_hint`]). QoS, the
+/// makes them from the parts (`Self::timestamp_hint`, `Self::encoding_hint`). QoS, the
 /// attachment and the source identification are there on every profile that selects a storage
 /// profile; the shared values a keeper takes a second reference to, and what a plain `Put` of a
 /// frame says of itself, on the `alloc` profile.

@@ -1904,7 +1904,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
     /// `SubscriberPeer::lend_in_place`): the subscribers' side binds the aliases it declares
     /// (`SubscriberPeer::take_declare_of_record`), which the declaration planes after it resolve
-    /// through ([`Self::planes_of_record`]'s Declare arm), and no sample reaches `cx`, so a
+    /// through (`Self::planes_of_record`'s Declare arm), and no sample reaches `cx`, so a
     /// delivery that holds no sample is enough for it. What else the caller took itself it says
     /// with `taken`, as [`Self::dispatch_record_among`] does.
     #[inline(never)]
@@ -1940,7 +1940,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
     /// hands each kind to its own entry ([`Self::dispatch_declare_record`]): answered from the
     /// session's own subscribers (`SubscriberPeer::take_interest_of_record`), then by the planes
-    /// that read an Interest ([`Self::planes_of_record`]'s Interest arm).
+    /// that read an Interest (`Self::planes_of_record`'s Interest arm).
     #[inline(never)]
     #[cfg(wz_lent_records)]
     pub fn dispatch_interest_record<T: Storage>(

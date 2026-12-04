@@ -165,7 +165,7 @@ impl<K> fmt::Debug for Handle<K> {
 }
 
 /// A table's slots apart from its rows: how many it holds and where its live rows lie, read with
-/// one body for every table whatever its rows are ([`SlotMap::slots`]). A row is named by the bits
+/// one body for every table whatever its rows are ([`SlotsRef::slots`]). A row is named by the bits
 /// of its handle ([`Handle::to_bits`]), so a caller that reads tables of several kinds in one
 /// order names a row of any of them by one value.
 #[derive(Clone, Copy, Debug)]
@@ -189,7 +189,7 @@ impl Slots<'_> {
     }
 
     /// The rank among the live rows, in slot order, of the live row `row` names, `row` the bits
-    /// of its handle: [`SlotMap::rank_of`] of it. `None` when it names none.
+    /// of its handle: [`SlotsRef::rank_of`] of it. `None` when it names none.
     pub fn rank_of(self, row: NonZeroU32) -> Option<usize> {
         let handle = Handle::<()>::from_bits(row)?;
         let at = Core::find(self.meta, handle.place(), handle.generation, false)?;
@@ -197,7 +197,7 @@ impl Slots<'_> {
     }
 
     /// Whether a slot holds the row `row` names, `row` the bits of its handle, live or retired
-    /// while it is pinned: [`SlotMap::holds_slot`] of it.
+    /// while it is pinned: [`SlotsRef::holds_slot`] of it.
     pub fn holds(self, row: NonZeroU32) -> bool {
         Handle::<()>::from_bits(row).is_some_and(|handle| {
             Core::find(self.meta, handle.place(), handle.generation, true).is_some()
@@ -205,14 +205,14 @@ impl Slots<'_> {
     }
 
     /// The bits of the handle of the live row at `rank` in slot order: the row
-    /// [`SlotMap::nth_live`] finds.
+    /// [`SlotsRef::nth_live`] finds.
     pub fn nth_live(self, rank: usize) -> Option<NonZeroU32> {
         let (at, generation) = Core::nth_live(self.meta, rank)?;
         Handle::<()>::at(at, generation).map(Handle::to_bits)
     }
 }
 
-/// A row pinned by a call of what it owns: handed back to [`SlotMap::unpin`] when the call has
+/// A row pinned by a call of what it owns: handed back to [`SlotsMut::unpin`] when the call has
 /// returned. Not copied, so each pin is given back once.
 #[must_use = "a pinned row stays in its slot until it is unpinned"]
 pub struct Pinned<K> {
@@ -238,7 +238,7 @@ pub enum Removal<T> {
     /// The row left its slot and is handed back, for the caller to drop where it chooses.
     Taken(T),
     /// The row is pinned: it is retired, gone from every lookup, and the last
-    /// [`SlotMap::unpin`] hands it back.
+    /// [`SlotsMut::unpin`] hands it back.
     AfterCalls,
 }
 
@@ -262,13 +262,13 @@ impl<T> Removal<T> {
     }
 }
 
-/// What discarding a row did ([`SlotMap::discard`], [`Entry::discard`]).
+/// What discarding a row did ([`SlotsMut::discard`], [`Entry::discard`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Discarded {
     /// The row was dropped where it lay, and its slot is free.
     Now,
     /// The row is pinned: it is retired, gone from every lookup, and the last
-    /// [`SlotMap::unpin`] hands it back, as it hands back a row [`SlotMap::remove`] retired.
+    /// [`SlotsMut::unpin`] hands it back, as it hands back a row [`SlotsMut::remove`] retired.
     AfterCalls,
 }
 
@@ -610,7 +610,7 @@ impl ChainSlots {
 
     /// A slot for a row of `stride` bytes, held from now on and the last of no chain: off the free
     /// list, or else a slot added after the last, as every lent table adds one
-    /// ([`grow_lent_slot`]); `None`, counted, when the table holds every row it may. The row holds
+    /// (`grow_lent_slot`); `None`, counted, when the table holds every row it may. The row holds
     /// no item.
     #[inline(never)]
     pub fn take(self, stride: usize) -> Option<u16> {

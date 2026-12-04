@@ -5241,8 +5241,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// publisher declared for one node): stated once, when the entity is declared, before any of
     /// its writes. From then on the filter's answer and its listeners count what that node's face
     /// declared alone, and the filter keeps no plain way, which writes to every face
-    /// ([`Self::keep_write_filter_plain`]). Whether the tables hold the filter; one they do not
-    /// keeps nothing.
+    /// (`Self::keep_write_filter_plain`, with a heap). Whether the tables hold the filter; one
+    /// they do not keeps nothing.
     #[cfg(feature = "publish-statements")]
     pub fn address_write_filter(&self, filter: WriteFilterHandle, node: SessionZid) -> bool {
         let Some(row) = self
