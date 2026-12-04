@@ -34,7 +34,7 @@ use core::marker::PhantomData;
 use wz_session_core::group_locator::GroupLocator;
 
 use crate::erased_socket::HoldsSocket;
-use crate::ip_link::{PipeKind, PlacesLink};
+use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::BufferSource;
 use crate::session_drive::{
@@ -278,12 +278,9 @@ impl Reading {
 }
 
 /// The link over a pair of FIFOs, as a stack of the heap profile holds it: placed by the stack the
-/// unixpipe links wrap as one of its own ([`PlacesLink`]). Its socket's place is the pair of FIFOs
-/// `F` it runs over, which is all a link of the kind holds ([`crate::erased_socket`]).
-pub type PipeDriver<F, N> = StreamFlow<PipeStream<F>, <N as CountKind>::Flag>;
-
-/// The kind a unixpipe link over the FIFOs `F` is to the stack that places it.
-type PipeKindOf<F, N> = PipeKind<PipeDriver<F, N>>;
+/// unixpipe links wrap as its own stream link ([`PlacesStream`]), holding its FIFOs in the place
+/// `P` that stack states for every socket of its links ([`crate::erased_socket`]).
+pub type PipeDriver<P, N> = StreamFlow<P, <N as CountKind>::Flag>;
 
 /// What every unixpipe link of a [`UnixpipeLinks`] is given besides its FIFOs: the session's
 /// tables and cells when it lent them, the slots its frames are encoded into, and whether its
@@ -331,7 +328,7 @@ impl<N: CountKind> PipeShape<N> {
     where
         F: Fifo + 'static,
         N::Flag: HoldsSocket<PipeStream<F>>,
-        T: PlacesLink<PipeKindOf<F, N>, N>,
+        T: PlacesStream<N>,
     {
         let (rx, tx) = self
             .lent
@@ -375,8 +372,7 @@ pub struct UnixpipeDial<O: FifoOpen, T, N: CountKind = OneTask> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
-    UnixpipeDial<O, T, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -472,8 +468,8 @@ where
     }
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
-    PendingDial<T::Pump, N> for UnixpipeDial<O, T, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> PendingDial<T::Pump, N>
+    for UnixpipeDial<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -529,8 +525,7 @@ pub struct UnixpipeListener<O: FifoOpen, T, N: CountKind> {
     placing: PhantomData<fn() -> T>,
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
-    UnixpipeListener<O, T, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -599,8 +594,8 @@ where
     }
 }
 
-impl<O: FifoOpen, T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>, N: CountKind>
-    LinkListener<T::Pump, N> for UnixpipeListener<O, T, N>
+impl<O: FifoOpen, T: PlacesStream<N>, N: CountKind> LinkListener<T::Pump, N>
+    for UnixpipeListener<O, T, N>
 where
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
@@ -654,7 +649,7 @@ where
     O: FifoOpen,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
-    T: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N>,
+    T: PlacesStream<N>,
     N: CountKind,
 {
     fn poll(&mut self) -> Option<Result<OpenedLink<T::Pump, N>, LinkOpenError>> {
@@ -681,8 +676,8 @@ where
 /// The links of the stack `S` and unixpipe links beside them, over the FIFOs `O` opens: a
 /// `unixpipe/` locator is dialled and listened on here, any other is the stack's. Unixpipe links
 /// take their buffers and cells from what the session lends the stack, and are placed by the stack
-/// as one of its own links ([`PlacesLink`]). `N` is how the sessions they
-/// serve count the handles on a link, as `S`'s sessions do.
+/// as its own stream links ([`PlacesStream`]). `N` is how the sessions they serve count the
+/// handles on a link, as `S`'s sessions do.
 pub struct UnixpipeLinks<S, O, N: CountKind = OneTask> {
     links: S,
     opener: O,
@@ -743,13 +738,13 @@ impl<S, O: FifoOpen, N: CountKind> UnixpipeLinks<S, O, N> {
 
 impl<S, O, N: CountKind> SessionLinks<N> for UnixpipeLinks<S, O, N>
 where
-    S: PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N> + 'static,
+    S: PlacesStream<N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
 {
-    // A unixpipe link is one of the wrapped stack's own, placed by it: its set closed over the
-    // kind reads it with no table, an open one behind the link's tables.
+    // A unixpipe link is one of the wrapped stack's own stream links, placed by it: its set closed
+    // reads it with no table, an open one behind the link's tables.
     type Pump = S::Pump;
 
     type Dial = UnixpipeLinksDial<S::Dial, O, S, N>;
@@ -803,10 +798,9 @@ where
     // A stack that places its links on the heap has the unixpipe links placed there too.
     const LINK_CELL_BYTES: usize = match S::LINK_CELL_BYTES {
         0 => 0,
-        links => crate::link_cells::larger_cell(
-            links,
-            CellRc::<PipeDriver<<O as FifoOpen>::Fifo, N>>::cell_bytes(),
-        ),
+        links => {
+            crate::link_cells::larger_cell(links, CellRc::<PipeDriver<S::Place, N>>::cell_bytes())
+        }
     };
 
     fn lend_cells(&mut self, cells: N::Cells) {
@@ -876,33 +870,31 @@ where
     }
 }
 
-/// The links a stack wrapping these adds are placed by the stack these wrap, as these place their
-/// own.
-impl<K, S, O, N> PlacesLink<K, N> for UnixpipeLinks<S, O, N>
+/// The stream links a stack wrapping these makes are placed by the stack these wrap, as these
+/// place their own.
+impl<S, O, N> PlacesStream<N> for UnixpipeLinks<S, O, N>
 where
-    K: crate::ip_link::AddedKind,
-    S: PlacesLink<K, N> + PlacesLink<PipeKindOf<<O as FifoOpen>::Fifo, N>, N> + 'static,
+    S: PlacesStream<N> + 'static,
     O: FifoOpen + Clone + 'static,
     O::Fifo: 'static,
     <N as CountKind>::Flag: HoldsSocket<PipeStream<O::Fifo>>,
     N: CountKind,
 {
-    type Placed = <S as PlacesLink<K, N>>::Placed;
+    type Place = S::Place;
+    type Placed = S::Placed;
 
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+        make: impl FnOnce(
+            &mut core::mem::MaybeUninit<StreamFlow<S::Place, N::Flag>>,
+        ) -> &mut StreamFlow<S::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError> {
-        <S as PlacesLink<K, N>>::place(cells, fits, make)
-    }
-
-    fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
-        <S as PlacesLink<K, N>>::driver(placed)
+        S::place(cells, fits, make)
     }
 
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N> {
-        <S as PlacesLink<K, N>>::opened(placed)
+        S::opened(placed)
     }
 }
 
@@ -1105,7 +1097,7 @@ mod tests {
         }
     }
 
-    crate::ip_link::places_behind_tables!(NoLinks);
+    crate::ip_link::places_behind_tables!(NoLinks, PipeStream<TestFifo>);
 
     fn pipe(path: &str) -> Locator {
         Locator::Unixpipe(UnixpipeLocator {

@@ -274,11 +274,6 @@ pub(crate) struct QuerierState {
     /// `&querier->_encoding);  // it is safe to use alias`). Kept as it was moved in, and lent
     /// to each get that names none.
     encoding: Option<crate::encoding::OwnedEncoding>,
-    /// Cancels the gets this querier still has pending when it is undeclared, as pico's
-    /// `_z_unregister_pending_queries_from_querier` does. Every get takes it, unless the program
-    /// gave that get a token of its own. It lies in the querier's place, and each get's fan is
-    /// registered on it there.
-    cancel: CancellationToken,
     /// The links every get through it is limited to (`zext_declare_querier`'s `links`), which its
     /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
     #[cfg(feature = "switch-doors")]
@@ -350,18 +345,21 @@ pub struct z_moved_querier_t {
     pub(crate) _this: z_owned_querier_t,
 }
 
-/// Let go of a querier: its pending gets are cancelled, as pico's
-/// `_z_unregister_pending_queries_from_querier` does, and the release waits for their reply
-/// callbacks to finish and their closures to be dropped, as pico's `_z_sync_group_wait` does. The
-/// gets' closures are counted in the querier's place (`crate::object_slot::Answering`), which goes
-/// back with the last of the querier and them.
+/// Let go of a querier: every get it asked that is still pending is ended by the engine, the ones
+/// the program gave a token of their own among them, as pico's undeclaration ends its querier's
+/// pending queries by its id (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `_z_unregister_pending_queries_from_querier(_Z_RC_IN_VAL(&s), querier->_id);`), and the
+/// release returns once no call of them runs and their closures were dropped, unless it is made
+/// from inside a callback of the session (`SessionEngine::cancel_gets_of`). The gets' closures are
+/// counted in the querier's place (`crate::object_slot::Answering`), which goes back with the last
+/// of the querier and them.
 ///
 /// # Safety
 /// `h` must be a live handle a querier's slot was filled for, let go of once.
 unsafe fn free_querier(h: *mut c_void) {
     let state = h as *mut QuerierState;
-    (*state).cancel.cancel();
-    crate::object_slot::closures_of::<_, ()>(state).wait_none();
+    // The querier's place is the owner its gets were asked for (`source_of`).
+    entity_engine(state).cancel_gets_of(state.cast_const().cast(), true);
     // Its write filter and the listeners on it, then its key's record, before the state goes.
     (*state).entity.retract(entity_engine(state));
     crate::object_slot::retire_entity::<_, ()>(state);
@@ -530,7 +528,6 @@ unsafe fn declare_querier_at(
             addr_of_mut!((*at).record).write(crate::keyexpr::RecordKey::UNLENT);
             addr_of_mut!((*at).shape).write(shape);
             addr_of_mut!((*at).encoding).write(encoding);
-            CancellationToken::init_in(NonNull::new_unchecked(addr_of_mut!((*at).cancel)));
             #[cfg(feature = "switch-doors")]
             addr_of_mut!((*at).links).write(links);
         }
@@ -619,8 +616,9 @@ pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved
 }
 
 /// What a get through the querier `querier` names asks under: the querier's key, shape and
-/// encoding, and the program's token or else the querier's own, its closure counted in the
-/// querier, whose undeclaration waits for it and whose place stands until then.
+/// encoding, the program's token if it gave one, the querier's place as the owner the
+/// querier's undeclaration ends the get by, and the get's callback made of `closure`, which
+/// holds the querier's place until the closure's drop has run.
 ///
 /// pico checks the session first, then the write filter, and on either refusal runs the closure's
 /// `drop` (`z_querier_get_with_parameters_substr`, `should_proceed`): a closed session answers
@@ -633,13 +631,12 @@ pub(crate) unsafe fn moved_of(options: *mut z_querier_get_options_t) -> GetMoved
 /// `querier` is null or a live loaned querier.
 pub(crate) unsafe fn source_of<'a>(
     querier: *const z_loaned_querier_t,
-    closure: &mut crate::get::CReplyClosure,
+    closure: crate::get::CReplyClosure,
     token: &mut Option<Strong<CancellationToken>>,
 ) -> Result<GetSource<'a>, ZResult> {
     let Some(at) = handle_at::<z_loaned_querier_t, QuerierState>(querier) else {
         return Err(Z_ERR_NULL);
     };
-    crate::object_slot::count_in_entity::<_, (), _>(at, closure);
     // A live loaned querier names a live state in its place, whose lender holds the engine.
     let engine = entity_engine(at);
     let state = &*at;
@@ -649,12 +646,8 @@ pub(crate) unsafe fn source_of<'a>(
     if state.entity.filter.holds_back(engine) {
         return Err(Z_OK);
     }
-    let token = match token.take() {
-        Some(token) => TokenRef::shared(token),
-        // SAFETY: the querier's token lies in its place, which is not given back before
-        // `free_querier` has cancelled the token, and that waits for every fan on it.
-        None => unsafe { TokenRef::placed(&state.cancel) },
-    };
+    // Held last, once nothing is left to refuse the get, so no refusal has a hold to let go of.
+    let then = crate::object_slot::entity_let_go::<_, ()>(at);
     Ok(GetSource {
         engine,
         keyexpr: state.entity.keyexpr(),
@@ -663,8 +656,9 @@ pub(crate) unsafe fn source_of<'a>(
         // A get's own encoding wins; without one the value is sent with the encoding the
         // querier was declared with.
         fallback: state.encoding.as_ref(),
-        token: Some(token),
+        token: token.take().map(TokenRef::shared),
         asked_for: crate::get::GetFor {
+            owner: at.cast(),
             target_peer: None,
             filter: Some(state.entity.filter.id()),
             #[cfg(feature = "switch-doors")]
@@ -673,6 +667,7 @@ pub(crate) unsafe fn source_of<'a>(
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             ext: crate::get_end::GetExt::NONE,
         },
+        callback: crate::get::reply_callback(closure, Some(then)),
     })
 }
 

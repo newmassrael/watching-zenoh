@@ -60,8 +60,10 @@ use crate::{CoopConfig, CoopEngine};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link.
-pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
+/// form holds a link, and read as the one type the engine composes of them
+/// (`ComposedLinks::Closed`).
+pub(crate) type HostLinks =
+    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
 /// by their owner (`waited_by_owner`).
@@ -70,7 +72,9 @@ pub(crate) type PosixLinks = HostLinks;
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
 pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
+    wz_runtime_posix::links::PosixLinks::new(local, dial)
+        .counted_by::<crate::LinkCount>()
+        .closed()
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
@@ -667,7 +671,7 @@ fn run_router(
     let opened = links.open_acceptor(port).expect("bind the router's end");
     let _ = ready.send(());
     let stand_in = StandInSession::start(
-        opened,
+        wz_runtime_coop::ip_link::opened_behind_tables(opened),
         StandInNode {
             zid,
             whatami,
@@ -2164,6 +2168,7 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
 /// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
 /// staged now on the Router's epoch open, as one measured on another epoch would not be. The
 /// CONTROL is the chain, open when it is begun.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -3526,8 +3531,10 @@ struct WatchedUdp(PosixUdpSocket);
 impl DatagramSocket for WatchedUdp {
     type Error = PosixNetError;
 
-    fn bind(at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::bind(at).map(Self)
+    type Net = ();
+
+    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
+        PosixUdpSocket::bind(at).map(Self)
     }
 
     fn local(&self) -> std::net::SocketAddr {
@@ -3753,11 +3760,21 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
         }
     }
 
+    /// The host's links over the watched datagram socket, as the engine reads them.
+    type WatchedLinks = <IpLinks<
+        WatchedUdp,
+        PosixTcpDial,
+        wz_runtime_coop::stream_link::NoDial,
+        wz_runtime_coop::group_transport::NoGroups,
+        crate::LinkCount,
+    > as crate::ComposedLinks>::Closed;
+
     let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::open(
+    let engine = CoopEngine::<WatchedLinks, _>::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         StoppedClock,
         PosixEntropy,
         CoopConfig {
@@ -5404,9 +5421,12 @@ mod entity_tables;
 #[cfg(all(feature = "std", debug_assertions))]
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
-// role's.
-#[cfg(feature = "listen")]
+// role's, and a link's fragments rejoin in it.
+#[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
+#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+mod face_rejoin;
 #[cfg(all(
     feature = "listen",
     feature = "query",

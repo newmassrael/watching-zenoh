@@ -17,7 +17,7 @@
 //!    callback fires from the read task, the `drop` from teardown — never
 //!    concurrently).
 
-use wz_platform::os::{Condvar, Mutex};
+use wz_platform::os::Mutex;
 
 // The guard and the thread-crossing pointer are compiled by every library of the ABI for itself.
 mod boundary;
@@ -266,11 +266,9 @@ impl<C> CClosure<C> {
         (this.context.0, this.call, this.drop.take())
     }
 
-    /// Count this closure in `owner` until its `drop(context)` has run, so the owner waits for it
-    /// ([`OpenClosures::wait_none`]) and its place stands until then. A closure counted already
-    /// is left as it is.
+    /// Count this closure in `owner` until its `drop(context)` has run, so the owner's place
+    /// stands until then. A closure counted already is left as it is.
     #[cfg(any(
-        feature = "query",
         feature = "connectivity",
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event",
@@ -319,20 +317,17 @@ fn release(
 }
 
 /// How many closures an owner answers for are still held: counted up as each is adopted under the
-/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner waits
-/// until none is open, as zenoh-pico's close waits for the callbacks in flight
-/// (`_z_sync_group_wait`), with no latch and no allocation for each closure. It lies inline in
-/// the owner's place, which stands until the owner has let go of it and no closure is held
-/// (`CountIn`), so a closure let go of after its owner stopped waiting (a close made from
-/// inside a callback) still has its count to tell.
+/// owner ([`CClosure::count_in`]) and down as each runs its `drop(context)`, so the owner's place
+/// goes back with the last of the owner and them, with no latch and no allocation for each
+/// closure. It lies inline in the owner's place. Nothing waits on it: the wait for the calls in
+/// flight and their drops, zenoh-pico's `_z_sync_group_wait`, is the engine's one join, made by
+/// the undeclaration or the close the owner asks of it.
 ///
-/// Its lock and condition variable are a kernel's in a Zephyr image, which are made where they
-/// stay and never moved (`Self::init_at`); only a build whose lock is the host's makes one by
-/// value.
+/// Its lock is a kernel's in a Zephyr image, which is made where it stays and never moved
+/// (`Self::init_at`); only a build whose lock is the host's makes one by value.
 #[cfg_attr(any(test, feature = "engine-tokio"), derive(Default))]
 pub(crate) struct OpenClosures {
     state: Mutex<Open>,
-    none_open: Condvar,
 }
 
 /// The closures an owner's count holds, the keeps of its place ([`KeptIn`]), and whether the
@@ -352,8 +347,7 @@ impl Open {
 }
 
 impl OpenClosures {
-    /// A count with no closure held, made in `at` with its lock and condition variable made where
-    /// they stay.
+    /// A count with no closure held, made in `at` with its lock made where it stays.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
@@ -379,14 +373,10 @@ impl OpenClosures {
                 core::ptr::NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).state)),
                 |open| open.write(Open::default()),
             );
-            wz_platform::os::condvar_in(core::ptr::NonNull::new_unchecked(
-                core::ptr::addr_of_mut!((*at).none_open),
-            ));
         }
     }
 
-    /// One more held open here, or one more keep of the owner's place (`kept`), which no wait
-    /// waits for. The place must stand: its owner holds it, or, once the owner let go of it, a hold
+    /// One more held open here, or one more keep of the owner's place (`kept`). The place must stand: its owner holds it, or, once the owner let go of it, a hold
     /// or a keep counted before does (a background listener's place, which the session's table of
     /// listeners holds and its fan holds again for each call). One body, out of line, as every
     /// hold and keep reaches it, as every let-go reaches `CountIn::let_go`'s.
@@ -412,9 +402,6 @@ impl OpenClosures {
             state.kept = state.kept.saturating_sub(1);
         } else {
             state.held = state.held.saturating_sub(1);
-            // Every close is told, as a waiter may wait for fewer held rather than none
-            // ([`Self::wait_at_most`]).
-            self.none_open.notify_all();
         }
         state.unheld() && state.retired
     }
@@ -434,63 +421,43 @@ impl OpenClosures {
         state.retired = true;
         state.unheld()
     }
-
-    /// Block until no closure counted here is held, unless this thread is inside one of the
-    /// program's callbacks: that callback holds a closure, so waiting would wait for itself; the
-    /// closure is then released when the callback returns.
-    pub(crate) fn wait_none(&self) {
-        self.wait_at_most(0);
-    }
-
-    /// Block until at most `kept` are held here: the holds the caller has itself and lets go of
-    /// after, so it waits for every other one, closures among them, and not for its own. Returns
-    /// at once inside one of the program's callbacks, as [`Self::wait_none`] does.
-    pub(crate) fn wait_at_most(&self, kept: usize) {
-        if InCallback::here() {
-            return;
-        }
-        let mut state = self.state.lock();
-        while state.held > kept {
-            state = self.none_open.wait(state);
-        }
-    }
 }
 
-/// Marks the thread as running one of the program's callbacks until it is dropped; held across
-/// the C call at every site that makes one.
-pub(crate) struct InCallback {
-    // Held for its drop, which leaves the callback; never read.
-    _entered: callback_depth::Entered,
-}
+/// The program's callbacks, run with the calling thread marked as inside one for as long as each
+/// runs: what a question that names no session asks of the thread (an interface run in a
+/// callback, a supervision hook replaced from inside one, an advanced subscriber's miss listener
+/// retracted from inside one). Every thread is marked, however many run callbacks at once, so no
+/// callback is refused for want of room.
+pub(crate) struct InCallback;
 
 impl InCallback {
-    /// Mark the calling thread, or `None` when the build counts its callbacks in a table and
-    /// [`wz_session_core::caps::CALLBACK_THREADS`] other threads already run one: the caller then
-    /// does not call the program, since a callback run unmarked would wait for itself at a door
-    /// that waits for the program's callbacks.
-    pub(crate) fn enter() -> Option<Self> {
-        Some(Self {
-            _entered: callback_depth::enter()?,
-        })
+    /// Run `call` as one of the program's callbacks on the calling thread, marked until it
+    /// returns or unwinds; nested calls keep the mark of the outermost.
+    // Out of line: every site that calls the program would otherwise hold its own copy of the mark.
+    #[inline(never)]
+    pub(crate) fn run(call: &mut dyn FnMut()) {
+        callback_depth::within(call);
     }
 
     /// Whether the calling thread is inside one of the program's callbacks.
+    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
     pub(crate) fn here() -> bool {
         callback_depth::here()
     }
 }
 
-/// How many of the program's callbacks the library did not run because the table that marks the
-/// threads inside one was full (`InCallback::enter` answered `None`); 0 in the tokio engine's
-/// build, which marks every thread and so runs every callback.
+/// How many of the program's callbacks the library did not run: none in every build, as every
+/// form of the mark of the threads inside callbacks holds any number of them (a thread-local, a
+/// link in the thread's own frame, or one count where one thread calls the library), so a refusal
+/// is structurally absent. The door stays for the programs that read it.
 #[cfg(feature = "callbacks-refused")]
 #[no_mangle]
 pub extern "C" fn zext_callbacks_get_refused() -> usize {
-    callback_depth::refused()
+    0
 }
 
 /// How many of the program's callbacks each thread is running: a thread-local count in the tokio
-/// engine's build, which links `std` and whose callbacks are on the hot path of every delivery.
+/// engine's build, which links `std`.
 #[cfg(feature = "engine-tokio")]
 mod callback_depth {
     use core::cell::Cell;
@@ -499,406 +466,152 @@ mod callback_depth {
         static IN_CALLBACK: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// One callback of the calling thread, from [`enter`] to drop.
-    pub(super) struct Entered;
-
-    pub(super) fn enter() -> Option<Entered> {
+    pub(super) fn within(call: &mut dyn FnMut()) {
         IN_CALLBACK.with(|depth| depth.set(depth.get().saturating_add(1)));
-        Some(Entered)
+        let _entered = Entered;
+        call();
     }
 
+    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.with(|depth| depth.get()) > 0
     }
 
-    #[cfg(feature = "callbacks-refused")]
-    pub(super) fn refused() -> usize {
-        0
-    }
+    /// One callback of the calling thread, counted out as it drops, so one that unwinds is too.
+    struct Entered;
 
     impl Drop for Entered {
         fn drop(&mut self) {
-            // This callback entered, so the count is one or more.
+            // This callback was counted in, so the count is one or more.
             IN_CALLBACK.with(|depth| depth.set(depth.get().saturating_sub(1)));
         }
     }
 }
 
-/// How many of the program's callbacks each thread is running in a library without `std`: one entry for each
-/// thread in a callback, keyed by the thread's word, in a table of the process whose room is fixed
-/// by the build, because an MCU kernel gives a Rust image no thread-local storage and a session
-/// takes no heap after it opens. It is asked on every delivery, so it takes no lock: a thread
-/// claims a free entry with one compare-and-swap and is then the only one to write it until it
-/// frees it, and a thread looks for nothing but its own word, which only its own writes put in the
-/// table. Compiled for the host's tests too, so the table is run where the tests run.
-#[cfg(any(not(feature = "engine-tokio"), test))]
-mod callback_table {
+/// The threads inside the program's callbacks in a library without `std` and with threads: a set
+/// each thread is in for as long as its outermost callback runs, by its word while it is the only
+/// one and by a link in its own frame beside it, since an MCU kernel gives a Rust image no
+/// thread-local storage and a session takes no heap after it opens.
+#[cfg(all(not(feature = "engine-tokio"), feature = "multi-thread"))]
+mod callback_depth {
+    use wz_platform::os::ThreadSet;
+
+    static IN_CALLBACK: ThreadSet = ThreadSet::new();
+
+    pub(super) fn within(call: &mut dyn FnMut()) {
+        IN_CALLBACK.within(call);
+    }
+
+    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
+    pub(super) fn here() -> bool {
+        IN_CALLBACK.holds_current()
+    }
+}
+
+/// How deep the one thread that calls the library is inside the program's callbacks, in the
+/// single-threaded arm: the program calls from one thread at a time, as zenoh-pico's arm without
+/// threads asks, and no task of the library's runs a callback, so one count is every thread's.
+/// Read and written in two steps, with no read-modify-write a target without one would lack.
+#[cfg(all(not(feature = "engine-tokio"), not(feature = "multi-thread")))]
+mod callback_depth {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_platform::os;
-    #[cfg(feature = "multi-thread")]
-    use wz_session_core::caps;
+    static DEPTH: AtomicUsize = AtomicUsize::new(0);
 
-    /// The threads that may be inside callbacks at once: in the multi-threaded arm the read tasks
-    /// and the program's threads, as many as the build states.
-    #[cfg(feature = "multi-thread")]
-    const ROOM: usize = caps::CALLBACK_THREADS;
-    /// In the single-threaded arm the program calls the library from one thread at a time, as
-    /// zenoh-pico's arm without threads asks, and no task of the library's runs a callback, so one
-    /// thread at most is inside callbacks, however deep they nest.
-    #[cfg(not(feature = "multi-thread"))]
-    const ROOM: usize = 1;
-
-    static IN_CALLBACK: Threads<ROOM> = Threads::new();
-
-    /// What a free entry holds: no thread's word is 0.
-    const NO_THREAD: usize = 0;
-
-    /// The threads running one of the program's callbacks, and how many callbacks a thread past
-    /// the room did not run. Entries are claimed from the front, so a search ends at `used`, the
-    /// most entries ever claimed, rather than at the room.
-    pub(super) struct Threads<const N: usize> {
-        entries: [Entry; N],
-        used: AtomicUsize,
-        refused: AtomicUsize,
+    pub(super) fn within(call: &mut dyn FnMut()) {
+        DEPTH.store(
+            DEPTH.load(Ordering::Relaxed).saturating_add(1),
+            Ordering::Relaxed,
+        );
+        let _entered = Entered;
+        call();
     }
 
-    /// One thread inside callbacks: its word ([`os::current_word`]), [`NO_THREAD`] while the
-    /// entry is free, and how many callbacks it runs, nested, which only that thread touches.
-    struct Entry {
-        thread: AtomicUsize,
-        depth: AtomicUsize,
-    }
-
-    impl Entry {
-        const fn free() -> Self {
-            Self {
-                thread: AtomicUsize::new(NO_THREAD),
-                depth: AtomicUsize::new(0),
-            }
-        }
-
-        /// Take the entry for `thread`, one callback counted, if it is free.
-        fn claim(&self, thread: usize) -> bool {
-            // The load first, so an entry another thread holds is passed by without a locked
-            // operation. Acquire: the thread that freed the entry wrote its depth before it let go.
-            if self.thread.load(Ordering::Relaxed) != NO_THREAD
-                || self
-                    .thread
-                    .compare_exchange(NO_THREAD, thread, Ordering::Acquire, Ordering::Relaxed)
-                    .is_err()
-            {
-                return false;
-            }
-            self.depth.store(1, Ordering::Relaxed);
-            true
-        }
-    }
-
-    impl<const N: usize> Threads<N> {
-        pub(super) const fn new() -> Self {
-            Self {
-                entries: [const { Entry::free() }; N],
-                used: AtomicUsize::new(0),
-                refused: AtomicUsize::new(0),
-            }
-        }
-
-        /// Count one more callback of `thread`: the entry that counts it, or `None`, counting
-        /// nothing but the refusal, when `thread` runs none yet and `N` others do.
-        pub(super) fn enter(&self, thread: usize) -> Option<usize> {
-            if let Some((at, entry)) = self.held_by(thread) {
-                let depth = entry.depth.load(Ordering::Relaxed);
-                entry
-                    .depth
-                    .store(depth.saturating_add(1), Ordering::Relaxed);
-                return Some(at);
-            }
-            let claimed = self.claim(thread);
-            if claimed.is_none() {
-                // Saturating, so the program never reads fewer than were refused.
-                let _ =
-                    self.refused
-                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |refused| {
-                            refused.checked_add(1)
-                        });
-            }
-            claimed
-        }
-
-        /// A free entry claimed for `thread`: the first free one among those claimed before, or
-        /// else the next one past them, none past the room.
-        fn claim(&self, thread: usize) -> Option<usize> {
-            if N == 1 {
-                // A table of one entry has no entries past those claimed to count: its one entry
-                // is free or another thread's.
-                return self.entries.first()?.claim(thread).then_some(0);
-            }
-            loop {
-                let used = self.used.load(Ordering::Relaxed);
-                if let Some(at) = self
-                    .entries
-                    .iter()
-                    .take(used)
-                    .position(|entry| entry.claim(thread))
-                {
-                    return Some(at);
-                }
-                let at = self
-                    .used
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                        used.checked_add(1).filter(|&next| next <= N)
-                    })
-                    .ok()?;
-                if self.entries.get(at)?.claim(thread) {
-                    return Some(at);
-                }
-                // The entry is searched from the moment `used` passes it, so another thread
-                // claimed it first: look again.
-            }
-        }
-
-        #[cfg(any(feature = "callbacks-refused", test))]
-        pub(super) fn refused(&self) -> usize {
-            self.refused.load(Ordering::Relaxed)
-        }
-
-        pub(super) fn here(&self, thread: usize) -> bool {
-            self.held_by(thread).is_some()
-        }
-
-        /// The entry `thread` holds. Relaxed: a thread looks for its own word, which it wrote
-        /// itself, below a `used` it reads no lower than when it claimed the entry.
-        fn held_by(&self, thread: usize) -> Option<(usize, &Entry)> {
-            // A table of one entry is read whether claimed or not: a free entry holds no thread's
-            // word.
-            let used = if N == 1 {
-                1
-            } else {
-                self.used.load(Ordering::Relaxed)
-            };
-            self.entries
-                .iter()
-                .take(used)
-                .enumerate()
-                .find(|(_, entry)| entry.thread.load(Ordering::Relaxed) == thread)
-        }
-
-        /// Count one callback less in the entry at `at`, which [`Self::enter`] gave the calling
-        /// thread; the entry is freed with its last.
-        pub(super) fn leave(&self, at: usize) {
-            let Some(entry) = self.entries.get(at) else {
-                return;
-            };
-            match entry.depth.load(Ordering::Relaxed).checked_sub(1) {
-                Some(rest) if rest > 0 => entry.depth.store(rest, Ordering::Relaxed),
-                // Release: the thread that claims the entry next writes its depth after this one.
-                _ => entry.thread.store(NO_THREAD, Ordering::Release),
-            }
-        }
-    }
-
-    /// One callback of the calling thread, from [`enter`] to drop: the entry that counts it.
-    pub(super) struct Entered {
-        at: usize,
-    }
-
-    // Out of line, as `here` and the drop are: every door that calls into C or waits for a
-    // callback would otherwise hold its own copy of the search.
-    #[inline(never)]
-    pub(super) fn enter() -> Option<Entered> {
-        // Built only once counted: an `Entered` dropped leaves the table.
-        let at = IN_CALLBACK.enter(os::current_word())?;
-        Some(Entered { at })
-    }
-
-    #[inline(never)]
+    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
     pub(super) fn here() -> bool {
-        IN_CALLBACK.here(os::current_word())
+        DEPTH.load(Ordering::Relaxed) > 0
     }
 
-    #[cfg(any(feature = "callbacks-refused", test))]
-    pub(super) fn refused() -> usize {
-        IN_CALLBACK.refused()
-    }
+    /// One callback of the thread, counted out as it drops, so one that unwinds is too.
+    struct Entered;
 
     impl Drop for Entered {
-        #[inline(never)]
         fn drop(&mut self) {
-            IN_CALLBACK.leave(self.at);
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::{Ordering, Threads};
-
-        #[test]
-        fn the_refused_count_stops_at_its_largest() {
-            let threads = Threads::<0>::new();
-            threads.refused.store(usize::MAX - 1, Ordering::Relaxed);
-            assert!(threads.enter(1).is_none(), "a table of no room refuses");
-            assert_eq!(threads.refused(), usize::MAX);
-            assert!(threads.enter(1).is_none());
-            assert_eq!(
-                threads.refused(),
-                usize::MAX,
-                "the count stays at its largest rather than going back to 0"
+            DEPTH.store(
+                DEPTH.load(Ordering::Relaxed).saturating_sub(1),
+                Ordering::Relaxed,
             );
         }
     }
 }
 
-#[cfg(not(feature = "engine-tokio"))]
-use callback_table as callback_depth;
-
 #[cfg(test)]
 mod tests {
-    use super::callback_table;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use super::InCallback;
 
+    /// A callback marks its own thread, nested callbacks keep the mark of the outermost, and the
+    /// mark ends with it; another thread is in no callback. Turned red by a mark ended by a nested
+    /// callback, or a mark another thread reads.
     #[test]
-    fn the_callback_table_counts_each_thread_on_its_own() {
-        assert!(!callback_table::here());
-        let outer = callback_table::enter().expect("the table has room for this thread");
-        let inner = callback_table::enter().expect("a nested callback takes no more room");
-        assert!(callback_table::here());
-        let elsewhere = std::thread::spawn(callback_table::here)
-            .join()
-            .expect("the probe thread ends");
-        assert!(!elsewhere, "another thread is in no callback");
-        drop(inner);
-        assert!(callback_table::here(), "the outer callback still runs");
-        drop(outer);
-        assert!(!callback_table::here());
-        assert_eq!(callback_table::refused(), 0, "no callback was refused");
+    fn a_callback_marks_its_thread_until_the_outermost_returns() {
+        assert!(!InCallback::here());
+        InCallback::run(&mut || {
+            assert!(InCallback::here(), "the callback is marked");
+            InCallback::run(&mut || assert!(InCallback::here(), "and a nested one"));
+            assert!(InCallback::here(), "the outer callback still runs");
+            #[cfg(any(feature = "engine-tokio", feature = "multi-thread"))]
+            {
+                let elsewhere = std::thread::spawn(InCallback::here)
+                    .join()
+                    .expect("the probe thread ends");
+                assert!(!elsewhere, "another thread is in no callback");
+            }
+        });
+        assert!(!InCallback::here(), "the mark ends with the callback");
     }
 
-    /// The door answers the count of the build's own marking of threads in callbacks: a build
-    /// with std (the tokio engine's, which keeps the count in thread-local storage) marks every
-    /// thread, so it refuses none, however many callbacks run at once.
-    #[cfg(all(feature = "engine-tokio", feature = "callbacks-refused"))]
+    /// A callback that unwinds ends its mark all the same. Turned red by a mark counted out only
+    /// on a normal return.
     #[test]
-    fn the_refused_callbacks_door_answers_none_in_a_build_with_std() {
-        let entered: std::vec::Vec<_> = (0..4).map(|_| super::callback_depth::enter()).collect();
-        assert!(
-            entered.iter().all(Option::is_some),
-            "every callback entered"
-        );
-        assert_eq!(super::zext_callbacks_get_refused(), 0);
-        drop(entered);
-        assert_eq!(super::zext_callbacks_get_refused(), 0);
+    fn a_callback_that_unwinds_ends_its_mark() {
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            InCallback::run(&mut || panic!("a callback that unwinds"));
+        }));
+        assert!(unwound.is_err(), "CONTROL: the callback unwound");
+        assert!(!InCallback::here());
     }
 
+    /// More threads inside callbacks at once than the build's `CALLBACK_THREADS` states are each
+    /// marked on their own, and the door that counts refused callbacks answers none. Turned red by
+    /// a mark of fixed room, which refuses or misses the thread past it.
+    #[cfg(any(feature = "engine-tokio", feature = "multi-thread"))]
     #[test]
-    fn a_full_callback_table_refuses_a_new_thread_and_takes_a_nested_callback() {
-        let threads = callback_table::Threads::<2>::new();
-        let one = threads
-            .enter(1)
-            .expect("the first thread takes the first entry");
-        let two = threads
-            .enter(2)
-            .expect("the second thread takes the second");
-        assert_eq!((one, two), (0, 1), "entries are claimed from the front");
-        assert!(
-            threads.enter(3).is_none(),
-            "a third thread is refused while two run callbacks"
-        );
-        assert!(!threads.here(3), "the refused thread is not counted");
-        assert_eq!(threads.refused(), 1, "the callback not run is counted");
-        let nested = threads
-            .enter(1)
-            .expect("a nested callback takes no entry of its own");
-        assert_eq!(
-            nested, one,
-            "a nested callback counts in its thread's entry"
-        );
-        threads.leave(nested);
-        assert!(threads.here(1), "the outer callback still runs");
-        threads.leave(one);
-        assert!(!threads.here(1));
-        assert!(threads.here(2), "the other thread keeps its entry");
-        let three = threads
-            .enter(3)
-            .expect("the entry let go of takes the refused thread");
-        assert_eq!(three, one, "the freed entry is claimed before any past it");
-        assert!(threads.here(3));
-        assert_eq!(threads.refused(), 1, "nothing more was refused");
-    }
-
-    /// A table of one entry, the single-threaded build's: the thread that claims it counts its
-    /// nested callbacks there, another thread is refused and counted until it is let go of, and
-    /// then claims it. Turned red by a one-entry claim that takes an entry another thread holds,
-    /// or a lookup that finds a thread in an entry it does not hold.
-    #[test]
-    fn a_table_of_one_entry_takes_one_thread_at_a_time() {
-        let threads = callback_table::Threads::<1>::new();
-        assert!(!threads.here(1), "no thread is in the free entry");
-        let one = threads
-            .enter(1)
-            .expect("the first thread takes the one entry");
-        assert_eq!(one, 0);
-        assert!(
-            threads.enter(2).is_none(),
-            "a second thread is refused while the first runs a callback"
-        );
-        assert!(!threads.here(2), "the refused thread is not counted");
-        assert_eq!(threads.refused(), 1);
-        let nested = threads
-            .enter(1)
-            .expect("a nested callback takes no entry of its own");
-        assert_eq!(nested, one);
-        threads.leave(nested);
-        assert!(threads.here(1), "the outer callback still runs");
-        threads.leave(one);
-        assert!(!threads.here(1));
-        assert_eq!(
-            threads.enter(2),
-            Some(0),
-            "the entry let go of takes the next thread"
-        );
-        assert!(threads.here(2) && !threads.here(1));
-        assert_eq!(threads.refused(), 1, "nothing more was refused");
-    }
-
-    /// Threads entering and leaving at once, more of them than the table has room for: each finds
-    /// its own entry and no other's, a nested callback is never refused, and every callback either
-    /// ran or is counted refused.
-    #[test]
-    fn threads_entering_at_once_each_keep_an_entry_of_their_own() {
-        const THREADS: usize = 6;
-        const ROUNDS: usize = 2_000;
-        let table = callback_table::Threads::<4>::new();
-        let ran = AtomicUsize::new(0);
+    fn more_threads_than_callback_threads_are_each_marked_and_none_refused() {
+        let threads = wz_session_core::caps::CALLBACK_THREADS + 2;
+        let inside = std::sync::Barrier::new(threads);
+        let marked = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for word in 1..=THREADS {
-                let (table, ran) = (&table, &ran);
+            for _ in 0..threads {
+                let (inside, marked) = (&inside, &marked);
                 scope.spawn(move || {
-                    for _ in 0..ROUNDS {
-                        let Some(outer) = table.enter(word) else {
-                            assert!(!table.here(word), "a refused thread is not counted");
-                            continue;
-                        };
-                        ran.fetch_add(1, Ordering::Relaxed);
-                        assert!(table.here(word), "the thread finds its entry");
-                        let inner = table
-                            .enter(word)
-                            .expect("a nested callback is never refused");
-                        assert_eq!(inner, outer, "a nested callback counts in the same entry");
-                        table.leave(inner);
-                        assert!(table.here(word), "the outer callback still runs");
-                        table.leave(outer);
-                        assert!(!table.here(word), "the thread left its last callback");
-                    }
+                    InCallback::run(&mut || {
+                        inside.wait();
+                        if InCallback::here() {
+                            marked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        inside.wait();
+                    });
+                    assert!(!InCallback::here(), "each mark ends with its callback");
                 });
             }
         });
         assert_eq!(
-            ran.load(Ordering::Relaxed) + table.refused(),
-            THREADS * ROUNDS,
-            "every callback ran or was counted refused"
+            marked.load(std::sync::atomic::Ordering::Relaxed),
+            threads,
+            "every thread ran its callback marked"
         );
-        assert!((1..=THREADS).all(|word| !table.here(word)));
+        #[cfg(feature = "callbacks-refused")]
+        assert_eq!(super::zext_callbacks_get_refused(), 0);
     }
 }
 
@@ -973,7 +686,7 @@ mod closure_tests {
             !open.uncount_one(false),
             "CONTROL: the owner still holds its place"
         );
-        open.wait_none();
+        assert_eq!(open.state.lock().held, 0, "its release let it go");
         assert!(open.retire(), "an empty count's owner gives its place back");
         // SAFETY: the count was made in `place` and nothing borrows it past here.
         unsafe { place.assume_init_drop() };
@@ -996,7 +709,6 @@ mod closure_tests {
         drop(first);
         drop(second);
         assert_eq!(held(&owner), 0);
-        owner.open.wait_none();
         assert_eq!(dropped.load(Ordering::SeqCst), 3, "every drop ran");
         assert_eq!(
             owner.given_back.load(Ordering::SeqCst),
@@ -1041,62 +753,6 @@ mod closure_tests {
             owner.given_back.load(Ordering::SeqCst),
             0,
             "the closure, let go of before its owner, gave nothing back"
-        );
-    }
-
-    /// A wait returns once the last closure counted is let go of on another thread.
-    #[test]
-    fn a_wait_returns_when_the_last_closure_goes() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        let owner = std::sync::Arc::new(Owner::default());
-        let mut held_closure = closure(&DROPPED);
-        held_closure.count_in(owner_of(&owner));
-        let kept = std::sync::Arc::clone(&owner);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(held_closure);
-            drop(kept);
-        });
-        owner.open.wait_none();
-        assert_eq!(
-            DROPPED.load(Ordering::SeqCst),
-            1,
-            "the wait outlasted the drop"
-        );
-        release.join().expect("the releasing thread ends");
-    }
-
-    /// A wait for all but the waiter's own hold returns once the other closure is let go of on
-    /// another thread, and leaves that hold counted. Turned red by a close that tells a waiter
-    /// only when none is held, which leaves this wait waiting on its own hold.
-    #[test]
-    fn a_wait_for_all_but_its_own_hold_returns_when_the_others_go() {
-        static DROPPED: AtomicUsize = AtomicUsize::new(0);
-        let owner = std::sync::Arc::new(Owner::default());
-        let own = owner_of(&owner).hold();
-        let mut other = closure(&DROPPED);
-        other.count_in(owner_of(&owner));
-        assert_eq!(held(&owner), 2);
-        let kept = std::sync::Arc::clone(&owner);
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            drop(other);
-            drop(kept);
-        });
-        owner.open.wait_at_most(1);
-        assert_eq!(
-            DROPPED.load(Ordering::SeqCst),
-            1,
-            "the wait outlasted the other closure's drop"
-        );
-        assert_eq!(held(&owner), 1, "the waiter's own hold is still counted");
-        release.join().expect("the releasing thread ends");
-        drop(own);
-        assert_eq!(held(&owner), 0);
-        assert_eq!(
-            owner.given_back.load(Ordering::SeqCst),
-            0,
-            "an owner still held keeps its place"
         );
     }
 

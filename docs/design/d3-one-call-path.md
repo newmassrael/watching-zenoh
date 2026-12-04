@@ -408,7 +408,7 @@ is the ABI's own and which zenoh-pico has too (3.6).
 | G1 | a second engine behind the doors | the tokio C libraries until P5 | `SessionApi`, a type parameter of the doors instantiated once, each method `#[inline(always)]` forwarding to L3's inherent one (4.2) | `cfg(feature = "engine-tokio")`, refused beside `os-host` / `os-zephyr` by `src/lib.rs`; P5 deletes it (D3-9) | `TOKIO_ENGINE` (held today); new `as [a-z_:]*SessionApi>::`: an out-of-line forwarder is a body the trait costs, and none may exist; new `as wz_capi_port::`: no port trait has a body in the image (D3-8) | `capic-client` requires `TOKIO_ENGINE` today; a case that links a port trait body is the second pattern's control until P5 (D3-0 reads which); after D3-8 and P5 none, and the patterns move to `REMOVED` |
 | G2 | callbacks of one shape shared by several ABIs (the erased sinks) | the Rust ABI, the zenoh-c ABI, the tokio engine | L3's `AbiCallbacks`: `Session<A>`'s callback column is `A`'s types; the erased set is one `A` | the type parameter: the pico library instantiates `Session<PicoCallbacks>` alone (D3-3) | new `wz_capi_port::(query::)?(SubscriberSink\|QueryableSink\|LivelinessSink\|MatchingSink\|ReplyCallback\|PlainCallback)\b`, path-qualified because `wz-session-core` and `wz-capi-core` hold namesakes; if D3-3 moves the shared set to another crate the pattern follows it in that commit | a case of the Rust or zenoh-c ABI that D3-0 reads a body of the pattern in; else a `CONTROL_PENDING` row saying why |
 | G3 | where the join of an undeclaration lives (K1, every build's contract) | every preset | L3's one join (D1.6) | not cut: the join is zenoh-pico's; what goes is the door's second copy of it | the door's own wait (`wz_capi_pico::ffi` `wait_none`, `wait_at_most`) leaves the source in every build and goes to `REMOVED` in D3-10, path-qualified | none (removed) |
-| G4 | the per-thread registry that knows a thread's own call (K5's detection) | the multi-threaded arm, where several threads deliver and call | `ffi::callback_table`, behind the hook L3's join asks (D1.6) | `multi-thread` (the single-threaded and cooperative arms know their own call by the session's one-byte delivering mark); `zext_callbacks_refused` by the `zext` interface door's features | `wz_capi_pico::ffi::callback_table::` and the export `zext_callbacks_refused` in `pico-client-coop-nostd` (single-threaded; its pinned export count falls by one); `zext_callbacks_refused` in `pico-api-coop-nostd`, which builds no `zext` door | the registry: `pico-api-coop-nostd` (multi-threaded, `THREADED` required); the export: a case with a `zext` door (`host-peer-ext`'s) |
+| G4 | the mark of a thread inside one of the program's callbacks (the questions with no session: the exported `zext_interface_run_in_callback`, the supervision hook's replacement, the advanced plane's miss callbacks, the door's wait until this step) | every arm | `InCallback::run` around each call of the program, with no room (D1.6b, `0cab4c23a0`): a thread-local where `std` is linked, `wz_platform::os::ThreadSet` (the owner's word and links in the threads' own frames) without `std` and with threads, one count in the single-threaded arm; an undeclaration's own call is the engine's `Deliveries`' answer, not this mark | `multi-thread` chooses the form; `zext_callbacks_refused` by the `zext` interface door's features, answering 0 in every build | `wz_capi_pico::ffi::callback_table::` in every case (D1.6b took it out); `zext_callbacks_refused` in `pico-api-coop-nostd`, which builds no `zext` door | the frame-linked set: `pico-api-coop-nostd` (multi-threaded, `THREADED` required); the export: a case with a `zext` door (`host-peer-ext`'s) |
 
 What D3 removes rather than keeps (the port's second holders and second steps, section 2's tables) is no
 generality any preset uses, so it has no switch: each name goes into the gate's `REMOVED` table in the
@@ -456,7 +456,7 @@ are proposed as rows of `docs/c-abi-migration/contract-switches.md` where they a
 | K2 | a stale handle is refused | the session's weak upgrade only (`Z_FEATURE_SESSION_CHECK`) | generation-checked (C30) | unchanged; the door checks the generation once (3.4) | C30, already the owner's row |
 | K3 | a refused declaration drops the closure once | yes (`_z_subscription_clear` on each error arm) | yes, by the port's sink drop | yes, by L3, once | none: equal |
 | K4 | a callback may call the session, from any thread | yes in the threaded build (callbacks called outside the mutex) | yes | yes | none: equal |
-| K5 | the library knows which threads run a callback (`ffi::callback_table`, 668 B `enter` in the twin) and offers `zext_interface_run_in_callback` | no such registry | compiled into every build with callbacks | the self case (an undeclaration from inside the entity's own callback returns, its row ended by that call's end) kept in every build; what the build chooses is how the calling thread's own call is known: the per-thread registry in the multi-threaded arm, the session's one-byte delivering mark in the single-threaded and cooperative arms (one thread delivers there), never a table; `zext_callbacks_refused` exported only where the `zext` interface door is built | **none: every build** (ruling of 12-02, 11.2): zenoh-pico's self-undeclare deadlocks (threads) or errs (one thread), a defect and not a contract, as `contract-switches.md` C68 rules of a hazard; the proposed `callback-thread-registry` is withdrawn. The detection form follows `multi-thread` (zenoh-pico's `Z_FEATURE_MULTI_THREAD`), and each form's size is an acceptance row of the step that builds it |
+| K5 | the library knows which threads run a callback (`ffi::callback_table` until D1.6b, 668 B `enter` in the twin; since D1.6b a mark with no room, `InCallback::run`) and offers `zext_interface_run_in_callback` | no such registry | compiled into every build with callbacks | the self case (an undeclaration from inside the entity's own callback returns, its row ended by that call's end) kept in every build; what the build chooses is how the calling thread's own call is known: for an undeclaration, the engine's `Deliveries` (the owner's word and frame links with threads, one byte without); for the questions with no session, the door's mark (G4), never a table of fixed room; `zext_callbacks_refused` exported only where the `zext` interface door is built | **none: every build** (ruling of 12-02, 11.2): zenoh-pico's self-undeclare deadlocks (threads) or errs (one thread), a defect and not a contract, as `contract-switches.md` C68 rules of a hazard; the proposed `callback-thread-registry` is withdrawn. The detection form follows `multi-thread` (zenoh-pico's `Z_FEATURE_MULTI_THREAD`), and each form's size is an acceptance row of the step that builds it |
 | K6 | the advanced plane is one neutral host over both engines (C20) | the plane calls the library's own doors | yes, over the port | unchanged until U4 | C20, the owner's row |
 | K7 | the pico ABI runs on the tokio engine (`engine-tokio`) | n/a | yes, through the trait | through the contract trait until P5 | P5 deletes it; no switch |
 
@@ -481,7 +481,7 @@ line whose undoing turns a test red. Order follows dependencies; steps in one ro
 | **D3-7** | The platform out of the port: `os`, `sync`, `tls_material` to L0 (`wz-platform`), `time_base` to `wz-node-time`, `runtime_limits` to L3's `process_limits` (11.3) | none | 0 (structure) |
 | **D3-8** | The doors over `SessionApi`: the contract crate holds the one trait, the doors are generic over it, the pico release instantiates it with the cooperative session; `impl SessionEngine/KeyHolds/Tickers/SessionDrive for CoopEngine` go | D3-2 to D3-6 | -3 to -8 KB / -1 to -3 KB (the read-back halves of the 17 / 11 engine bodies) |
 | **D3-9** | With P5: the tokio engine path of the C libraries deleted; the contract trait leaves the pico crate graph | P5's preconditions | 0 in the image; the tokio legs leave the tests |
-| **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection behind the hook D1.6 declares, the registry in the multi-threaded arm and the delivering mark in the others; `zext_callbacks_refused` behind the `zext` door's features | D1.6 | the client: the registry and one export out, a byte of mark in; the api twin: to measure |
+| **D3-10** | The door's wait goes (to `REMOVED`): the join is L3's one path (D1.6); the self case's detection is the engine's `Deliveries`, and the door's mark of a thread in a callback has no room since D1.6b (G4); `zext_callbacks_refused` behind the `zext` door's features, answering 0 | D1.6 | the client: the table went with D1.6b, the wait to measure; the api twin: to measure |
 
 The doc amendments of section 8 land with D3-0, before code. Each step's absence patterns (4.3) land in
 the step's own commit, so criterion 9 judges the step by the claim it makes.
@@ -816,12 +816,12 @@ that waits on another lane, read again against that tree:
 | D3-2 | the entity relation's insert (`d9-entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
 | D3-3 | D5 laying out L3's rows | not on main: the region is still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked |
 | D3-4 | U6-3b (the query row) | landed: one row table per session (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHold {`), `FinalStage` deleted (`aed019d8b6`), a kept query answered under its caller's keep (`b718fc21f7`) | unblocked; its scope is open (below) |
-| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the observer's two drains (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`), `Onward` and `keep_reply_copy` stand | blocked |
+| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) and its get place stand. The observer's drains are the answering side's, not the get's, and the cooperative engine reaches none of them (`receive-one-reader.md` 8.8) | blocked |
 | D3-6 | D5.2 | not on main (as D3-3) | blocked |
 | D3-7 | the coordinator's placement | landed as placed (`cb6120cc85`, `97a99d0066`): `wz-platform` holds `os`, `sync`, `tls_material` and the stand-ins, `time_base` is `wz-node-time`'s, `process_limits` is the session core's, and the port re-exports none of them | done |
 | D3-8 | D3-2 to D3-6 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | P5's preconditions | not met | blocked |
-| D3-10 | D1.6 | D1 is not on main (its branch is at D1.5); the door's wait and the registry stand (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`, @ `mod callback_table {`) | blocked |
+| D3-10 | D1.6 | D1.6b on D1's branch (`0cab4c23a0`): the table is gone, the door's wait stands (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`); D1.6a, L3's one join, is not in | blocked |
 
 **D3-4's scope.** Section 6 gives D3-4 one precondition, U6-3b, which has landed. Three facts of the tree
 bear on how much the step changes:
@@ -855,10 +855,10 @@ them (section 6.2). Every step left waits on a lane that is still not on main:
 |---|---|---|
 | D3-2 | no entity relation in the tree (no note under `docs/design`, no code) | no code, as ruled |
 | D3-3, D3-6 | the region still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked on D5 |
-| D3-5 | no `GetFacts`; the observer's drain (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`) and the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stand | blocked on U2 G1, U6-2 |
+| D3-5 | no `GetFacts`; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stands | blocked on U2 G1, U6-2 |
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | P5's preconditions not met | blocked |
-| D3-10 | the door's wait and registry stand (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`, @ `mod callback_table {`) | blocked on D1.6 |
+| D3-10 | the door's wait stands (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`); the table went with D1.6b (`0cab4c23a0`) | blocked on D1.6a |
 
 ### 11.6 D3-2 re-read after lane D9 (main `3e8febb7e2`)
 
@@ -877,3 +877,23 @@ table operation; every other form read +928 to +2,032 B. With the relation refus
 does not rise, so it stays without code. It comes back only with a declaration path that is one table
 operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
 image rises. D3-8, which needs D3-2, stays blocked with it.
+
+### 11.7 D3-10: the door's wait goes, the engine is the one eye
+
+The door's count of closures (`wz_capi_pico::ffi` `OpenClosures`) stays only as what gives an owner's
+place back; its wait (`wait_none`, `wait_at_most`) is gone and listed in `REMOVED`. Three windows were
+seen by that wait alone, and each is now the engine's: a get's last call or end on another thread at a
+querier's undeclaration or a close (the get is ended by its owner, `SessionEngine::cancel_gets_of`, and
+the querier's gets are its own, as zenoh-pico's `_z_unregister_pending_queries_from_querier`); a
+column's let-go deferred behind a delivery in flight on another thread; and a job's let-go run where the
+job's runner lets it go. The undeclaration or close that let them go joins them last
+(`SessionEngine::join_let_gos`), which, as D1.6's join, returns at once from inside a delivery.
+
+The join waits for every let-go the engine owes, not only the entity's: a count of them, with no list,
+is what keeps it a word. It can therefore wait past its own entity's let-goes, for those of another
+entity whose last call or deferred delivery is running on another thread at that moment. That wait is
+bounded by the calls running on other threads: a let-go is owed only by such a call, and is paid as
+the call returns, so the join returns the first moment none is running that owes one, and never waits
+for the program's order or for a thread that runs no call. A call that begins on another thread while
+the join waits, and owes a let-go, holds it for as long as that call runs. It never waits from inside
+a delivery, where the call being waited for could be the caller's own.

@@ -1454,7 +1454,7 @@ mod tests {
     mod replies {
         use super::*;
         use crate::get::{
-            fire_reply, z_closure_reply_drop, z_closure_reply_move, z_owned_closure_reply_t,
+            reply_callback, z_closure_reply_drop, z_closure_reply_move, z_owned_closure_reply_t,
             z_owned_reply_t, z_reply_drop, z_reply_loan, z_reply_move, z_reply_ok, CReplyClosure,
         };
         use wz_session_core::reply_sink::{ReplyKind, ReplyView};
@@ -1584,7 +1584,7 @@ mod tests {
             payload: &[u8],
         ) {
             let closure = CReplyClosure::uncounted(context as *mut c_void, call, None);
-            fire_reply(&closure, &Reply { payload });
+            reply_callback(closure, None).call(&Reply { payload });
         }
 
         /// The payload of a received reply, which is dropped; `None` for the null one.

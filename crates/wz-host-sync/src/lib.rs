@@ -63,8 +63,8 @@ extern crate std;
 mod raw;
 pub use raw::{ConstRawMutex, Flag, RawMutex};
 
-/// The lock the typed forms take by default ([`in_place::Mutex`]), the process's section and a
-/// condition variable's waits: on a POSIX or Windows host the word the host's waiters sleep on
+/// The lock the typed forms take by default ([`in_place::Mutex`]) and a condition variable's
+/// waits: on a POSIX or Windows host the word the host's waiters sleep on
 /// (`RawLock`); in a build of one thread, or a build with no host, which starts no thread and so
 /// has no other thread to keep out, the flag ([`Flag`]).
 pub type HostLock = host_lock::Body;
@@ -460,70 +460,6 @@ unsafe impl ConstRawMutex for RawLock {
     const INIT: Self = Self::new();
 }
 
-/// A [`HostLock`] its holder may take again: the lock, the thread that holds it and how deep that
-/// thread is in it. What a process's one critical section is made of ([`process_section`]).
-#[cfg(any(unix, windows))]
-pub struct ReentrantRawLock {
-    lock: HostLock,
-    /// The thread that holds `lock`, 0 when none does (no thread's number is 0). A thread writes
-    /// its own number here only while it holds `lock` and clears it before letting go, so a thread
-    /// that reads its own number back is the holder, in a nested take.
-    owner: core::sync::atomic::AtomicUsize,
-    /// How deep the holder is. Only the thread that holds `lock` reads or writes it, and the lock
-    /// orders one holder's writes before the next one's reads.
-    depth: core::sync::atomic::AtomicUsize,
-}
-
-#[cfg(any(unix, windows))]
-impl ReentrantRawLock {
-    /// A lock no thread holds.
-    pub const fn new() -> Self {
-        Self {
-            lock: HostLock::new(),
-            owner: core::sync::atomic::AtomicUsize::new(0),
-            depth: core::sync::atomic::AtomicUsize::new(0),
-        }
-    }
-
-    /// Take the lock, or go one level deeper in it when the calling thread holds it already.
-    #[inline]
-    pub fn enter(&self) {
-        let me = current_thread();
-        if self.owner.load(Ordering::Relaxed) != me {
-            self.lock.lock();
-            self.owner.store(me, Ordering::Relaxed);
-        }
-        self.depth.store(
-            self.depth.load(Ordering::Relaxed).saturating_add(1),
-            Ordering::Relaxed,
-        );
-    }
-
-    /// Leave the level the calling thread entered last; leaving the outermost lets the lock go,
-    /// its owner cleared first.
-    ///
-    /// # Safety
-    /// The calling thread entered the lock ([`Self::enter`]) and has not left that level.
-    #[inline]
-    pub unsafe fn leave(&self) {
-        let depth = self.depth.load(Ordering::Relaxed).saturating_sub(1);
-        self.depth.store(depth, Ordering::Relaxed);
-        if depth == 0 {
-            self.owner.store(0, Ordering::Relaxed);
-            // The caller's contract: this thread took `lock` at its outermost level, which ends
-            // here.
-            self.lock.unlock();
-        }
-    }
-}
-
-#[cfg(any(unix, windows))]
-impl Default for ReentrantRawLock {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// [`RawCondvar`]'s word: the low bit says a thread waits; the rest counts notifications.
 #[cfg(any(unix, windows))]
 const WAITERS: u32 = 1;
@@ -851,15 +787,13 @@ struct ThreadPool<R: ?Sized = [ThreadRecord]> {
 #[cfg(any(unix, windows))]
 const PROCESS_HEAD_BYTES: usize = 128;
 
-/// The words of the process every thread of a session writes: its critical section, and its pool of
-/// thread records, which a spawn takes from the first. The section lies before the pool's word and
-/// its first record, all inside the head's [`PROCESS_HEAD_BYTES`], so a process that spawns one
-/// thread and enters the section writes one page of the library's zeroed data and not two; laid
-/// apart, the linker places them where it chooses.
+/// The words of the process every thread of a session writes: its pool of thread records, which a
+/// spawn takes from the first. The pool's word and its first record lie inside the head's
+/// [`PROCESS_HEAD_BYTES`], so a process that spawns one thread writes one page of the library's
+/// zeroed data and not two.
 #[repr(C, align(128))]
 #[cfg(any(unix, windows))]
 struct ProcessWords {
-    section: ReentrantRawLock,
     pool: ThreadPool<[ThreadRecord; THREADS]>,
 }
 
@@ -871,7 +805,7 @@ const _: () = {
             + core::mem::offset_of!(ThreadPool<[ThreadRecord; THREADS]>, records)
             + core::mem::size_of::<ThreadRecord>()
             <= PROCESS_HEAD_BYTES,
-        "the section, the pool's word and the first thread record lie in the head"
+        "the pool's word and the first thread record lie in the head"
     );
     assert!(
         THREADS <= u64::BITS as usize,
@@ -879,21 +813,14 @@ const _: () = {
     );
 };
 
-/// The process's critical section and its pool of thread records.
+/// The process's pool of thread records.
 #[cfg(any(unix, windows))]
 static PROCESS: ProcessWords = ProcessWords {
-    section: ReentrantRawLock::new(),
     pool: ThreadPool {
         taken: AtomicU64::new(0),
         records: [const { ThreadRecord::new() }; THREADS],
     },
 };
-
-/// The process's one critical section, beside the record of the first thread a spawn starts.
-#[cfg(any(unix, windows))]
-pub fn process_section() -> &'static ReentrantRawLock {
-    &PROCESS.section
-}
 
 /// The lowest record of `pool` no end holds, now held by both, its thread not yet finished;
 /// `None` when every record is held.
@@ -1712,55 +1639,6 @@ mod tests {
         assert_eq!(from.duration_since(super::Instant::now()), Duration::ZERO);
     }
 
-    /// The holder of a reentrant lock takes it again without waiting for itself, and another thread
-    /// takes it only once the holder has left every level it entered. Turned red by an `enter` that
-    /// takes the lock again on its holder's thread (it waits for itself), or a `leave` that lets it
-    /// go at a level that is not the outermost.
-    #[cfg(not(feature = "one-thread"))]
-    #[test]
-    fn a_reentrant_lock_is_taken_again_by_its_holder_and_let_go_at_its_outermost_level() {
-        static LOCK: ReentrantRawLock = ReentrantRawLock::new();
-        let entered = Arc::new(AtomicBool::new(false));
-        LOCK.enter();
-        LOCK.enter();
-        let other = {
-            let entered = entered.clone();
-            std::thread::spawn(move || {
-                LOCK.enter();
-                entered.store(true, Ordering::SeqCst);
-                // SAFETY: this thread entered the lock just above.
-                unsafe { LOCK.leave() };
-            })
-        };
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!entered.load(Ordering::SeqCst), "held at two levels");
-        // SAFETY: this thread entered the lock twice above; this leaves the inner level.
-        unsafe { LOCK.leave() };
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!entered.load(Ordering::SeqCst), "held at one level");
-        // SAFETY: as above, the outer level.
-        unsafe { LOCK.leave() };
-        other
-            .join()
-            .expect("the other thread enters once the holder has left");
-        assert!(entered.load(Ordering::SeqCst));
-    }
-
-    /// The process's section lies at the head of the process's words, on the page of the first
-    /// thread record, the one a spawn takes first. Turned red by a `ProcessWords` that drops its
-    /// alignment or lays the records before the section.
-    #[test]
-    fn the_process_section_lies_on_the_page_of_the_first_thread_record() {
-        const PAGE: usize = 4096;
-        let section = core::ptr::from_ref(process_section()) as usize;
-        let first = core::ptr::from_ref(&PROCESS.pool.records[0]) as usize;
-        let first_end = first + core::mem::size_of::<ThreadRecord>() - 1;
-        assert_eq!(section, core::ptr::from_ref(&PROCESS) as usize);
-        assert_eq!(section % PROCESS_HEAD_BYTES, 0);
-        assert!(first > section);
-        assert_eq!(section / PAGE, first_end / PAGE);
-    }
-
     #[cfg(not(feature = "one-thread"))]
     #[test]
     fn a_closure_runs_on_a_thread_of_its_own() {
@@ -2056,8 +1934,7 @@ mod tests {
     mod one_thread {
         use super::*;
 
-        /// In a build of one thread the host's lock, which the typed forms and the process's section
-        /// take, is the flag. Turned red, at build, by a build of one thread whose host's lock is the
+        /// In a build of one thread the host's lock, which the typed forms take, is the flag. Turned red, at build, by a build of one thread whose host's lock is the
         /// word its waiters sleep on.
         #[test]
         fn the_hosts_lock_of_a_build_of_one_thread_is_the_flag() {

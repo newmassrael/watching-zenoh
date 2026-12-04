@@ -8,17 +8,16 @@
 //! reaches whatever interface the board's Zephyr drivers bring up. This
 //! profile used to reuse lwIP `NO_SYS` instead, which has no netif over
 //! Zephyr's device drivers: a wz image on real Zephyr hardware could only talk
-//! to its own loopback. [`ZephyrUdpSocket`] is the socket, and
-//! `ZephyrUdpDriver` is the session's link over it — its outbound half is
-//! the session core's [`BoxedLinkDriver`](wz_session_core::link::BoxedLinkDriver), its inbound
-//! half the cooperative drive loop's
-//! [`SessionDatagramLink`](wz_runtime_coop::session_drive::SessionDatagramLink).
+//! to its own loopback. [`ZephyrUdpSocket`] is the socket.
 //!
 //! The link itself is not written here. [`DatagramSocket`] is the seam a platform's socket
-//! implements, and the driver, its outbound storage and the slot profile's stack over a socket
-//! are `wz_runtime_coop::udp_link`, shared with every other stack that has BSD sockets under a
-//! cooperative loop. The names this module has always had ([`UdpDriver`], `ZephyrUdpDriver`,
-//! [`FixedUdpDriver`], `ZephyrStack`) are that code at this socket.
+//! implements, and the link over it is the one link body of `wz_runtime_coop`
+//! (`wz_runtime_coop::link_body::LinkBody`), shared with every other stack that has BSD sockets
+//! under a cooperative loop: its outbound half the session core's
+//! [`BoxedLinkDriver`](wz_session_core::link::BoxedLinkDriver), its inbound half the cooperative
+//! drive loop's [`SessionDatagramLink`](wz_runtime_coop::session_drive::SessionDatagramLink). The
+//! stacks over this socket are `crate::links::ZephyrLinks` on the heap profile and [`ZephyrStack`]
+//! on the slot one.
 //!
 //! Zephyr's net stack runs its RX path on its own threads, so there is no
 //! input path for the drive loop to pump. What the loop's thread owes it is
@@ -36,7 +35,7 @@ use core::mem::size_of;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use wz_runtime_coop::group_transport::{GroupInterface, GroupTransport};
-pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion, TxStore};
+pub use wz_runtime_coop::link_storage::{RxRegion, TxRegion};
 use wz_runtime_coop::udp_link::Received;
 pub use wz_runtime_coop::udp_link::{DatagramSocket, SERVICE_WAIT_MS, UDP_RX_CAPACITY};
 use wz_session_core::group_locator::sent_by_own;
@@ -783,7 +782,9 @@ fn received(got: isize, src: &RawAddr) -> Result<Received, ZephyrNetError> {
 impl DatagramSocket for ZephyrUdpSocket {
     type Error = ZephyrNetError;
 
-    fn bind(at: SocketAddr) -> Result<Self, ZephyrNetError> {
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, ZephyrNetError> {
         ZephyrUdpSocket::bind(at)
     }
 
@@ -848,36 +849,17 @@ impl DatagramSocket for ZephyrUdpSocket {
     }
 }
 
-/// The session's link over one [`ZephyrUdpSocket`], held as every platform's socket is, with its
-/// receive buffer and its outbound frames in regions of the heap on the heap profile
-/// (`ZephyrUdpDriver`) and of the image's byte tables on the fixed one ([`FixedUdpDriver`]). The
-/// driver is `wz_runtime_coop::udp_link::DatagramFlow`; its constructors and its behaviour are
-/// documented there. The place it holds its socket in is the one socket it holds.
-pub type UdpDriver = wz_runtime_coop::udp_link::DatagramFlow<ZephyrUdpSocket>;
-
-wz_runtime_coop::with_heap_link_seams! {
-    /// The heap profile's driver: its receive buffer is an [`RxRegion`] of the capacity the link
-    /// was given, and its frames are encoded into a [`TxRegion`] of the capacity it was given, if any.
-    #[cfg(feature = "alloc")]
-    pub type ZephyrUdpDriver = UdpDriver;
-}
-
-/// The fixed-memory profile's driver: its receive buffer and the buffer its frames are built in
-/// are each lent by a table the image declares
-/// ([`ByteCells`](wz_session_core::byte_cells::ByteCells)), the first as long as the batch the
-/// session advertises and the second as long as the largest frame the link carries. A datagram
-/// longer than the receive buffer is truncated by the stack, which the session reads as a bad
-/// frame.
-pub type FixedUdpDriver = UdpDriver;
-
-/// Zephyr's sockets as a stack of the slot profile's session host: the driver in the session's
-/// slot is a [`FixedUdpDriver`], and the drive loop pumps it through the driver itself, because
-/// the kernel's threads run the net stack and there is no input path of its own for the loop to
-/// advance. The stack is `wz_runtime_coop::udp_link::UdpStack` at this socket: the sockets are the
-/// kernel's file descriptors, counted by `CONFIG_ZVFS_OPEN_MAX`, so no pool of them is declared
-/// here, and a node that accepts on Zephyr's sockets would bring a lane of its own.
+/// Zephyr's datagram sockets as a stack of the slot profile's session host: the slot profile's one
+/// stack (`wz_runtime_coop::ip_stack::IpStack`) at this socket and with no stream dial, made with
+/// `ZephyrStack::new(local, rx, tx, NoDial)`, each link the one link body in the session's slot,
+/// its receive buffer as long as the batch the session advertises and its frame buffer as long as
+/// the largest frame it carries, each lent by a table the image declares. The drive loop pumps a
+/// link through the link itself, because the kernel's threads run the net stack and there is no
+/// input path of its own for the loop to advance. The sockets are the kernel's file descriptors,
+/// counted by `CONFIG_ZVFS_OPEN_MAX`, so no pool of them is declared here.
 #[cfg(feature = "session-slot")]
-pub type ZephyrStack = wz_runtime_coop::udp_link::UdpStack<ZephyrUdpSocket>;
+pub type ZephyrStack =
+    wz_runtime_coop::ip_stack::IpStack<ZephyrUdpSocket, wz_runtime_coop::stream_link::NoDial>;
 
 /// A multicast group session's I/O over Zephyr's own sockets: the
 /// [`GroupTransport`] the shared group drive loop (`wz-session-mcu`'s

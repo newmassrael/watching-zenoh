@@ -496,15 +496,15 @@ fn transport_of_row(row: &FaceLinkRow) -> z_loaned_transport_t {
 /// A group is a UDP or a raweth one, so a scheme pico reads no config of is read with no key, and
 /// a config pico would have refused (a pair with no `=`) is written as none.
 fn write_group_text(endpoint: &str, out: &mut SliceText<'_>) {
-    use crate::endpoint::{PicoEndpoint, PieceSink};
+    use crate::endpoint::PieceSink;
     let view = wz_session_core::endpoint::read_endpoint(endpoint);
-    let read = PicoEndpoint::read(&view, view.scheme.pico_config_keys().unwrap_or(&[]));
+    let read = view.link_config(view.scheme.pico_config_keys().unwrap_or(&[]));
     if read.is_malformed() {
         out.push_str(read.locator);
         return;
     }
     // pico writes no separator between the locator and the config.
-    read.write_text("", &mut PieceSink::Lent(out));
+    read.text("").write(&mut PieceSink::Lent(out));
 }
 
 /// The link pico reports for one link of an established face.

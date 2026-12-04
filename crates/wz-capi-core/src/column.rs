@@ -18,7 +18,7 @@
 //! which holds nothing of the place.
 
 use core::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use wz_capi_port::column::{Column, ColumnHold, ColumnLife, Entry, Finisher};
@@ -33,6 +33,19 @@ struct Held {
     /// The word of the thread that holds `lock`, or 0.
     holder: AtomicUsize,
     hold: ColumnHold,
+    /// Said once the hold above went, which ran the place's let-go: the last field, so it is
+    /// dropped after the hold ([`join_detached`]).
+    gone: LetGoneOnDrop,
+}
+
+/// What says a column's place was let go of: set as it drops, after the hold of the place it
+/// follows in [`Held`].
+struct LetGoneOnDrop(Arc<AtomicBool>);
+
+impl Drop for LetGoneOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 std::thread_local! {
@@ -116,6 +129,16 @@ impl Named {
 /// only after the table's lock is let go of, so the last hold never goes under it.
 static COLUMNS: Mutex<Vec<Named>> = Mutex::new(Vec::new());
 
+/// The columns whose rows were retracted, by their engine's address, each with what says its place
+/// was let go of: what an undeclaration of the engine joins ([`join_detached`]). One that went is
+/// dropped by the next change of the list.
+static GOING: Mutex<Vec<(usize, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// The list, held.
+fn going() -> MutexGuard<'static, Vec<(usize, Arc<AtomicBool>)>> {
+    GOING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The table, held.
 fn columns() -> MutexGuard<'static, Vec<Named>> {
     COLUMNS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -151,6 +174,7 @@ pub unsafe fn attach(
         holder: AtomicUsize::new(0),
         // SAFETY: the caller's: no hold of the place was taken, and nothing else reaches it yet.
         hold: unsafe { ColumnLife::first_hold(life, Finisher::at_once()) },
+        gone: LetGoneOnDrop(Arc::new(AtomicBool::new(false))),
     });
     let kept: Arc<dyn Send + Sync> = Arc::<Held>::clone(&held);
     if !keep(kept) {
@@ -255,7 +279,46 @@ pub fn held_by(owner: *const core::ffi::c_void) -> Option<Arc<dyn Send + Sync>> 
 /// retracted: no walk finds it from here, and a walk under way holds it until it is over.
 pub fn detach(engine: *const (), row: EntityRow) {
     let key = (engine as usize, row.bits());
-    columns().retain(|named| !named.is(key) && named.column.strong_count() != 0);
+    let mut detached = None;
+    columns().retain(|named| {
+        if named.is(key) {
+            detached = Some(Weak::clone(&named.column));
+            return false;
+        }
+        named.column.strong_count() != 0
+    });
+    // Held after the table's lock, as every hold is: one that is the last lets the place go here.
+    let gone = detached
+        .and_then(|column| column.upgrade())
+        .map(|held| Arc::clone(&held.gone.0));
+    let mut going = going();
+    going.retain(|(_, gone)| !gone.load(Ordering::Acquire));
+    if let Some(gone) = gone {
+        going.push((key.0, gone));
+    }
+}
+
+/// Return once the place of every column of the engine at `engine` whose row was retracted was
+/// let go of, unless `waits` is `false`: the engine's undeclaration returns after the program's
+/// drops its column's let-go makes, as zenoh-pico's undeclare waits for its closure's dropper.
+/// Its let-go runs where the last of the column's holders lets it go: a job's task after its last
+/// run, a get's callback after its end, a walk under way, which the undeclaration did not join. A
+/// thread that hands on a column's outs, or delivers for the engine, waits for none of it, as
+/// what it waits for may be below on its stack; this engine waits by looking every millisecond,
+/// as its callbacks' releases are waited for ([`crate::faces::SinkRelease::wait`]).
+pub fn join_detached(engine: *const (), waits: bool) {
+    let waits = waits && !handing_here();
+    loop {
+        let standing = {
+            let mut going = going();
+            going.retain(|(_, gone)| !gone.load(Ordering::Acquire));
+            going.iter().any(|(of, _)| *of == engine as usize)
+        };
+        if !standing || !waits {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 /// Whether `held` is still the column the table names for `key`: a column whose row was retracted

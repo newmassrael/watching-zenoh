@@ -61,14 +61,6 @@ use crate::links::{LwipLinkParts, LwipPump};
 pub struct LwipSessionLink<L: Deref<Target = LwipLink>> {
     link: L,
     driver: DriverHandle,
-    /// `session-slot`: the lane of the listener this session was accepted by. A
-    /// session accepted on a listener reads from the one socket every such
-    /// session shares, and its driver takes only the datagrams its own peer
-    /// sent, leaving the others' for them; the lane holds that peer for the
-    /// listener, and is given back when this link drops, which is when the
-    /// session's pump does. Held for that drop and never read.
-    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-    _lane: Option<crate::listener::LaneGuard>,
     /// The datagrams the copying receive let go of for want of heap room, until the loop takes
     /// them.
     #[cfg(feature = "alloc")]
@@ -82,27 +74,6 @@ impl<L: Deref<Target = LwipLink>> LwipSessionLink<L> {
         Self {
             link,
             driver,
-            #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-            _lane: None,
-            #[cfg(feature = "alloc")]
-            rx_drops: RxDrops::new(),
-        }
-    }
-
-    /// [`Self::new`] for a session a listener accepted: `driver` reads and sends
-    /// through the listener's socket, bound to the peer the listener reserved
-    /// `lane` for, and the link keeps the lane for as long as the session runs.
-    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-    pub fn with_lane(link: L, driver: DriverHandle, lane: crate::listener::LaneGuard) -> Self {
-        debug_assert_eq!(
-            driver.peer(),
-            Some(lane.peer()),
-            "a listener binds the driver of an admitted session to its lane's peer"
-        );
-        Self {
-            link,
-            driver,
-            _lane: Some(lane),
             #[cfg(feature = "alloc")]
             rx_drops: RxDrops::new(),
         }

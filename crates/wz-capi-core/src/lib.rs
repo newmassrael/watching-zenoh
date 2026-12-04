@@ -67,6 +67,9 @@ pub mod encoding_ids;
 #[cfg(feature = "advanced")]
 pub mod column;
 pub mod fan_undo;
+// The gets a session asked for itself, which its close joins.
+mod live_gets;
+pub mod pending_gets;
 // A periodic job and the column that owns it, held together.
 pub mod held_job;
 // This engine as the port's `SessionEngine` (wz-capi-port): the face registry's own operations,

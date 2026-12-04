@@ -692,6 +692,8 @@ impl<E: EngineHolder> Rows<E> {
     fn retract(&mut self) -> Retraction {
         let engine = &self.engine;
         let mut found = Retraction::Retracted;
+        // A retraction made before let go of the column already, and joined it.
+        let holds_column = self.subscriber.is_some();
         if let Some(part) = self.source_jobs.take() {
             // SAFETY: the part the subscription's column holds, which stands until its row is
             // retracted below.
@@ -727,6 +729,13 @@ impl<E: EngineHolder> Rows<E> {
         // zenoh-pico's advanced subscriber declares no token, so the token's answer joins none.
         if let Some(row) = self.detection_token.take() {
             engine.undeclare_entity(row);
+        }
+        // The column's place goes with the last of the reaches retracted above, wherever that one
+        // was let go of: a job's runner, a get's last call, a delivery in flight its let-go was
+        // deferred behind. Joined last, so the retraction returns after the program's drops it
+        // makes, as zenoh-pico's undeclare waits for its closure's dropper.
+        if holds_column {
+            engine.join_let_gos();
         }
         found
     }

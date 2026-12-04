@@ -1326,12 +1326,9 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 
 /// The scope the column's hand-outs call the program's miss callbacks in: inside one of the
 /// program's callbacks, as each of zenoh-pico's is, so an undeclare made from inside one does not
-/// wait for itself; none are called past the table of the threads inside one.
+/// wait for itself.
 fn in_callback_scope(tell: &mut dyn FnMut()) {
-    let Some(_in_callback) = crate::ffi::InCallback::enter() else {
-        return;
-    };
-    let _ = crate::ffi::catch(tell);
+    crate::ffi::InCallback::run(tell);
 }
 
 impl AdvSubState {
@@ -1683,8 +1680,9 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Ret
         #[cfg(not(feature = "advanced-miss-self-retract"))]
         rows.retract_owner(owner);
     }
+    // The undeclaration joins the engine's let-goes last, so the closures it let go of were
+    // dropped when it returns.
     let found = (*state).subscriber.assume_init_read().undeclare();
-    crate::object_slot::closures_of::<AdvSubState, AdvSubKept>(state).wait_none();
     retire_state(state);
     found
 }

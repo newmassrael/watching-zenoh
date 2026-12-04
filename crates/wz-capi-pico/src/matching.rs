@@ -163,11 +163,10 @@ unsafe fn marshal_matching(call: wz_capi_port::CCall, context: *mut c_void, matc
         >(call)
     };
     let status = z_matching_status_t { matching };
-    let Some(_in_callback) = InCallback::enter() else {
-        return;
-    };
-    // SAFETY: the caller's.
-    let _ = catch(|| unsafe { call(&status, context) });
+    InCallback::run(&mut || {
+        // SAFETY: the caller's.
+        let _ = catch(|| unsafe { call(&status, context) });
+    });
 }
 
 /// The engine's callback of the C closure `closure`, taken from the program: the row holds it, calls

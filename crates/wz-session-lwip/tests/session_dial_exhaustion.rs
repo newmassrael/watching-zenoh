@@ -37,24 +37,26 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::Cell;
+use std::net::Ipv4Addr;
 use std::rc::Rc;
 
-use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket};
+use wz_link_lwip::rx_sockets::{SessionRxPool, SessionRxSocket, SESSION_RX_SLOT_SIZE};
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::executor::SpawnRefusal;
 use wz_runtime_coop::session_drive::{LinkOpenError, PumpSlots, SessionDriveConfig, SessionRole};
 use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime, RuntimeCell};
+use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::session_init_params::{cookie_bytes, SessionInitParams};
 use wz_session_core::session_slot::SessionSlots;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
 use wz_session_core::WhatAmI;
-use wz_session_lwip::driver::LwipUdpDriver;
+use wz_session_lwip::datagram::{lwip_ip_stack, LwipBody, LwipIpStack, LwipPump};
 use wz_session_lwip::session_host::{
     DialRefused, DialTarget, OpenRefused, OpenedSession, SessionHost,
 };
-use wz_session_lwip::{LwipLinks, LwipSessionLink};
+use wz_session_lwip::LwipLinks;
 
 #[path = "support/alloc_count.rs"]
 mod alloc_count;
@@ -91,11 +93,23 @@ impl wz_session_core::entropy::EntropySource for Counting {
     }
 }
 
-type Rt = CoopRuntime<Frozen, LwipUdpDriver>;
+type Rt = CoopRuntime<Frozen, LwipBody<LinkRc>>;
 type LinkRc = Rc<LwipLink>;
-type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipUdpDriver, Counting, S>;
-type Pumps<const P: usize> = PumpSlots<Frozen, LwipSessionLink<LinkRc>, P, LwipUdpDriver>;
-type Opened = OpenedSession<Frozen, LwipUdpDriver>;
+type Slots<const S: usize> = SessionSlots<Rt, CoopTime<Frozen>, LwipBody<LinkRc>, Counting, S>;
+type Pumps<const P: usize> = PumpSlots<Frozen, LwipPump<LinkRc>, P, LwipBody<LinkRc>>;
+type Opened = OpenedSession<Frozen, LwipBody<LinkRc>>;
+
+/// The stack of a node over `link`, whose dials bind out of `sockets` and take their frame
+/// buffers from a table of a cell more than the node dials at most, so the table is never the full
+/// one. Leaked, before any window: a test is host code, and an image declares it as a `static`.
+fn stack<const POOL: usize>(
+    link: LinkRc,
+    sockets: &'static SessionRxPool<POOL>,
+) -> LwipIpStack<LinkRc> {
+    let tx: &'static ByteCells<SESSION_RX_SLOT_SIZE, { N + 2 }> =
+        Box::leak(Box::new(ByteCells::new()));
+    lwip_ip_stack(LwipLinks::new(link, sockets), Ipv4Addr::LOCALHOST, tx)
+}
 
 fn params(zid: u8) -> SessionInitParams {
     SessionInitParams {
@@ -143,7 +157,6 @@ struct Rig<const SLOTS: usize, const PUMPS: usize, const POOL: usize, const TASK
     runtime: Rt,
     local: CoopLocalSet<Frozen>,
     host: SessionHost<Frozen, LinkRc, Counting, SLOTS, PUMPS>,
-    links: LwipLinks<LinkRc>,
     sessions: &'static Slots<SLOTS>,
     pumps: &'static Pumps<PUMPS>,
     sockets: &'static SessionRxPool<POOL>,
@@ -174,9 +187,8 @@ impl<const SLOTS: usize, const PUMPS: usize, const POOL: usize, const TASKS: usi
                 CoopLocalSet::try_new(&runtime).expect("the heap has room"),
                 sessions,
                 pumps,
-                link.clone(),
+                stack(link.clone(), sockets),
             ),
-            links: LwipLinks::new(link.clone(), sockets),
             local: CoopLocalSet::try_new(&runtime).expect("the heap has room"),
             runtime,
             link,
@@ -204,7 +216,6 @@ impl<const SLOTS: usize, const PUMPS: usize, const POOL: usize, const TASKS: usi
         let zid = 0xb0 + self.next;
         self.next += 1;
         self.host.dial(
-            &self.links,
             DialTarget::address(std::net::SocketAddr::from(([127, 0, 0, 1], self.sink_port))),
             Counting(zid),
             || {

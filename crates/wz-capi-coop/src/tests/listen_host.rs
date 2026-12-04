@@ -330,6 +330,7 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
 /// chain is open in the face's Router before each put, and the takes are one a put at least.
 /// Turned red by a staged chain that arms the face's life (`CoopEngine::arm_life`) rather than
 /// its pump's due, or keeps the face from being stepped with no look (`CoopEngine::step_owed`).
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -418,6 +419,7 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
 /// pump's due (`CoopEngine::walk_pump`), whose chain would then stand for the face's life.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;

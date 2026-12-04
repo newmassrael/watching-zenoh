@@ -260,6 +260,23 @@ pub fn encode_join_into_slice(
 /// extension (header and a one-byte level).
 pub const JOIN_MAX_BYTES: usize = 1 + Join::MAX_ENCODED_BYTES + 2 + QOS_EXT_BODY_BYTES + 2;
 
+/// A bound on one JOIN datagram this build writes: [`JOIN_MAX_BYTES`] less the extensions the
+/// build cannot write, the QoS SNs without `transport-qos` and the patch level without
+/// `transport-fragmentation`. What a beacon is written into; a member's JOIN, which another
+/// build wrote, is bounded by [`JOIN_MAX_BYTES`].
+pub const JOIN_WRITTEN_MAX_BYTES: usize = 1
+    + Join::MAX_ENCODED_BYTES
+    + if cfg!(feature = "transport-qos") {
+        2 + QOS_EXT_BODY_BYTES
+    } else {
+        0
+    }
+    + if cfg!(feature = "transport-fragmentation") {
+        2
+    } else {
+        0
+    };
+
 /// The body of the JOIN QoS extension as a write: for each priority its reliable
 /// and its best-effort SN, each a 64-bit VLE.
 type QosSns = [[Vle<u64>; 2]; crate::qos::Priority::NUM];
@@ -619,7 +636,8 @@ mod tests {
     /// departing one, a whole-second lease (the `T` flag) against a millisecond one,
     /// and, where the build emits them, the QoS and Patch extensions with SNs that
     /// are one and several VLE bytes wide. A sink one byte short is REFUSED, never
-    /// cut, and every datagram fits [`JOIN_MAX_BYTES`].
+    /// cut, and every datagram fits [`JOIN_WRITTEN_MAX_BYTES`], the bound of what the build
+    /// writes. Turned red by a bound that leaves out an extension the build writes.
     #[test]
     #[cfg(feature = "alloc")]
     fn encode_join_into_writes_the_datagram_encode_join_writes() {
@@ -702,8 +720,8 @@ mod tests {
         }
         assert_eq!(compared, 3 * 2 * 2 * 2 * 3, "the matrix ran");
         assert!(
-            widest <= JOIN_MAX_BYTES,
-            "the bound fits the widest datagram written ({widest})"
+            widest <= JOIN_WRITTEN_MAX_BYTES,
+            "the build's bound fits the widest datagram it wrote ({widest})"
         );
     }
 

@@ -168,6 +168,7 @@ default = [
     "accept-cookie",
     "face-send-places",
     "concurrent-reads",
+    "reassembly-router",
     "engine-rows",
     "multicast-beside-unicast",
 ]
@@ -197,6 +198,16 @@ threads = []
 # it on, which the zenoh-pico preset leaves off. Only a build with a
 # read task beside the program's calls reads from two threads, so it asks for `threads`.
 concurrent-reads = ["threads"]
+# `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
+# chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
+# fragment left unread while no chain buffer is free), lent to the link's receive for each step.
+# Off, which is zenoh-pico's shape (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_fragment_inner(`), a link's receive rejoins them in two
+# buffers of its own, one for each reliability (`wz_session_core::face_rejoin`), claimed of the
+# session's chain buffers at a message's first fragment: no quota, no deadline, and a first
+# fragment that finds no buffer free closes the session. The pico ABI's capability of the same
+# name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
+reassembly-router = []
 # The host without `std` (the pico C ABI's `os-host`, a POSIX host or Windows): the port's `os`
 # made of the host's own calls (`os-sys`; the runtime's locks are those calls on any host), and
 # the runtime's critical sections taking no lock (`single-context`), so a host library built
@@ -743,7 +754,6 @@ transport-stats = ["wz-session-core/transport-stats", "wz-session-mcu/transport-
 resource-snapshot = [
     "wz-session-core/resource-snapshot",
     "wz-runtime-coop/resource-snapshot",
-    "wz-session-mcu/resource-snapshot",
 ]
 # The declaration watch (`SessionEngine::declare_decl_watch`): what the peers of the session's links
 # declare and retract, told to a watch with the session's other deliveries, outside its lock. The

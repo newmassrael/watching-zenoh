@@ -536,8 +536,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 
     /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
     /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
-    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
-    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// [`Refusal::KeyOutsideSet`] or [`Refusal::KeyRoleNotDeclared`] for a key a closed gate does
+    /// not admit in that role, counted by the gate. Every engine answers it, so none declares past a closed key set; one that holds no
     /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
     /// Asked only in a build with the closed key set compiled in
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.
@@ -603,6 +603,19 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         let _ = node;
         false
     }
+
+    /// Return once every let-go this engine owes has run: what it deferred
+    /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
+    /// to come on another thread (a get its deadline retired while its last call runs). What an
+    /// undeclaration made through the engine calls last, after its retractions, so it returns
+    /// after the program's drops they lead to, as zenoh-pico's undeclare returns after its
+    /// closure's dropper (`_z_sync_group_wait`). At once from inside a delivery of this engine
+    /// ([`crate::EngineDeliveries::delivers_here`]), where the delivery runs them as it returns,
+    /// as [`Self::undeclare_entity`] returns there. It may wait for the let-goes of other
+    /// entities as well, never longer than the calls on other threads they wait on. The provided
+    /// answer returns at once, for an engine that owes none: each let-go runs where its last
+    /// holder lets it go, and each holder is joined by the undeclaration that lets it go.
+    fn join_let_gos(&self) {}
 
     /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
     /// on another thread runs to its end, and the callback is let go of as that call ends, as

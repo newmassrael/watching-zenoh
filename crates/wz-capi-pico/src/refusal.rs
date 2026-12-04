@@ -66,8 +66,10 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
         return ZEXT_ERR_UNSUPPORTED;
     }
     // zenoh-pico has no closed key set, so neither refusal of it has a pico code at any door.
-    if let Refusal::KeyNotDeclared(reason) = refusal {
-        return key_refusal_code(reason.key_is_of_set());
+    match refusal {
+        Refusal::KeyOutsideSet => return ZEXT_ERR_KEY_OUTSIDE_SET,
+        Refusal::KeyRoleNotDeclared => return ZEXT_ERR_KEY_ROLE_UNDECLARED,
+        _ => {}
     }
     // An entity copies its key, which takes one more holder of the key's declaration, and pico
     // refuses that copy at every door with its code for a count past its bound
@@ -160,16 +162,6 @@ pub(crate) fn refusal_code(refusal: Refusal, door: Door) -> ZResult {
     }
 }
 
-/// The code of a declaration a closed key set refused: the key is outside the set, or
-/// (`of_set`) the image declares no entity of the kind on it.
-const fn key_refusal_code(of_set: bool) -> ZResult {
-    if of_set {
-        ZEXT_ERR_KEY_ROLE_UNDECLARED
-    } else {
-        ZEXT_ERR_KEY_OUTSIDE_SET
-    }
-}
-
 /// The code of an entity's declaration the engine refused
 /// ([`wz_capi_port::SessionEngine::declare_entity`], `declare_filtered`), by the step that
 /// refused it: the declaration of the entity's own key at the key's door, as zenoh-pico's declaring
@@ -228,11 +220,25 @@ mod tests {
     }
 
     /// A key outside a closed set and a role the image does not declare on a key of it answer
-    /// wz's two codes. Turned red by the two swapped.
+    /// wz's two codes at every door. Turned red by the two swapped, or by a door's own row read
+    /// before them.
     #[test]
     fn a_closed_key_sets_refusals_answer_wzs_codes() {
-        assert_eq!(key_refusal_code(false), ZEXT_ERR_KEY_OUTSIDE_SET);
-        assert_eq!(key_refusal_code(true), ZEXT_ERR_KEY_ROLE_UNDECLARED);
+        for door in [
+            Door::MatchingListener,
+            Door::WriteFilter,
+            Door::Keyexpr,
+            Door::Entity,
+        ] {
+            assert_eq!(
+                refusal_code(Refusal::KeyOutsideSet, door),
+                ZEXT_ERR_KEY_OUTSIDE_SET
+            );
+            assert_eq!(
+                refusal_code(Refusal::KeyRoleNotDeclared, door),
+                ZEXT_ERR_KEY_ROLE_UNDECLARED
+            );
+        }
     }
 
     /// Each refusal at a write filter's door answers the code pico's door answers, and every code

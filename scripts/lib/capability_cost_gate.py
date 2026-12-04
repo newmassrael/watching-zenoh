@@ -452,6 +452,14 @@ CONCURRENT_READS = r"wz_capi_coop::engine::direct::.*::(lead_read|step_lent)\b"
 # transfer body itself, so what a pace links is the cursor's own code. The pico preset reaches no
 # pace, and the explain report reads 0 bytes of `replay_cursor.rs` on its images.
 PACED_TRANSFER = r"wz_session_core::replay_cursor::"
+# The reassembly Router a face's fragments rejoin in (`reassembly-router`,
+# docs/design/d1-10-pico-face-reassembly.md): its module, its slots' SCE machine, its lend to a
+# link's receive and the one ingest body behind both receives. Off, as in the zenoh-pico preset, a
+# link's fragments and a group member's rejoin in buffers of their own
+# (`wz_session_core::face_rejoin`), one for each reliability, as zenoh-pico's peer entries hold
+# theirs, so none of it is linked.
+REASSEMBLY_ROUTER = (r"wz_session_core::reassembly_dispatch::|ReassemblyDispatcher"
+                     r"|wz_session_core::reassembly_slot::|RouterLend|\brejoin_fragment\b")
 # Forbidden patterns whose control build (one that must link the pattern) is not yet a case, each
 # with why: the selftest holds every other forbidden pattern to a case that requires it, or to the
 # case it was removed from (`REMOVED`). A pattern leaves this table in the commit that adds its
@@ -531,6 +539,11 @@ GROUP_RETRACTION_BEFORE_ROW = (r"wz_capi_coop::engine::replay::(?:.*::)?"
 # The group's staged answer to a member's asks, which the answer from the tables replaced (D4.3c,
 # bba8940932).
 GROUP_STAGE_ANSWER = r"wz_capi_coop::engine::group::(?:.*::)?answer_asks\b"
+# The pico door's own wait for the closures an owner answers for (D3-10,
+# docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
+# undeclaration or a close joins the let-goes the engine owes (`SessionEngine::join_let_gos`), and
+# the door's count only gives the owner's place back, so neither wait is linked.
+DOOR_CLOSURE_WAIT = r"wz_capi_pico::ffi::OpenClosures::wait_(?:none|at_most)\b"
 
 
 @dataclass(frozen=True)
@@ -584,6 +597,9 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
                                          r"\bfn\s+(?:retract_from_group|with_group_entity)\b"),
     GROUP_STAGE_ANSWER: Removed("pico-api-coop-nostd", r"\bfn\s+answer_asks\b",
                                 within="crates/wz-capi-coop/src/engine/group.rs"),
+    # The name is the door's alone; read in the file that held it, as its symbol is qualified.
+    DOOR_CLOSURE_WAIT: Removed("pico-default", r"\bfn\s+wait_(?:none|at_most)\b",
+                               within="crates/wz-capi-pico/src/ffi.rs"),
 })
 COOP_REMOVED = tuple(REMOVED)
 
@@ -1162,7 +1178,8 @@ CASES: tuple[Case, ...] = (
          242_800,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN, STD_RUNTIME, KECCAK, LOG_FACADE, HEAP_ABORT,
-                 CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, *COOP_REMOVED),
+                 CONFIG_LIMITS, POOL_COUNTS, PACED_TRANSFER, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER,
+                 *COOP_REMOVED),
          require=(UDP, SINGLE_THREADED, COOP_ENGINE, FAN_OUT, TRANSFER),
          # 443 exports: `zext_callbacks_refused` (d80d315d1).
          exports=443, **NOSTD_RELEASE_FORM,
@@ -1444,9 +1461,11 @@ CASES: tuple[Case, ...] = (
          # zenoh-pico's config holds a key it does not know, and opens each table at the bound.
          # Nor `concurrent-reads`: the session has one reader, as zenoh-pico's one read task a
          # session, so no read that leads others is linked.
+         # Nor `reassembly-router`: each link and each group member rejoins its fragments in a
+         # buffer for each reliability, as zenoh-pico's peer entries do, so no Router is linked.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS, PACED_TRANSFER,
-                 REFUSAL_EXCLUDES, *COOP_REMOVED),
+                 REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, *COOP_REMOVED),
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, FAN_OUT,
                   TRANSFER),
          **NOSTD_RELEASE_FORM, features_from=pico_windows_package.LIKE_PROFILE,
@@ -1542,13 +1561,14 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME,
                  *COOP_REMOVED),
-         # The crate's defaults state a session's limits through the key (`config-limits`) and
-         # read from several threads at once (`concurrent-reads`): the controls that hold every
-         # other case's absence of the key's reader and of the reads that lead and follow each
-         # other to a symbol that exists, and exclude a destination that refuses a change
-         # (`declaration-refusal-excludes`), the control of the preset's absence of it.
+         # The crate's defaults state a session's limits through the key (`config-limits`),
+         # read from several threads at once (`concurrent-reads`), rejoin fragments in each
+         # face's Router (`reassembly-router`) and exclude a destination that refuses a change
+         # (`declaration-refusal-excludes`): the controls that hold every other case's absence
+         # of the key's reader, of the reads that lead and follow each other, of the Router and of
+         # the exclusion to a symbol that exists.
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
-                  CONCURRENT_READS, REFUSAL_EXCLUDES),
+                  CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          # Every extension door is on, so the case is no zenoh-pico bundle and has no win target:
          # it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
@@ -4198,7 +4218,12 @@ def cmd_selftest() -> int:
                (GROUP_KEYEXPR_RETRACTION, "wz_capi_coop::engine::group::<impl wz_capi_coop::"
                                           "engine::group::JoinShared>::retract_keyexpr"),
                (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
-               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_asks"))))
+               (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_asks"),
+               (REASSEMBLY_ROUTER, "wz_session_core::reassembly_dispatch::ReassemblyDispatcher<_,_,"
+                                   "S,P>::census"),
+               (REASSEMBLY_ROUTER, "wz_session_core::reassembly_slot::Slot::end"),
+               (REASSEMBLY_ROUTER, "wz_session_core::unicast_rx::RouterLend<R,P>::lend_alone_for"),
+               (REASSEMBLY_ROUTER, "wz_session_core::driver_loop::rejoin_fragment"))))
     expect("a removed name matches neither the body that replaced it nor a namesake",
            not any(re.search(p, s) for p, s in (
                (LINK_TURN, "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::"
@@ -4218,12 +4243,19 @@ def cmd_selftest() -> int:
                (GROUP_STAGE_ANSWER, "wz_capi_coop::engine::group::answer_member"))))
     expect("the scan of a transfer is not the transfer it serves",
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
-    expect("the one reader's read and the session's turns are not the reads that lead others",
+    expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "wz_capi_coop::engine::direct::<impl wz_capi_coop::engine::CoopEngine<L,C>>::"
                "read_direct",
-               "wz_capi_coop::engine::SessionTurns::wait",
+               "wz_capi_coop::engine::CoreGuard<L,C>::wait",
                "wz_capi_coop::engine::HandBack::wait")))
+    expect("a link's and a group member's own buffers are not the reassembly Router",
+           not any(re.search(REASSEMBLY_ROUTER, s) for s in (
+               "wz_session_core::face_rejoin::RejoinPair<C>::fragment",
+               "wz_session_core::face_rejoin::MemberRejoin<_,_,_,S>::let_go",
+               "wz_session_core::chain_staging::ChainBytes::as_slice",
+               "wz_session_core::driver_loop::walk_rejoined",
+               "wz_session_core::driver_loop::ReassemblyDropReason")))
     expect("a module whose name ends in log is not the log facade",
            not any(re.search(LOG_FACADE, s) for s in (
                "wz_capi_pico::event_log::zext_event_emit",

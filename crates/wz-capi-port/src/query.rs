@@ -227,6 +227,9 @@ pub enum ReplyCallback {
     /// A C program's closure: its function, its context and its drop, held as they are, with no
     /// heap ([`Self::raw`]).
     Raw(RawReplyCallback),
+    /// A C program's closure as its ABI holds it, the get's own and no place's: its parts, called
+    /// through the ABI's marshal and let go of as a subscriber's are ([`Self::c`]).
+    C(ManuallyDrop<CReplyCallback>),
     /// A Rust program's closure, shared ([`Self::shared`]).
     Shared(ManuallyDrop<Arc<SharedReplyFn>>),
     /// A get of an owner the engine finds its gets by, with the tag its end hands back
@@ -244,6 +247,23 @@ pub struct RawReplyCallback {
     context: *mut core::ffi::c_void,
     drop: Option<unsafe fn(context: *mut core::ffi::c_void)>,
     told: Option<unsafe fn(context: *mut core::ffi::c_void, end: GetOutcome)>,
+    /// Whom the get was asked for ([`ReplyCallback::asked_for`]), null for none.
+    owner: *const core::ffi::c_void,
+}
+
+/// How a C program's reply closure held by its ABI is called ([`ReplyCallback::c`]): with its
+/// function, its context and the reply.
+pub type CReplyMarshal =
+    unsafe fn(call: crate::CCall, context: *mut core::ffi::c_void, reply: &dyn ReplyView);
+
+/// The marshal of a C reply closure given no function: it calls nothing.
+fn no_reply_call(_call: crate::CCall, _context: *mut core::ffi::c_void, _reply: &dyn ReplyView) {}
+
+/// A C program's reply closure as its ABI holds it ([`ReplyCallback::C`]): its parts, and whom
+/// the get was asked for ([`ReplyCallback::asked_for`]), null for none.
+pub struct CReplyCallback {
+    plain: crate::PlainCallback<CReplyMarshal>,
+    owner: *const core::ffi::c_void,
 }
 
 /// How a get ended, as an engine that keeps it tells the get's callback
@@ -296,6 +316,7 @@ impl ReplyCallback {
             context,
             drop,
             told: None,
+            owner: core::ptr::null(),
         })
     }
 
@@ -316,7 +337,45 @@ impl ReplyCallback {
             context,
             drop,
             told: Some(told),
+            owner: core::ptr::null(),
         })
+    }
+
+    /// A C program's closure as its ABI holds it, as a subscriber's
+    /// ([`crate::SubscriberSink::c`]): `marshal(call, context, reply)` for each reply while `call`
+    /// is given, `drop(context)` once at the get's end, and `then` after that drop. It is the
+    /// get's own, so a get asked with it needs no place to hold its closure.
+    ///
+    /// # Safety
+    /// As [`crate::SubscriberSink::c`]'s.
+    pub unsafe fn c(
+        marshal: CReplyMarshal,
+        call: Option<crate::CCall>,
+        context: *mut core::ffi::c_void,
+        drop: Option<crate::CDrop>,
+        then: Option<crate::LetGo>,
+    ) -> Self {
+        Self::C(ManuallyDrop::new(CReplyCallback {
+            plain: crate::PlainCallback::new(marshal, no_reply_call, call, context, drop, then),
+            owner: core::ptr::null(),
+        }))
+    }
+
+    /// A C program's closure ([`Self::raw`], [`Self::raw_told`], [`Self::c`]) asked for `owner`, which
+    /// [`crate::SessionEngine::cancel_gets_of`] finds the get by, as zenoh-pico ends a querier's
+    /// pending queries by the querier's id as it undeclares it
+    /// (`vendor/zenoh-pico/src/session/query.c` @
+    /// `void _z_unregister_pending_queries_from_querier(_z_session_t *zn, uint32_t querier_id) {`).
+    /// The closure keeps its context: the owner is only what finds it. Any other form is handed
+    /// back as it is: an owner's get ([`Self::of_owner`]) names its owner already, and a Rust
+    /// program's closure is asked for no owner.
+    pub fn asked_for(mut self, owner: *const core::ffi::c_void) -> Self {
+        match &mut self {
+            Self::Raw(raw) => raw.owner = owner,
+            Self::C(c) => c.owner = owner,
+            Self::Shared(_) | Self::Owned(_) => {}
+        }
+        self
     }
 
     /// A Rust program's closure, shared.
@@ -349,6 +408,8 @@ impl ReplyCallback {
     pub fn owner(&self) -> Option<*const core::ffi::c_void> {
         match self {
             Self::Owned(owned) => Some(owned.owner.cast_const()),
+            Self::Raw(raw) if !raw.owner.is_null() => Some(raw.owner),
+            Self::C(c) if !c.owner.is_null() => Some(c.owner),
             _ => None,
         }
     }
@@ -372,6 +433,8 @@ impl ReplyCallback {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
             Self::Raw(raw) => unsafe { (raw.call)(raw.context, reply) },
+            // SAFETY: `Self::c`'s contract: the call may be made from here, now.
+            Self::C(c) => unsafe { (c.plain.marshal)(c.plain.call, c.plain.context, reply) },
             Self::Shared(call) => call(reply),
             // SAFETY: `Self::of_owner`'s contract, as the raw form's.
             Self::Owned(owned) => unsafe { (owned.call)(owned.owner, reply) },
@@ -394,6 +457,9 @@ impl Drop for ReplyCallback {
                 unsafe { drop(*context) };
             }
             Self::Raw(_) => {}
+            // SAFETY: the parts are held in no other place and let go of here alone, once, as the
+            // callback is; nothing reads them after.
+            Self::C(c) => unsafe { ManuallyDrop::drop(c) },
             Self::Owned(OwnedReplyCallback {
                 owner, tag, end, ..
             }) => {
@@ -579,6 +645,112 @@ mod tests {
         );
         assert_eq!(plain.drops.load(Ordering::SeqCst), 1);
         ReplyCallback::shared(|_| {}).note_end(GetOutcome::Closed);
+    }
+
+    /// A reply of no content, for a callback that only counts what it is handed.
+    struct NoReply;
+
+    impl ReplyView for NoReply {
+        fn rid(&self) -> wz_session_core::wire_id::RequestId {
+            7
+        }
+        fn keyexpr(&self) -> &str {
+            "demo/q"
+        }
+        fn kind(&self) -> wz_session_core::reply_sink::ReplyKind {
+            wz_session_core::reply_sink::ReplyKind::Put
+        }
+        fn payload(&self) -> &[u8] {
+            b""
+        }
+        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
+            None
+        }
+    }
+
+    unsafe fn count_reply(_call: crate::CCall, context: *mut c_void, reply: &dyn ReplyView) {
+        assert_eq!(reply.keyexpr(), "demo/q");
+        (*(context as *const Counts))
+            .calls
+            .fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe fn released_after_the_drop(at: *mut c_void) {
+        let counts = &*(at as *const Counts);
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            1,
+            "what is held with the closure goes after its drop"
+        );
+        counts.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// A C program's reply closure held by its ABI is called through its marshal with each reply,
+    /// is found by the owner it was asked for and told no end; let go of, its drop runs once and
+    /// what was held with it once after it. One given no function calls nothing and still lets go.
+    /// Turned red by a call that skips the marshal, an `asked_for` that leaves the C form without
+    /// its owner, or a hold let go of before the drop, twice or never.
+    #[test]
+    fn a_c_reply_callback_calls_its_marshal_and_lets_its_hold_go_after_its_drop() {
+        let counts = Counts::default();
+        let context = &counts as *const Counts as *mut c_void;
+        // SAFETY: `counts` outlives the callback, and its counters may be touched from anywhere.
+        let callback = unsafe {
+            ReplyCallback::c(
+                count_reply,
+                Some(c_call),
+                context,
+                Some(c_drop),
+                Some(crate::LetGo::new(released_after_the_drop, context)),
+            )
+        };
+        assert_eq!(callback.owner(), None, "asked for no owner yet");
+        let callback = callback.asked_for(context.cast_const());
+        assert_eq!(callback.owner(), Some(context.cast_const()));
+        callback.call(&NoReply);
+        callback.call(&NoReply);
+        callback.note_end(GetOutcome::Answered);
+        assert_eq!(counts.calls.load(Ordering::SeqCst), 2, "each reply, no end");
+        assert_eq!(
+            (
+                counts.drops.load(Ordering::SeqCst),
+                counts.released.load(Ordering::SeqCst)
+            ),
+            (0, 0),
+            "held, not let go of"
+        );
+        drop(callback);
+        assert_eq!(
+            (
+                counts.drops.load(Ordering::SeqCst),
+                counts.released.load(Ordering::SeqCst)
+            ),
+            (1, 1)
+        );
+
+        let silent = Counts::default();
+        let context = &silent as *const Counts as *mut c_void;
+        // SAFETY: as above.
+        let callback = unsafe { ReplyCallback::c(count_reply, None, context, Some(c_drop), None) };
+        callback.call(&NoReply);
+        drop(callback);
+        assert_eq!(
+            silent.calls.load(Ordering::SeqCst),
+            0,
+            "no function, no call"
+        );
+        assert_eq!(silent.drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// A get's callback lies in its engine's row of each pending get, so it is as large as its
+    /// largest form, the C form, with at most one word more for the form's tag. Turned red by a
+    /// form that grows the row past it.
+    #[test]
+    fn a_reply_callback_is_no_larger_than_its_c_form_and_a_tag() {
+        assert!(
+            core::mem::size_of::<ReplyCallback>()
+                <= core::mem::size_of::<CReplyCallback>() + core::mem::size_of::<usize>()
+        );
     }
 
     /// A Rust program's closure is called with the query and the row it is handed.

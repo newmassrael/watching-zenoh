@@ -17,8 +17,6 @@
 use wz_runtime_coop::group_transport::GroupTransport;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::link_cells::{CellOwner, CellRc};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_runtime_coop::link_storage::TxRegion;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::{place_held, TypedHold};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
@@ -41,9 +39,11 @@ use wz_session_core::stats::TransportStats;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use super::driver::HEAP_SLOTS;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use super::HeapBytes;
 #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-use super::{FixedTx, FIXED_DATAGRAM_BYTES};
-use super::{GroupLinkDriver, GroupTxAnswers, GroupTxCore, GroupTxPace, LentPort};
+use super::{FixedBytes, FIXED_DATAGRAM_BYTES};
+use super::{GroupLinkDriver, GroupSlots, GroupTxCore, GroupTxPace, LentPort};
 
 /// The pace of a driver whose sends wait for nothing: its holder sends from inside its own step,
 /// where nothing drains the socket until the step returns, so the driver is told nothing will
@@ -66,13 +66,13 @@ impl GroupTxPace for AtOnce {
     }
 }
 
-/// The store a lent driver encodes its frames into: buffers of the heap, once, where the build
-/// has one beside no session slot; a store of fixed size, by value in the driver, otherwise.
+/// The bytes a lent driver's slots lie in: the heap's, once, where the build has one beside no
+/// session slot; bytes of fixed size, by value in the driver, otherwise.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type LentStore = TxRegion;
+pub type LentStore = HeapBytes;
 /// See the heap form of this alias.
 #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-pub type LentStore = FixedTx;
+pub type LentStore = FixedBytes;
 
 /// The driver of a transmit state its holder lends the socket to.
 pub type LentDriver = GroupLinkDriver<LentPort, AtOnce, LentStore>;
@@ -110,10 +110,10 @@ fn store_budget(transport_budget: Option<u16>) -> Option<u16> {
 fn lent_driver(framing: &MulticastParams) -> Option<LentDriver> {
     let batch = usize::from(framing.batch_size);
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    let store = TxRegion::try_heap(HEAP_SLOTS, batch)?;
+    let slots = GroupSlots::try_heap(HEAP_SLOTS, batch)?;
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-    let store = FixedTx::new(batch);
-    Some(GroupLinkDriver::over(LentPort::new(), AtOnce, store))
+    let slots = GroupSlots::fixed(batch);
+    Some(GroupLinkDriver::over(LentPort::new(), AtOnce, slots))
 }
 
 /// A group's transmit state its holder keeps by value and lends the group's socket to for each
@@ -213,7 +213,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     }
 
     /// Send the group's JOIN on `transport` as the state states it now, the open frames of a batch
-    /// window handed over first ([`GroupTxAnswers::write_join`]), by the stack's send, which leaves
+    /// window handed over first ([`GroupTxCore::write_join`]), by the stack's send, which leaves
     /// whatever room the socket has: whether it encoded. Counted where the build counts.
     pub fn beacon<T: GroupTransport>(&self, transport: &mut T) -> bool {
         let port = self.driver().port();
@@ -230,7 +230,7 @@ impl<C: ClockSource> GroupTransmit<C> {
     }
 
     /// Send `offer`, what a pull seam yields, on `transport` at once, as a reply is sent
-    /// ([`GroupTxAnswers::admit_reply`]): admitted by the quota, or dropped and counted. A Put
+    /// ([`GroupTxCore::admit_reply`]): admitted by the quota, or dropped and counted. A Put
     /// that does not encode is neither.
     #[cfg(any(
         feature = "codec-push",
@@ -303,7 +303,6 @@ mod tests {
     use wz_session_core::session_zid::SessionZid;
     use wz_session_core::sn::{mask_from_res, to_wire, MulticastTxConduits};
 
-    use super::super::GroupTxAnswers;
     use super::GroupTransmit;
 
     struct Frozen;
