@@ -90,14 +90,14 @@ fn layer3_msg_put_no_flags_payload_variants() {
     for payload in corpus {
         let wz_bytes = MsgPut {
             header: MID_Z_PUT,
-            timestamp: None,
-            encoding: None,
+            timestamp: Default::default(),
+            encoding: Default::default(),
             extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload.as_slice()).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload.as_slice()).unwrap(),
             },
-            payload_len: Some(payload.len() as u64),
-            slice_count: None,
+            payload_len: Some(payload.len() as u64).into(),
+            slice_count: Default::default(),
         }
         .encode_to_vec();
         let pico_bytes = zenoh_pico_encode_put_no_flags(&payload);
@@ -116,14 +116,14 @@ fn layer3_msg_put_empty_payload_yields_header_and_zero_vle() {
     // Pin the canonical empty-PUT wire form: [0x01, 0x00] = MID + VLE(0).
     let wz = MsgPut {
         header: MID_Z_PUT,
-        timestamp: None,
-        encoding: None,
+        timestamp: Default::default(),
+        encoding: Default::default(),
         extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
             extensions: None,
-            payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+            payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
         },
-        payload_len: Some(0),
-        slice_count: None,
+        payload_len: Some(0).into(),
+        slice_count: Default::default(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_put_no_flags(&[]);

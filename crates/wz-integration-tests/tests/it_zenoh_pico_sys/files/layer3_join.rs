@@ -119,7 +119,7 @@ fn layer3_join_s0_basic() {
     let wz = Join {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: None,
         lease: input.lease,
         next_sn_reliable: input.next_sn_reliable,
@@ -150,7 +150,7 @@ fn layer3_join_s1_with_size_negotiation() {
     let wz = Join {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: Some(JoinS {
             sn_res,
             batch_size: input.batch_size,
@@ -189,7 +189,7 @@ fn layer3_join_t_flag_lease_in_seconds() {
     let wz = Join {
         version: input.version,
         cbyte,
-        zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+        zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
         s: None,
         // The glue's encode-side projection (multicast_glue::encode_join):
         // whole-second lease -> seconds on the wire.
@@ -233,7 +233,7 @@ fn layer3_join_vle_boundaries_on_sn() {
         let wz = Join {
             version: input.version,
             cbyte,
-            zid: wz_codecs::Bounded::new(input.zid).unwrap(),
+            zid: wz_codecs::Bytes::try_from(input.zid).unwrap(),
             s: None,
             lease,
             next_sn_reliable: sn_r,

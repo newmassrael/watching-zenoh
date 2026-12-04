@@ -70,10 +70,10 @@ fn declare_dispatch_does_not_swallow_subsequent_records() {
     // chain), so the Push in the batch carries an explicit empty inline payload.
     let mut push = Push::default();
     if let wz_codecs::lent::PushVariant::CodecZenohMsgPut(put) = &mut push.body {
-        put.payload_len = Some(0);
+        put.payload_len = Some(0).into();
         put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
             extensions: None,
-            payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+            payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
         };
     }
     wire.extend_from_slice(&push.encode_to_vec());
