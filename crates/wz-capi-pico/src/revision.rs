@@ -182,7 +182,15 @@ pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 /// spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
 /// door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
 /// been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 16;
+///
+/// It moved to 17 when what a session puts on the wire as its peer's lease expires took a
+/// capability of its own (`lease-expiry-close`: a Close carrying EXPIRED before the link is let
+/// go, as zenoh-pico's lease task sends): the stamp names `ZEXT_FEATURE_LEASE_EXPIRY_CLOSE` and
+/// `zext/version.h` names `ZEXT_CAP_LEASE_EXPIRY_CLOSE` (108), both additions, so a program built
+/// against 16 keeps working and one built against 17 may ask whether its library tells the peer.
+/// Every pico arm carries it by default, so a library built as before behaves as before; a build
+/// without it ends an expired link with nothing on the wire, as zenoh does.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 17;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

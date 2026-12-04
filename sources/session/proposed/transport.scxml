@@ -22,6 +22,9 @@
     last receipt, as a delayed send re-armed lazily; the keep-alive the same pattern on the transmit
     side; a member's lease and the group's JOIN beacon are the same events on the member rows and
     the group row.
+  - Measured against the pinned upstreams, 2026-12-04: what the lease's expiry puts on the wire is
+    a preset axis, `lease-expiry-close` (a Close carrying EXPIRED under zenoh-pico, nothing under
+    zenoh), and an accepted link's admission refusals answer the OpenSyn with upstream's reasons.
 
   The lazy re-arm is the document's own guard. A receipt stores `heard_ms` and does nothing else;
   the `lease.check` armed at the instant `armed_heard_ms` plus the lease fires, and if `heard_ms`
@@ -61,6 +64,7 @@
        xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
        sce:kind="statechart"
        sce:capacity="2"
+       sce:scheduler-capacity="2"
        datamodel="sce-static"
        name="transport"
        version="1.0"
@@ -90,8 +94,9 @@
     <data id="keepalive_ms" sce:type="uint64" expr="2500"/>
     <data id="join_interval_ms" sce:type="uint64" expr="2500"/>
     <!-- The reason the Close carries, a CloseReason wire value of wz-session-core (0 generic,
-         2 invalid, 5 expired), written by the transition that leads to Closing. -->
-    <data id="close_reason" sce:type="uint8" expr="0"/>
+         2 invalid, 4 max links, 5 expired, 7 connection to self), written by the transition that
+         leads to Closing. Published, so the properties beside this document read it. -->
+    <data id="close_reason" sce:type="uint8" expr="0" sce:direction="out"/>
   </datamodel>
 
   <!-- A row not started: its first event says its kind. -->
@@ -214,6 +219,28 @@
       <transition event="open_syn.received" target="Established">
         <sce:action name="send_open_ack" effect="duty"/>
       </transition>
+      <!-- The OpenSyn's admission, which the host decides from what it holds, refused: each
+           refusal answers the OpenSyn with a Close carrying upstream's reason. A dial to this
+           node itself closes with CONNECTION_TO_SELF
+           (`io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`),
+           a node at its count of sessions with INVALID, not MAX_SESSIONS
+           (`io/zenoh-transport/src/unicast/manager.rs` @ `"Max transports reached ({}). Denying new transport with peer: {}",`),
+           a peer at its count of links with MAX_LINKS
+           (`io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`),
+           and a peer whose credentials the user-password authentication refuses with GENERIC
+           (`io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.recv_open_syn((&mut state.link.ext_auth, open_syn.ext_auth))`). -->
+      <transition event="admission.to_self" target="Closing">
+        <assign location="close_reason" expr="7"/>
+      </transition>
+      <transition event="admission.session_cap" target="Closing">
+        <assign location="close_reason" expr="2"/>
+      </transition>
+      <transition event="admission.link_cap" target="Closing">
+        <assign location="close_reason" expr="4"/>
+      </transition>
+      <transition event="admission.auth_refused" target="Closing">
+        <assign location="close_reason" expr="0"/>
+      </transition>
     </state>
     <transition event="accepting.inactivity_timeout" target="Released"/>
     <transition event="framing.error" target="Closing">
@@ -252,8 +279,22 @@
       <send event="lease.check" id="lease" delayexpr="(heard_ms - armed_heard_ms) + 'ms'"/>
       <assign location="armed_heard_ms" expr="heard_ms"/>
     </transition>
-    <transition event="lease.check" target="Closing">
+    <!-- The lease ran out. Where the preset tells the peer (`lease-expiry-close`, as zenoh-pico's
+         lease task does: `vendor/zenoh-pico/src/transport/unicast/lease.c` @
+         `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`) the row closes with EXPIRED;
+         elsewhere the link ends as a lost one does, with nothing on the wire, as zenoh's reader
+         ends it (`io/zenoh-transport/src/unicast/universal/link.rs` @
+         `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`). Each
+         gated transition comes before the ones below it on the same event, so it is the one taken
+         wherever its feature is on (SCE ADR 0057 section 1). -->
+    <transition event="lease.check" target="Closing" sce:requires="lease-expiry-close">
       <assign location="close_reason" expr="5"/>
+    </transition>
+    <transition event="lease.check" target="Departing" sce:requires="face-departures">
+      <sce:action name="lose_link" effect="duty"/>
+    </transition>
+    <transition event="lease.check" target="Released">
+      <sce:action name="lose_link" effect="duty"/>
     </transition>
     <!-- The line spoke since the tick began: the tick ends that long after. -->
     <transition event="keepalive.tick" cond="sent_ms !== armed_sent_ms" type="internal" sce:requires="transport-keepalive">
