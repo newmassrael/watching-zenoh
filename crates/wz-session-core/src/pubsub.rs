@@ -4885,7 +4885,7 @@ impl<P: Storage> SubscriberPeer<P> {
             return;
         };
         let mut frame = Default::default();
-        let key = match &body.keyexpr {
+        let key = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces().from_sender(sender),

@@ -4890,7 +4890,7 @@ mod join_unit_tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: wz_codecs::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x00,
                 batch_size: 0x1000,
