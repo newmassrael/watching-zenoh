@@ -321,9 +321,17 @@ fi
 # the only answer available there. The `rustup` availability check moved down
 # with it: it had nothing to check before `$TOOLCHAIN` existed.
 TOOLCHAIN="${ZENOHD_TOOLCHAIN:-$(zenohd_toolchain "$ZH")}"
+# A build machine is given the channel scripts/lib/upstream_releases.json records for the pin
+# (`[tools.rust-upstream-zenoh]` in bx.toml), so the tree read above must declare that one. A
+# channel ZENOHD_TOOLCHAIN names is the caller's own and is not held to the record.
+if [[ -z "${ZENOHD_TOOLCHAIN:-}" ]]; then
+    python3 "$ROOT/scripts/lib/upstream_release_distance.py" \
+        --agrees "eclipse-zenoh/zenoh@$ZENOHD_VERSION" "$TOOLCHAIN" || exit 1
+fi
 if ! rustup toolchain list 2>/dev/null | grep -q "^$TOOLCHAIN"; then
     echo "build-zenohd: toolchain $TOOLCHAIN not installed" >&2
     echo "  run: rustup toolchain install $TOOLCHAIN" >&2
+    echo "  (a build machine is given it by bx-provision: [tools.rust-upstream-zenoh] in bx.toml)" >&2
     exit 1
 fi
 
