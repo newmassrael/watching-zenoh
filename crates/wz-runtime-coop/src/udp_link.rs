@@ -49,7 +49,7 @@ use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxSlot, TxSlotGrant,
-    DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
+    DEFAULT_LINK_MTU, SESSION_TX_SLOTS, UDP_LINK_MTU,
 };
 #[cfg(feature = "session-unicast-accept")]
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -1104,13 +1104,18 @@ impl<P, C: CellFlag> BoxedLinkDriver for DatagramFlow<P, C> {
     // storage it lends, and the batch it advertises is at most the datagram it receives whole, as
     // lwIP's session socket declares its slot (`link_mtu` bounds the session's send budget, so a
     // message past it fragments instead of being encoded into a slot too short for it).
+    //
+    // Whatever its storage, a frame is one datagram, so it is held to UDP's link MTU as
+    // zenoh-pico's is: storage sized to the batch (65,535 bytes at zenoh-pico's host value) would
+    // let a full batch past what the socket sends, and a refused send ends the link's writer.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_mtu(&self) -> usize {
-        if self.tx.lends() {
+        let storage = if self.tx.lends() {
             self.tx.slot_len()
         } else {
             DEFAULT_LINK_MTU
-        }
+        };
+        storage.min(UDP_LINK_MTU)
     }
 
     // The batch it advertises is bounded by its receive buffer whether or not it lends frame
@@ -3734,6 +3739,41 @@ mod tests {
             link.link_rx_capacity(),
             64,
             "the advertised batch is held to the receive buffer, lent storage or not"
+        );
+    }
+
+    /// A link whose storage is longer than UDP's link MTU sends frames of that MTU at most and
+    /// still receives, and advertises, the whole datagram: a link of the largest datagram, one
+    /// lent slots of a 65,535-byte batch, and one with no slots of its own. A slot shorter than
+    /// the MTU stays the bound (the control). Turned red by a `link_mtu` without its
+    /// `min(UDP_LINK_MTU)`, which answers 65,535 for the first three.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn a_link_with_storage_past_the_udp_mtu_sends_frames_of_that_mtu() {
+        let whole = DatagramFlow::initiator(Loop::default(), PEER);
+        assert_eq!(whole.link_mtu(), UDP_LINK_MTU);
+        assert_eq!(
+            whole.link_rx_capacity(),
+            UDP_RX_CAPACITY,
+            "it receives the largest datagram"
+        );
+        let accepting = DatagramFlow::acceptor(Loop::default());
+        assert_eq!(accepting.link_mtu(), UDP_LINK_MTU);
+        let batch = usize::from(u16::MAX);
+        let lent = DatagramFlow::initiator_with_buffers(
+            Loop::default(),
+            PEER,
+            batch,
+            TxRegion::heap(SESSION_TX_SLOTS, batch),
+        );
+        assert_eq!(lent.link_mtu(), UDP_LINK_MTU);
+        assert_eq!(lent.link_rx_capacity(), batch);
+        let short =
+            DatagramFlow::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(2, 32));
+        assert_eq!(
+            short.link_mtu(),
+            32,
+            "CONTROL: a shorter slot stays the bound"
         );
     }
 

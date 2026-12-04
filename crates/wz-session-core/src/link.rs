@@ -405,6 +405,24 @@ impl LinkKind {
 /// `u16`, so they never exceed it).
 pub const DEFAULT_LINK_MTU: usize = 65_535;
 
+/// The largest frame a unicast UDP link sends in one datagram, zenoh-pico's
+/// (`vendor/zenoh-pico/src/link/unicast/udp.c` @
+/// `uint16_t _z_get_link_mtu_udp_unicast(void) {`), which bounds its transmit
+/// batch below the negotiated batch size
+/// (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+/// `uint16_t mtu = (zl->_mtu < param->_batch_size) ? zl->_mtu : param->_batch_size;`).
+///
+/// A batch size that is not bounded by it is sent whole as one datagram, and past
+/// the largest an IPv4 socket takes (65,507 bytes) the send is refused, which a
+/// datagram link reads as its writer gone: a session that batches at zenoh-pico's
+/// host value of 65,535 then loses its link to the first full batch. Within it, a
+/// frame also fits one Ethernet frame, so no batch is cut into IP fragments of
+/// which the loss of one loses the whole.
+///
+/// What a UDP link RECEIVES is not bounded by it: it reads a whole datagram, and
+/// the batch it advertises is that (`BoxedLinkDriver::link_rx_capacity`).
+pub const UDP_LINK_MTU: usize = 1450;
+
 /// The width of the length a streamed link writes in front of every batch: the
 /// `StreamEnvelope` `payload_len`, a little-endian `u16` (zenoh's `BatchSize`).
 ///
