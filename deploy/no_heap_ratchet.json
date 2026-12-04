@@ -3,6 +3,11 @@
   "schema": "wz-no-heap-ratchet/1",
   "tolerance": 0.05,
   "families": {
+    "admin-space": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "advanced-put": {
       "allocs_per_round": 0,
       "locked": true,
@@ -18,12 +23,32 @@
       "locked": true,
       "debt": null
     },
+    "callbacks-refused": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "capability-query": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "clock-source": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "config-clone": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
     },
     "config-document": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "config-drive": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -53,7 +78,32 @@
       "locked": true,
       "debt": null
     },
+    "encoding-parts": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "entity-link-table": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "event-ring": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "get": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "get-options": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "get-to-peer": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -73,7 +123,47 @@
       "locked": true,
       "debt": null
     },
+    "key-set-closed": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "keyexpr-declare": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "keyexpr-on-links": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-event-cause": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-facts": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-peer": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-set-reads": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-settings": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-tls": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -94,6 +184,16 @@
       "debt": null
     },
     "liveliness-token": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "locality-check": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "matching-links": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -128,12 +228,42 @@
       "locked": true,
       "debt": null
     },
+    "object-pool": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "object-pool-region": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "placed-channels": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "publication-options": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "publish-retry": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "publisher-declare": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
     },
     "publisher-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "publisher-settings": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -178,7 +308,32 @@
       "locked": true,
       "debt": null
     },
+    "redeclare": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "replay": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "resource-snapshot": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "segment-sender": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "session-memory": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "session-step": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -193,12 +348,12 @@
       "locked": true,
       "debt": null
     },
-    "subscriber-receive-composed": {
+    "subscriber-receive-batch": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
     },
-    "subscriber-receive-batch": {
+    "subscriber-receive-composed": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -208,7 +363,32 @@
       "locked": true,
       "debt": null
     },
+    "supervision": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "switch-doors": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "time-base-advanced": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "token-state": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "transfer-receiver": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "transfer-sender": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -217,9 +397,19 @@
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
+    },
+    "tx-expiry-run": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
     }
   },
   "capabilities": {
+    "admin-space": {
+      "families": [
+        "admin-space"
+      ]
+    },
     "advanced": {
       "families": [
         "advanced-put",
@@ -233,9 +423,38 @@
         "subscriber-receive-small"
       ]
     },
+    "callbacks-refused": {
+      "families": [
+        "callbacks-refused"
+      ]
+    },
+    "capability-query": {
+      "families": [
+        "capability-query"
+      ]
+    },
+    "clock-source": {
+      "families": [
+        "clock-source"
+      ]
+    },
     "config-document": {
       "families": [
         "config-document"
+      ]
+    },
+    "config-drive": {
+      "families": [
+        "config-drive"
+      ]
+    },
+    "config-limits": {
+      "families": [
+        "publisher-declare",
+        "subscriber-declare",
+        "queryable-declare",
+        "querier-declare",
+        "keyexpr-declare"
       ]
     },
     "config-policy": {
@@ -247,6 +466,11 @@
     "connectivity": {
       "families": [
         "transport-events-listener"
+      ]
+    },
+    "declarations-synced-event": {
+      "families": [
+        "decl-watch"
       ]
     },
     "device-requires": {
@@ -272,9 +496,74 @@
         "e2e-supervision"
       ]
     },
+    "encoding-parts": {
+      "families": [
+        "encoding-parts"
+      ]
+    },
+    "entity-link-table": {
+      "families": [
+        "entity-link-table"
+      ]
+    },
+    "event-ring": {
+      "families": [
+        "event-ring"
+      ]
+    },
+    "get-options": {
+      "families": [
+        "get-options"
+      ]
+    },
+    "get-to-peer": {
+      "families": [
+        "get-to-peer"
+      ]
+    },
     "instance-key": {
       "families": [
         "instance-key"
+      ]
+    },
+    "key-set-closed": {
+      "families": [
+        "key-set-closed"
+      ]
+    },
+    "keyexpr-on-links": {
+      "families": [
+        "keyexpr-on-links"
+      ]
+    },
+    "link-event-cause": {
+      "families": [
+        "link-event-cause"
+      ]
+    },
+    "link-facts": {
+      "families": [
+        "link-facts"
+      ]
+    },
+    "link-peer": {
+      "families": [
+        "link-peer"
+      ]
+    },
+    "link-set-reads": {
+      "families": [
+        "link-set-reads"
+      ]
+    },
+    "link-settings": {
+      "families": [
+        "link-settings"
+      ]
+    },
+    "link-tls": {
+      "families": [
+        "link-tls"
       ]
     },
     "link-udp": {
@@ -293,6 +582,16 @@
         "liveliness-get"
       ]
     },
+    "locality-check": {
+      "families": [
+        "locality-check"
+      ]
+    },
+    "matching-links": {
+      "families": [
+        "matching-links"
+      ]
+    },
     "message-catalog": {
       "reason": "a catalog is made from its text and read with no session (crates/wz-capi-pico/src/message_catalog.rs:184 and :271); what a session does with one goes through the e2e and supervision doors, which their own rows hold"
     },
@@ -309,14 +608,53 @@
         "nostd-mt-subscriber"
       ]
     },
+    "multicast-locator-keys": {
+      "reason": "the keys are read off a group locator: by the open of a session that joins the group, and by zext_group_binding_from_locator, which takes the locator text and no session (crates/wz-capi-pico/src/group_binding.rs:181); a joined group after the open is read by the group-receive row"
+    },
     "multicast-transport": {
       "families": [
         "group-receive"
       ]
     },
+    "object-pool": {
+      "families": [
+        "object-pool"
+      ]
+    },
+    "object-pool-region": {
+      "families": [
+        "object-pool-region"
+      ]
+    },
+    "open-declared": {
+      "reason": "the declarations are made inside zext_open and undeclared inside zext_close (crates/wz-capi-pico/src/open_declared.rs:604 and :727), the open and the close of the session, and no door reads them between the two"
+    },
     "peer": {
       "families": [
         "subscriber-receive-small"
+      ]
+    },
+    "placed-channels": {
+      "families": [
+        "placed-channels"
+      ]
+    },
+    "proto-text": {
+      "reason": "a payload schema and an instance keyer are made from proto text with no session (crates/wz-capi-pico/src/message_payload.rs:481 and crates/wz-capi-pico/src/instance_key.rs:471); what a session does with one goes through the message-payload and instance-key doors, which their own rows hold"
+    },
+    "publication-options": {
+      "families": [
+        "publication-options"
+      ]
+    },
+    "publish-retry": {
+      "families": [
+        "publish-retry"
+      ]
+    },
+    "publisher-settings": {
+      "families": [
+        "publisher-settings"
       ]
     },
     "query": {
@@ -332,6 +670,11 @@
         "queryable-reply"
       ]
     },
+    "redeclare": {
+      "families": [
+        "redeclare"
+      ]
+    },
     "remote-declaration-watch": {
       "families": [
         "decl-watch"
@@ -342,17 +685,77 @@
         "replay"
       ]
     },
+    "resource-snapshot": {
+      "families": [
+        "resource-snapshot"
+      ]
+    },
     "scout": {
       "reason": "z_scout takes a config and opens no session (crates/wz-capi-pico/src/scout.rs:1167); a session's own scout runs inside its open"
+    },
+    "segment-sender": {
+      "families": [
+        "segment-sender"
+      ]
+    },
+    "session-memory": {
+      "families": [
+        "session-memory"
+      ]
+    },
+    "session-step": {
+      "families": [
+        "session-step"
+      ]
     },
     "shared-key-ids": {
       "families": [
         "shared-key-ids"
       ]
     },
+    "supervision": {
+      "families": [
+        "supervision"
+      ]
+    },
+    "switch-doors": {
+      "families": [
+        "switch-doors"
+      ]
+    },
     "time-base": {
       "families": [
         "time-base-advanced"
+      ]
+    },
+    "tls-mbedtls": {
+      "families": [
+        "link-tls"
+      ]
+    },
+    "token-state": {
+      "families": [
+        "token-state"
+      ]
+    },
+    "transfer-receiver": {
+      "families": [
+        "transfer-receiver"
+      ]
+    },
+    "transfer-sender": {
+      "families": [
+        "transfer-sender"
+      ]
+    },
+    "tx-expiry-run": {
+      "families": [
+        "tx-expiry-run"
+      ]
+    },
+    "udp-listen": {
+      "families": [
+        "link-udp"
       ]
     },
     "unstable-api": {
