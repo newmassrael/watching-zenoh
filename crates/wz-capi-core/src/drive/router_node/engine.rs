@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, HeldQueryId, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity,
-    QblId, QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
+    FilteredWrite, HeldSlab, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
+    QueryableSink, Refusal, ReplyCallback, SessionEngine, StatementNotHonoured, SubId,
     SubscriberSink, Tick, TickerId, TokenId, WireKey,
 };
 use wz_runtime_tokio::router_forward::MatchPlane;
@@ -152,7 +152,7 @@ pub(super) struct EngineState {
     /// changes, which a history of them is read from ([`wz_capi_port::face_record`]).
     face_record: Arc<wz_capi_port::face_record::FaceRecord>,
     /// The queries the program keeps past the handlers of the node's queryables, each under the
-    /// id its keep answers ([`wz_capi_port::QueryHolder::keep_query`]).
+    /// row its keep answers ([`SessionEngine::keep_query`]).
     kept: Arc<HeldSlab<RouterKept>>,
     /// The deliveries of the node's own session: every callback the node calls for the program
     /// runs as one, so an undeclare made inside one does not wait for a call it may be under.
@@ -639,9 +639,12 @@ impl SessionEngine for RouterState {
     }
 
     // Returns once a subscriber's callback has been let go of after its last call, unless this
-    // thread delivers for the node now (`SinkRelease::wait`).
-    fn undeclare_entity(&self, row: EntityRow) {
-        if let Some((release, key)) = self.retract_entity(row) {
+    // thread delivers for the node now (`SinkRelease::wait`). An entity no map holds is one a
+    // close let go of, on a closed node.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        let retracted = self.retract_entity(row);
+        let held = retracted.is_some();
+        if let Some(Some((release, key))) = retracted {
             release.wait();
             // The key the program was lent goes once the subscription is let go of.
             drop(key);
@@ -649,6 +652,7 @@ impl SessionEngine for RouterState {
         // A subscriber's column goes with its row.
         #[cfg(feature = "advanced")]
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || RouterState::is_closed(self))
     }
 
     // Returns at once: the callback goes with the last call in flight that holds it, and the key
@@ -840,25 +844,40 @@ impl SessionEngine for RouterState {
         0
     }
 
-    // A reply holds the keep's value while it runs, so a release from another thread meanwhile
+    // A reply by the row of a call goes into the responder the forwarder lent the call; one by a
+    // kept row holds the keep's value while it runs, so a release from another thread meanwhile
     // sends the final once the reply has gone out. The forwarder's hold answers under the key it
     // keeps itself, so the caller's is not read.
-    fn reply_held(
+    fn answer_query(
         &self,
-        id: HeldQueryId,
-        _key: &str,
-        answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) {
+        row: QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if RouterState::is_closed(self) {
-            return;
+            return Ok(());
         }
-        if let Some(kept) = self.engine.kept.get(id) {
-            kept.held.reply(answer);
+        if wz_capi_port::answering::reply(self.answering_id(), row, |out| write(out)).is_some() {
+            return Ok(());
         }
+        let kept = self
+            .engine
+            .kept
+            .get(row)
+            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
+        kept.held.reply(write);
+        Ok(())
     }
 
-    fn release_held(&self, id: HeldQueryId) {
-        self.engine.kept.release(id);
+    fn keep_query(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
+        if RouterState::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        wz_capi_port::answering::keep(self.answering_id(), row)
+    }
+
+    fn release_query(&self, row: QueryRow) {
+        self.engine.kept.release(row);
     }
 
     // A query by one leg of the node's own face, the liveliness tokens by another.
@@ -968,6 +987,65 @@ impl SessionEngine for RouterState {
             crate::fan_undo::record(fan, Box::new(move || face.cancel_query(id)));
         }
         Ok(1)
+    }
+}
+
+/// What the forwarder calls for each query of a queryable the node hosts for a program.
+type QueryHandler = Box<
+    dyn FnMut(
+            &wz_session_core::query_sink::QueryRef<'_>,
+            &mut dyn wz_session_core::query_sink::ReplyOut,
+        ) + Send,
+>;
+
+/// How the node answers the queries of its queryables by row ([`wz_capi_port::answering`]).
+impl RouterState {
+    /// What the node's answers by row name it by: where its slab of kept queries lies, which a
+    /// handler reaches without holding the node.
+    fn answering_id(&self) -> usize {
+        Arc::as_ptr(&self.engine.kept) as usize
+    }
+
+    /// The handler the forwarder calls for each query of a queryable whose callback is `sink`:
+    /// the query is handed to it with the row of the call, and its replies by that row go into the
+    /// responder the forwarder lends the handler; a keep by it is held in the node's slab, through
+    /// the node held weakly, as the node holds the handler.
+    fn answering_handler(
+        &self,
+        sink: QueryableSink,
+    ) -> impl FnMut(
+        &wz_session_core::query_sink::QueryRef<'_>,
+        &mut dyn wz_session_core::query_sink::ReplyOut,
+    ) + Send
+           + 'static {
+        let holder = self.node_query_holder();
+        let engine = self.answering_id();
+        move |query: &wz_session_core::query_sink::QueryRef<'_>,
+              out: &mut dyn wz_session_core::query_sink::ReplyOut| {
+            let keep = |view: &wz_session_core::query_sink::QueryRef<'_>| holder.keep_query(view);
+            wz_capi_port::answering::answering(engine, query, out, &keep, |row| {
+                sink.call(query, row);
+            });
+        }
+    }
+
+    /// [`Self::answering_handler`], for a host that marks no delivery of its own around the
+    /// callbacks the node calls for it.
+    pub fn query_handler(&self, sink: QueryableSink) -> QueryHandler {
+        Box::new(self.answering_handler(sink))
+    }
+
+    /// [`Self::answering_handler`], each call run as one of the node's deliveries, as every
+    /// callback the node calls for a program of the port is.
+    fn port_query_handler(&self, sink: QueryableSink) -> QueryHandler {
+        let mut handler = self.answering_handler(sink);
+        let deliveries = self.engine.deliveries;
+        Box::new(
+            move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                  out: &mut dyn wz_session_core::query_sink::ReplyOut| {
+                deliveries.within(|| handler(query, out));
+            },
+        )
     }
 }
 
@@ -1142,19 +1220,11 @@ impl RouterState {
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
         // The id first, so a session with none left hosts nothing.
         let id = self.engine.entity_id().ok_or(Refusal::NoEntityId)?;
-        // The node's queries are held through the node itself, which the one sink is called with.
-        let holder = self.query_holder();
-        let deliveries = self.engine.deliveries;
         let host = self.forwarder.host_queryable_from(
             keyexpr,
             complete,
             allowed_origin,
-            Box::new(
-                move |query: &wz_session_core::query_sink::QueryRef<'_>,
-                      out: &mut dyn wz_session_core::query_sink::ReplyOut| {
-                    deliveries.within(|| sink.call(query, out, &*holder));
-                },
-            ),
+            self.port_query_handler(sink),
         );
         // Named whole, as the node names every key: the text its record keeps, a buffer of its own
         // that stays where it is when the map moves the entry.
@@ -1198,8 +1268,8 @@ impl RouterState {
     /// Retract the entity `row` names, of whichever kind, and hand back, for a subscription, what
     /// tells when its callback has been let go of and the key the program was lent. The node names its entities by their ids, which
     /// the rows it answers are, and hands every kind its id from one count (`entity_id`), so the id
-    /// is in one map alone.
-    fn retract_entity(&self, row: EntityRow) -> Option<(SinkRelease, Box<str>)> {
+    /// is in one map alone. `None` for a row no map holds.
+    fn retract_entity(&self, row: EntityRow) -> Option<Option<(SinkRelease, Box<str>)>> {
         let id = row.as_id()?;
         let gone = self
             .engine
@@ -1218,7 +1288,7 @@ impl RouterState {
                     release
                 }
             };
-            return Some((release, key));
+            return Some(Some((release, key)));
         }
         let hosted = self
             .engine
@@ -1230,7 +1300,7 @@ impl RouterState {
             self.forwarder.unhost_queryable(host);
             // The key the program was lent goes once the queryable is let go of.
             drop(key);
-            return None;
+            return Some(None);
         }
         let token = self
             .engine
@@ -1238,10 +1308,9 @@ impl RouterState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-        if let Some(host) = token {
-            self.undeclare_token(host);
-        }
-        None
+        let host = token?;
+        self.undeclare_token(host);
+        Some(None)
     }
 
     /// A liveliness subscriber of the program's, of the node's own face.

@@ -580,14 +580,16 @@ impl SessionEngine for SharedSession {
         SharedSession::entity_key_loan(self, row.as_id()?)
     }
 
-    // The registry names its entities by their ids, which the rows it answers are.
-    fn undeclare_entity(&self, row: EntityRow) {
-        if let Some(id) = row.as_id() {
-            SharedSession::undeclare_entity(self, id);
-        }
+    // The registry names its entities by their ids, which the rows it answers are. An entity no
+    // list holds is one a close let go of, on a closed session.
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        let held = row
+            .as_id()
+            .is_some_and(|id| SharedSession::undeclare_entity(self, id));
         // A subscriber's column goes with its row.
         #[cfg(feature = "advanced")]
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
+        wz_capi_port::Retraction::found(held, || SharedSession::is_closed(self))
     }
 
     fn undeclare_entity_detached(&self, row: EntityRow) {
@@ -836,27 +838,46 @@ impl SessionEngine for SharedSession {
         }
     }
 
-    // A reply holds the keep's value while it runs, so a release from another thread meanwhile
-    // sends the Final once the reply has gone out. The runtime's hold answers under the key it
-    // keeps itself, so the caller's is not read.
+    // A reply by the row of a call goes into the responder the face lent the call; one by a kept
+    // row holds the keep's value while it runs, so a release from another thread meanwhile sends
+    // the Final once the reply has gone out. The runtime's hold answers under the key it keeps
+    // itself, so the caller's is not read.
     #[cfg(feature = "queryable")]
-    fn reply_held(
+    fn answer_query(
         &self,
-        id: wz_capi_port::HeldQueryId,
-        _key: &str,
-        answer: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
-    ) {
+        row: wz_capi_port::QueryRow,
+        _query_key: &str,
+        write: &mut dyn FnMut(&mut dyn wz_session_core::query_sink::ReplyOut),
+    ) -> Result<(), wz_session_core::query_sink::ReplyError> {
         if SharedSession::is_closed(self) {
-            return;
+            return Ok(());
         }
-        if let Some(kept) = self.kept_queries.get(id) {
-            kept.held.reply(|out| answer(out));
+        let engine = Arc::as_ptr(&self.kept_queries) as usize;
+        if wz_capi_port::answering::reply(engine, row, |out| write(out)).is_some() {
+            return Ok(());
         }
+        let kept = self
+            .kept_queries
+            .get(row)
+            .ok_or(wz_session_core::query_sink::ReplyError::NoQuery)?;
+        kept.held.reply(|out| write(out));
+        Ok(())
     }
 
     #[cfg(feature = "queryable")]
-    fn release_held(&self, id: wz_capi_port::HeldQueryId) {
-        self.kept_queries.release(id);
+    fn keep_query(
+        &self,
+        row: wz_capi_port::QueryRow,
+    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
+        if SharedSession::is_closed(self) {
+            return Err(Refusal::Closed);
+        }
+        wz_capi_port::answering::keep(Arc::as_ptr(&self.kept_queries) as usize, row)
+    }
+
+    #[cfg(feature = "queryable")]
+    fn release_query(&self, row: wz_capi_port::QueryRow) {
+        self.kept_queries.release(row);
     }
     // A query by the registry's fan; the liveliness tokens by one leg per connected face, as the
     // snapshot get always fanned, asked by the literal key, which the runtime's liveliness get has
@@ -1198,10 +1219,10 @@ impl SharedSession {
     }
 }
 
-/// One face's session as the port's [`QueryHolder`](wz_capi_port::QueryHolder): a query held
-/// through it answers on that face, and the node's latch says whether its session is closed. A
-/// query kept is kept in the registry's slab ([`SharedSession`]'s `kept_queries`), held weakly:
-/// the slab is the session's, and a face's queryable outlives no session.
+/// What a query of one face's queryable is kept through: the face's session, on which a query kept
+/// answers, and the node's latch, which says whether its session is closed. A query kept is kept
+/// in the registry's slab ([`SharedSession`]'s `kept_queries`), held weakly: the slab is the
+/// session's, and a face's queryable outlives no session.
 #[cfg(feature = "queryable")]
 struct FaceHolder {
     face: wz_runtime_tokio::session::TokioQueryHolder,
@@ -1218,11 +1239,14 @@ pub(crate) struct FaceKept {
 }
 
 #[cfg(feature = "queryable")]
-impl wz_capi_port::QueryHolder for FaceHolder {
+impl FaceHolder {
+    /// Keep the query `view` describes, which a call of the face's queryable was handed, in the
+    /// registry's slab: the row the keep answers. Refused with [`Refusal::Closed`] once the
+    /// session is closed or gone.
     fn keep_query(
         &self,
         view: &wz_session_core::query_sink::QueryRef<'_>,
-    ) -> Result<Option<wz_capi_port::HeldQueryId>, Refusal> {
+    ) -> Result<Option<wz_capi_port::QueryRow>, Refusal> {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Refusal::Closed);
         }
@@ -1239,10 +1263,6 @@ impl wz_capi_port::QueryHolder for FaceHolder {
             },
         )
         .map(Some)
-    }
-
-    fn session_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1263,10 +1283,11 @@ impl SharedSession {
         sink: wz_capi_port::QueryableSink,
     ) -> Result<wz_capi_port::Declared<wz_capi_port::QblId>, Refusal> {
         // The registry mints a callback per face with the face's own session; each calls the one
-        // sink the port was handed with that session as a `QueryHolder`, beside the node's closed
-        // latch, which is what a reply on a kept query checks first.
+        // sink the port was handed with the row of the call, its replies by that row written into
+        // the face's responder and its keeps held on that session, beside the node's closed latch.
         let closed = self.closed_latch();
         let kept = Arc::downgrade(&self.kept_queries);
+        let engine = std::sync::Weak::as_ptr(&kept) as usize;
         let deliveries = self.deliveries();
         let sink = Arc::new(sink);
         self.declare_queryable_on_links(
@@ -1286,7 +1307,14 @@ impl SharedSession {
                 Box::new(
                     move |query: &wz_session_core::query_sink::QueryRef<'_>,
                           out: &mut dyn wz_session_core::query_sink::ReplyOut| {
-                        deliveries.within(|| sink.call(query, out, &holder));
+                        let keep = |view: &wz_session_core::query_sink::QueryRef<'_>| {
+                            holder.keep_query(view)
+                        };
+                        deliveries.within(|| {
+                            wz_capi_port::answering::answering(engine, query, out, &keep, |row| {
+                                sink.call(query, row);
+                            });
+                        });
                     },
                 ) as Box<_>
             }),

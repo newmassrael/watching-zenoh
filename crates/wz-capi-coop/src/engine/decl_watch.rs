@@ -363,6 +363,8 @@ struct Table {
     /// What the dispatch of the last record held for the watches, until the delivery after it
     /// hands it out.
     room: Room,
+    /// A caller hands the watches' calls out now (`DeclWatches::tell`).
+    telling: bool,
 }
 
 impl Table {
@@ -379,6 +381,7 @@ impl Table {
             next_id: 0,
             hearing: None,
             room: Room::empty(),
+            telling: false,
         }
     }
 
@@ -402,6 +405,16 @@ struct Shared {
 #[derive(Clone)]
 pub(super) struct DeclWatches {
     shared: Arc<Shared>,
+}
+
+/// The hand-out of the watches' calls, claimed by one caller ([`DeclWatches::tell`]) and let go
+/// of as it drops, so a sink that unwinds lets it go too.
+pub(super) struct Telling<'a>(&'a DeclWatches);
+
+impl Drop for Telling<'_> {
+    fn drop(&mut self) {
+        lock(&self.0.shared.table).telling = false;
+    }
 }
 
 /// How many rows the session's value of a limit admits under the build's `CEILING`, the rows its
@@ -768,6 +781,16 @@ impl DeclWatches {
             .any(|watch| watch.catching_up || watch.lost != 0);
         drop(table);
         owed
+    }
+
+    /// Claim the hand-out of the watches' calls, which one caller makes at a time: a sink is out of
+    /// its cell for its call, so a second caller would hand it nothing (`WatchCall::hand`), and two
+    /// callers would tell one watch its events out of order. `None` while another caller holds it,
+    /// whether on another thread or below on this one's stack inside a sink: that caller hands out
+    /// what is owed, and looks again once it lets the claim go.
+    pub(super) fn tell(&self) -> Option<Telling<'_>> {
+        let mut table = lock(&self.shared.table);
+        (!core::mem::replace(&mut table.telling, true)).then(|| Telling(self))
     }
 
     /// The next call a watch is owed, its event copied into `told` for the caller to hand with no
@@ -1515,6 +1538,19 @@ mod tests {
             lock(&built.shared.table).most,
             within(defaults.max_decl_watches(), caps::MAX_DECL_WATCHES)
         );
+    }
+
+    /// One caller hands the watches' calls out at a time: a second finds the hand-out taken until
+    /// the first lets it go. The CONTROL is the first claim, made on a hand-out no one holds.
+    /// Turned red by a claim that does not mark the table, or a let-go that leaves it marked.
+    #[test]
+    fn one_caller_hands_the_watches_calls_out_at_a_time() {
+        let watches = watches_of(1);
+        let first = watches.tell();
+        assert!(first.is_some(), "CONTROL: a hand-out no one holds is taken");
+        assert!(watches.tell().is_none(), "a second caller finds it taken");
+        drop(first);
+        assert!(watches.tell().is_some(), "taken again once let go of");
     }
 
     /// The session's `MAX_KEYEXPR_BYTES`, lowered under the build's, refuses a watch on a key one

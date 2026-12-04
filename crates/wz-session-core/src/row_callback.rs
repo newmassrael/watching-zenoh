@@ -22,6 +22,12 @@
 //! may run on other threads (a read task beside the program's calls) counts them on a
 //! [`CallLatch`]. The engine names which by its [`ThreadForm`].
 //!
+//! An undeclaration made on a thread no call of the row runs on waits for the calls that run, as
+//! zenoh-pico's undeclare waits on its row's sync group. It says so in the word before it retires
+//! the row ([`RowCallback::join`]), so the call that ends last leaves the row to it and wakes it
+//! ([`Finish::Joined`]) instead of letting the row go itself ([`Finish::Last`]): one count on
+//! the row, read by the waiter where the row lies, and no table of waits.
+//!
 //! [`RowCallback::begin`]: crate::row_callback::RowCallback::begin
 //! [`RowCallback::end`]: crate::row_callback::RowCallback::end
 //! [`RowCallback::retire`]: crate::row_callback::RowCallback::retire
@@ -30,14 +36,33 @@
 //! [`ThreadForm`]: crate::row_callback::ThreadForm
 //! [`RowCallback`]: crate::row_callback::RowCallback
 //! [`CClosure`]: crate::row_callback::CClosure
+//! [`RowCallback::join`]: crate::row_callback::RowCallback::join
+//! [`Finish::Joined`]: crate::row_callback::Finish::Joined
+//! [`Finish::Last`]: crate::row_callback::Finish::Last
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
 
 /// Set in a latch once its row is retired.
 const RETIRED: u32 = 0x8000_0000;
-/// The count of calls running, below [`RETIRED`].
-const CALLS: u32 = !RETIRED;
+/// Set in a latch, before its row is retired, by an undeclaration that waits for the calls of it
+/// that run ([`CallLatch::join`]): the last of them leaves the row to that undeclaration.
+const JOINED: u32 = 0x4000_0000;
+/// The count of calls running, below [`JOINED`].
+const CALLS: u32 = !(RETIRED | JOINED);
+
+/// How the end of a call left its row ([`CallLatch::finish`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// The row stands, or another call of it still runs.
+    Running,
+    /// The last call of a row retired with no undeclaration waiting for it: the caller lets the
+    /// row go.
+    Last,
+    /// The last call of a row an undeclaration waits for ([`CallLatch::join`]): the caller wakes
+    /// it, and the row is that undeclaration's to let go of, so the caller reads the row no more.
+    Joined,
+}
 
 /// The word a latch counts in, read and changed as one step.
 trait Word {
@@ -130,8 +155,24 @@ impl<W: Word> Counter<W> {
             .is_ok()
     }
 
+    fn finish(&self) -> Finish {
+        match self.0.update(|now| Some(now.wrapping_sub(1))) {
+            Ok(before) if before == RETIRED | 1 => Finish::Last,
+            Ok(before) if before == RETIRED | JOINED | 1 => Finish::Joined,
+            _ => Finish::Running,
+        }
+    }
+
     fn end(&self) -> bool {
-        self.0.update(|now| Some(now.wrapping_sub(1))) == Ok(RETIRED | 1)
+        self.finish() == Finish::Last
+    }
+
+    fn join(&self) {
+        let _ = self.0.update(|now| Some(now | JOINED));
+    }
+
+    fn running(&self) -> bool {
+        self.0.load() & CALLS != 0
     }
 
     fn retire(&self) -> bool {
@@ -185,12 +226,34 @@ impl CallLatch {
         self.0.begin()
     }
 
-    /// Count one call fewer: `true` when it was the last call of a retired row, whose letting go
-    /// is then the caller's. Called once for each [`Self::begin`] that returned `true`, with the
-    /// tables held where [`Self::ENDS_HELD`].
+    /// Count one call fewer: `true` when it was the last call of a retired row no undeclaration
+    /// waits for, whose letting go is then the caller's ([`Finish::Last`]). Called once for each
+    /// [`Self::begin`] that returned `true`, with the tables held where [`Self::ENDS_HELD`].
     #[inline]
     pub fn end(&self) -> bool {
         self.0.end()
+    }
+
+    /// [`Self::end`], told apart: whether the call was the last of a retired row, and whether an
+    /// undeclaration waits for that row ([`Self::join`]).
+    #[inline]
+    pub fn finish(&self) -> Finish {
+        self.0.finish()
+    }
+
+    /// Say, with the tables held and before the row is retired, that its undeclaration waits for
+    /// the calls of it that run: the last of them then answers [`Finish::Joined`] and leaves the
+    /// row in its slot for that undeclaration to let go of, once it reads no call running here
+    /// ([`Self::running`]).
+    #[inline]
+    pub fn join(&self) {
+        self.0.join();
+    }
+
+    /// Whether a call of the row runs: what a joined undeclaration waits on.
+    #[inline]
+    pub fn running(&self) -> bool {
+        self.0.running()
     }
 
     /// Retire the row: no call begins from here. `true` when no call runs, so the row may be let
@@ -243,6 +306,13 @@ impl LocalLatch {
         self.0.end()
     }
 
+    /// As [`CallLatch::finish`]: never [`Finish::Joined`], as no undeclaration joins a call of
+    /// its own thread.
+    #[inline]
+    pub fn finish(&self) -> Finish {
+        self.0.finish()
+    }
+
     /// As [`CallLatch::retire`].
     #[inline]
     pub fn retire(&self) -> bool {
@@ -270,8 +340,16 @@ pub trait RowLatch: Default {
     /// Count one more call: `false` once the row is retired.
     fn begin(&self) -> bool;
 
-    /// Count one call fewer: `true` when it was the last call of a retired row.
+    /// Count one call fewer: `true` when it was the last call of a retired row no undeclaration
+    /// waits for.
     fn end(&self) -> bool;
+
+    /// Count one call fewer, as [`CallLatch::finish`] tells it.
+    fn finish(&self) -> Finish;
+
+    /// Say that the row's undeclaration waits for its calls ([`CallLatch::join`]): the latch it
+    /// waits on. `None` where every call runs on the undeclarer's thread, so none is waited for.
+    fn join(&self) -> Option<&CallLatch>;
 
     /// Retire the row: `true` when no call runs, so it may be let go of now.
     fn retire(&self) -> bool;
@@ -294,6 +372,17 @@ impl RowLatch for CallLatch {
     #[inline]
     fn end(&self) -> bool {
         CallLatch::end(self)
+    }
+
+    #[inline]
+    fn finish(&self) -> Finish {
+        CallLatch::finish(self)
+    }
+
+    #[inline]
+    fn join(&self) -> Option<&CallLatch> {
+        CallLatch::join(self);
+        Some(self)
     }
 
     #[inline]
@@ -323,6 +412,16 @@ impl RowLatch for LocalLatch {
     #[inline]
     fn end(&self) -> bool {
         LocalLatch::end(self)
+    }
+
+    #[inline]
+    fn finish(&self) -> Finish {
+        LocalLatch::finish(self)
+    }
+
+    #[inline]
+    fn join(&self) -> Option<&CallLatch> {
+        None
     }
 
     #[inline]
@@ -399,8 +498,18 @@ pub trait RowCallback {
     /// of a table's retired rows reads to find the ones whose last call ended, so whoever ends a
     /// call keeps no list of them (`SessionTables::release_drained_subscriber`). Asked only of a
     /// row its table keeps retired; a callback no call of which outlives the tables' hold is never
-    /// kept so, and answers `true`.
+    /// kept so, and answers `true`. A row an undeclaration joined ([`Self::join`]) is that
+    /// undeclaration's to let go of, and answers `false`.
     fn drained(&self) -> bool;
+
+    /// Say, with the tables held and before the row is retired, that its undeclaration waits for
+    /// the calls of it that run, from a thread none of them runs on: the latch it waits on until
+    /// no call runs ([`CallLatch::join`]), after which the row is its to let go of. `None` for a
+    /// callback no call of which outlives the tables' hold, or whose calls all run on the
+    /// undeclarer's thread: its row is let go of by the call that ends last.
+    fn join(&self) -> Option<&CallLatch> {
+        None
+    }
 }
 
 /// What a C closure's `drop` is.
@@ -643,6 +752,15 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback> RowCallback
             Self::Tokens(callback) => callback.drained(),
             Self::Token(callback) => callback.drained(),
             Self::Queries(callback) => callback.drained(),
+        }
+    }
+
+    fn join(&self) -> Option<&CallLatch> {
+        match self {
+            Self::Samples(callback) => callback.join(),
+            Self::Tokens(callback) => callback.join(),
+            Self::Token(callback) => callback.join(),
+            Self::Queries(callback) => callback.join(),
         }
     }
 }
@@ -1027,6 +1145,88 @@ mod tests {
         assert!(live.begin());
         assert!(!live.end(), "a live row is let go of by nobody");
         assert!(!live.retired());
+    }
+
+    /// A row an undeclaration joined before retiring it is left to that undeclaration by the call
+    /// that ends last: that call reads [`Finish::Joined`], the row is no walk's to take, and the
+    /// joiner reads no call running once it ended. Over the atomic word and the held one. The
+    /// CONTROL is a row retired unjoined, whose last call lets it go itself. Turned red by an end
+    /// that reads the joined bit as a call, or a joined row a walk of the drained rows takes.
+    fn a_joined_rows_last_call_leaves_it_to_its_joiner<W: Word + Default>() {
+        let joined = Counter::<W>::default();
+        assert!(joined.begin() && joined.begin());
+        joined.join();
+        assert!(joined.running(), "two calls run");
+        assert!(!joined.retired(), "a join alone retires nothing");
+        assert!(!joined.retire(), "two calls run: not the retirer's");
+        assert!(!joined.begin(), "a retired row begins no call");
+        assert_eq!(joined.finish(), Finish::Running, "one call still runs");
+        assert!(joined.running());
+        assert_eq!(
+            joined.finish(),
+            Finish::Joined,
+            "the last call leaves the row to the joiner"
+        );
+        assert!(!joined.running(), "the joiner reads no call running");
+        assert!(
+            !joined.drained(),
+            "a joined row is its joiner's, never a walk's"
+        );
+
+        let unjoined = Counter::<W>::default();
+        assert!(unjoined.begin());
+        assert!(!unjoined.retire());
+        assert_eq!(
+            unjoined.finish(),
+            Finish::Last,
+            "CONTROL: unjoined, the last call lets the row go"
+        );
+        assert!(unjoined.drained());
+
+        let live = Counter::<W>::default();
+        assert!(live.begin());
+        live.join();
+        assert_eq!(
+            live.finish(),
+            Finish::Running,
+            "a joined row not yet retired is let go of by nobody"
+        );
+        assert!(
+            live.begin(),
+            "joined but not retired, it still begins calls"
+        );
+    }
+
+    #[cfg(target_has_atomic = "32")]
+    #[test]
+    fn the_atomic_latch_leaves_a_joined_row_to_its_joiner() {
+        a_joined_rows_last_call_leaves_it_to_its_joiner::<AtomicWord>();
+    }
+
+    #[test]
+    fn the_held_latch_leaves_a_joined_row_to_its_joiner() {
+        a_joined_rows_last_call_leaves_it_to_its_joiner::<HeldWord>();
+    }
+
+    /// Only the latch of threads is joined: one thread's undeclaration never waits for a call, its
+    /// own being lower on its stack, so its latch hands no joiner a latch and its last call lets
+    /// the row go. Turned red by a local latch that answers a join.
+    #[test]
+    fn only_the_latch_of_threads_is_joined() {
+        let threads = CallLatch::new();
+        assert!(threads.begin());
+        assert!(RowLatch::join(&threads).is_some());
+        assert!(!threads.retire());
+        assert_eq!(threads.finish(), Finish::Joined);
+
+        let one = LocalLatch::new();
+        assert!(one.begin());
+        assert!(
+            RowLatch::join(&one).is_none(),
+            "no undeclaration of one thread waits"
+        );
+        assert!(!one.retire());
+        assert_eq!(one.finish(), Finish::Last, "its last call lets the row go");
     }
 
     #[test]
