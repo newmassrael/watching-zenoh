@@ -141,10 +141,11 @@ impl LockFamily for CoopSyncLocks {
     }
 }
 
-/// Whether the round marks the row of a call it ended for its walk of the rows whose last call
-/// ended: the walk takes a row no undeclaration joined, which the latch's drained mark reads.
+/// Whether the round marks the call it ended for its walk of the rows whose last call ended: the
+/// walk takes a row no undeclaration joined, which the latch's drained mark reads, and wakes the
+/// undeclaration that joined one, whose row is that undeclaration's to let go of.
 fn walked(end: CallEnd) -> bool {
-    matches!(end, CallEnd::LetGo(_))
+    matches!(end, CallEnd::LetGo(_) | CallEnd::Joined)
 }
 
 impl RoundCall for SubscriberCall {

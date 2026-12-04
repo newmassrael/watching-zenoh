@@ -17631,6 +17631,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         }
         #[cfg(feature = "query")]
         self.let_go_of_drained_gets();
+        // Told once the walks' drops are over, with no lock held: an undeclaration that joined a
+        // row whose last call a mark stands for reads no call running, and one that waits for a
+        // row of these walks reads it gone and settled.
+        #[cfg(feature = "threads")]
+        self.deliveries.tell_let_go();
     }
 
     /// Make `call`, begun on a get's row under the session's lock, with no lock held, in either
@@ -17710,7 +17715,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(wz_round)]
     fn let_go_of_drained<R>(&self, mut take: impl FnMut(&mut CoopTables, &mut usize) -> Option<R>) {
         let mut cursor = 0;
-        let mut let_go = false;
         loop {
             let taken = {
                 let mut guard = self.core.lock();
@@ -17723,16 +17727,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(row);
             // Only now is the row's drop over, which a waiting undeclaration reads.
             drop(releasing);
-            let_go = true;
         }
-        // Told once the walk's drops are over, with no lock held: an undeclaration that waits
-        // for one of these rows reads them gone and settled.
-        #[cfg(feature = "threads")]
-        if let_go {
-            self.deliveries.tell_let_go();
-        }
-        #[cfg(not(feature = "threads"))]
-        let _ = let_go;
     }
 
     /// Let go of the rows of `table` whose last call ended ([`Self::let_go_of_drained`]): one
@@ -18241,8 +18236,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Return once the row an undeclaration joined has no call running, then let it go with `take`
     /// under the session's lock and drop it after: the undeclaration returns after its row's calls
     /// and its callback's drop (P11), as zenoh-pico's undeclare waits on its row's sync group
-    /// until no notifier is alive. Woken by the call that ends last ([`CallEnd::Joined`]); the row
-    /// keeps its slot until `take` gives it back. Nothing where no join was said: the call that
+    /// until no notifier is alive. Woken after the call that ends last ([`CallEnd::Joined`]); the
+    /// row keeps its slot until `take` gives it back. Nothing where no join was said: the call that
     /// ends last lets the row go itself.
     #[cfg(feature = "threads")]
     fn let_go_when_joined<R>(
@@ -18253,6 +18248,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         let Some(joined) = joined else {
             return;
         };
+        // Where the round is kept, a round sealed and handed out by no delivery yet may hold a call
+        // of the row: handed out here, it hands nothing to the undeclared entity and is ended, and
+        // the walk after it wakes this wait (`Self::let_go_of_released`).
+        #[cfg(wz_round)]
+        self.deliver();
         self.deliveries.wait_let_go(|| joined.running());
         let row = {
             let mut guard = self.core.lock_called();
