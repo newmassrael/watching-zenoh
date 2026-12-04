@@ -1176,6 +1176,56 @@ mod cause_tests {
             zext_link_event_with_cause_drop(zext_link_event_with_cause_move(kept));
         }
     }
+
+    /// An event's clone the heap has no room for answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` and
+    /// leaves `dst` null, the event cloned from as it was; with room, the clone holds the cause.
+    /// Turned red by a clone that takes its block through an entry whose refusal ends the
+    /// program (the test binary aborts), or one that answers the refusal and leaves `dst` as the
+    /// caller wrote it.
+    #[test]
+    fn a_full_heap_refuses_an_events_clone_and_leaves_dst_null() {
+        let mut seen = delivered(
+            EventShape::WithCause,
+            erase_zext_link_call(Some(on_event)),
+            vec![ConnEvent::Link(
+                link_event(Z_SAMPLE_KIND_PUT),
+                LinkCause::new(LinkCauseKind::Timeout, 110),
+            )],
+        );
+        let kept = &mut seen.kept[0];
+        let mut refused_copy = zext_owned_link_event_with_cause_t {
+            _handle: NonNull::<c_void>::dangling().as_ptr(),
+        };
+        let mut copy = zext_owned_link_event_with_cause_t {
+            _handle: core::ptr::null_mut(),
+        };
+        // SAFETY: every pointer is a live value of this frame; each event is dropped once.
+        unsafe {
+            let event = zext_link_event_with_cause_loan(kept);
+            assert_eq!(
+                crate::test_heap::refused(|| zext_link_event_with_cause_clone(
+                    &mut refused_copy,
+                    event
+                )),
+                Z_ERR_SYSTEM_OUT_OF_MEMORY
+            );
+            assert!(
+                refused_copy._handle.is_null(),
+                "a refused clone leaves dst null"
+            );
+            assert_eq!(
+                cause_of(event),
+                zext_link_cause_t::of(LinkCause::new(LinkCauseKind::Timeout, 110))
+            );
+            assert_eq!(zext_link_event_with_cause_clone(&mut copy, event), Z_OK);
+            assert_eq!(
+                cause_of(zext_link_event_with_cause_loan(&copy)),
+                zext_link_cause_t::of(LinkCause::new(LinkCauseKind::Timeout, 110))
+            );
+            zext_link_event_with_cause_drop(zext_link_event_with_cause_move(&mut copy));
+            zext_link_event_with_cause_drop(zext_link_event_with_cause_move(kept));
+        }
+    }
 }
 
 /// A declared listener as the hub holds it: its id, the plane it is of, its object, and the hub's
