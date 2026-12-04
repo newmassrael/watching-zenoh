@@ -2775,8 +2775,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: mapping_id,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()
@@ -2918,8 +2918,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(key.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(key).unwrap()),
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(key).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -2988,8 +2988,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 9,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()
@@ -3214,10 +3214,11 @@ mod tests {
                     keyexpr: Wireexpr {
                         body: WireexprVariant::WireexprLocal(WireexprLocal {
                             id: 0,
-                            suffix_len: Some(7),
+                            suffix_len: Some(7).into(),
                             suffix: Some(
-                                sce_forge_runtime::codec::Bounded::new("topic/a").unwrap(),
-                            ),
+                                sce_forge_runtime::codec::Text::try_from("topic/a").unwrap(),
+                            )
+                            .into(),
                         }),
                     },
                     ..Default::default()
@@ -3253,8 +3254,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 7,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()

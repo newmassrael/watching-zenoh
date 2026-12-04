@@ -987,7 +987,7 @@ impl StreamWriteDriver {
             // envelope); `bytes.len() <= u16::MAX` is the caller's to guarantee.
             StreamEnvelope {
                 payload_len: bytes.len() as u16,
-                payload: wz_codecs::Bounded::new(bytes)
+                payload: wz_codecs::Bytes::try_from(bytes)
                     .expect("the caller holds a payload within the u16 prefix"),
             }
             .encode_to_vec()
@@ -1598,7 +1598,7 @@ mod tests {
                     // to the SSOT the byte door goes through.
                     let envelope = StreamEnvelope {
                         payload_len: payload.len() as u16,
-                        payload: wz_codecs::Bounded::new(payload)
+                        payload: wz_codecs::Bytes::try_from(payload)
                             .expect("a test payload fits the u16 stream envelope"),
                     }
                     .encode_to_vec();
@@ -1861,7 +1861,7 @@ mod tests {
         assert_eq!(frames.len(), 1, "one push is one frame");
         let envelope = StreamEnvelope {
             payload_len: frames[0].len() as u16,
-            payload: wz_codecs::Bounded::new(frames[0].as_slice())
+            payload: wz_codecs::Bytes::try_from(frames[0].as_slice())
                 .expect("a one-push frame fits the u16 stream envelope"),
         }
         .encode_to_vec();
@@ -1986,7 +1986,7 @@ mod tests {
         );
         let envelope = StreamEnvelope {
             payload_len: frames[0].len() as u16,
-            payload: wz_codecs::Bounded::new(frames[0].as_slice())
+            payload: wz_codecs::Bytes::try_from(frames[0].as_slice())
                 .expect("a one-push frame fits the u16 stream envelope"),
         }
         .encode_to_vec();
@@ -2069,7 +2069,7 @@ mod tests {
                 if !lowlatency {
                     let envelope = StreamEnvelope {
                         payload_len: payload.len() as u16,
-                        payload: wz_codecs::Bounded::new(payload)
+                        payload: wz_codecs::Bytes::try_from(payload)
                             .expect("a test payload fits the u16 stream envelope"),
                     }
                     .encode_to_vec();
@@ -2197,7 +2197,7 @@ mod tests {
         assert_eq!(frames.len(), 1, "one push is one frame");
         let envelope = StreamEnvelope {
             payload_len: frames[0].len() as u16,
-            payload: wz_codecs::Bounded::new(frames[0].as_slice())
+            payload: wz_codecs::Bytes::try_from(frames[0].as_slice())
                 .expect("a one-push frame fits the u16 stream envelope"),
         }
         .encode_to_vec();

@@ -712,13 +712,14 @@ mod tests {
                 body: ExtEntryOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
             })
             .collect::<Vec<_>>();
-        push.extensions = Some(wz_session_core::held_list::held(chain).expect("within the bound"));
+        push.extensions =
+            Some(wz_session_core::held_list::held(chain).expect("within the bound")).into();
         NetworkMessage::Push(Box::new(push))
     }
 
     fn chain_len(msg: &NetworkMessage) -> Option<usize> {
         match msg {
-            NetworkMessage::Push(push) => push.extensions.as_ref().map(|chain| chain.len()),
+            NetworkMessage::Push(push) => push.extensions.as_option().map(|chain| chain.len()),
             other => panic!("a Push, got {other:?}"),
         }
     }

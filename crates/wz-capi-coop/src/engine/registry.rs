@@ -1858,7 +1858,12 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             if let Some(interest_id) = claimed {
                 return TokenLent::Token(interest_id);
             }
-            if declare.interest_id.is_some_and(pending) {
+            if declare
+                .interest_id
+                .as_option()
+                .copied()
+                .is_some_and(pending)
+            {
                 return TokenLent::Nothing;
             }
         }
@@ -2096,7 +2101,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
             tokens: body.to(),
             key: None,
         };
-        if let Some(wire) = &body.keyexpr {
+        if let Some(wire) = body.keyexpr.as_option() {
             let own = wz_session_core::pubsub::LocalSubscribers::own_space(tables);
             let spaces = set
                 .peer

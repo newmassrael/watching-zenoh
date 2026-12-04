@@ -94,9 +94,9 @@ fn layer3_hello_l0_no_locators() {
     let wz = Hello {
         version,
         cbyte,
-        zid: wz_codecs::Bounded::new(zid.as_slice()).unwrap(),
-        num_locators: None,
-        locators: None,
+        zid: wz_codecs::Bytes::try_from(zid.as_slice()).unwrap(),
+        num_locators: Default::default(),
+        locators: Default::default(),
     }
     .encode_to_vec();
 
@@ -121,8 +121,8 @@ fn layer3_hello_l1_empty_locator_array() {
         version,
         cbyte,
         zid: wz_session_core::codec_owned::owned_bytes(&zid).unwrap(),
-        num_locators: Some(0),
-        locators: Some(Default::default()),
+        num_locators: Some(0).into(),
+        locators: Some(Default::default()).into(),
     };
     let wz = wz_owned
         .try_as_borrowed()
@@ -149,9 +149,9 @@ fn layer3_hello_l0_max_zid() {
     let wz = Hello {
         version,
         cbyte,
-        zid: wz_codecs::Bounded::new(zid.as_slice()).unwrap(),
-        num_locators: None,
-        locators: None,
+        zid: wz_codecs::Bytes::try_from(zid.as_slice()).unwrap(),
+        num_locators: Default::default(),
+        locators: Default::default(),
     }
     .encode_to_vec();
 

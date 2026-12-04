@@ -35,7 +35,7 @@
     feature = "codec-close"
 ))]
 
-use sce_forge_runtime::codec::CodecError;
+use sce_forge_runtime::codec::{Bytes, CodecError};
 use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::init_body::{InitBody, InitBodyS};
 use wz_codecs::open_body::OpenBody;
@@ -157,13 +157,15 @@ fn oracle_init(
     let body = InitBody {
         version: wire_const::PROTOCOL_VERSION,
         cbyte: p.whatami.to_wire() | (((p.zid.len() as u8 - 1) & 0x0F) << 4),
-        zid: wz_codecs::Bounded::new(p.zid.as_slice()).expect("a session zid is 1..=16 bytes"),
+        zid: Bytes::try_from(p.zid.as_slice()).expect("a session zid is 1..=16 bytes"),
         s: Some(InitBodyS {
             sn_res: (caps.seq_num_res & 0x03) | ((caps.req_id_res & 0x03) << 2),
             batch_size: caps.batch_size,
         }),
-        cookie_len: cookie.map(|c| c.len() as u64),
-        cookie: cookie.map(|c| wz_codecs::Bounded::new(c).expect("a test cookie fits the field")),
+        cookie_len: cookie.map(|c| c.len() as u64).into(),
+        cookie: cookie
+            .map(|c| Bytes::try_from(c).expect("a test cookie fits the field"))
+            .into(),
     };
     let mut out = vec![flags | wire_const::T_MID_INIT];
     out.extend_from_slice(&body.encode_to_vec());
@@ -198,9 +200,10 @@ fn oracle_open(
     let body = OpenBody {
         lease,
         initial_sn,
-        cookie_len: (!is_ack).then_some(cookie.len() as u64),
+        cookie_len: (!is_ack).then_some(cookie.len() as u64).into(),
         cookie: (!is_ack)
-            .then(|| wz_codecs::Bounded::new(cookie).expect("a test cookie fits the field")),
+            .then(|| Bytes::try_from(cookie).expect("a test cookie fits the field"))
+            .into(),
     };
     let mut out = vec![flags | wire_const::T_MID_OPEN];
     out.extend_from_slice(&body.encode_to_vec());

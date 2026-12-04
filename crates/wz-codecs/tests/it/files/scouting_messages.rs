@@ -54,7 +54,7 @@ macro_rules! chain_headers {
     ($view:expr) => {
         $view
             .extensions
-            .as_ref()
+            .as_option()
             .map(|list| list.inner().iter())
             .into_iter()
             .flatten()
@@ -69,7 +69,7 @@ fn a_scout_reads_its_zid_and_no_chain() {
     assert_eq!(view.mid(), 0x01);
     assert_eq!(view.body.what(), 0x03);
     assert_eq!(
-        view.body.zid.map(|zid| zid.into_inner()),
+        view.body.zid.as_option().map(|zid| zid.inner().as_slice()),
         Some(&[0xAA, 0xBB][..])
     );
     assert!(view.extensions.is_none(), "Z is clear");
@@ -94,11 +94,11 @@ fn a_hello_reads_its_locators_under_l() {
     let locators: Vec<&str> = view
         .body
         .locators
-        .as_ref()
+        .as_option()
         .map(|list| list.inner().iter())
         .into_iter()
         .flatten()
-        .map(|locator| locator.locator.into_inner())
+        .map(|locator| locator.locator.into_inner().as_str())
         .collect();
     assert_eq!(locators, ["tcp/1.2.3.4:7447"]);
     assert_eq!(view.encode_to_vec(), frame);

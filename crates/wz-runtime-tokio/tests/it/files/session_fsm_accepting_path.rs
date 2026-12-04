@@ -350,7 +350,7 @@ fn minted_cookie_opt(sent: &[Vec<u8>]) -> Option<Vec<u8>> {
         match parse_inbound(wire) {
             Ok(InboundFrame::Init {
                 is_ack: true, body, ..
-            }) => match body.cookie.clone() {
+            }) => match body.cookie.clone().into_option() {
                 Some(c) => return Some(c.to_vec()),
                 None => seen.push("InitAck with NO cookie field".to_string()),
             },
@@ -416,7 +416,10 @@ async fn r86_send_init_ack_with_cookie_binds_to_inbound_peer_zid() {
     let cookie = match frame {
         InboundFrame::Init {
             is_ack: true, body, ..
-        } => body.cookie.expect("InitAck carries cookie payload"),
+        } => body
+            .cookie
+            .into_option()
+            .expect("InitAck carries cookie payload"),
         other => panic!(
             "expected InitAck variant, got {other:?}",
             other = std::any::type_name_of_val(&other)

@@ -295,19 +295,23 @@ mod tests {
             version: 0x09,
             cbyte,
             zid: wz_session_core::codec_owned::owned_bytes(zid).unwrap(),
-            num_locators: (!locators.is_empty()).then_some(locators.len() as u64),
-            locators: (!locators.is_empty()).then(|| {
-                wz_session_core::held_list::held(
-                    locators
-                        .iter()
-                        .map(|l| LocatorOwned {
-                            locator_len: l.len() as u64,
-                            locator: wz_session_core::codec_owned::owned_string(l).unwrap(),
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .expect("a fixture's locators are within the bound")
-            }),
+            num_locators: (!locators.is_empty())
+                .then_some(locators.len() as u64)
+                .into(),
+            locators: (!locators.is_empty())
+                .then(|| {
+                    wz_session_core::held_list::held(
+                        locators
+                            .iter()
+                            .map(|l| LocatorOwned {
+                                locator_len: l.len() as u64,
+                                locator: wz_session_core::codec_owned::owned_string(l).unwrap(),
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .expect("a fixture's locators are within the bound")
+                })
+                .into(),
         };
         let body = owned
             .try_as_borrowed()
@@ -658,7 +662,7 @@ mod tests {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1((zid.len() - 1) as u8);
-        scout.zid = Some(wz_codecs::Bounded::new(zid).unwrap());
+        scout.zid = Some(wz_codecs::Bytes::try_from(zid).unwrap()).into();
         let mut wire = vec![wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         wire

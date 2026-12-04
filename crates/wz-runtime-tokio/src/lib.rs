@@ -3457,9 +3457,8 @@ impl LinkDriver for TcpDriver {
         // no owned copy (the envelope lives only until `encode_to_vec`).
         let envelope = StreamEnvelope {
             payload_len,
-            payload: wz_codecs::Bounded::new(frame.bytes).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes")
-            })?,
+            payload: wz_codecs::Bytes::try_from(frame.bytes)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame > 65535 bytes"))?,
         };
         let wire = envelope.encode_to_vec();
         stream.write_all(&wire).await?;
@@ -4313,7 +4312,7 @@ mod poll_framed_lowlatency_tests {
     async fn a_zero_length_batch_is_skipped_and_the_next_frame_still_arrives() {
         let real = StreamEnvelope {
             payload_len: 3,
-            payload: wz_codecs::Bounded::new(&[0x01u8, 0x02, 0x03] as &[u8])
+            payload: wz_codecs::Bytes::try_from(&[0x01u8, 0x02, 0x03] as &[u8])
                 .expect("a three-byte payload fits the u16 stream envelope"),
         }
         .encode_to_vec();
@@ -4665,7 +4664,7 @@ mod poll_framed_lowlatency_tests {
         ] {
             let wire = StreamEnvelope {
                 payload_len: payload.len() as u16,
-                payload: wz_codecs::Bounded::new(payload.as_slice())
+                payload: wz_codecs::Bytes::try_from(payload.as_slice())
                     .expect("a payload of at most 258 bytes fits the u16 stream envelope"),
             }
             .encode_to_vec();

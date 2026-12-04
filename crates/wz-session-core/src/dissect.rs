@@ -5416,38 +5416,38 @@ mod tests {
     /// disagrees with the codec fails here instead of agreeing with a mistake.
     #[test]
     fn an_oam_linkstate_body_is_walked_into_its_topology() {
-        use sce_forge_runtime::heapless::Vec as HeaplessVec;
+        use sce_forge_runtime::codec::BoundedList as HeldList;
         use wz_codecs::lent::{Linkstate, LinkstateList, Locator};
         use wz_codecs::linkstate_link::LinkstateLink;
         use wz_codecs::linkstate_weight::LinkstateWeight;
 
-        let mut locators = HeaplessVec::new();
+        let mut locators = HeldList::new();
         locators
             .push(Locator {
                 locator_len: 9,
-                locator: wz_codecs::Bounded::new("tcp/1.2.3").unwrap(),
+                locator: wz_codecs::Text::try_from("tcp/1.2.3").unwrap(),
             })
             .unwrap();
-        let mut links = HeaplessVec::new();
+        let mut links = HeldList::new();
         links.push(LinkstateLink { psid: 7 }).unwrap();
         links.push(LinkstateLink { psid: 9 }).unwrap();
-        let mut weights = HeaplessVec::new();
+        let mut weights = HeldList::new();
         weights.push(LinkstateWeight { weight: 100 }).unwrap();
         weights.push(LinkstateWeight { weight: 300 }).unwrap();
 
         let zid = [0xAAu8, 0xBB];
-        let mut states = HeaplessVec::new();
+        let mut states = HeldList::new();
         states
             .push(Linkstate {
                 // zid | whatami | locators | weights
                 options: 0x01 | 0x02 | 0x04 | 0x08,
                 psid: 3,
                 sn: 42,
-                zid_len: Some(zid.len() as u64),
-                zid: Some(wz_codecs::Bounded::new(&zid[..]).unwrap()),
-                whatami: Some(1),
-                num_locators: Some(1),
-                locators: Some(wz_codecs::Bounded::new(locators).unwrap()),
+                zid_len: Some(zid.len() as u64).into(),
+                zid: Some(sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap()).into(),
+                whatami: Some(1).into(),
+                num_locators: Some(1).into(),
+                locators: Some(wz_codecs::Bounded::new(locators).unwrap()).into(),
                 links_len: 2,
                 options_h: wz_codecs::linkstate::LinkstateOptionsH::H {
                     links_weights: sce_forge_runtime::codec::Aligned::new(
@@ -6180,14 +6180,15 @@ mod tests {
             options: 0,
             psid: 7,
             sn: 1,
-            zid_len: None,
-            zid: None,
-            whatami: None,
-            num_locators: None,
-            locators: None,
+            zid_len: Default::default(),
+            zid: Default::default(),
+            whatami: Default::default(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: 0,
             options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
-                links: wz_codecs::Bounded::new(sce_forge_runtime::heapless::Vec::new()).unwrap(),
+                links: wz_codecs::Bounded::new(sce_forge_runtime::codec::BoundedList::new())
+                    .unwrap(),
             },
         }
         .encode_to_vec();
@@ -6365,11 +6366,16 @@ mod tests {
                     panic!("an inline put carries a payload");
                 };
                 assert_eq!(decoded_payload.len(), payload.len());
-                assert_eq!(m.payload_len, Some(200));
-                assert_eq!(m.timestamp.as_ref().unwrap().time, 0x0123_4567);
-                assert_eq!(m.timestamp.as_ref().unwrap().zid, &zid);
+                assert_eq!(m.payload_len, Some(200).into());
+                assert_eq!(m.timestamp.as_option().unwrap().time, 0x0123_4567);
+                assert_eq!(m.timestamp.as_option().unwrap().zid, &zid);
                 assert_eq!(
-                    m.encoding.as_ref().unwrap().schema.map(|s| s.into_inner()),
+                    m.encoding
+                        .as_option()
+                        .unwrap()
+                        .schema
+                        .as_option()
+                        .map(|s| s.into_inner().as_slice()),
                     Some(&b"json"[..])
                 );
                 b.len() - c.remaining()
@@ -6444,9 +6450,13 @@ mod tests {
 
         /// Recover the const-generic capacity from the field's own type.
         fn cap<const N: usize, const MAX: usize, const MIN: usize>(
-            _: &Option<
+            _: &wz_codecs::Maybe<
                 sce_forge_runtime::codec::Bounded<
-                    sce_forge_runtime::heapless::Vec<wz_codecs::lent::ExtEntry<'_>, N>,
+                    sce_forge_runtime::codec::BoundedList<
+                        wz_codecs::lent::ExtEntry<'_>,
+                        N,
+                        sce_forge_runtime::portable::Inline,
+                    >,
                     MAX,
                     MIN,
                 >,
@@ -6459,7 +6469,11 @@ mod tests {
         /// layout.
         fn cap_put<const N: usize, Slices, Payload>(
             _: &wz_codecs::msg_put::MsgPutExtensionsHas0x12<
-                sce_forge_runtime::heapless::Vec<wz_codecs::lent::ExtEntry<'_>, N>,
+                sce_forge_runtime::codec::BoundedList<
+                    wz_codecs::lent::ExtEntry<'_>,
+                    N,
+                    sce_forge_runtime::portable::Inline,
+                >,
                 Slices,
                 Payload,
             >,
@@ -6895,8 +6909,12 @@ mod tests {
             |b| {
                 let mut c = SceCursor::new(b);
                 let q = wz_codecs::lent::Query::decode(&mut c).expect("codec rejected");
-                assert_eq!(q.consolidation, Some(MODE), "the codec's Query value");
-                assert_eq!(q.parameters_len, Some(params.len() as u64));
+                assert_eq!(
+                    q.consolidation,
+                    Some(MODE).into(),
+                    "the codec's Query value"
+                );
+                assert_eq!(q.parameters_len, Some(params.len() as u64).into());
                 b.len() - c.remaining()
             },
             walk_query,
@@ -6919,7 +6937,11 @@ mod tests {
             |b| {
                 let mut c = SceCursor::new(b);
                 let r = wz_codecs::lent::Reply::decode(&mut c).expect("codec rejected");
-                assert_eq!(r.consolidation, Some(MODE), "the codec's Reply value");
+                assert_eq!(
+                    r.consolidation,
+                    Some(MODE).into(),
+                    "the codec's Reply value"
+                );
                 b.len() - c.remaining()
             },
             walk_reply,
@@ -6972,7 +6994,7 @@ mod tests {
                 let mut c = SceCursor::new(b);
                 let r = wz_codecs::lent::ResponseFinal::decode(&mut c).expect("codec rejected");
                 assert_eq!(r.request_id, 4242);
-                assert_eq!(r.extensions.as_ref().unwrap().len(), 2);
+                assert_eq!(r.extensions.as_option().unwrap().len(), 2);
                 b.len() - c.remaining()
             },
             walk_response_final,
@@ -7223,7 +7245,7 @@ mod tests {
                     else {
                         panic!("C set: the C arm holds the body");
                     };
-                    let keyexpr = body.keyexpr.as_ref().expect("R set: a key");
+                    let keyexpr = body.keyexpr.as_option().expect("R set: a key");
                     assert_eq!(is_local(keyexpr), m == 1, "Interest M={m}: the codec's arm");
                     b.len() - c.remaining()
                 },
@@ -7522,7 +7544,10 @@ mod tests {
                 assert!(is_ack);
                 assert_eq!(body.zid.as_ref(), &zid);
                 assert_eq!(body.s.map(|s| s.batch_size), Some(0x1000));
-                assert_eq!(body.cookie.as_ref().map(|c| c.as_ref()), Some(&cookie[..]));
+                assert_eq!(
+                    body.cookie.as_option().map(|c| c.as_ref()),
+                    Some(&cookie[..])
+                );
             }
             other => panic!("not an Init: {other:?}"),
         }
@@ -7678,13 +7703,14 @@ mod tests {
         let init = wz_codecs::init_body::InitBody {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xB0u8, 0xB1, 0xB2, 0xB3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xB0u8, 0xB1, 0xB2, 0xB3] as &[u8])
+                .unwrap(),
             s: Some(wz_codecs::init_body::InitBodyS {
                 sn_res: 0x09,
                 batch_size: 0x2000,
             }),
-            cookie_len: None,
-            cookie: None,
+            cookie_len: Default::default(),
+            cookie: Default::default(),
         };
         let mut bytes = alloc::vec![wz_codecs::wire_const::T_MID_INIT | 0x40];
         bytes.extend_from_slice(&init.encode_to_vec());
@@ -7706,7 +7732,8 @@ mod tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x09,
                 batch_size: 0x1000,
@@ -7764,7 +7791,8 @@ mod tests {
             version: 0x09,
             // whatami = peer (0x01) in the low bits, zid_len-1 = 3 in the high.
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: Some(wz_codecs::join::JoinS {
                 sn_res: 0x00,
                 batch_size: 0x1000,
@@ -7822,7 +7850,7 @@ mod tests {
         // of a message that does not begin there.
         let frag = wz_codecs::fragment::Fragment {
             sn: 3,
-            payload: wz_codecs::Bounded::new(&[0xDEu8, 0xAD] as &[u8]).unwrap(),
+            payload: sce_forge_runtime::codec::Bytes::try_from(&[0xDEu8, 0xAD] as &[u8]).unwrap(),
         };
         let mut bytes = alloc::vec![
             wz_codecs::wire_const::T_MID_FRAGMENT
@@ -7868,7 +7896,7 @@ mod tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: 0x01,
-            zid: wz_codecs::Bounded::new(&[0xB0u8] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xB0u8] as &[u8]).unwrap(),
             s: None,
             // 10 SECONDS on the wire, which is the pico default beacon's form.
             lease: 10,
@@ -8580,7 +8608,8 @@ mod tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: None,
             lease: 10_000,
             next_sn_reliable: 0,
@@ -8612,7 +8641,8 @@ mod tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: None,
             lease: 10_000,
             next_sn_reliable: 0,
@@ -8861,7 +8891,8 @@ mod tests {
         let join = wz_codecs::join::Join {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8]).unwrap(),
+            zid: sce_forge_runtime::codec::Bytes::try_from(&[0xA0u8, 0xA1, 0xA2, 0xA3] as &[u8])
+                .unwrap(),
             s: None,
             lease: 10_000,
             next_sn_reliable: 0,

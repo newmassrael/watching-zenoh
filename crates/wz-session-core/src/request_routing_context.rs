@@ -47,7 +47,7 @@ use crate::query_mode::TARGET_EXT_HEADER;
 /// the shared [`ext_nodeid::read_source`].
 #[cfg(feature = "alloc")]
 pub fn read_request_source(request: &RequestOwned) -> u16 {
-    ext_nodeid::read_source(request.extensions.as_deref())
+    ext_nodeid::read_source(crate::held_list::HeldList::entries(&request.extensions))
 }
 
 /// Set the routing-context source `node_id` on a Request's `ext_nodeid`
@@ -131,7 +131,10 @@ pub const TIMEOUT_EXT_HEADER: u8 =
 /// [`TIMEOUT_EXT_HEADER`].
 #[cfg(feature = "alloc")]
 pub fn read_request_timeout_ms(request: &RequestOwned) -> Option<u64> {
-    ext_nodeid::read_z64_ext(request.extensions.as_deref(), TIMEOUT_EXT_HEADER)
+    ext_nodeid::read_z64_ext(
+        crate::held_list::HeldList::entries(&request.extensions),
+        TIMEOUT_EXT_HEADER,
+    )
 }
 
 #[cfg(all(test, feature = "alloc"))]
@@ -187,7 +190,7 @@ mod tests {
     fn nodeid_header_is_id_mandatory_z64_terminal() {
         let mut r = request();
         set_request_source(&mut r, 7).unwrap();
-        let exts = r.extensions.as_ref().expect("ext present after set");
+        let exts = r.extensions.as_option().expect("ext present after set");
         assert_eq!(exts.len(), 1, "only the nodeid ext");
         // 0x03 (id) | 0x10 (M) | 0x20 (Z64), Z clear (sole / last entry).
         assert_eq!(exts[0].header, 0x33);
@@ -279,7 +282,7 @@ mod tests {
         set_request_source(&mut r, 7).unwrap();
         set_request_source(&mut r, 9).unwrap();
         assert_eq!(read_request_source(&r), 9);
-        let exts = r.extensions.as_ref().expect("ext present");
+        let exts = r.extensions.as_option().expect("ext present");
         assert_eq!(exts.len(), 1, "replaced, not duplicated");
     }
 
@@ -287,11 +290,11 @@ mod tests {
     fn coexists_with_another_ext_and_fixes_chain_z_bits() {
         let mut r = request();
         // Seed a pre-existing (non-nodeid) extension.
-        r.extensions = Some(crate::held_list::one_entry(other_ext()));
+        r.extensions = Some(crate::held_list::one_entry(other_ext())).into();
         r.header |= MESSAGE_FLAG_Z;
 
         set_request_source(&mut r, 7).unwrap();
-        let exts = r.extensions.as_ref().expect("chain present");
+        let exts = r.extensions.as_option().expect("chain present");
         assert_eq!(exts.len(), 2, "other ext kept, nodeid appended");
         // The non-last entry carries the continuation bit; nodeid terminates.
         assert_eq!(exts[0].header, 0x01 | EXT_ENC_Z64 | EXT_FLAG_Z);
@@ -300,7 +303,7 @@ mod tests {
 
         // Removing the nodeid leaves the other ext as a terminal entry.
         set_request_source(&mut r, 0).unwrap();
-        let exts = r.extensions.as_ref().expect("other ext remains");
+        let exts = r.extensions.as_option().expect("other ext remains");
         assert_eq!(exts.len(), 1);
         assert_eq!(exts[0].header, 0x01 | EXT_ENC_Z64, "Z bit cleared (last)");
         assert_eq!(r.header & MESSAGE_FLAG_Z, MESSAGE_FLAG_Z, "chain present");

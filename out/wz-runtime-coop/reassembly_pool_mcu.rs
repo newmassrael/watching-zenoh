@@ -113,29 +113,29 @@ pub const STATE_COUNT: usize = 7;
 /// edges from spec §synth-5-E lines 1141-1156.
 pub const TRANSITION_COUNT: usize = 11;
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Reassembly variant per-slot state (RFC §synth-5-M lines 2680-2698
-// + 2864-2876). The reassembly variant of §synth-5-E (`<sce:variant>reassembly`)
+// Reassembly variant per-slot state (RFC §synth-5-M lines 2697-2715
+// + 2881-2893). The reassembly variant of §synth-5-E (`<sce:variant>reassembly`)
 // extends the slot table with three additional per-slot fields the
-// author-level Fragment FSM (RFC §synth-5-M lines 2864-2876, lives in
+// author-level Fragment FSM (RFC §synth-5-M lines 2881-2893, lives in
 // downstream SCXML statechart) consumes:
 //   - `bitmap: [u32; FRAGMENT_BITMAP_WORDS]` — fragment-index bitmap
 //     marking each received fragment; bitmap width derived from
-//     `<sce:max-fragments-per-message>` (RFC §synth-5-M line 2688 +
-//     2694-2698).
+//     `<sce:max-fragments-per-message>` (RFC §synth-5-M line 2705 +
+//     2711-2715).
 //   - `deadline: u64` — per-slot reassembly deadline in raw ticks /
-//     ms; `<sce:reassembly-timeout-ms>` (RFC §synth-5-M line 2689) drives
+//     ms; `<sce:reassembly-timeout-ms>` (RFC §synth-5-M line 2706) drives
 //     the timer the FSM's `Receiving → TimedOut` edge consumes
 //     (`docs/reassembly-fsm.md` §2.4.5).
 //   - `peer_id: PeerId` — handshake-derived ZID (RFC §synth-5-M lines
-//     2700-2738). Reassembly is forbidden on non-`established_session`
+//     2717-2755). Reassembly is forbidden on non-`established_session`
 //     links by the cross-doc validator
 //     `reassembly/untrusted-link-binding`, so the peer-id is always
 //     the 16-byte ZID — never the spoofable wire source address.
 //     The `reassembly/peer-id-not-zid-on-established-session`
 //     codegen self-check enforces this template invariant per RFC
-//     §synth-5-M lines 2976-2981.
+//     §synth-5-M lines 2993-2998.
 //
-// Quota enforcement (RFC §synth-5-M lines 2848-2856) lives in the author
+// Quota enforcement (RFC §synth-5-M lines 2865-2873) lives in the author
 // SCXML algorithm (`<scxml sce:kind="algorithm">`) that walks the
 // slot table at `Fragment.First` arrival — it is intentionally NOT
 // emitted from the pool template (O(slot_count) bounded loop fits
@@ -154,17 +154,17 @@ pub const TRANSITION_COUNT: usize = 11;
 /// besides), and `usize::div_ceil` is a `const fn` since Rust 1.73.
 pub const FRAGMENT_BITMAP_WORDS: usize = usize::div_ceil(2, 32);
 
-/// `<sce:max-fragments-per-message>` (RFC §synth-5-M line 2688) — the
+/// `<sce:max-fragments-per-message>` (RFC §synth-5-M line 2705) — the
 /// closed cap a reassembled message's fragment count cannot exceed
 /// (worst-case message must complete within the bitmap width).
 pub const MAX_FRAGMENTS_PER_MESSAGE: u32 = 2;
 
-/// `<sce:reassembly-timeout-ms>` (RFC §synth-5-M line 2689) — per-slot
+/// `<sce:reassembly-timeout-ms>` (RFC §synth-5-M line 2706) — per-slot
 /// deadline value in milliseconds, written into `ReassemblySlot.deadline`
 /// at `Fragment.First` arrival.
 pub const REASSEMBLY_TIMEOUT_MS: u32 = 500;
 
-/// `<sce:per-peer-quota>` (RFC §synth-5-M lines 2690, 2841-2861) — caps
+/// `<sce:per-peer-quota>` (RFC §synth-5-M lines 2707, 2858-2878) — caps
 /// the in-flight reassembly slots a single peer (keyed by ZID) may
 /// hold. Consumed by the SCXML-side per-peer quota algorithm; this
 /// constant exposes the configured cap so the algorithm doesn't have
@@ -172,8 +172,8 @@ pub const REASSEMBLY_TIMEOUT_MS: u32 = 500;
 pub const PER_PEER_QUOTA: u32 = 2;
 
 /// Handshake-derived peer identifier — 16-byte Zenoh ZID (RFC §synth-5-M
-/// lines 2708-2714). The `reassembly/peer-id-not-zid-on-established-
-/// session` codegen self-check (RFC §synth-5-M lines 2976-2981) enforces
+/// lines 2725-2731). The `reassembly/peer-id-not-zid-on-established-
+/// session` codegen self-check (RFC §synth-5-M lines 2993-2998) enforces
 /// that this declaration emits the `[u8; 16]` byte-array shape on
 /// every reassembly-variant pool — wire-source typedefs would silently
 /// inherit UDP source-IP spoofing exposure. Reverse-linkage:
@@ -182,19 +182,19 @@ pub const PER_PEER_QUOTA: u32 = 2;
 // SCE-EMIT: kind=reassembly.peer-id-zid
 pub type PeerId = [u8; 16];
 
-/// Per-slot reassembly state — RFC §synth-5-M lines 2680-2698. Author SCXML
+/// Per-slot reassembly state — RFC §synth-5-M lines 2697-2715. Author SCXML
 /// FSM bodies (`docs/reassembly-fsm.md`) reach into `bitmap` and
 /// `deadline` directly; `peer_id` is matched on `Fragment.Continue`
 /// / `Final` to bind continuation fragments to the originating ZID.
 #[repr(C)]
 pub struct ReassemblySlot {
     /// Fragment-index bitmap. Bit `i` (LSB-first across words) marks
-    /// fragment index `i` as received. RFC §synth-5-M line 2696.
+    /// fragment index `i` as received. RFC §synth-5-M line 2713.
     pub bitmap: [u32; FRAGMENT_BITMAP_WORDS],
     /// Per-slot reassembly deadline (raw ms ticks). RFC §synth-5-M line
-    /// 2689 + 2697.
+    /// 2706 + 2714.
     pub deadline: u64,
-    /// Originating peer ZID. RFC §synth-5-M lines 2697-2714.
+    /// Originating peer ZID. RFC §synth-5-M lines 2714-2731.
     pub peer_id: PeerId,
 }
 
@@ -204,15 +204,15 @@ pub struct ReassemblySlot {
 // author FSM and the cross-language tracing path observe.
 const _: () = assert!(
     core::mem::size_of::<u32>() == 4,
-    "fragment-index bitmap word is fixed to u32 (4 bytes) per RFC §synth-5-M line 2696",
+    "fragment-index bitmap word is fixed to u32 (4 bytes) per RFC §synth-5-M line 2713",
 );
 const _: () = assert!(
     core::mem::size_of::<u64>() == 8,
-    "reassembly slot deadline is fixed to u64 (8 bytes) per RFC §synth-5-M line 2697",
+    "reassembly slot deadline is fixed to u64 (8 bytes) per RFC §synth-5-M line 2714",
 );
 const _: () = assert!(
     core::mem::size_of::<PeerId>() == 16,
-    "reassembly slot peer-id is fixed to 16-byte ZID per RFC §synth-5-M lines 2708-2714",
+    "reassembly slot peer-id is fixed to 16-byte ZID per RFC §synth-5-M lines 2725-2731",
 );
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // Slot lifecycle state — runtime tag value (mirrors C11 enum)
@@ -1029,7 +1029,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl ReassemblyPoolMcu<Owned> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1147.
+    /// Spec §synth-5-E line 1144.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1050,7 +1050,7 @@ impl ReassemblyPoolMcu<Owned> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1148.
+    /// Spec §synth-5-E line 1145.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1071,7 +1071,7 @@ impl ReassemblyPoolMcu<Owned> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E line 1150.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1090,7 +1090,7 @@ impl ReassemblyPoolMcu<Owned> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1159.
+    /// Spec §synth-5-E line 1156.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1112,7 +1112,7 @@ impl ReassemblyPoolMcu<Owned> {
 
 impl Slot<DmaArmedRx, ()> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1152.
+    /// Spec §synth-5-E line 1149.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -1127,7 +1127,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl Slot<CpuRef, ()> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E line 1153.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.
@@ -1716,7 +1716,7 @@ impl Slot<DmaArmedRx, u32> {
 
 impl<St: SlotStore> ReassemblyPoolMcu<St> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1147.
+    /// Spec §synth-5-E line 1144.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1740,7 +1740,7 @@ impl<St: SlotStore> ReassemblyPoolMcu<St> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1148.
+    /// Spec §synth-5-E line 1145.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1765,7 +1765,7 @@ impl<St: SlotStore> ReassemblyPoolMcu<St> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E line 1150.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1787,7 +1787,7 @@ impl<St: SlotStore> ReassemblyPoolMcu<St> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1159.
+    /// Spec §synth-5-E line 1156.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1812,7 +1812,7 @@ impl<St: SlotStore> ReassemblyPoolMcu<St> {
 
 impl Slot<DmaArmedRx, u32> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1152.
+    /// Spec §synth-5-E line 1149.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -1827,7 +1827,7 @@ impl Slot<DmaArmedRx, u32> {
 
 impl Slot<CpuRef, u32> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E line 1153.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.

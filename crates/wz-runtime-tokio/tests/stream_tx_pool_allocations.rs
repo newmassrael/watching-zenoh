@@ -206,7 +206,7 @@ async fn written(sink: &Sink, bytes: usize) {
 fn envelope(payload: &[u8]) -> Vec<u8> {
     StreamEnvelope {
         payload_len: payload.len() as u16,
-        payload: wz_codecs::Bounded::new(payload)
+        payload: wz_codecs::Bytes::try_from(payload)
             .expect("a test payload fits the u16 stream envelope"),
     }
     .encode_to_vec()

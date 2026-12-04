@@ -64,7 +64,7 @@ fn decode(wire: &[u8]) -> (MsgPut<'_>, bool) {
 /// The plain payload of a Put read in the plain layout.
 fn plain_payload<'p>(put: &'p MsgPut<'_>) -> &'p [u8] {
     match &put.extensions_has_0x12 {
-        MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => payload.into_inner(),
+        MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => payload.into_inner().as_slice(),
         MsgPutExtensionsHas0x12::Has0x12 { .. } => panic!("the Put was read in the plain layout"),
     }
 }
@@ -81,7 +81,7 @@ fn the_marker_last_in_the_chain_selects_the_sliced_layout() {
     let wire = put(&[0x12], &SLICED);
     let (decoded, sliced) = decode(&wire);
     assert!(sliced, "0x12 is the marker");
-    assert_eq!(decoded.slice_count, Some(1));
+    assert_eq!(decoded.slice_count, Some(1).into());
     let MsgPutExtensionsHas0x12::Has0x12 { slices, .. } = &decoded.extensions_has_0x12 else {
         panic!("0x12 selects the sliced layout");
     };

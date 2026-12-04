@@ -708,7 +708,7 @@ fn put_reply_attachment(put: &crate::wire::parts::MsgPutOwned) -> Option<crate::
 fn del_reply_attachment(del: &crate::wire::parts::MsgDelOwned) -> Option<crate::link::RxBytes> {
     #[cfg(feature = "pubsub-attachment")]
     {
-        del.extensions.as_ref().and_then(|exts| {
+        del.extensions.as_option().and_then(|exts| {
             crate::attachment::decode_attachment_ext_shared(
                 exts,
                 crate::attachment::ATTACHMENT_EXT_ID_DEL,
@@ -805,12 +805,12 @@ fn reply_body_timestamp(
 fn put_reply_encoding(put: &crate::wire::parts::MsgPutOwned) -> Option<(u32, Option<Vec<u8>>)> {
     #[cfg(feature = "pubsub-encoding")]
     {
-        put.encoding.as_ref().map(|e| {
+        put.encoding.as_option().map(|e| {
             (
                 e.packed_id,
                 e.schema
-                    .as_ref()
-                    .map(|s| s.as_bytes().into_inner().to_vec()),
+                    .as_option()
+                    .map(|s| s.as_bytes().into_inner().as_slice().to_vec()),
             )
         })
     }
@@ -1453,15 +1453,15 @@ impl ReplyReceive {
                     // The codec already decodes `MsgPutOwned.timestamp`; this
                     // arm simply never read it, so every inbound reply stamp
                     // was dropped on the floor.
-                    timestamp: reply_body_timestamp(put.timestamp.as_ref()),
+                    timestamp: reply_body_timestamp(put.timestamp.as_option()),
                 },
                 #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
                 ReplyOwnedVariant::CodecZenohMsgDel(del) => InboundReplyBody::Del {
                     attachment: del_reply_attachment(del),
                     source_info: reply_body_source_info(
-                        del.extensions.as_ref().map(|chain| chain.as_slice()),
+                        del.extensions.as_option().map(|chain| chain.as_slice()),
                     ),
-                    timestamp: reply_body_timestamp(del.timestamp.as_ref()),
+                    timestamp: reply_body_timestamp(del.timestamp.as_option()),
                 },
                 // Default arm carries a runtime tag whose MID falls
                 // outside {MsgPut, MsgDel}. zenoh-pico's inner-body
@@ -1471,12 +1471,12 @@ impl ReplyReceive {
                 _ => return None,
             },
             ResponseOwnedVariant::CodecZenohErr(err) => {
-                let encoding = err.encoding.as_ref().map(|e| {
+                let encoding = err.encoding.as_option().map(|e| {
                     (
                         e.packed_id,
                         e.schema
-                            .as_ref()
-                            .map(|s| s.as_bytes().into_inner().to_vec()),
+                            .as_option()
+                            .map(|s| s.as_bytes().into_inner().as_slice().to_vec()),
                     )
                 });
                 InboundReplyBody::Err {
@@ -2589,20 +2589,27 @@ mod tests {
         ResponseVariant, Wireexpr, WireexprLocal, WireexprNonlocal, WireexprVariant,
     };
 
-    /// A fixture's borrowed field at the bounds of the field it fills.
-    fn bounded<L: sce_forge_runtime::codec::Entries, const MAX: usize, const MIN: usize>(
-        value: L,
-    ) -> sce_forge_runtime::codec::Bounded<L, MAX, MIN> {
-        sce_forge_runtime::codec::Bounded::new(value).expect("a fixture is within its bound")
+    /// A fixture's borrowed bytes at the bounds of the field they fill.
+    fn bytes<const MAX: usize, const MIN: usize>(
+        value: &[u8],
+    ) -> sce_forge_runtime::codec::Bytes<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Bytes::try_from(value).expect("a fixture is within its bound")
+    }
+
+    /// A fixture's borrowed text at the bounds of the field it fills.
+    fn text<const MAX: usize, const MIN: usize>(
+        value: &str,
+    ) -> sce_forge_runtime::codec::Text<'_, MAX, MIN> {
+        sce_forge_runtime::codec::Text::try_from(value).expect("a fixture is within its bound")
     }
 
     /// The inline-layout Put that carries `payload`.
     fn inline_put(payload: &[u8]) -> MsgPut<'_> {
         MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: bounded(payload),
+                payload: bytes(payload),
             },
             ..MsgPut::default()
         }
@@ -2618,8 +2625,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix.map(bounded),
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
             }),
         };
         let reply = Reply {
@@ -2640,8 +2647,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(bounded(suffix)),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let reply = Reply {
@@ -2668,20 +2675,20 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(suffix.len() as u64),
-                suffix: Some(bounded(suffix)),
+                suffix_len: Some(suffix.len() as u64).into(),
+                suffix: Some(text(suffix)).into(),
             }),
         };
         let schema_len = schema.map(|s| s.len() as u64);
         let encoding = Encoding {
             packed_id,
-            schema_len,
-            schema: schema.map(bounded),
+            schema_len: schema_len.into(),
+            schema: schema.map(bytes).into(),
         };
         let err_body = ErrBody {
-            encoding: Some(encoding),
+            encoding: Some(encoding).into(),
             payload_len: payload.len() as u64,
-            payload: bounded(payload),
+            payload: bytes(payload),
             ..ErrBody::default()
         };
         Response {
@@ -2715,8 +2722,8 @@ mod tests {
         let keyexpr = Wireexpr {
             body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix.map(bounded),
+                suffix_len: suffix_len.into(),
+                suffix: suffix.map(text).into(),
             }),
         };
         let reply = Reply {
@@ -3098,7 +3105,8 @@ mod tests {
                 });
             response.extensions = Some(crate::held_list::one_entry(
                 ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-            ));
+            ))
+            .into();
             response.header |= 0x80;
         }
         response
@@ -3290,7 +3298,8 @@ mod tests {
         };
         err.extensions = Some(crate::held_list::one_entry(
             crate::extshm::encode_shm_marker_ext(),
-        ));
+        ))
+        .into();
         err.header |= 0x80; // the Z chain bit, as the generated chain requires
         let wire = response.wire();
 

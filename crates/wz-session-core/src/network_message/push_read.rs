@@ -171,7 +171,7 @@ mod tests {
                 crate::ext_admit::ChainRules::BUILD,
                 ExtCarrier::Network(NetworkEnvelope::Push),
                 view.extensions
-                    .as_ref()
+                    .as_option()
                     .map(|chain| crate::ext_view::walked(Some(chain))),
             ),
             || match &view.body {
@@ -183,7 +183,7 @@ mod tests {
                     crate::ext_admit::ChainRules::BUILD,
                     ExtCarrier::Zenoh(ZenohBody::Del),
                     del.extensions
-                        .as_ref()
+                        .as_option()
                         .map(|chain| crate::ext_view::walked(Some(chain))),
                 ),
             },
@@ -303,7 +303,7 @@ mod tests {
         fn walked(view: &PushView<'f>) -> Self {
             use crate::ext_header::{body_eid, network_eid};
             use crate::ext_view::{last_by_eid_in, walked};
-            let own = || walked(view.extensions.as_ref());
+            let own = || walked(view.extensions.as_option());
             #[cfg(feature = "pubsub-ts-stack")]
             let ts_stack = last_by_eid_in(
                 own(),
@@ -332,7 +332,7 @@ mod tests {
                     )
                 }
                 PushViewVariant::CodecZenohMsgDel(del) => {
-                    let body = || walked(del.extensions.as_ref());
+                    let body = || walked(del.extensions.as_option());
                     (
                         last_by_eid_in(body(), body_eid::DEL_ATTACHMENT),
                         last_by_eid_in(body(), body_eid::SOURCE_INFO),

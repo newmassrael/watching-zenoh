@@ -36,7 +36,7 @@ use alloc::vec::Vec;
 
 use crate::ext_view::ExtEntryView;
 use crate::sample::EncodingHint;
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::CodecError;
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 
@@ -84,8 +84,7 @@ pub fn encode_query_value_ext<S: for<'x> ExtEntryFrom<'x>>(
     payload: &[u8],
 ) -> Result<ExtEntryOwned<S>, CodecError> {
     let value = encode_query_value_ext_body(encoding, payload)?;
-    let held = Bounded::new(value.as_slice())
-        .ok_or(CodecError::LengthOutOfRange)?
+    let held = sce_forge_runtime::codec::Bytes::try_from(value.as_slice())?
         .store::<S, ExtZbufValueField>()?;
     Ok(ExtEntryOwned {
         header: QUERY_VALUE_EXT_HEADER_ENC_ZBUF | QUERY_VALUE_EXT_ID,

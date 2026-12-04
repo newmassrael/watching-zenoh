@@ -137,7 +137,7 @@ fn scout_datagram(zid: &[u8]) -> Vec<u8> {
     if !zid.is_empty() {
         scout.set_i(true);
         scout.set_zid_len_m1((zid.len() - 1) as u8);
-        scout.zid = Some(wz_codecs::Bounded::new(zid).unwrap());
+        scout.zid = Some(wz_codecs::Bytes::try_from(zid).unwrap()).into();
     }
     let body = scout.encode_to_vec();
     let mut datagram = Vec::with_capacity(1 + body.len());

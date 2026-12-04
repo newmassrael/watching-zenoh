@@ -443,8 +443,8 @@ async fn r99_subscriber_registry_routes_framepayload_push_to_callback() {
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr_literal.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(keyexpr_literal).unwrap()),
+                suffix_len: Some(keyexpr_literal.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(keyexpr_literal).unwrap()).into(),
             }),
         },
         ..Push::default()

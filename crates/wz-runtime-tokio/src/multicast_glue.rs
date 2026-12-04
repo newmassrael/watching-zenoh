@@ -5199,7 +5199,7 @@ mod tests {
         join.version = 0x09;
         join.set_whatami(WhatAmI::Peer.to_wire());
         join.set_zid_len_m1((zid.len() - 1) as u8);
-        join.zid = wz_codecs::Bounded::new(&zid[..]).unwrap();
+        join.zid = wz_codecs::Bytes::try_from(&zid[..]).unwrap();
         join.s = Some(JoinS {
             sn_res: 0x01, // 14-bit ring, ours is 0x02 (28-bit)
             batch_size: 0xFFFF,
@@ -5819,12 +5819,14 @@ mod tests {
                     for m in &messages {
                         if let NetworkMessage::Response(r) = m {
                             let suffix = match &r.keyexpr.body {
-                                WireexprOwnedVariant::WireexprLocal(a) => {
-                                    a.suffix.as_ref().map(|s| s.as_text().into_inner())
-                                }
-                                WireexprOwnedVariant::WireexprNonlocal(a) => {
-                                    a.suffix.as_ref().map(|s| s.as_text().into_inner())
-                                }
+                                WireexprOwnedVariant::WireexprLocal(a) => a
+                                    .suffix
+                                    .as_option()
+                                    .map(|s| s.as_text().into_inner().as_str()),
+                                WireexprOwnedVariant::WireexprNonlocal(a) => a
+                                    .suffix
+                                    .as_option()
+                                    .map(|s| s.as_text().into_inner().as_str()),
                             };
                             assert_eq!(
                                 suffix,
@@ -5934,7 +5936,7 @@ mod tests {
                                 DeclareOwnedVariant::CodecZenohDeclToken(_) => {
                                     assert_eq!(
                                         d.interest_id,
-                                        Some(9),
+                                        Some(9).into(),
                                         "DeclToken is tagged with the get's interest id"
                                     );
                                     tokens += 1;
@@ -5942,7 +5944,7 @@ mod tests {
                                 DeclareOwnedVariant::CodecZenohDeclFinal(_) => {
                                     assert_eq!(
                                         d.interest_id,
-                                        Some(9),
+                                        Some(9).into(),
                                         "DeclFinal terminates the get's interest id"
                                     );
                                     finals += 1;
@@ -6148,12 +6150,14 @@ mod tests {
             panic!("payload is a Push")
         };
         let suffix = match &p.keyexpr.body {
-            WireexprOwnedVariant::WireexprLocal(a) => {
-                a.suffix.as_ref().map(|s| s.as_text().into_inner())
-            }
-            WireexprOwnedVariant::WireexprNonlocal(a) => {
-                a.suffix.as_ref().map(|s| s.as_text().into_inner())
-            }
+            WireexprOwnedVariant::WireexprLocal(a) => a
+                .suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+            WireexprOwnedVariant::WireexprNonlocal(a) => a
+                .suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         };
         assert_eq!(
             suffix,

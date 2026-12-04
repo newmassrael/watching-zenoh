@@ -161,8 +161,8 @@ fn put_push(keyexpr: &str) -> PushOwned {
         keyexpr: Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(keyexpr).unwrap()),
+                suffix_len: Some(keyexpr.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(keyexpr).unwrap()).into(),
             }),
         },
         ..Push::default()

@@ -546,7 +546,7 @@ impl Run {
                 }),
             ) => {
                 self.peer_initack_seen = true;
-                if let Some(cookie) = body.cookie {
+                if let Some(cookie) = body.cookie.into_option() {
                     self.peer_cookie_len = cookie.len();
                     send(wires::opensyn(&cookie, LEASE_MS).as_slice());
                     self.peer_opensyn_sent = true;

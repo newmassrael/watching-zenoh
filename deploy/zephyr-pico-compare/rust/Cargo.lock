@@ -428,8 +428,13 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "loom",
+ "sce-json-text",
  "sce-portable-bytes",
 ]
+
+[[package]]
+name = "sce-json-text"
+version = "0.1.0"
 
 [[package]]
 name = "sce-portable-bytes"

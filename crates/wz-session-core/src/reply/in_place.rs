@@ -123,13 +123,14 @@ impl ReplyView for LentReply<'_, '_> {
         // The codec holds the id within the sixteen bytes a zenoh id has, so every byte is kept.
         crate::once_built::get_or_build(&self.timestamp_hint, || TimestampHint {
             time: ts.time,
-            zid: crate::sample::TimestampZid::new(ts.zid.into_inner()).unwrap_or_default(),
+            zid: crate::sample::TimestampZid::new(ts.zid.into_inner().as_slice())
+                .unwrap_or_default(),
         })
     }
     fn timestamp_parts(&self) -> Option<crate::reply_stage::TimestampParts<'_>> {
         self.timestamp.map(|ts| crate::reply_stage::TimestampParts {
             time: ts.time,
-            zid: ts.zid.into_inner(),
+            zid: ts.zid.into_inner().as_slice(),
         })
     }
     fn responder(&self) -> Option<(&[u8], u32)> {
@@ -199,7 +200,10 @@ fn lent_timestamp<'r, 'f>(ts: Option<&'r Timestamp<'f>>) -> Option<&'r Timestamp
 fn encoding_parts<'r>(encoding: &wz_codecs::encoding::Encoding<'r>) -> (u32, Option<&'r [u8]>) {
     (
         encoding.packed_id,
-        encoding.schema.map(|schema| schema.into_inner()),
+        encoding
+            .schema
+            .as_option()
+            .map(|schema| schema.into_inner().as_slice()),
     )
 }
 
@@ -222,15 +226,15 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
                 };
                 Ok(Some(LentBody {
                     kind: ReplyKind::Put,
-                    payload: payload.into_inner(),
+                    payload: payload.into_inner().as_slice(),
                     err_encoding: None,
                     #[cfg(feature = "pubsub-encoding")]
-                    put_encoding: put.encoding.as_ref().map(encoding_parts),
+                    put_encoding: put.encoding.as_option().map(encoding_parts),
                     #[cfg(not(feature = "pubsub-encoding"))]
                     put_encoding: None,
                     attachment: kept_attachment(response, false),
                     source_info: kept_source_info(response),
-                    timestamp: lent_timestamp(put.timestamp.as_ref()),
+                    timestamp: lent_timestamp(put.timestamp.as_option()),
                 }))
             }
             #[cfg(any(feature = "pubsub-delete", feature = "query-reply"))]
@@ -241,7 +245,7 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
                 put_encoding: None,
                 attachment: kept_attachment(response, true),
                 source_info: kept_source_info(response),
-                timestamp: lent_timestamp(del.timestamp.as_ref()),
+                timestamp: lent_timestamp(del.timestamp.as_option()),
             })),
             // An unknown inner body tag, or a kind this build does not deliver:
             // dropped, as the owned path drops it.
@@ -249,8 +253,8 @@ fn lent_body<'r, 'f>(response: &'r ResponseRead<'f>) -> Result<Option<LentBody<'
         },
         ResponseViewVariant::CodecZenohErr(err) => Ok(Some(LentBody {
             kind: ReplyKind::Err,
-            payload: err.payload.into_inner(),
-            err_encoding: err.encoding.as_ref().map(encoding_parts),
+            payload: err.payload.into_inner().as_slice(),
+            err_encoding: err.encoding.as_option().map(encoding_parts),
             put_encoding: None,
             attachment: None,
             source_info: None,
@@ -933,13 +937,12 @@ mod tests {
     fn a_replys_repeated_extensions_are_delivered_lent_by_their_last_entries() {
         use crate::ext_header::network_eid::{QOS, RESPONDER};
         use crate::wire::WireStorage;
-        use sce_forge_runtime::codec::Bounded;
         use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
         use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
         use wz_codecs::ext_zint::ExtZint;
 
         let zbuf = |header: u8, bytes: &[u8]| {
-            let value = Bounded::new(bytes)
+            let value = sce_forge_runtime::codec::Bytes::try_from(bytes)
                 .expect("a test value is within the protocol's bound")
                 .store::<WireStorage, ExtZbufValueField>()
                 .expect("the heap holds a test value");
@@ -986,7 +989,8 @@ mod tests {
                 z64(QOS, 2),
             ])
             .expect("a chain of four entries is within its bound"),
-        );
+        )
+        .into();
         crate::ext_nodeid::sync_header_z(&mut response.header, true);
         match &mut response.body {
             crate::wire::ResponseOwnedVariant::CodecZenohReply(reply) => match &mut reply.body {

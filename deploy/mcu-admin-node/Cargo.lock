@@ -684,6 +684,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "loom",
+ "sce-json-text",
  "sce-portable-bytes",
 ]
 

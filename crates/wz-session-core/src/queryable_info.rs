@@ -125,7 +125,7 @@ fn unpack(value: u64) -> QueryableInfo {
 /// inverse). A thin projection of the shared [`read_z64_ext`] over the
 /// QueryableInfo id. Heap profile only: it reads the owned chain, a `Vec`.
 #[cfg(feature = "alloc")]
-pub fn read_queryable_info(exts: Option<&Vec<ExtEntryOwned>>) -> QueryableInfo {
+pub fn read_queryable_info(exts: Option<&[ExtEntryOwned]>) -> QueryableInfo {
     read_z64_ext(exts, QUERYABLE_INFO_EXT_HEADER).map_or(QueryableInfo::DEFAULT, unpack)
 }
 
@@ -169,7 +169,6 @@ pub fn set_queryable_info(exts: &mut Option<Vec<ExtEntryOwned>>, info: Queryable
 #[cfg(all(test, feature = "alloc"))]
 mod tests {
     use super::*;
-    use alloc::vec;
 
     #[test]
     fn merge_is_or_complete_and_min_distance() {
@@ -261,10 +260,7 @@ mod tests {
                 wz_codecs::ext_zint::ExtZint { value: 7 },
             ),
         };
-        assert_eq!(
-            read_queryable_info(Some(&vec![other])),
-            QueryableInfo::DEFAULT,
-        );
+        assert_eq!(read_queryable_info(Some(&[other])), QueryableInfo::DEFAULT,);
     }
 
     #[test]
@@ -286,7 +282,7 @@ mod tests {
             set_queryable_info(&mut exts, info),
             "non-default -> chain non-empty"
         );
-        assert_eq!(read_queryable_info(exts.as_ref()), info);
+        assert_eq!(read_queryable_info(exts.as_deref()), info);
         // The entry carries the non-mandatory header (no FLAG_M), terminal Z clear.
         assert_eq!(exts.as_ref().unwrap()[0].header, QUERYABLE_INFO_EXT_HEADER);
 

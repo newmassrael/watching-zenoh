@@ -83,11 +83,15 @@ pub fn id_and_suffix<S: WireexprStorage>(
     match body {
         WireexprOwnedVariant::WireexprLocal(arm) => (
             arm.id,
-            arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+            arm.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         ),
         WireexprOwnedVariant::WireexprNonlocal(arm) => (
             arm.id,
-            arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+            arm.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         ),
     }
 }
@@ -1038,8 +1042,12 @@ pub fn id_and_suffix_view<'k, D: WireexprLentStorage>(
     body: &WireexprVariantIn<Lent<'k, D>>,
 ) -> (crate::wire_id::ExprId, Option<&'k str>) {
     match body {
-        WireexprVariantIn::WireexprLocal(arm) => (arm.id, arm.suffix.map(|s| s.into_inner())),
-        WireexprVariantIn::WireexprNonlocal(arm) => (arm.id, arm.suffix.map(|s| s.into_inner())),
+        WireexprVariantIn::WireexprLocal(arm) => {
+            (arm.id, arm.suffix.as_option().map(|s| s.inner().as_str()))
+        }
+        WireexprVariantIn::WireexprNonlocal(arm) => {
+            (arm.id, arm.suffix.as_option().map(|s| s.inner().as_str()))
+        }
     }
 }
 
@@ -1696,8 +1704,12 @@ mod bounded_space_tests {
     ) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 
@@ -1708,8 +1720,12 @@ mod bounded_space_tests {
     ) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 

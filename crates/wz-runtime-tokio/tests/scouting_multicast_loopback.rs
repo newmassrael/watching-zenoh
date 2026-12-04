@@ -104,11 +104,12 @@ fn craft_hello_datagram(locator: &str) -> Vec<u8> {
         version: 0x09,
         cbyte,
         zid: wz_session_core::codec_owned::owned_bytes(&zid).unwrap(),
-        num_locators: Some(1),
+        num_locators: Some(1).into(),
         locators: Some(wz_session_core::held_list::one_entry(LocatorOwned {
             locator_len: locator.len() as u64,
             locator: wz_session_core::codec_owned::owned_string(locator).unwrap(),
-        })),
+        }))
+        .into(),
     };
     let body = owned
         .try_as_borrowed()
@@ -132,8 +133,8 @@ fn craft_locator_less_hello(zid: &[u8]) -> Vec<u8> {
         version: 0x09,
         cbyte: 0x01 | (((zid.len() as u8) - 1) << 4),
         zid: wz_session_core::codec_owned::owned_bytes(zid).unwrap(),
-        num_locators: None,
-        locators: None,
+        num_locators: Default::default(),
+        locators: Default::default(),
     };
     let body = owned
         .try_as_borrowed()
@@ -159,7 +160,7 @@ fn craft_scout(zid: &[u8]) -> Vec<u8> {
     scout.set_what(0x03);
     scout.set_i(true);
     scout.set_zid_len_m1((zid.len() - 1) as u8);
-    scout.zid = Some(wz_codecs::Bounded::new(zid).unwrap());
+    scout.zid = Some(wz_codecs::Bytes::try_from(zid).unwrap()).into();
     let mut dgram = vec![wire_const::S_MID_SCOUT];
     dgram.extend_from_slice(&scout.encode_to_vec());
     dgram
