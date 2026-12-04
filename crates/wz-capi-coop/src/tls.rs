@@ -31,14 +31,15 @@ use core::ptr::NonNull;
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_platform::os::Mutex;
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
-use wz_runtime_coop::locator_text::{parse_listen_locator, parse_locator};
+use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::{LinkOpenError, Locator};
-use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
 use wz_tls_mbedtls::stream::{ChainTrust, ClockedAccept, TlsDial, TlsListener, TlsStream};
@@ -285,18 +286,22 @@ fn state_the_time(roots: Option<&'static Trust>) {
 /// on a time base the program moves gives its peers the time that base says has passed.
 ///
 /// An endpoint whose locator stated material of its own is dialled or listened on with that
-/// material ([`Self::from_session`]), found by the address it names: a `tls/` endpoint of this
-/// engine names its peer by address, so the address is what the stack hands the dial and the
-/// listen.
+/// material ([`Self::from_session`]), as zenoh-pico makes each link of its endpoint's keys merged
+/// over the session's (`vendor/zenoh-pico/src/link/unicast/tls.c` @
+/// `static _z_config_t _z_tls_merge_config(`). A dial finds it by
+/// the endpoint the stack dials (`StreamDial::dial_for`), so two endpoints of one address, or a
+/// host name and an address it resolves to, each take their own; a listen finds it by the
+/// address it binds, which no two listeners share.
 #[derive(Clone)]
 pub struct HostTls<D, C> {
     dialer: Option<TlsDial<D>>,
     dial_roots: Option<&'static Trust>,
     listener: Option<TlsDial<D, ClockedAccept<C>>>,
     listen_roots: Option<&'static Trust>,
-    /// The dial of each endpoint that stated material of its own, by the address it names:
-    /// `None` when that material has no roots, so the dial is refused as the session's is.
-    own_dials: Vec<(SocketAddr, Option<OwnDial<D>>)>,
+    /// The dial of each endpoint that stated material of its own, by the endpoint's text as the
+    /// engine is handed it: `None` when that material has no roots, so the dial is refused as the
+    /// session's is.
+    own_dials: Vec<(String, Option<OwnDial<D>>)>,
     /// The listener of each endpoint that stated material of its own, by the address it names:
     /// `None` when that material has no certificate chain and key.
     own_listens: Vec<(SocketAddr, Option<OwnListen<D, C>>)>,
@@ -348,8 +353,8 @@ where
     /// The dial and the listen of a session's material: [`Self::from_config`] of the session's
     /// own, and, for each endpoint whose locator stated material of its own, the half of the
     /// channel its role uses, made of that material. An endpoint's material that cannot make its
-    /// half refuses the value, as the session's does; one whose text names no address this engine
-    /// dials or listens on is never asked for, and makes nothing.
+    /// half refuses the value, as the session's does; a listen whose text names no address this
+    /// engine listens on is never asked for, and makes nothing.
     pub fn from_session(
         inner: D,
         tls: &SessionTls,
@@ -363,16 +368,13 @@ where
             }
             match own.role {
                 TlsRole::Dial => {
-                    let Ok(Locator::Ip(at)) = parse_locator(&own.endpoint) else {
-                        continue;
-                    };
                     // An endpoint with no roots has no dial, as a session without them has none:
                     // its dial is refused, never made with another endpoint's roots.
                     let dial = match Self::dial_of(inner, &own.tls)? {
                         (Some(dial), Some(roots)) => Some((dial, roots)),
                         _ => None,
                     };
-                    made.own_dials.push((at.at, dial));
+                    made.own_dials.push((own.endpoint.clone(), dial));
                 }
                 TlsRole::Listen => {
                     let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
@@ -464,13 +466,19 @@ where
         }
     }
 
-    /// The dial of a link to `to` and the roots it verifies against: the endpoint's own when its
-    /// locator stated material, the session's otherwise.
-    fn dial_for(
+    /// The dial of a link of `peer`'s endpoint and the roots it verifies against: the endpoint's
+    /// own when its locator stated material, the session's otherwise, and for a dial no endpoint
+    /// names.
+    fn material_of(
         &self,
-        to: SocketAddr,
+        peer: DialPeer<'_>,
     ) -> Result<(&TlsDial<D>, Option<&'static Trust>), LinkOpenError> {
-        if let Some((_, own)) = self.own_dials.iter().find(|(at, _)| *at == to) {
+        let endpoint = peer.endpoint();
+        if let Some((_, own)) = self
+            .own_dials
+            .iter()
+            .find(|(own, _)| !endpoint.is_empty() && own == endpoint)
+        {
             let (dial, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
             return Ok((dial, Some(*roots)));
         }
@@ -506,17 +514,29 @@ where
     type Stream = TlsStream<D::Stream>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let (dialer, roots) = self.dial_for(to)?;
+        self.dial_for(to, DialPeer::NONE)
+    }
+
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        let (dialer, roots) = self.material_of(peer)?;
         state_the_time(roots);
-        dialer.dial(to)
+        dialer.dial_for(to, peer)
+    }
+
+    fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
+        self.dial_started_for(to, DialPeer::NONE)
     }
 
     // The roots are told the time when the dial begins, as for a waiting dial: the chain is
     // verified in a handshake step of the same dial, moments later.
-    fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        let (dialer, roots) = self.dial_for(to)?;
+    fn dial_started_for(
+        &self,
+        to: SocketAddr,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Stream, LinkOpenError> {
+        let (dialer, roots) = self.material_of(peer)?;
         state_the_time(roots);
-        dialer.dial_started(to)
+        dialer.dial_started_for(to, peer)
     }
 
     fn listen(
