@@ -182,7 +182,15 @@ pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 /// spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
 /// door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
 /// been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 16;
+///
+/// It moved to 17 when a link's rejoining of its fragments took a capability of its own
+/// (`reassembly-router`: the session's pool of chain buffers shared by its faces, a quota of
+/// chains a face and a deadline a chain; off, a link rejoins in one buffer for each reliability, as
+/// zenoh-pico does): the stamp names `ZEXT_FEATURE_REASSEMBLY_ROUTER` and `zext/version.h` names
+/// `ZEXT_CAP_REASSEMBLY_ROUTER` (108), both additions, so a program built against 16 keeps working
+/// and one built against 17 may ask whether its library rejoins in the Router. No release arm
+/// carries it: a release library rejoins as zenoh-pico does.
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 17;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at
