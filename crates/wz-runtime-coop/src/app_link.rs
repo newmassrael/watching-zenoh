@@ -4265,6 +4265,87 @@ mod tests {
         transport.release_drive(word);
     }
 
+    /// The build's bound of a program's link carries whole the widest unit its own batches let a
+    /// peer send at once: a group's datagram of one whole multicast batch, handed in by one call
+    /// and read back whole, and a stream's frame of one whole unicast batch with its two length
+    /// bytes, which a writer on a transport bound to a drive thread holds whole when the program
+    /// takes none of it. The CONTROL is the same two at a bound short of each, zenoh-pico's own of
+    /// one 2,048-byte batch and its length where that is short of it, else one byte short: the
+    /// datagram is refused whole and the frame is refused, so the link closes under traffic its
+    /// own batches allow. Turned red by a build whose bound is under either batch.
+    #[test]
+    fn the_builds_bound_carries_a_whole_batch_of_either_kind() {
+        use wz_session_core::caps::{
+            APP_LINK_QUEUE_BYTES, PICO_MULTICAST_BATCH_BYTES, PICO_UNICAST_BATCH_BYTES,
+        };
+        const PICO_OWN_BOUND: usize = 2050;
+        const MEMBER: &str = "udp/198.51.100.20:7447";
+        let datagram = vec![0x5a_u8; PICO_MULTICAST_BATCH_BYTES];
+        let frame = vec![0xa5_u8; PICO_UNICAST_BATCH_BYTES + 2];
+        let short_of = |unit: usize| PICO_OWN_BOUND.min(unit - 1);
+
+        let group_reads_whole = |bound: usize| -> bool {
+            let (_script, transport) = transport();
+            let mut group = AppGroupTransport::join(
+                &session(&transport, bound),
+                &AppWaits::new(Arc::clone(&transport)),
+                "udp/239.7.7.7:7447#iface=lan7",
+            )
+            .expect("joined");
+            let handle = group.held.as_ref().unwrap().handle;
+            let taken = match transport.received(handle, &datagram, Some(MEMBER)) {
+                Ok(_) => true,
+                Err(InboundRefusal::TooLarge) => false,
+                Err(other) => panic!("a datagram of one batch is refused otherwise: {other:?}"),
+            };
+            let mut seen = Vec::new();
+            while group.recv_with(&mut |bytes, _| seen.push(bytes.len())) {}
+            group.close();
+            assert_eq!(seen.len(), usize::from(taken), "what is taken is read once");
+            taken && seen == [datagram.len()]
+        };
+        let bound_writer_holds = |bound: usize| -> bool {
+            let (script, transport) = bindable();
+            let stream = AppStreamDial {
+                transport: session(&transport, bound),
+                waits: AppWaits::new(Arc::clone(&transport)),
+                open_bound: None,
+            }
+            .dial(PEER)
+            .expect("the program answers up");
+            *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+            let word = transport.bind_drive().expect("the test's thread binds");
+            let written = stream.write(&frame);
+            let held_whole = held(&transport, stream.held.handle) == frame;
+            transport.release_drive(word);
+            match written {
+                Ok(len) => len == frame.len() && held_whole,
+                Err(AppLinkError::Full) => false,
+                Err(other) => panic!("a frame of one batch is refused otherwise: {other:?}"),
+            }
+        };
+
+        assert!(
+            group_reads_whole(APP_LINK_QUEUE_BYTES),
+            "a group's datagram of one whole batch ({PICO_MULTICAST_BATCH_BYTES} bytes) is taken \
+             at the build's bound ({APP_LINK_QUEUE_BYTES})"
+        );
+        assert!(
+            bound_writer_holds(APP_LINK_QUEUE_BYTES),
+            "a frame of one whole batch and its length ({} bytes) is held by a bound writer at \
+             the build's bound ({APP_LINK_QUEUE_BYTES})",
+            frame.len()
+        );
+        assert!(
+            !group_reads_whole(short_of(datagram.len())),
+            "CONTROL: under the batch the datagram is refused whole"
+        );
+        assert!(
+            !bound_writer_holds(short_of(frame.len())),
+            "CONTROL: under the batch and its length the bound writer's frame is refused"
+        );
+    }
+
     /// On a bound transport a wait for a program event is a look: the program may hand its events
     /// in on the drive thread alone, after the call that would wait. A link the program blocked,
     /// with nothing to read, answers each wait at once, however long the wait asked: a wait would
