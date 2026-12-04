@@ -7261,3 +7261,49 @@ mod static_dispatch_tests {
         );
     }
 }
+
+/// The place the links of the build hold their sockets in, measured on the target the test runs.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+mod socket_place_tests {
+    use super::*;
+    use core::mem::{align_of, size_of};
+
+    /// The place is the longest and the most aligned of the sockets the build's links hold, and no
+    /// more: the host's (its datagram socket, its plain stream and, with a secure channel, the
+    /// channel over that stream) and, with the program's transport, its stream and datagram
+    /// sockets. Turned red by a place stated wider than the sockets need, or by a socket the
+    /// place leaves out, which would not compile where the link holds it.
+    #[test]
+    fn the_build_place_is_the_longest_socket_of_its_links() {
+        type Host = <SocketLinks as wz_capi_coop::ComposedLinks>::Place;
+        #[cfg(feature = "app-transport")]
+        use wz_capi_coop::app_link::{AppDatagramSocket, AppStreamSocket};
+        let parts = [
+            ("host sockets", size_of::<Host>(), align_of::<Host>()),
+            #[cfg(feature = "app-transport")]
+            (
+                "program stream",
+                size_of::<AppStreamSocket>(),
+                align_of::<AppStreamSocket>(),
+            ),
+            #[cfg(feature = "app-transport")]
+            (
+                "program datagram",
+                size_of::<AppDatagramSocket>(),
+                align_of::<AppDatagramSocket>(),
+            ),
+        ];
+        for (name, bytes, align) in &parts {
+            std::eprintln!("socket place: {name}: {bytes} bytes, aligned to {align}");
+        }
+        std::eprintln!(
+            "socket place: every link: {} bytes, aligned to {}",
+            size_of::<BuildPlace>(),
+            align_of::<BuildPlace>()
+        );
+        let align = parts.iter().map(|part| part.2).max().unwrap_or(1);
+        let longest = parts.iter().map(|part| part.1).max().unwrap_or(0);
+        assert_eq!(align_of::<BuildPlace>(), align);
+        assert_eq!(size_of::<BuildPlace>(), longest.next_multiple_of(align));
+    }
+}
