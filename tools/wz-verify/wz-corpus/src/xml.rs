@@ -3331,6 +3331,422 @@ mod tests {
             B(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root/>"),
             r#""root"[] - - 2:0 ()"#,
         ),
+        (
+            S("<a x=\"&#9;&#10;&#13;\"/>"),
+            r#""a"["x"="\u{9}\u{a}\u{d}"] - - 1:0 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a x NMTOKENS #IMPLIED><!ENTITY e \" p  q \">]><a x=\" &e; r \"/>"),
+            r#""a"["x"="p q r"] - - 1:67 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"v\"><!ATTLIST a x CDATA \"&e;\">]><a/>"),
+            r#""a"["x"="v"] - - 1:56 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a x CDATA \"&u;\">]><a/>"),
+            r#"11 undefined entity: line 1, column 33"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a p:x CDATA \"1\">]><a xmlns:p=\"u\"/>"),
+            r#""a"["{u}x"="1"] - - 1:41 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a p:x CDATA \"1\">]><a/>"),
+            r#"27 unbound prefix: line 1, column 41"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a xmlns:p CDATA \"u\">]><a p:x=\"1\"><p:b/></a>"),
+            r#""a"["{u}x"="1"] - - 1:45 ("{u}b"[] - - 1:56 ())"#,
+        ),
+        (
+            S("<a><![CDATA[x\r\ny\rz]]></a>"),
+            r#""a"[] "x\u{a}y\u{a}z" - 1:0 ()"#,
+        ),
+        (
+            S("<a><![CDATA[\u{1}]]></a>"),
+            r#"4 not well-formed (invalid token): line 1, column 12"#,
+        ),
+        (
+            S("<!--\u{1}--><a/>"),
+            r#"4 not well-formed (invalid token): line 1, column 4"#,
+        ),
+        (
+            S("<?XML x?><a/>"),
+            r#"4 not well-formed (invalid token): line 1, column 5"#,
+        ),
+        (
+            S("<?xml-stylesheet x?><a/>"),
+            r#""a"[] - - 1:20 ()"#,
+        ),
+        (
+            S("<?xml version=\"1.0\"encoding=\"UTF-8\"?><a/>"),
+            r#"30 XML declaration not well-formed: line 1, column 19"#,
+        ),
+        (
+            S("<?xml version=\"1.0\" standalone=\"maybe\"?><a/>"),
+            r#"30 XML declaration not well-formed: line 1, column 32"#,
+        ),
+        (
+            S("<?xml version=\"1.0\" encoding=\"1x\"?><a/>"),
+            r#"30 XML declaration not well-formed: line 1, column 30"#,
+        ),
+        (
+            S("<?xml version=\"1.0\" ?><a/>"),
+            r#""a"[] - - 1:22 ()"#,
+        ),
+        (
+            S("<?xml version = '1.0' ?><a/>"),
+            r#""a"[] - - 1:24 ()"#,
+        ),
+        (
+            S("<?xml?><a/>"),
+            r#"30 XML declaration not well-formed: line 1, column 5"#,
+        ),
+        (
+            S("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\" ?><a/>"),
+            r#""a"[] - - 1:55 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a><!DOCTYPE a><a/>"),
+            r#"2 syntax error: line 1, column 12"#,
+        ),
+        (
+            S("<a/><!DOCTYPE a>"),
+            r#"9 junk after document element: line 1, column 4"#,
+        ),
+        (
+            S("<!DOCTYPE a PUBLIC \"-//X//EN\" \"x.dtd\"><a/>"),
+            r#""a"[] - - 1:38 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ELEMENT a ANY><!ELEMENT b (c|d)+><!ELEMENT e (f,(g|h)*,i?)><!ELEMENT j (#PCDATA)><!ELEMENT k (#PCDATA|l|m)*>]><a/>"),
+            r#""a"[] - - 1:125 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ELEMENT a (#PCDATA|b)>]><a/>"),
+            r#"2 syntax error: line 1, column 35"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ELEMENT a ((b,c)|d)>]><a/>"),
+            r#""a"[] - - 1:37 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ELEMENT a (b|(c,d),e)>]><a/>"),
+            r#"2 syntax error: line 1, column 33"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a x NOTATION (n|m) #IMPLIED>]><a/>"),
+            r#""a"[] - - 1:53 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a x (1|2) \"1\" y CDATA #FIXED \"f\">]><a/>"),
+            r#""a"["x"="1" "y"="f"] - - 1:58 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ATTLIST a x CDATA #BOGUS>]><a/>"),
+            r#"2 syntax error: line 1, column 33"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e PUBLIC \"p\" \"s\">]><a/>"),
+            r#""a"[] - - 1:41 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e PUBLIC \"p{\" \"s\">]><a/>"),
+            r#"32 illegal character(s) in public id: line 1, column 33"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!NOTATION n PUBLIC \"p\">]><a/>"),
+            r#""a"[] - - 1:39 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY % p SYSTEM \"x\"> %p; ]><a>&u;</a>"),
+            r#"11 undefined entity &u;: line 1, column 47"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"&#x26;#60;\">]><a>&e;</a>"),
+            r#""a"[] "<" - 1:39 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"&lt;\">]><a>&e;</a>"),
+            r#""a"[] "<" - 1:33 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"<!--c-->x<?p?>\">]><a>&e;</a>"),
+            r#""a"[] "x" - 1:43 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"<![CDATA[x]]>\">]><a>&e;</a>"),
+            r#""a"[] "x" - 1:42 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"x]]>y\">]><a>&e;</a>"),
+            r#"4 not well-formed (invalid token): line 1, column 37"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"]\">]><a>&e;</a>"),
+            r#""a"[] "]" - 1:30 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"</a>\">]><a>&e;"),
+            r#"13 asynchronous entity: line 1, column 36"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"<b x='1' x='2'/>\">]><a>&e;</a>"),
+            r#"8 duplicate attribute: line 1, column 48"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"a&#38;b\">]><a>&e;</a>"),
+            r#"5 unclosed token: line 1, column 39"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"&#xFFFE;\">]><a/>"),
+            r#"14 reference to invalid character number: line 1, column 25"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"x\" junk>]><a/>"),
+            r#"2 syntax error: line 1, column 28"#,
+        ),
+        (
+            S("<!DOCTYPE a [ ]  ><a/>"),
+            r#""a"[] - - 1:18 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!-- c --><?p x?>]><a/>"),
+            r#""a"[] - - 1:32 ()"#,
+        ),
+        (
+            S("< a/>"),
+            r#"4 not well-formed (invalid token): line 1, column 1"#,
+        ),
+        (
+            S("<a></ a>"),
+            r#"4 not well-formed (invalid token): line 1, column 5"#,
+        ),
+        (
+            S("<a></a >"),
+            r#""a"[] - - 1:0 ()"#,
+        ),
+        (
+            S("<a/ >"),
+            r#"4 not well-formed (invalid token): line 1, column 3"#,
+        ),
+        (
+            S("<a x=1/>"),
+            r#"4 not well-formed (invalid token): line 1, column 5"#,
+        ),
+        (
+            S("<a x/>"),
+            r#"4 not well-formed (invalid token): line 1, column 4"#,
+        ),
+        (
+            S("<a =\"\"/>"),
+            r#"4 not well-formed (invalid token): line 1, column 3"#,
+        ),
+        (
+            B(b"<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><a>\x80</a>"),
+            r#""a"[] "\u{80}" - 1:43 ()"#,
+        ),
+        (
+            B(b"<a x=\"\xc3(\"/>"),
+            r#"4 not well-formed (invalid token): line 1, column 6"#,
+        ),
+        (
+            B(b"<a>\xc0\x80</a>"),
+            r#"4 not well-formed (invalid token): line 1, column 3"#,
+        ),
+        (
+            B(b"<a>\xed\xa0\x80</a>"),
+            r#"4 not well-formed (invalid token): line 1, column 3"#,
+        ),
+        (
+            B(b"<a>\xef\xbf\xbe</a>"),
+            r#"4 not well-formed (invalid token): line 1, column 3"#,
+        ),
+        (
+            B(b"<a>\xf0\x9f\x98\x80<b></a>"),
+            r#"7 mismatched tag: line 1, column 9"#,
+        ),
+        (
+            B(b"<a x=\"\xe2\x82"),
+            r#"6 partial character: line 1, column 0"#,
+        ),
+        (
+            B(b"\xef\xbb\xbf<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>\xe9</a>"),
+            r#""a"[] "\u{e9}" - 1:46 ()"#,
+        ),
+        (
+            S("<a>\r\n\r\n<b></a>"),
+            r#"7 mismatched tag: line 3, column 5"#,
+        ),
+        (
+            S("\n\n<a>"),
+            r#"3 no element found: line 3, column 3"#,
+        ),
+        (
+            S("<a>\t<b></a>"),
+            r#"7 mismatched tag: line 1, column 9"#,
+        ),
+        (
+            S("<a xmlns:p=\"u\"><p:b xmlns:p=\"v\"><p:c/></p:b><p:d/></a>"),
+            r#""a"[] - - 1:0 ("{v}b"[] - - 1:15 ("{v}c"[] - - 1:32 ()) "{u}d"[] - - 1:44 ())"#,
+        ),
+        (
+            S("<a xmlns:a=\"u\" a:a=\"1\" a=\"2\"/>"),
+            r#""a"["{u}a"="1" "a"="2"] - - 1:0 ()"#,
+        ),
+        (
+            S("<a xmlns=\"u\" x=\"1\"/>"),
+            r#""{u}a"["x"="1"] - - 1:0 ()"#,
+        ),
+        (
+            S("<xml:a/>"),
+            r#""{http://www.w3.org/XML/1998/namespace}a"[] - - 1:0 ()"#,
+        ),
+        (
+            S("<xmlns:a/>"),
+            r#"27 unbound prefix: line 1, column 0"#,
+        ),
+        (
+            S("<a xmlns:p=\"u\" p:x=\"1\" xmlns:q=\"u\" q:y=\"2\"/>"),
+            r#""a"["{u}x"="1" "{u}y"="2"] - - 1:0 ()"#,
+        ),
+        (
+            S("<a.b-c_d/>"),
+            r#""a.b-c_d"[] - - 1:0 ()"#,
+        ),
+        (
+            S("<_a/>"),
+            r#""_a"[] - - 1:0 ()"#,
+        ),
+        (
+            S("<1a/>"),
+            r#"4 not well-formed (invalid token): line 1, column 1"#,
+        ),
+        (
+            S("<-a/>"),
+            r#"4 not well-formed (invalid token): line 1, column 1"#,
+        ),
+        (
+            S("<a>&#x110000;</a>"),
+            r#"14 reference to invalid character number: line 1, column 3"#,
+        ),
+        (
+            S("<a>&#xFFFF;</a>"),
+            r#"14 reference to invalid character number: line 1, column 3"#,
+        ),
+        (
+            S("<a>&#xFFFD;&#x10FFFF;</a>"),
+            r#""a"[] "\u{fffd}\u{10ffff}" - 1:0 ()"#,
+        ),
+        (
+            S("<a>&#9;&#10;&#13;</a>"),
+            r#""a"[] "\u{9}\u{a}\u{d}" - 1:0 ()"#,
+        ),
+        (
+            S("<a>&#99999999999;</a>"),
+            r#"14 reference to invalid character number: line 1, column 3"#,
+        ),
+        (
+            S("<a><b/>t<![CDATA[c]]>m</a>"),
+            r#""a"[] - - 1:0 ("b"[] - "tcm" 1:3 ())"#,
+        ),
+        (
+            S("<a>\u{1f600}<b></a>"),
+            r#"7 mismatched tag: line 1, column 9"#,
+        ),
+        (
+            S("<a x=\"\u{e9}\"/>"),
+            r#""a"["x"="\u{e9}"] - - 1:0 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"\u{e9}\">]><a>&e;</a>"),
+            r#""a"[] "\u{e9}" - 1:30 ()"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"<\u{e9}/>\">]><a>&e;</a>"),
+            r#"unsupported"#,
+        ),
+        (
+            S("<a><b></b></c></a>"),
+            r#"7 mismatched tag: line 1, column 12"#,
+        ),
+        (
+            S("<a></a"),
+            r#"5 unclosed token: line 1, column 3"#,
+        ),
+        (
+            S("<a><!-- x"),
+            r#"5 unclosed token: line 1, column 3"#,
+        ),
+        (
+            S("<a><?p"),
+            r#"5 unclosed token: line 1, column 3"#,
+        ),
+        (
+            S("<a x=\"1"),
+            r#"5 unclosed token: line 1, column 0"#,
+        ),
+        (
+            S("<!DOCTYPE"),
+            r#"5 unclosed token: line 1, column 0"#,
+        ),
+        (
+            S("<!DOCTYPE a ["),
+            r#"3 no element found: line 1, column 13"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"x"),
+            r#"5 unclosed token: line 1, column 24"#,
+        ),
+        (
+            S("<a>&amp"),
+            r#"5 unclosed token: line 1, column 3"#,
+        ),
+        (
+            S("<a>&#"),
+            r#"5 unclosed token: line 1, column 3"#,
+        ),
+        (
+            S("<a/><!-- x"),
+            r#"5 unclosed token: line 1, column 4"#,
+        ),
+        (
+            S("<a/><"),
+            r#"5 unclosed token: line 1, column 4"#,
+        ),
+        (
+            S("<a/>]"),
+            r#"9 junk after document element: line 1, column 4"#,
+        ),
+        (
+            S("<a/>&x;"),
+            r#"4 not well-formed (invalid token): line 1, column 4"#,
+        ),
+        (
+            S("<!ELEMENT a ANY><a/>"),
+            r#"2 syntax error: line 1, column 0"#,
+        ),
+        (
+            S("<!-- c --><!DOCTYPE a><a/>"),
+            r#""a"[] - - 1:22 ()"#,
+        ),
+        (
+            S("<?p?><?xml version=\"1.0\"?><a/>"),
+            r#"17 XML or text declaration not at start of entity: line 1, column 5"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"1\">]><a>&e;&e;<b>&e;</b>&e;</a>"),
+            r#""a"[] "11" - 1:30 ("b"[] "1" "1" 1:39 ())"#,
+        ),
+        (
+            S("<!DOCTYPE a [<!ENTITY e \"<b/><c/>\">]><a x=\"1\">&e;</a>"),
+            r#""a"["x"="1"] - - 1:37 ("b"[] - - 1:46 () "c"[] - - 1:46 ())"#,
+        ),
+        (
+            S("<a><b>x</b>\n<b>y</b>\n</a>"),
+            r#""a"[] - - 1:0 ("b"[] "x" "\u{a}" 1:3 () "b"[] "y" "\u{a}" 2:0 ())"#,
+        ),
     ];
 
     #[test]
