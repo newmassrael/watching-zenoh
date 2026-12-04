@@ -13618,6 +13618,11 @@ layer_c1pl_pinned_library() {
 # over upstream's own crates and over the family, and `--check-examples` holds the verdicts to the
 # table. Each bridge runs the rows its table puts in the lane; `WZ_Z8_ALL_ROWS=1` runs every row,
 # which is how a build host measures a row before the lane takes it.
+#
+# The fleet's planner cuts the lane into the parts `z8_upstream_suite.py parts` lists, and a unit
+# runs one with `WZ_Z8_PART` (`scripts/lib/runci_plan.py`): a shard of the tests' rows dealt by
+# their seconds (`z8_row_weights.tsv`), or the examples. Unset, the lane runs every row, as the
+# hosted job does.
 layer_z8_upstream_suite() {
     # Opt-in on a machine: it needs the network (the tag is cloned) and about an hour. The hosted
     # lane names it (`--layer Z8`); a person asks with `WZ_RUN_LAYER_Z8=1`.
@@ -13626,20 +13631,37 @@ layer_z8_upstream_suite() {
         return 0
     fi
     local rows=()
+    local part="${WZ_Z8_PART:-}"
     if [[ "${WZ_Z8_ALL_ROWS:-0}" -eq 1 ]]; then
+        if [[ -n "$part" ]]; then
+            echo "  Z8 FAIL: WZ_Z8_PART (a part of the lane's rows) and WZ_Z8_ALL_ROWS (every row) are both set" >&2
+            return 1
+        fi
         rows=(--all)
     fi
     local names scenarios
     names="$(python3 scripts/lib/z8_expectation_gate.py --names ${rows[@]+"${rows[@]}"})" || return 1
     scenarios="$(python3 scripts/lib/z8_expectation_gate.py --names --examples ${rows[@]+"${rows[@]}"})" || return 1
+    if [[ -n "$part" ]]; then
+        # The names are words by construction, so they are left to split.
+        # shellcheck disable=SC2086
+        names="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" $names)" || return 1
+        # shellcheck disable=SC2086
+        scenarios="$(python3 scripts/lib/z8_upstream_suite.py part-rows --part "$part" --examples $scenarios)" || return 1
+        echo "Layer Z8: part $part runs ${names:-no row of the tests' table} and ${scenarios:-no scenario}"
+    fi
     # A leg ledger (open-debt item 938). The two bridges stand apart: the tests' table is graded on
     # the report its measurement writes, the examples' table on the report its run writes, and a
     # red in one bridge leaves the other measured.
     _runci_legs_open Z8 || return 1
-    # The names are words by construction (file stems), so they are left to split.
-    # shellcheck disable=SC2086
-    _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure $names
-    _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite}/report.tsv"
+    # With no name `measure` runs every file, so a part that holds no row of the tests' table
+    # leaves the bridge out rather than run it whole.
+    if [[ -n "$names" ]]; then
+        # The names are words by construction (file stems), so they are left to split.
+        # shellcheck disable=SC2086
+        _runci_leg measure -- python3 scripts/lib/z8_upstream_suite.py measure $names
+        _runci_leg expectation --after measure -- python3 scripts/lib/z8_expectation_gate.py --check "${Z8_OUT:-$WZ_ARTIFACTS/target/z8-suite}/report.tsv"
+    fi
     if [[ -n "$scenarios" ]]; then
         # Scenario names are words by the table's grammar, so they are left to split.
         # shellcheck disable=SC2086

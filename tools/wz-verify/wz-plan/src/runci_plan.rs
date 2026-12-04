@@ -104,6 +104,11 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "WZ_C0_PART",
         &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"],
     ),
+    (
+        "Z8",
+        "WZ_Z8_PART",
+        &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
+    ),
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.

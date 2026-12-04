@@ -169,6 +169,11 @@ ledger (`_runci_legs_open C0 "${WZ_C0_PART:-}"`), which reads the part's legs fr
 (`--members`) and neither runs nor counts any other. A part's digest reads its own legs alone
 (`leg_slice`, `lane_digest.py`), so a change reruns only the gates whose inputs it touched.
 
+Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
+hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
+dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
+for the scenarios of the examples bridge (`examples`); each part compiles the family once.
+
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
@@ -351,6 +356,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
+    "Z8": ("WZ_Z8_PART", ["python3", "scripts/lib/z8_upstream_suite.py", "parts"]),
 }
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
@@ -902,6 +908,7 @@ def selftest() -> int:
     assert PARTED_LANES["Qzk"][0] == "WZ_QZK_PART", PARTED_LANES
     assert PARTED_LANES["Cmut"][0] == "WZ_CMUT_PART", PARTED_LANES
     assert PARTED_LANES["C1cs"][0] == "WZ_C1CS_PART", PARTED_LANES
+    assert PARTED_LANES["Z8"][0] == "WZ_Z8_PART", PARTED_LANES
     cases += 1
     # A lane of the nightly workflow: wired by it alone, planned from its job there (the
     # tool installer before it, its own workflow's env, the matrix-chosen part dropped),
