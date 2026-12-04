@@ -142,25 +142,24 @@ pub(super) const SEEDS: [u64; 8] = [
 
 /// `policy` with the session's stream links keeping what their streams did not take (the
 /// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
-/// each frame whole waits inside its write for room the world withholds. `None` where the build's
-/// domain holds only off.
+/// each frame whole waits inside its write for room the world withholds. The build carries the
+/// capability, so its policy admits on.
 #[cfg(feature = "tx-stream-owed")]
 pub(super) fn owing(
     mut policy: wz_session_core::policy::SessionPolicy,
-) -> Option<wz_session_core::policy::SessionPolicy> {
+) -> wz_session_core::policy::SessionPolicy {
     policy
         .select_tx_stream_owed(wz_session_core::policy::TxStreamOwed::On)
-        .ok()?;
-    Some(policy)
+        .expect("a build carrying tx-stream-owed admits it on");
+    policy
 }
 
-/// [`each_seed`] where the build selects the `tx-stream-owed` policy on ([`owing`]); nothing
-/// where its domain holds only off.
+/// [`each_seed`] for a test whose sessions open with the `tx-stream-owed` policy on
+/// ([`owing`]), which the build is held to admit before the first seed runs.
 #[cfg(feature = "tx-stream-owed")]
 pub(super) fn each_owing_seed(test: impl Fn(u64)) {
-    if owing(wz_session_core::policy::SessionPolicy::defaults()).is_some() {
-        each_seed(test);
-    }
+    let _ = owing(wz_session_core::policy::SessionPolicy::defaults());
+    each_seed(test);
 }
 
 /// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
@@ -1954,8 +1953,7 @@ impl Sim {
     /// ([`owing`]), in a test run by [`each_owing_seed`].
     #[cfg(feature = "tx-stream-owed")]
     pub(super) fn open_ip_owing(&self, config: CoopConfig) -> EngineHold<IpEngine> {
-        let policy = owing(crate::engine::resolve_policy(&config))
-            .expect("the build selects tx-stream-owed on, as each_owing_seed found");
+        let policy = owing(crate::engine::resolve_policy(&config));
         self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
             .expect("the session opens")
     }

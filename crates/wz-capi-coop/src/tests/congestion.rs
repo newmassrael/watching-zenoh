@@ -967,12 +967,7 @@ mod stalled_link {
                 .select_publisher_admission_retry(retry)
                 .expect("the test build's domain holds every value");
             let publisher = sim
-                .open_ip_keyed(
-                    SESSION_HOST,
-                    config,
-                    owing(policy).expect("run by each_owing_seed"),
-                    OpenKeyIds::none(),
-                )
+                .open_ip_keyed(SESSION_HOST, config, owing(policy), OpenKeyIds::none())
                 .expect("the session opens");
             sim.rest(&publisher);
             publisher
@@ -1366,7 +1361,7 @@ mod stalled_link {
         sim.open_ip_keyed(
             SESSION_HOST,
             config,
-            owing(policy).expect("run by each_owing_seed"),
+            owing(policy),
             crate::OpenKeyIds::none(),
         )
         .expect("the session opens")
