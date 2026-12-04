@@ -223,20 +223,21 @@ fn run(re: &meta::Regex, text: &str, from: usize, anchored: bool) -> Option<Capt
 
 /// The pattern's source as the regex crate's syntax reads it, when it can.
 fn syntax_tree(source: &str, flags: Flags) -> Option<Hir> {
-    regex_syntax::parse(&translate(source, flags, true)).ok()
+    regex_syntax::parse(&translate(source, flags, Dialect::Tree)).ok()
 }
 
 impl Native {
     fn new(tree: &Hir, ascii: bool) -> Option<Native> {
-        let groups = tree.properties().explicit_captures_len();
+        let (tree, arounds) = bound::arounds(tree)?;
+        let groups = bound::groups(&tree);
         let marks = u32::try_from(groups).ok()?;
-        let tree = bound::marked(tree, marks);
+        let tree = bound::marked(&tree, marks);
         // Group `i` opens at mark `i` and closes at `marks + i`; then the match's start and end.
         let (start, end) = (2 * marks + 1, 2 * marks + 2);
-        let bounds = Bounds::new(word_class(ascii), end);
-        let full = bounds.rewrite(&tree, false, Ctx::End)?;
+        let bounds = Bounds::new(word_class(ascii), &arounds, end)?;
+        let full = bounds.rewrite(&tree, Ctx::START, Ctx::END)?;
         let full = Hir::concat(vec![Hir::look(Look::Start), full, Hir::look(Look::End)]);
-        let empty = bounds.rewrite(&bound::on_empty_text(&tree), false, Ctx::End)?;
+        let empty = bounds.rewrite(&bound::on_empty_text(&tree), Ctx::START, Ctx::END)?;
         let on_empty = run(&build(&empty)?, "", 0, true).and_then(|found| spans(groups, &found));
         let longer = if bound::empty_last(&tree) {
             Longer::Nothing
@@ -315,29 +316,40 @@ fn spans(groups: usize, found: &Captures) -> Option<Spans> {
 
 impl Reads {
     fn new(bounds: &Bounds, tree: &Hir, start: u32) -> Option<Reads> {
-        let other = bounds.rewrite(tree, false, Ctx::Outside)?;
-        let word = bounds.rewrite(tree, true, Ctx::Outside)?;
-        let at_start = build(&other)?;
-        if other == word {
+        let at_start = bounds.rewrite(tree, Ctx::START, Ctx::Outside)?;
+        // The pattern after a character of each cell, the cells it reads alike taken together.
+        let mut after: Vec<(ClassUnicode, Hir)> = Vec::new();
+        for (cell, before) in bounds.leads() {
+            let body = bounds.rewrite(tree, before, Ctx::Outside)?;
+            match after.iter_mut().find(|(_, written)| *written == body) {
+                Some((class, _)) => class.union(cell),
+                None => after.push((cell.clone(), body)),
+            }
+        }
+        if after.iter().all(|(_, body)| *body == at_start) {
             return Some(Reads {
-                at_start,
+                at_start: build(&at_start)?,
                 lead: None,
             });
         }
-        let behind =
-            |lead: bool, body: Hir| Hir::concat(vec![bounds.class(lead), bound::mark(start), body]);
-        let after_other = behind(false, other.clone());
-        let after_word = behind(true, word);
-        let from_start = Hir::alternation(vec![
-            Hir::concat(vec![Hir::look(Look::Start), other]),
-            after_other.clone(),
-            after_word.clone(),
-        ]);
+        let behind: Vec<Hir> = after
+            .into_iter()
+            .filter(|(_, body)| body.properties().minimum_len().is_some())
+            .map(|(class, body)| {
+                Hir::concat(vec![
+                    Hir::class(Class::Unicode(class)),
+                    bound::mark(start),
+                    body,
+                ])
+            })
+            .collect();
+        let mut from_start = vec![Hir::concat(vec![Hir::look(Look::Start), at_start.clone()])];
+        from_start.extend(behind.iter().cloned());
         Some(Reads {
-            at_start,
+            at_start: build(&at_start)?,
             lead: Some(Lead {
-                from_start: build(&from_start)?,
-                later: build(&Hir::alternation(vec![after_other, after_word]))?,
+                from_start: build(&Hir::alternation(from_start))?,
+                later: build(&Hir::alternation(behind))?,
             }),
         })
     }
@@ -388,7 +400,7 @@ struct Behind {
 
 impl Behind {
     fn new(negative: bool, inner: &str, width: usize, flags: Flags) -> Option<Behind> {
-        let rust = translate(inner, flags, true);
+        let rust = translate(inner, flags, Dialect::Crate);
         Some(Behind {
             negative,
             width,
@@ -533,7 +545,7 @@ impl Re {
 
     fn compile(pattern: &str, flags: Flags, backtrack_limit: Option<usize>) -> Re {
         let (body, flags) = leading_flags(pattern, flags);
-        let rust = translate(body, flags, false);
+        let rust = translate(body, flags, Dialect::Vm);
         let build = |p: String| {
             let mut builder = fancy_regex::RegexBuilder::new(&p);
             if let Some(limit) = backtrack_limit {
@@ -900,10 +912,23 @@ fn repetition(chars: &[char], i: usize) -> Option<usize> {
     None
 }
 
-/// The pattern as the engines write it. `native` writes it for the regex crate's syntax tree,
-/// which `bound` rewrites: `\b` and `\B` as the crate's, and a `$` outside MULTILINE as the
-/// crate's CRLF `$`, which no Python pattern states.
-fn translate(pattern: &str, flags: Flags, native: bool) -> String {
+/// What a translation is written for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dialect {
+    /// fancy_regex's VM, which runs Python's boundaries and look-arounds as they are.
+    Vm,
+    /// The regex crate: `\b` and `\B` as the crate's, and a `$` outside MULTILINE as the
+    /// crate's CRLF `$`, which no Python pattern states.
+    Crate,
+    /// The crate's syntax tree, which `bound` rewrites: as for the crate, with each look-around a
+    /// group named for it (`bound::AROUND_GROUP`).
+    Tree,
+}
+
+/// The pattern as `dialect` writes it.
+fn translate(pattern: &str, flags: Flags, dialect: Dialect) -> String {
+    let native = dialect != Dialect::Vm;
+    let mut arounds = 0;
     let chars: Vec<char> = pattern.chars().collect();
     let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
     let mut out = String::new();
@@ -953,6 +978,26 @@ fn translate(pattern: &str, flags: Flags, native: bool) -> String {
                 i += 2;
             }
             '[' => i = class(&chars, i, &mut out, flags),
+            '(' if dialect == Dialect::Tree && chars.get(i + 1) == Some(&'?') => {
+                let kind = match (chars.get(i + 2), chars.get(i + 3)) {
+                    (Some('='), _) => Some(("ahead", 3)),
+                    (Some('!'), _) => Some(("ahead.not", 3)),
+                    (Some('<'), Some('=')) => Some(("behind", 4)),
+                    (Some('<'), Some('!')) => Some(("behind.not", 4)),
+                    _ => None,
+                };
+                match kind {
+                    Some((kind, width)) => {
+                        out.push_str(&format!("(?P<{}{kind}.{arounds}>", bound::AROUND_GROUP));
+                        arounds += 1;
+                        i += width;
+                    }
+                    None => {
+                        out.push(c);
+                        i += 1;
+                    }
+                }
+            }
             '$' => {
                 out.push_str(if flags.multiline {
                     "(?m:$)"
@@ -1575,9 +1620,9 @@ mod tests {
             assert_eq!(re.plan(), Plan::Native, "{pattern}");
             assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
         }
-        let branches = Re::new(r"(?<!x)\B|b", NONE);
+        let branches = Re::new(r"(?<!xy)\B|b", NONE);
         assert_eq!(branches.plan(), Plan::Branches);
-        assert_eq!(found(&branches, "ab xb"), "1-1 1-2 4-5");
+        assert_eq!(found(&branches, "ab xyb xb"), "1-1 1-2 4-4 5-6 8-8 8-9");
     }
 
     // CPython 3.12's answers.
@@ -1634,6 +1679,86 @@ mod tests {
         assert!(nested.try_search(&text).unwrap().is_none());
     }
 
+    // Each expected value is CPython 3.12's finditer of the same pattern over the same text, in
+    // byte offsets.
+    #[test]
+    fn pyre_a_look_around_one_character_wide_runs_on_the_automata_with_pythons_answers() {
+        let cases: &[(&str, Flags, &str, &str)] = &[
+            (r"(?<![A-Za-z0-9_])wz_capture(?![A-Za-z0-9_])", NONE, "wz_capture xwz_capture wz_capturex wz_capture_ (wz_capture) wz_capture\u{e9} \u{e9}wz_capture-wz_capture", "0-10 48-58 60-70 75-85 86-96"),
+            (r"(?<![\w-])(nounstable-shm|unstable-shm|nounstable|unstable)(?![\w-])", NONE, "unstable no-unstable nounstable-shm x-unstable unstable-shmx unstable_ (unstable-shm)", "0-8,0-8 21-35,21-35 72-84,72-84"),
+            (r#"(?<=[\w)\]`\"*])[.?!]\s+(?=[A-Z(`*\[])"#, NONE, "One. Two? x. (Three) end.  `Four`! five. Six", "3-5 11-13 24-27 39-41"),
+            (r"(?<![\w$])([A-Z][A-Z0-9_]*_REQUIRE)=", NONE, "WZ_A_REQUIRE= $WZ_B_REQUIRE= xWZ_C_REQUIRE= WZ_D_REQUIRE=", "0-13,0-12 44-57,44-56"),
+            (r"^([a-z][a-z0-9-]*):(?!:)(\S.*)$", M, "a:b\nab::c\nx-y:z\n", "0-3,0-1,2-3 10-15,10-13,14-15"),
+            (r"(?<![\w/.-])(crates/[\w/.-]+\.rs)(?=[`:,;\s)]|$)", NONE, "see crates/a.rs: crates/b.rs, x/crates/c.rs `crates/d.rs` crates/e.rs", "4-15,4-15 17-28,17-28 45-56,45-56 58-69,58-69"),
+            (r"(?<=a)b", NONE, "aab ab ba bab", "2-3 5-6 12-13"),
+            (r"(?<!a)b", NONE, "aab ab ba bab", "7-8 10-11"),
+            (r"b(?=a)", NONE, "aab ab ba bab", "7-8 10-11"),
+            (r"b(?!a)", NONE, "aab ab ba bab", "2-3 5-6 12-13"),
+            (r"x(?=[ab])\w", NONE, "xay xby xa xaz", "0-2 4-6 8-10 11-13"),
+            (r"x(?![ab])\w*", NONE, "xay xby xa xaz", ""),
+            (r"[ab](?<=a)\w", NONE, "aab ab ba bab", "0-2 4-6 11-13"),
+            (r"\w+(?<!b)\b", NONE, "aab ab ba bab", "7-9"),
+            (r"foo(?=\s|;|$)", NONE, "foo foo; foo\nfoo", "0-3 4-7 9-12 13-16"),
+            (r"foo(?=\s|;|$)", NONE, "foo foo;\n", "0-3 4-7"),
+            (r"foo(?!\w|\Z)", NONE, "foo foo; foo\nfoo", "0-3 4-7 9-12"),
+            (r"(?=a)", NONE, "aab ab ba bab", "0-0 1-1 4-4 8-8 11-11"),
+            (r"(?!a)", NONE, "aab ab ba bab", "2-2 3-3 5-5 6-6 7-7 9-9 10-10 12-12 13-13"),
+            (r"(?<=a)", NONE, "aab ab ba bab", "1-1 2-2 5-5 9-9 12-12"),
+            (r"(?<!a)", NONE, "aab ab ba bab", "0-0 3-3 4-4 6-6 7-7 8-8 10-10 11-11 13-13"),
+            (r"(?<![a-z])x\w", I, "Xa xA _xa 1xa", "0-2 3-5 7-9 11-13"),
+            (r"(?<=\w)\b", NONE, "a\u{301}b c\u{301}", "1-1 4-4 6-6"),
+            (r"(?<!\w)\w", NONE, "a\u{301}b c\u{301}", "0-1 3-4 5-6"),
+            (r"(?m)(?<=^)\w|\w(?=$)", NONE, "a:b\nab::c\nx-y:z\n", "0-1 2-3 4-5 8-9 10-11 14-15"),
+        ];
+        for &(pattern, flags, text, python) in cases {
+            let re = Re::new(pattern, flags);
+            assert_eq!(re.plan(), Plan::Native, "{pattern}");
+            assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
+        }
+    }
+
+    // CPython 3.12's answers. A look-around that reads more than one character, or a `$` that
+    // a newline in the body does not cover, is no condition on one character; one inside a
+    // repetition whose counts end in characters it reads apart would need each count written
+    // after each other.
+    #[test]
+    fn pyre_a_wider_look_around_stays_off_the_automata() {
+        let cases: &[(&str, Plan, &str, &str)] = &[
+            (r"\b\w+\b(?!\s*\.)", Plan::Fancy, "a.b c . d", "2-3 8-9"),
+            (r"foo(?=;|$)", Plan::Fancy, "foo; foo\n", "0-3 5-8"),
+            (r"(?<=\w\w)x", Plan::Branches, "abx ax", "2-3"),
+            (
+                r"(?:(?<=a)b|(?<!a)a)+",
+                Plan::Fancy,
+                "aab ab ba bab",
+                "0-1 2-3 4-6 8-9 11-13",
+            ),
+        ];
+        for &(pattern, plan, text, python) in cases {
+            let re = Re::new(pattern, NONE);
+            assert_eq!(re.plan(), plan, "{pattern}");
+            assert_eq!(found(&re, text), python, "{pattern} over {text:?}");
+        }
+    }
+
+    #[test]
+    fn pyre_a_look_around_past_two_megabytes_never_reaches_the_vm() {
+        // A backtrack limit of 1 makes any search the VM ran an error.
+        let pattern = r"(?<![A-Za-z0-9_])wz_capture(?![A-Za-z0-9_])";
+        // CPython 3.12 finds two in each chunk, at bytes 2..12 and 37..47.
+        let chunk = "x wz_capture xwz_capture wz_capture_ wz_capture\n";
+        assert_eq!(chunk.len(), 48);
+        let text = chunk.repeat(2 * 1024 * 1024 / chunk.len() + 1);
+        let re = Re::with_backtrack_limit(pattern, NONE, 1);
+        assert_eq!(re.plan(), Plan::Native);
+        let found = re.try_finditer(&text).unwrap();
+        assert_eq!(found.len(), 2 * (text.len() / chunk.len()));
+        for (i, m) in found.iter().enumerate() {
+            let at = i / 2 * chunk.len() + if i % 2 == 0 { 2 } else { 37 };
+            assert_eq!((m.start(), m.end()), (at, at + 10));
+        }
+    }
+
     fn starts(re: &Re, texts: &[&str]) -> Vec<Option<usize>> {
         texts
             .iter()
@@ -1646,7 +1771,7 @@ mod tests {
     fn pyre_a_leading_look_behind_is_searched_branch_by_branch() {
         let grown = Re::new(r"(?<![A-Za-z0-9_.])sent\s*\.\s*(?:push|pop)\s*\(", NONE);
         let text = "state.sent.push(1);\nsent .push(2);\n";
-        assert_eq!(grown.plan(), Plan::Branches);
+        assert_eq!(grown.plan(), Plan::Native);
         assert_eq!(
             grown.search(text).map(|m| (m.start(), m.end())),
             Some((20, 31))
@@ -1703,7 +1828,7 @@ mod tests {
     "#,
             NONE,
         );
-        assert_eq!(id_read.plan(), Plan::Branches);
+        assert_eq!(id_read.plan(), Plan::Native);
         let texts = [
             "e.ext_id()",
             "a::ext_id(h)",
@@ -1745,7 +1870,7 @@ mod tests {
         assert!(text.len() > 2 * 1024 * 1024);
         assert!(re.try_search(&text).unwrap().is_none());
         text.push_str("fn found_it(x: u8) {}\n");
-        assert_eq!(re.plan(), Plan::Branches);
+        assert_eq!(re.plan(), Plan::Native);
         let found = re.try_search(&text).unwrap().expect("found");
         assert_eq!(found.start(), text.len() - 19);
         assert_eq!(re.try_finditer(&text).unwrap().len(), 1);

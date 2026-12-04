@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-//! Python's `\b`, `\B` and `$` outside MULTILINE, written with no look-around so the regex
-//! crate's automata run them on any text.
+//! Python's `\b`, `\B`, the look-arounds one character wide and `$` outside MULTILINE, written with
+//! no look-around so the regex crate's automata run them on any text.
 //!
 //! The crate's `\b` reads its own `\w`, which is not Python's, and the crate has no
-//! look-around to state Python's. A boundary is read instead from what the pattern puts beside
-//! it. Beside a character whose word-ness the pattern fixes, it is a condition on the character
-//! on its other side, and the atom that reads that character is narrowed to the word characters
-//! or to the others: a quantified atom gives its first or last count to the condition, and its
-//! empty case is kept or dropped by what stands beyond it. Where neither side is fixed, the atom
-//! before the boundary is taken apart until one is: a class split by word-ness, a repetition's
-//! last count taken out of it, a repetition that can read nothing or an alternation turned into
-//! alternatives, each followed by its own reading of the rest. A condition on the character
-//! before a match is met by consuming it: the pattern is written once after a word character
-//! and once after another, behind a one-character lead and an empty group that marks where the
+//! look-around. Each of these assertions is a condition on the characters beside a place: a
+//! boundary on the word-ness of both, `(?=C)` and `(?!C)` on the next one, `(?<=C)` and `(?<!C)` on
+//! the one before, with the edge of the text a character of no class. The characters are cut
+//! into cells by Python's `\w` and by every look-around's class, so a cell lies wholly inside
+//! or outside each of them, and a condition is read from the cells the pattern can put beside
+//! the place. Where they are fixed it holds or fails there. Otherwise the atom that reads the
+//! character is narrowed to the cells that meet it: a quantified atom gives its first or last
+//! count to the condition, and its empty case is kept or dropped by what stands beyond it. For
+//! a boundary, where neither side is fixed, the atom before it is taken apart until one is: a
+//! class split by word-ness, a repetition's last count taken out of it, a repetition that can
+//! read nothing or an alternation turned into alternatives, each followed by its own reading of
+//! the rest. A condition on the character before a match is met by consuming it: the pattern is
+//! written once per cell, behind a one-character lead and an empty group that marks where the
 //! match starts. A condition on the character after a match is consumed after an empty group
 //! that marks where it ends, and `$` is `\n?\z` after that mark.
 //!
@@ -22,80 +25,103 @@
 //! place, where one half at most matches; a quantifier keeps the order of its counts; an
 //! alternation keeps the order of its alternatives, each followed by the rest. A group is
 //! written as two empty groups, one where it opens and one where it closes, so the rewrite never
-//! has to keep a group whole. A pattern whose boundary these steps cannot place has no rewrite.
+//! has to keep a group whole. A pattern whose assertion these steps cannot place has no
+//! rewrite.
 
-use regex_syntax::hir::{Capture, Class, ClassUnicode, Hir, HirKind, Look, Repetition};
+use regex_syntax::hir::{
+    Capture, Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind, Look, Repetition,
+};
 
 use super::in_class;
+
+/// What the translation names a look-around's group: the prefix, then its kind and a number. A
+/// Python group name is an identifier, which has no dot.
+pub(super) const AROUND_GROUP: &str = "wz.around.";
+
+/// The name of the empty group that stands for look-around `i` (its index) in the rewrite.
+const AROUND: &str = "wz.around";
+
+/// The most cells a pattern's classes may cut the characters into.
+const MOST_CELLS: usize = 64;
+
+/// Characters that may stand on one side of a place: a set of cells and the edge of the text
+/// (its start before a place, its end after one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Chars {
+    cells: u64,
+    edge: bool,
+}
+
+impl Chars {
+    const NONE: Chars = Chars {
+        cells: 0,
+        edge: false,
+    };
+    const EDGE: Chars = Chars {
+        cells: 0,
+        edge: true,
+    };
+
+    fn cell(index: usize) -> Chars {
+        Chars {
+            cells: 1 << index,
+            edge: false,
+        }
+    }
+
+    fn or(self, other: Chars) -> Chars {
+        Chars {
+            cells: self.cells | other.cells,
+            edge: self.edge || other.edge,
+        }
+    }
+
+    fn and(self, other: Chars) -> Chars {
+        Chars {
+            cells: self.cells & other.cells,
+            edge: self.edge && other.edge,
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self == Chars::NONE
+    }
+
+    /// Whether every character here is in `allowed` (`Some(true)`), none is (`Some(false)`), or some
+    /// are and some are not.
+    fn within(self, allowed: Chars) -> Option<bool> {
+        let inside = self.and(allowed);
+        if inside == self {
+            Some(true)
+        } else if inside.is_empty() {
+            Some(false)
+        } else {
+            None
+        }
+    }
+}
 
 /// What the pattern fixes about the character on one side of a place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ctx {
-    /// A word character (`true`) or another; the start of the text or of a line is another.
-    Known(bool),
-    /// The end of the text, where a fullmatch ends: no word character, and `$` holds there.
-    End,
+    /// It is one of these.
+    Known(Chars),
     /// Past the end of the match: a condition there is met by consuming after the end mark.
     Outside,
     /// No path may end here without consuming.
     Never,
-    /// Nothing.
-    Unknown,
 }
 
 impl Ctx {
-    fn word(self) -> Option<bool> {
+    /// The start of the text, before a place.
+    pub(super) const START: Ctx = Ctx::Known(Chars::EDGE);
+    /// The end of the text, where a fullmatch ends: `$` holds there.
+    pub(super) const END: Ctx = Ctx::Known(Chars::EDGE);
+
+    fn within(self, allowed: Chars) -> Option<bool> {
         match self {
-            Ctx::Known(word) => Some(word),
-            Ctx::End => Some(false),
-            Ctx::Outside | Ctx::Never | Ctx::Unknown => None,
-        }
-    }
-}
-
-/// The word-ness of the characters a pattern can read at one of its ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Nothing,
-    Word,
-    Other,
-    Both,
-}
-
-impl Side {
-    fn of(word: bool) -> Side {
-        if word {
-            Side::Word
-        } else {
-            Side::Other
-        }
-    }
-
-    fn or(self, other: Side) -> Side {
-        match (self, other) {
-            (Side::Nothing, side) | (side, Side::Nothing) => side,
-            (a, b) if a == b => a,
-            _ => Side::Both,
-        }
-    }
-
-    /// What is fixed about a character read from this side when the run may also read none,
-    /// `beyond` standing past it.
-    fn settle(self, beyond: Ctx) -> Ctx {
-        match (self, beyond.word()) {
-            (Side::Nothing, _) => beyond,
-            (Side::Word, Some(true)) => Ctx::Known(true),
-            (Side::Other, Some(false)) => Ctx::Known(false),
-            _ => Ctx::Unknown,
-        }
-    }
-
-    /// What is fixed about a character read from this side when the run always reads one.
-    fn fixed(self) -> Ctx {
-        match self {
-            Side::Word => Ctx::Known(true),
-            Side::Other => Ctx::Known(false),
-            Side::Nothing | Side::Both => Ctx::Unknown,
+            Ctx::Known(chars) => chars.within(allowed),
+            Ctx::Outside | Ctx::Never => None,
         }
     }
 }
@@ -103,10 +129,175 @@ impl Side {
 /// What the first character a run consumes must be.
 #[derive(Clone, Copy, Debug)]
 enum Want {
-    /// A word character (`true`) or another.
-    Word(bool),
+    /// One of these; a path that consumes nothing meets it when what stands past it is.
+    In(Chars),
     /// Any: the run must consume.
     Any,
+}
+
+/// A look-around one character wide: its direction, whether it is negated, its class, and
+/// whether its body also holds at the edge of the text (`\Z`, `$`, `\A`, `^`).
+#[derive(Clone, Debug)]
+pub(super) struct Around {
+    ahead: bool,
+    negated: bool,
+    class: ClassUnicode,
+    edge: bool,
+}
+
+impl Around {
+    /// The look-around the translation named `kind` (`ahead`, `ahead.not`, `behind`,
+    /// `behind.not`, a number after it), with `body`; none when the body is not one character
+    /// wide.
+    fn new(kind: &str, body: &Hir) -> Option<Around> {
+        let (ahead, negated) = match kind.rsplit_once('.')?.0 {
+            "ahead" => (true, false),
+            "ahead.not" => (true, true),
+            "behind" => (false, false),
+            "behind.not" => (false, true),
+            _ => return None,
+        };
+        let newline = ClassUnicode::new([ClassUnicodeRange::new('\n', '\n')]);
+        let mut class = ClassUnicode::empty();
+        let (mut edge, mut dollar) = (false, false);
+        let arms = match body.kind() {
+            HirKind::Alternation(arms) => arms.as_slice(),
+            _ => std::slice::from_ref(body),
+        };
+        for arm in arms {
+            match arm.kind() {
+                HirKind::Class(Class::Unicode(set)) => class.union(set),
+                HirKind::Literal(lit) => {
+                    let text = std::str::from_utf8(&lit.0).ok()?;
+                    let mut chars = text.chars();
+                    let c = chars.next()?;
+                    if chars.next().is_some() {
+                        return None;
+                    }
+                    class.push(ClassUnicodeRange::new(c, c));
+                }
+                HirKind::Look(Look::End) if ahead => edge = true,
+                HirKind::Look(Look::Start) if !ahead => edge = true,
+                HirKind::Look(Look::EndLF) if ahead => {
+                    edge = true;
+                    class.union(&newline);
+                }
+                HirKind::Look(Look::StartLF) if !ahead => {
+                    edge = true;
+                    class.union(&newline);
+                }
+                HirKind::Look(Look::EndCRLF) if ahead => {
+                    edge = true;
+                    dollar = true;
+                }
+                _ => return None,
+            }
+        }
+        // Python's `$` also holds before a final newline, which reads past the next character:
+        // it is one character wide only where a newline meets the body anyway.
+        if dollar && !in_class(&class, '\n') {
+            return None;
+        }
+        Some(Around {
+            ahead,
+            negated,
+            class,
+            edge,
+        })
+    }
+}
+
+/// The empty group that stands for look-around `index`.
+fn around_mark(index: u32) -> Hir {
+    Hir::capture(Capture {
+        index,
+        name: Some(AROUND.into()),
+        sub: Box::new(Hir::empty()),
+    })
+}
+
+/// The look-around an empty group stands for.
+fn around_index(hir: &Hir) -> Option<usize> {
+    match hir.kind() {
+        HirKind::Capture(group) if group.name.as_deref() == Some(AROUND) => {
+            usize::try_from(group.index).ok()
+        }
+        _ => None,
+    }
+}
+
+/// The group the translation named for a look-around, and its kind.
+fn around_group(group: &Capture) -> Option<&str> {
+    group.name.as_deref()?.strip_prefix(AROUND_GROUP)
+}
+
+/// The tree with each look-around the translation named as an empty group that stands for it,
+/// and the pattern's own groups numbered as Python numbers them; none when a look-around is not
+/// one character wide.
+pub(super) fn arounds(tree: &Hir) -> Option<(Hir, Vec<Around>)> {
+    let mut named = Vec::new();
+    around_groups(tree, &mut named);
+    let mut found = Vec::new();
+    let tree = take_arounds(tree, &named, &mut found)?;
+    Some((tree, found))
+}
+
+fn around_groups(hir: &Hir, out: &mut Vec<u32>) {
+    match hir.kind() {
+        HirKind::Capture(group) => {
+            if around_group(group).is_some() {
+                out.push(group.index);
+            }
+            around_groups(&group.sub, out);
+        }
+        HirKind::Concat(subs) | HirKind::Alternation(subs) => {
+            subs.iter().for_each(|sub| around_groups(sub, out));
+        }
+        HirKind::Repetition(rep) => around_groups(&rep.sub, out),
+        _ => {}
+    }
+}
+
+fn take_arounds(hir: &Hir, named: &[u32], found: &mut Vec<Around>) -> Option<Hir> {
+    let each = |subs: &[Hir], found: &mut Vec<Around>| -> Option<Vec<Hir>> {
+        subs.iter()
+            .map(|sub| take_arounds(sub, named, found))
+            .collect()
+    };
+    Some(match hir.kind() {
+        HirKind::Capture(group) => {
+            if let Some(kind) = around_group(group) {
+                found.push(Around::new(kind, &group.sub)?);
+                return Some(around_mark(u32::try_from(found.len() - 1).ok()?));
+            }
+            let before = named.iter().filter(|&&index| index < group.index).count();
+            Hir::capture(Capture {
+                index: group.index - u32::try_from(before).ok()?,
+                name: group.name.clone(),
+                sub: Box::new(take_arounds(&group.sub, named, found)?),
+            })
+        }
+        HirKind::Concat(subs) => Hir::concat(each(subs, found)?),
+        HirKind::Alternation(subs) => Hir::alternation(each(subs, found)?),
+        HirKind::Repetition(rep) => Hir::repetition(Repetition {
+            min: rep.min,
+            max: rep.max,
+            greedy: rep.greedy,
+            sub: Box::new(take_arounds(&rep.sub, named, found)?),
+        }),
+        _ => hir.clone(),
+    })
+}
+
+/// The number of the pattern's own groups.
+pub(super) fn groups(hir: &Hir) -> usize {
+    match hir.kind() {
+        HirKind::Capture(group) if group.name.as_deref() == Some(AROUND) => 0,
+        HirKind::Capture(group) => 1 + groups(&group.sub),
+        HirKind::Concat(subs) | HirKind::Alternation(subs) => subs.iter().map(groups).sum(),
+        HirKind::Repetition(rep) => groups(&rep.sub),
+        _ => 0,
+    }
 }
 
 /// The items of a concatenation, or the one item another node is.
@@ -144,6 +335,15 @@ fn either(arms: Vec<Hir>) -> Hir {
     Hir::alternation(arms.into_iter().filter(|arm| !fails(arm)).collect())
 }
 
+/// Empty when `holds`, a failure otherwise.
+fn holds(holds: bool) -> Hir {
+    if holds {
+        Hir::empty()
+    } else {
+        Hir::fail()
+    }
+}
+
 fn nullable(hir: &Hir) -> bool {
     hir.properties().minimum_len() == Some(0)
 }
@@ -167,24 +367,19 @@ fn dollar(hir: &Hir) -> bool {
     matches!(hir.kind(), HirKind::Look(Look::EndCRLF))
 }
 
-fn line_start(hir: &Hir) -> bool {
-    matches!(
-        hir.kind(),
-        HirKind::Look(Look::Start | Look::StartLF | Look::StartCRLF)
-    )
-}
-
-fn line_end(hir: &Hir) -> bool {
-    matches!(
-        hir.kind(),
-        HirKind::Look(Look::End | Look::EndLF | Look::EndCRLF)
-    )
-}
-
 /// Whether `hir` holds an assertion this rewrite replaces, or a word assertion it cannot.
 fn reads_around(hir: &Hir) -> bool {
     let looks = hir.properties().look_set();
-    looks.contains_word() || looks.contains(Look::EndCRLF)
+    looks.contains_word() || looks.contains(Look::EndCRLF) || has_around(hir)
+}
+
+fn has_around(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Capture(group) => group.name.as_deref() == Some(AROUND) || has_around(&group.sub),
+        HirKind::Concat(subs) | HirKind::Alternation(subs) => subs.iter().any(has_around),
+        HirKind::Repetition(rep) => has_around(&rep.sub),
+        _ => false,
+    }
 }
 
 /// The empty group `index`, which marks a place.
@@ -210,6 +405,7 @@ fn fewer(rep: &Repetition) -> Hir {
 /// opens and the empty group `groups + i` where it closes.
 pub(super) fn marked(hir: &Hir, groups: u32) -> Hir {
     match hir.kind() {
+        HirKind::Capture(group) if group.name.as_deref() == Some(AROUND) => hir.clone(),
         HirKind::Capture(group) => Hir::concat(vec![
             mark(group.index),
             marked(&group.sub, groups),
@@ -267,142 +463,292 @@ pub(super) fn empty_last(hir: &Hir) -> bool {
     }
 }
 
-/// The rewrite of one pattern's boundaries, with Python's `\w` under its flags.
+/// An assertion of the run: a boundary (`true`: `\B`), or a look-around ahead or behind with
+/// the characters it lets stand there.
+#[derive(Clone, Copy)]
+enum Assert {
+    Boundary(bool),
+    Ahead(Chars),
+    Behind(Chars),
+}
+
+/// The rewrite of one pattern's assertions, with Python's `\w` under its flags.
 pub(super) struct Bounds {
-    word: ClassUnicode,
-    other: ClassUnicode,
+    /// The cells: each lies wholly inside or outside Python's `\w` and each look-around's class.
+    cells: Vec<ClassUnicode>,
+    /// The cells of word characters.
+    words: Chars,
+    /// Every character, and the edge.
+    any: Chars,
+    /// Each look-around's direction and the characters it lets stand on its side.
+    arounds: Vec<(bool, Chars)>,
     /// The index of the empty group that marks the end of a match whose next character is read.
     end: u32,
 }
 
 impl Bounds {
-    pub(super) fn new(word: &ClassUnicode, end: u32) -> Bounds {
-        let mut other = word.clone();
-        other.negate();
-        Bounds {
-            word: word.clone(),
-            other,
+    /// The rewrite under `word` and `arounds`; none when their classes cut the characters
+    /// into more cells than a set holds.
+    pub(super) fn new(word: &ClassUnicode, arounds: &[Around], end: u32) -> Option<Bounds> {
+        let mut cells = vec![ClassUnicode::new([ClassUnicodeRange::new('\0', char::MAX)])];
+        for cut in std::iter::once(word).chain(arounds.iter().map(|around| &around.class)) {
+            let mut next = Vec::new();
+            for cell in &cells {
+                let mut inside = cell.clone();
+                inside.intersect(cut);
+                let mut outside = cell.clone();
+                outside.difference(cut);
+                next.extend(
+                    [inside, outside]
+                        .into_iter()
+                        .filter(|part| !part.ranges().is_empty()),
+                );
+            }
+            if next.len() > MOST_CELLS {
+                return None;
+            }
+            cells = next;
+        }
+        let of = |class: &ClassUnicode| {
+            cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| in_class(class, cell.ranges()[0].start()))
+                .fold(Chars::NONE, |chars, (i, _)| chars.or(Chars::cell(i)))
+        };
+        let words = of(word);
+        let all = cells
+            .iter()
+            .enumerate()
+            .fold(Chars::NONE, |chars, (i, _)| chars.or(Chars::cell(i)));
+        let arounds = arounds
+            .iter()
+            .map(|around| {
+                let inside = Chars {
+                    edge: around.edge,
+                    ..of(&around.class)
+                };
+                let outside = Chars {
+                    cells: all.cells & !inside.cells,
+                    edge: !around.edge,
+                };
+                (around.ahead, if around.negated { outside } else { inside })
+            })
+            .collect();
+        Some(Bounds {
+            cells,
+            words,
+            any: all.or(Chars::EDGE),
+            arounds,
             end,
+        })
+    }
+
+    /// Each cell's class, with what it fixes about the character before a place it stands
+    /// before.
+    pub(super) fn leads(&self) -> impl Iterator<Item = (&ClassUnicode, Ctx)> {
+        self.cells
+            .iter()
+            .enumerate()
+            .map(|(i, cell)| (cell, Ctx::Known(Chars::cell(i))))
+    }
+
+    fn unknown(&self) -> Ctx {
+        Ctx::Known(self.any)
+    }
+
+    /// Whether these characters are word characters, the edge none.
+    fn word(&self, ctx: Ctx) -> Option<bool> {
+        ctx.within(self.words)
+    }
+
+    /// The characters of word-ness `word`, the edge none.
+    fn wordness(&self, word: bool) -> Chars {
+        if word {
+            self.words
+        } else {
+            Chars {
+                cells: self.any.cells & !self.words.cells,
+                edge: true,
+            }
         }
     }
 
-    /// The word characters, or the others.
-    pub(super) fn class(&self, word: bool) -> Hir {
-        Hir::class(Class::Unicode(if word {
-            self.word.clone()
-        } else {
-            self.other.clone()
-        }))
+    /// The cells `class` holds a character of.
+    fn chars_of(&self, class: &ClassUnicode) -> Chars {
+        let mut chars = Chars::NONE;
+        for (i, cell) in self.cells.iter().enumerate() {
+            let mut both = cell.clone();
+            both.intersect(class);
+            if !both.ranges().is_empty() {
+                chars = chars.or(Chars::cell(i));
+            }
+        }
+        chars
     }
 
-    /// `class` narrowed to its word characters or to the others.
-    fn narrow(&self, class: &ClassUnicode, word: bool) -> ClassUnicode {
-        let mut out = class.clone();
-        out.intersect(if word { &self.word } else { &self.other });
+    fn char_cell(&self, c: char) -> Chars {
+        self.cells
+            .iter()
+            .position(|cell| in_class(cell, c))
+            .map_or(Chars::NONE, Chars::cell)
+    }
+
+    /// The characters of `allowed`'s cells.
+    fn union(&self, allowed: Chars) -> ClassUnicode {
+        let mut out = ClassUnicode::empty();
+        for (i, cell) in self.cells.iter().enumerate() {
+            if allowed.cells & (1 << i) != 0 {
+                out.union(cell);
+            }
+        }
         out
     }
 
-    fn side(&self, class: &ClassUnicode) -> Side {
-        let words = !self.narrow(class, true).ranges().is_empty();
-        let others = !self.narrow(class, false).ranges().is_empty();
-        match (words, others) {
-            (true, true) => Side::Both,
-            (true, false) => Side::Word,
-            (false, true) => Side::Other,
-            (false, false) => Side::Nothing,
+    /// `class` narrowed to the characters of `allowed`.
+    fn narrow(&self, class: &ClassUnicode, allowed: Chars) -> ClassUnicode {
+        let mut out = class.clone();
+        out.intersect(&self.union(allowed));
+        out
+    }
+
+    /// What stands before the place after a start assertion: the start of the text, and for a
+    /// line's start a newline.
+    fn look_before(&self, hir: &Hir) -> Option<Chars> {
+        match hir.kind() {
+            HirKind::Look(Look::Start) => Some(Chars::EDGE),
+            HirKind::Look(Look::StartLF) => Some(self.char_cell('\n').or(Chars::EDGE)),
+            HirKind::Look(Look::StartCRLF) => Some(
+                self.char_cell('\n')
+                    .or(self.char_cell('\r'))
+                    .or(Chars::EDGE),
+            ),
+            _ => None,
         }
     }
 
-    /// The word-ness of a literal's first (`front`) or last character.
-    fn literal_side(&self, bytes: &[u8], front: bool) -> Side {
-        let text = std::str::from_utf8(bytes).ok();
-        let edge = text.and_then(|text| {
-            if front {
-                text.chars().next()
-            } else {
-                text.chars().next_back()
+    /// What stands after the place before an end assertion: the end of the text, and for a
+    /// line's end or Python's `$` a newline.
+    fn look_after(&self, hir: &Hir) -> Option<Chars> {
+        match hir.kind() {
+            HirKind::Look(Look::End) => Some(Chars::EDGE),
+            HirKind::Look(Look::EndLF | Look::EndCRLF) => {
+                Some(self.char_cell('\n').or(Chars::EDGE))
             }
-        });
-        edge.map_or(Side::Both, |c| Side::of(in_class(&self.word, c)))
+            _ => None,
+        }
+    }
+
+    /// The cells of a literal's first (`front`) or last character.
+    fn literal_chars(&self, bytes: &[u8], front: bool) -> Option<Chars> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let c = if front {
+            text.chars().next()
+        } else {
+            text.chars().next_back()
+        }?;
+        Some(self.char_cell(c))
     }
 
     /// What `hir` can read first (`front`) or last, and whether it can read nothing.
-    fn edge(&self, hir: &Hir, front: bool) -> (Side, bool) {
+    fn edge(&self, hir: &Hir, front: bool) -> (Chars, bool) {
+        let every = Chars {
+            edge: false,
+            ..self.any
+        };
         match hir.kind() {
-            HirKind::Empty | HirKind::Look(_) => (Side::Nothing, true),
-            HirKind::Literal(lit) => (self.literal_side(&lit.0, front), false),
-            HirKind::Class(Class::Unicode(class)) => (self.side(class), false),
+            HirKind::Empty | HirKind::Look(_) => (Chars::NONE, true),
+            HirKind::Literal(lit) => (self.literal_chars(&lit.0, front).unwrap_or(every), false),
+            HirKind::Class(Class::Unicode(class)) => (self.chars_of(class), false),
             HirKind::Class(Class::Bytes(class)) if class.ranges().is_empty() => {
-                (Side::Nothing, false)
+                (Chars::NONE, false)
             }
-            HirKind::Class(Class::Bytes(_)) => (Side::Both, false),
-            HirKind::Repetition(rep) if rep.max == Some(0) => (Side::Nothing, true),
+            HirKind::Class(Class::Bytes(_)) => (every, false),
+            HirKind::Repetition(rep) if rep.max == Some(0) => (Chars::NONE, true),
             HirKind::Repetition(rep) => {
-                let (side, empty) = self.edge(&rep.sub, front);
-                (side, empty || rep.min == 0)
+                let (chars, empty) = self.edge(&rep.sub, front);
+                (chars, empty || rep.min == 0)
             }
             HirKind::Capture(group) => self.edge(&group.sub, front),
             HirKind::Concat(subs) if front => self.run_edge(subs.iter(), true),
             HirKind::Concat(subs) => self.run_edge(subs.iter().rev(), false),
             HirKind::Alternation(alts) => {
                 alts.iter()
-                    .fold((Side::Nothing, false), |(side, empty), alt| {
+                    .fold((Chars::NONE, false), |(chars, empty), alt| {
                         let (next, none) = self.edge(alt, front);
-                        (side.or(next), empty || none)
+                        (chars.or(next), empty || none)
                     })
             }
         }
     }
 
-    fn run_edge<'h>(&self, run: impl Iterator<Item = &'h Hir>, front: bool) -> (Side, bool) {
-        let mut side = Side::Nothing;
+    fn run_edge<'h>(&self, run: impl Iterator<Item = &'h Hir>, front: bool) -> (Chars, bool) {
+        let mut chars = Chars::NONE;
         for hir in run {
             let (next, empty) = self.edge(hir, front);
-            side = side.or(next);
+            chars = chars.or(next);
             if !empty {
-                return (side, false);
+                return (chars, false);
             }
         }
-        (side, true)
+        (chars, true)
+    }
+
+    /// What is fixed about a character a run reads at one end when it may also read none,
+    /// `beyond` standing past it.
+    fn settle(&self, read: Chars, beyond: Ctx) -> Ctx {
+        match beyond {
+            _ if read.is_empty() => beyond,
+            Ctx::Known(chars) => Ctx::Known(read.or(chars)),
+            Ctx::Outside | Ctx::Never => self.unknown(),
+        }
+    }
+
+    /// What is fixed about a character a run reads when it always reads one.
+    fn fixed(&self, read: Chars) -> Ctx {
+        if read.is_empty() {
+            self.unknown()
+        } else {
+            Ctx::Known(read)
+        }
     }
 
     /// What is fixed about the character before the end of `run`, `before` preceding it.
     fn before_end(&self, run: &[Hir], before: Ctx) -> Ctx {
-        let mut side = Side::Nothing;
+        let mut chars = Chars::NONE;
         for hir in run.iter().rev() {
-            if line_start(hir) {
-                return side.settle(Ctx::Known(false));
+            if let Some(start) = self.look_before(hir) {
+                return self.settle(chars, Ctx::Known(start));
             }
             let (next, empty) = self.edge(hir, false);
-            side = side.or(next);
+            chars = chars.or(next);
             if !empty {
-                return side.fixed();
+                return self.fixed(chars);
             }
         }
-        side.settle(before)
+        self.settle(chars, before)
     }
 
     /// What is fixed about the character after the start of `run`, `after` following it.
     fn after_start(&self, run: &[Hir], after: Ctx) -> Ctx {
-        let mut side = Side::Nothing;
+        let mut chars = Chars::NONE;
         for hir in run {
-            if line_end(hir) {
-                return side.settle(Ctx::Known(false));
+            if let Some(end) = self.look_after(hir) {
+                return self.settle(chars, Ctx::Known(end));
             }
             let (next, empty) = self.edge(hir, true);
-            side = side.or(next);
+            chars = chars.or(next);
             if !empty {
-                return side.fixed();
+                return self.fixed(chars);
             }
         }
-        side.settle(after)
+        self.settle(chars, after)
     }
 
-    /// `hir`, already `marked`, with no `\b`, `\B` or `$` left, read after a word
-    /// character (`before`) or another and with `after` past it; none when a boundary cannot be
-    /// placed.
-    pub(super) fn rewrite(&self, hir: &Hir, before: bool, after: Ctx) -> Option<Hir> {
-        let out = self.run(items(hir), Ctx::Known(before), after)?;
+    /// `hir`, already `marked`, with no assertion left, read with `before` and `after` beside it;
+    /// none when an assertion cannot be placed.
+    pub(super) fn rewrite(&self, hir: &Hir, before: Ctx, after: Ctx) -> Option<Hir> {
+        let out = self.run(items(hir), before, after)?;
         (!reads_around(&out)).then_some(out)
     }
 
@@ -412,35 +758,47 @@ impl Bounds {
         self.first(&items(hir), Want::Any, Ctx::Never)
     }
 
+    fn assertion(&self, hir: &Hir) -> Option<Assert> {
+        if let Some(negated) = boundary(hir) {
+            return Some(Assert::Boundary(negated));
+        }
+        let &(ahead, allowed) = self.arounds.get(around_index(hir)?)?;
+        Some(if ahead {
+            Assert::Ahead(allowed)
+        } else {
+            Assert::Behind(allowed)
+        })
+    }
+
     fn run(&self, mut run: Vec<Hir>, before: Ctx, after: Ctx) -> Option<Hir> {
-        while let Some(at) = run.iter().position(|hir| boundary(hir).is_some()) {
-            let negated = boundary(&run[at]) == Some(true);
-            // What one side must be for the other: `\b` holds where they differ, `\B` where
-            // they agree.
-            let needs = |side: bool| if negated { side } else { !side };
-            let prev = self.before_end(&run[..at], before).word();
-            let next = self.after_start(&run[at + 1..], after).word();
-            run = match (prev, next) {
-                (Some(prev), Some(next)) => {
-                    if next != needs(prev) {
-                        return Some(Hir::fail());
+        while let Some((at, assertion)) = run
+            .iter()
+            .enumerate()
+            .find_map(|(i, hir)| Some((i, self.assertion(hir)?)))
+        {
+            run = match assertion {
+                Assert::Boundary(negated) => self.boundary_at(run, at, negated, before, after)?,
+                Assert::Ahead(allowed) => {
+                    match self.after_start(&run[at + 1..], after).within(allowed) {
+                        Some(holds) => self.decided(run, at, holds),
+                        None => {
+                            let tail = self.first(&run[at + 1..], Want::In(allowed), after)?;
+                            let mut head = run[..at].to_vec();
+                            head.extend(items(&tail));
+                            head
+                        }
                     }
-                    run.remove(at);
-                    run
                 }
-                (Some(prev), None) => {
-                    let tail = self.first(&run[at + 1..], Want::Word(needs(prev)), after)?;
-                    let mut head = run[..at].to_vec();
-                    head.extend(items(&tail));
-                    head
+                Assert::Behind(allowed) => {
+                    match self.before_end(&run[..at], before).within(allowed) {
+                        Some(holds) => self.decided(run, at, holds),
+                        None => {
+                            let mut out = items(&self.last(&run[..at], allowed, before)?);
+                            out.extend_from_slice(&run[at + 1..]);
+                            out
+                        }
+                    }
                 }
-                (None, Some(next)) => {
-                    let head = self.last(&run[..at], needs(next), before)?;
-                    let mut out = items(&head);
-                    out.extend_from_slice(&run[at + 1..]);
-                    out
-                }
-                (None, None) => self.split(&run, at, before, after)?,
             };
         }
         for i in 0..run.len() {
@@ -461,14 +819,56 @@ impl Bounds {
             run.remove(at);
             run.push(match after {
                 Ctx::Outside => self.dollar_end(),
-                Ctx::End => Hir::look(Look::End),
+                Ctx::Known(Chars::EDGE) => Hir::look(Look::End),
                 _ => return None,
             });
         }
         Some(joined(run))
     }
 
-    /// A group of the run whose own boundaries are read with `before` and `after` beside it.
+    /// The run with the assertion at `at` gone where it holds, a failure where it does not.
+    fn decided(&self, mut run: Vec<Hir>, at: usize, holds: bool) -> Vec<Hir> {
+        if !holds {
+            return vec![Hir::fail()];
+        }
+        run.remove(at);
+        run
+    }
+
+    /// The run with the boundary at `at` placed.
+    fn boundary_at(
+        &self,
+        run: Vec<Hir>,
+        at: usize,
+        negated: bool,
+        before: Ctx,
+        after: Ctx,
+    ) -> Option<Vec<Hir>> {
+        // What one side must be for the other: `\b` holds where they differ, `\B` where
+        // they agree.
+        let needs = |side: bool| if negated { side } else { !side };
+        let prev = self.word(self.before_end(&run[..at], before));
+        let next = self.word(self.after_start(&run[at + 1..], after));
+        Some(match (prev, next) {
+            (Some(prev), Some(next)) => self.decided(run, at, next == needs(prev)),
+            (Some(prev), None) => {
+                let want = Want::In(self.wordness(needs(prev)));
+                let tail = self.first(&run[at + 1..], want, after)?;
+                let mut head = run[..at].to_vec();
+                head.extend(items(&tail));
+                head
+            }
+            (None, Some(next)) => {
+                let head = self.last(&run[..at], self.wordness(needs(next)), before)?;
+                let mut out = items(&head);
+                out.extend_from_slice(&run[at + 1..]);
+                out
+            }
+            (None, None) => self.split(&run, at, before, after)?,
+        })
+    }
+
+    /// A group of the run whose own assertions are read with `before` and `after` beside it.
     fn group(&self, hir: &Hir, before: Ctx, after: Ctx) -> Option<Hir> {
         match hir.kind() {
             HirKind::Alternation(alts) => {
@@ -477,8 +877,8 @@ impl Bounds {
             }
             HirKind::Repetition(rep) => {
                 // A count follows the one before it or what precedes the repetition.
-                let before = self.edge(&rep.sub, false).0.settle(before);
-                let after = self.edge(&rep.sub, true).0.settle(after);
+                let before = self.settle(self.edge(&rep.sub, false).0, before);
+                let after = self.settle(self.edge(&rep.sub, true).0, after);
                 Some(Hir::repetition(Repetition {
                     min: rep.min,
                     max: rep.max,
@@ -504,8 +904,12 @@ impl Bounds {
             HirKind::Class(Class::Unicode(class)) => {
                 let mut arms = Vec::new();
                 for word in [true, false] {
-                    let half = Hir::class(Class::Unicode(self.narrow(class, word)));
-                    arms.push(then(half, &[arm(Vec::new(), Ctx::Known(word))?]));
+                    let half = self.narrow(class, self.wordness(word));
+                    let ctx = Ctx::Known(self.chars_of(&half));
+                    arms.push(then(
+                        Hir::class(Class::Unicode(half)),
+                        &[arm(Vec::new(), ctx)?],
+                    ));
                 }
                 arms
             }
@@ -551,6 +955,14 @@ impl Bounds {
             return self.at_end(want, after);
         };
         if zero_width(head) {
+            // Past the end of the text or of a line, what stands there is fixed.
+            let after = self.look_after(head).map_or(after, |end| {
+                if rest.iter().all(zero_width) {
+                    Ctx::Known(end)
+                } else {
+                    after
+                }
+            });
             return Some(then(head.clone(), &[self.first(rest, want, after)?]));
         }
         match head.kind() {
@@ -599,22 +1011,16 @@ impl Bounds {
     fn at_end(&self, want: Want, after: Ctx) -> Option<Hir> {
         match (want, after) {
             (Want::Any, _) | (_, Ctx::Never) => Some(Hir::fail()),
-            (Want::Word(word), Ctx::Outside) => {
-                // The character after the match, or for another the end of the text.
-                let past = if word {
-                    self.class(true)
-                } else {
-                    Hir::alternation(vec![self.class(false), Hir::look(Look::End)])
-                };
-                Some(Hir::concat(vec![mark(self.end), past]))
-            }
-            (Want::Word(word), ctx) => ctx.word().map(|is| {
-                if is == word {
-                    Hir::empty()
-                } else {
-                    Hir::fail()
+            (Want::In(allowed), Ctx::Outside) => {
+                // The character after the match, or where the edge is let stand, the end of
+                // the text.
+                let mut past = vec![Hir::class(Class::Unicode(self.union(allowed)))];
+                if allowed.edge {
+                    past.push(Hir::look(Look::End));
                 }
-            }),
+                Some(Hir::concat(vec![mark(self.end), either(past)]))
+            }
+            (Want::In(allowed), ctx) => ctx.within(allowed).map(holds),
         }
     }
 
@@ -635,105 +1041,118 @@ impl Bounds {
 
     /// A literal or a class whose first (`front`) or last character must be `want`.
     fn narrowed(&self, hir: &Hir, want: Want, front: bool) -> Option<Hir> {
-        let Want::Word(word) = want else {
+        let Want::In(allowed) = want else {
             return Some(hir.clone());
         };
         match hir.kind() {
-            HirKind::Literal(lit) => match self.literal_side(&lit.0, front) {
-                Side::Both | Side::Nothing => None,
-                side if side == Side::of(word) => Some(hir.clone()),
-                _ => Some(Hir::fail()),
-            },
+            HirKind::Literal(lit) => {
+                let chars = self.literal_chars(&lit.0, front)?;
+                Some(if chars.and(allowed).is_empty() {
+                    Hir::fail()
+                } else {
+                    hir.clone()
+                })
+            }
             HirKind::Class(Class::Unicode(class)) => {
-                Some(Hir::class(Class::Unicode(self.narrow(class, word))))
+                Some(Hir::class(Class::Unicode(self.narrow(class, allowed))))
             }
             HirKind::Class(Class::Bytes(class)) if class.ranges().is_empty() => Some(hir.clone()),
             _ => None,
         }
     }
 
-    /// `run` with the last character it consumes narrowed to `word`; a path that consumes
+    /// `run` with the last character it consumes narrowed to `allowed`; a path that consumes
     /// nothing meets it by what `before` holds.
-    fn last(&self, run: &[Hir], word: bool, before: Ctx) -> Option<Hir> {
+    fn last(&self, run: &[Hir], allowed: Chars, before: Ctx) -> Option<Hir> {
         let Some((tail, head)) = run.split_last() else {
-            return before.word().map(|is| {
-                if is == word {
-                    Hir::empty()
+            return before.within(allowed).map(holds);
+        };
+        if let Some(start) = self.look_before(tail) {
+            // Before it stands the start of the text, or of a line.
+            return start.within(allowed).map(|ok| {
+                if ok {
+                    joined(run.to_vec())
                 } else {
                     Hir::fail()
                 }
             });
-        };
-        if line_start(tail) {
-            // Before it stands the start of the text or a newline: no word character.
-            return Some(if word {
-                Hir::fail()
-            } else {
-                joined(run.to_vec())
-            });
         }
         if zero_width(tail) {
-            return Some(joined(vec![self.last(head, word, before)?, tail.clone()]));
+            return Some(joined(vec![
+                self.last(head, allowed, before)?,
+                tail.clone(),
+            ]));
         }
         let mut out = head.to_vec();
         match tail.kind() {
             HirKind::Literal(_) | HirKind::Class(_) => {
-                out.push(self.narrowed(tail, Want::Word(word), false)?);
+                out.push(self.narrowed(tail, Want::In(allowed), false)?);
             }
             HirKind::Concat(subs) => {
                 out.extend(subs.iter().cloned());
-                return self.last(&out, word, before);
+                return self.last(&out, allowed, before);
             }
             _ => {
                 let ctx = self.before_end(head, before);
-                if nullable(tail) && ctx.word().is_none() {
-                    return self.split_last(head, |ctx| self.last_of(tail, word, ctx));
+                if nullable(tail) && ctx.within(allowed).is_none() {
+                    return self.split_last(head, allowed, |ctx| self.last_of(tail, allowed, ctx));
                 }
-                out.push(self.last_of(tail, word, ctx)?);
+                out.push(self.last_of(tail, allowed, ctx)?);
             }
         }
         Some(joined(out))
     }
 
-    /// A repetition or an alternation whose last character must be `word`, `before` preceding
-    /// it.
-    fn last_of(&self, hir: &Hir, word: bool, before: Ctx) -> Option<Hir> {
+    /// A repetition or an alternation whose last character must be in `allowed`, `before`
+    /// preceding it.
+    fn last_of(&self, hir: &Hir, allowed: Chars, before: Ctx) -> Option<Hir> {
         match hir.kind() {
             HirKind::Alternation(alts) => {
-                let arms = alts.iter().map(|alt| self.last(&items(alt), word, before));
+                let arms = alts
+                    .iter()
+                    .map(|alt| self.last(&items(alt), allowed, before));
                 Some(either(arms.collect::<Option<_>>()?))
             }
             HirKind::Repetition(rep) if !nullable(&rep.sub) => {
-                let last = self.last(&items(&rep.sub), word, Ctx::Unknown)?;
+                let last = self.last(&items(&rep.sub), allowed, self.unknown())?;
                 let taken = joined(vec![fewer(rep), last]);
                 if rep.min > 0 {
                     return Some(taken);
                 }
-                match before.word() {
-                    Some(is) if is == word => Some(either(if rep.greedy {
+                match before.within(allowed)? {
+                    true => Some(either(if rep.greedy {
                         vec![taken, Hir::empty()]
                     } else {
                         vec![Hir::empty(), taken]
                     })),
-                    Some(_) => Some(taken),
-                    None => None,
+                    false => Some(taken),
                 }
             }
             _ => None,
         }
     }
 
-    /// `head` with its last atom, a class, split by word-ness, each half followed by what
-    /// `rest` writes after a character of that word-ness.
-    fn split_last(&self, head: &[Hir], rest: impl Fn(Ctx) -> Option<Hir>) -> Option<Hir> {
+    /// `head` with its last atom, a class, split into the characters `allowed` lets stand and
+    /// the others, each half followed by what `rest` writes after a character of it.
+    fn split_last(
+        &self,
+        head: &[Hir],
+        allowed: Chars,
+        rest: impl Fn(Ctx) -> Option<Hir>,
+    ) -> Option<Hir> {
         let (atom, before) = head.split_last()?;
         let HirKind::Class(Class::Unicode(class)) = atom.kind() else {
             return None;
         };
+        let others = Chars {
+            cells: self.any.cells & !allowed.cells,
+            edge: false,
+        };
         let mut arms = Vec::new();
-        for word in [true, false] {
-            let half = Hir::class(Class::Unicode(self.narrow(class, word)));
-            arms.push(joined(vec![half, rest(Ctx::Known(word))?]));
+        for side in [allowed, others] {
+            let half = self.narrow(class, side);
+            let ctx = Ctx::Known(self.chars_of(&half));
+            arms.push(joined(vec![Hir::class(Class::Unicode(half)), rest(ctx)?]));
         }
         let mut out = before.to_vec();
         out.push(either(arms));
