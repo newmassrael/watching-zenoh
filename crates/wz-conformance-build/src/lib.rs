@@ -407,7 +407,7 @@ mod tests {
     /// on its own side.
     fn fixture() -> Statement<'static> {
         Statement {
-            format: "wz-conformance-statement",
+            format: "conformance-statement",
             format_version: 1,
             catalog_version: 7,
             abi: "pico",
@@ -427,13 +427,13 @@ mod tests {
             "{\"abi\":\"pico\",\"arm\":[[\"x-arm\",true]],\
              \"capabilities\":[[\"a-cap\",true],[\"b-cap\",false]],\
              \"catalog_version\":7,\"engine\":\"tokio\",\
-             \"format\":\"wz-conformance-statement\",\"format_version\":1,\
+             \"format\":\"conformance-statement\",\"format_version\":1,\
              \"limits\":[[\"L_ONE\",256],[\"L_TWO\",0]],\"platform\":\"host\",\
              \"policies\":[[\"p-one\",\"on\"],[\"p-two\",\"os-default\"]]}"
         );
         assert_eq!(
             fixture().digest(),
-            "sha256:1504af20a23a543a7613580140ff56e39f4f6324c8f15588f62ebc5d245da4bf"
+            "sha256:dfa69c02112cb5a58e9a3218eda38afcf07323ca53c4941b3d2c338fefe5e740"
         );
     }
 

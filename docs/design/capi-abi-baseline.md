@@ -315,7 +315,7 @@ gate's one rule is:
 - **A break moves the major.** The major is one constant, `WZ_CAPI_PICO_ABI_MAJOR` in
   `crates/wz-capi-pico/src/revision.rs`, beside the revision. The Windows package names the DLL
   with it (`<library>-<major>.dll`, `pico_windows_package.abi_major`, the manifest's
-  `wz.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
+  `core.abi_major`), the gate reads it with that same reader, `zext_version_info` answers it at run
   time (`abi_major`), and `zext/version.h` states it as `ZEXT_ABI_MAJOR` for a program's
   compile-time check, held equal to the constant by a unit test of the ABI crate. A library of a new
   major is a new file, so no program built against the old major loads it, and both install side by

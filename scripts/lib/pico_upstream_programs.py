@@ -3535,7 +3535,7 @@ def selftest() -> int:
         (top / "release" / "lib" / "pinned_pico.lib").write_bytes(b"lib")
         (top / "release" / "bin" / "pinned_pico-2.dll").write_bytes(b"dll")
         named = {"target": pwp.ARCHES["x64"][0], "form": "single", "libraries": ["pinned_pico"],
-                 "wz": {"abi_major": 2}, "features": ["f"]}
+                 "core": {"abi_major": 2}, "features": ["f"]}
         lib, features, arch = packaged_library(top, named, "pinned.zip")
         expect("a package built under another library's name is read by the names its manifest states, "
                "the import library as `<library>.lib` and the DLL under the ABI major",
@@ -3544,7 +3544,7 @@ def selftest() -> int:
                and features == ["f"] and arch == "x64" and lib.multi and not lib.tls, (lib, features, arch))
         for manifest, missing in (({k: v for k, v in named.items() if k != "libraries"},
                                    f"release/lib/{pwp.LIBRARY}.lib"),
-                                  ({**named, "wz": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
+                                  ({**named, "core": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
             try:
                 packaged_library(top, manifest, "pinned.zip")
                 expect(f"a package that has no {missing} is refused", False)

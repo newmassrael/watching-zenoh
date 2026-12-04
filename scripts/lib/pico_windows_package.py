@@ -62,7 +62,7 @@ follow it too. The split form is made under the default name alone, since the
 additional library imports the core by that name, and a preset's package is wz's own.
 The package is the product of the crate that builds it, so the version in its name and its
 manifest's `version` are that crate's (`wz-capi-pico-lib`'s for wz's own). The manifest states
-beside it the wz it was built over (`wz`: the ABI crate's revision, `WZ_CAPI_PICO_ABI_REVISION`,
+beside it the core it was built over (`core`: the ABI crate's revision, `WZ_CAPI_PICO_ABI_REVISION`,
 and the commit of this checkout) and the crate that built it (`crate`: its name and the path of
 its workspace's manifest from this checkout), whose graph `--test` reads the internal names no
 shipped file may hold from, so a pinning repository's package is judged by its own graph.
@@ -481,19 +481,22 @@ PRESETS = tuple(original for original, abi in wz_config.BASE_ABI.items() if abi 
 BUILD_OPTIONS = ("--profile", "--preset")
 # The capability whose door answers the build's conformance digest to a program.
 DIGEST_DOOR = "conformance-digest"
-FORMAT = "wz-pico-windows-package"
+FORMAT = "pico-windows-package"
 # 3: `stdlib` joined the manifest; a version-2 manifest cannot say which a DLL is.
 # 4: `preset` joined it beside `profile`; a version-3 manifest cannot say whether its build is a
 # profile's or an original's own.
 # 5: the PDBs left the package for the symbols archive beside it; a version-4 package ships them.
 # 6: `version` became the building crate's, and `crate` and `wz` joined the manifest; a version-5
 # manifest states the ABI crate's version and no crate whose graph `--test` reads.
-FORMAT_VERSION = 7
+# 8: the format took the neutral name a consumer's package ships under and `core` replaced `wz`; a
+# version-7 manifest names the core in both.
+FORMAT_VERSION = 8
 # The symbols kept apart from a package, in a directory of the output of their own, so the
 # package's zip and its sums are the only zips beside it.
 SYMBOLS_DIR = "symbols"
-SYMBOLS_FORMAT = "wz-pico-windows-symbols"
-SYMBOLS_FORMAT_VERSION = 1
+SYMBOLS_FORMAT = "pico-windows-symbols"
+# 2: the format took the neutral name a consumer's package ships under; version 1 named the core.
+SYMBOLS_FORMAT_VERSION = 2
 MANIFEST = "manifest.json"
 STATEMENT = "build-statement.json"
 
@@ -835,13 +838,13 @@ def dll_file(library: str, major: int | None) -> str:
 
 
 def manifest_major(manifest: dict) -> int | None:
-    """The ABI major a package's DLL is named with (`dll_file`): its manifest's `wz.abi_major` for
+    """The ABI major a package's DLL is named with (`dll_file`): its manifest's `core.abi_major` for
     the one library, None for the split form. A manifest of the one library that states no major
     is refused."""
     if form_of(manifest) != "single":
         return None
-    wz = manifest.get("wz")
-    major = wz.get("abi_major") if isinstance(wz, dict) else None
+    core = manifest.get("core")
+    major = core.get("abi_major") if isinstance(core, dict) else None
     if not isinstance(major, int) or isinstance(major, bool) or major < 1:
         raise Refusal(f"the manifest states no ABI major its library is named with ({major!r})")
     return major
@@ -2426,7 +2429,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         "name": name,
         "version": version,
         "crate": built_by,
-        "wz": {"abi_revision": revision, "abi_major": abi, "commit": commit},
+        "core": {"abi_revision": revision, "abi_major": abi, "commit": commit},
         "profile": plan["profile"],
         "preset": plan["preset"],
         "target": target,
@@ -3463,7 +3466,7 @@ def selftest() -> int:
                and (staged / "debug" / "lib" / f"{LIBRARY}.lib").read_bytes() == b".dll.lib"
                and (kept / "debug" / "bin" / f"{LIBRARY}.pdb").read_bytes() == b".pdb")
     expect("the symbols are kept in a directory of their own, so the package's zip is the only one "
-           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 7)
+           "beside it", SYMBOLS_DIR == "symbols" and FORMAT_VERSION == 8)
     expect("a library the report does not name has no files", artifact_files(report, "absent") == [])
     expect("the installed headers are the build script's out directory",
            pico_include(report) == pathlib.Path("/t/build/zenoh-pico-sys-1/out/include"))
@@ -3662,13 +3665,13 @@ def selftest() -> int:
             pass
     expect("the one library's DLL carries the ABI major, the split form's keep their link's name",
            dll_file(LIBRARY, 1) == "wz_capi_pico-1.dll" and dll_file(EXT_LIBRARY, None) == f"{EXT_LIBRARY}.dll"
-           and manifest_major({"form": "single", "wz": {"abi_major": 1}}) == 1
+           and manifest_major({"form": "single", "core": {"abi_major": 1}}) == 1
            and manifest_major({"form": "split"}) is None)
-    for stated in ({"form": "single"}, {"form": "single", "wz": {"abi_major": 0}},
-                   {"form": "single", "wz": {"abi_major": True}}, {"form": "single", "wz": {"abi_major": "1"}}):
+    for stated in ({"form": "single"}, {"form": "single", "core": {"abi_major": 0}},
+                   {"form": "single", "core": {"abi_major": True}}, {"form": "single", "core": {"abi_major": "1"}}):
         try:
             manifest_major(stated)
-            expect(f"a manifest of the one library stating {stated.get('wz')} as its major is refused", False)
+            expect(f"a manifest of the one library stating {stated.get('core')} as its major is refused", False)
         except Refusal:
             pass
     major_two = "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 2;\n"
@@ -4638,7 +4641,7 @@ def selftest() -> int:
                             "profile": profile if preset is None else None, "preset": preset,
                             "target": ARCHES[arch][0], "form": form, "stdlib": stdlib,
                             "built_from": built, "files": file_rows(stage),
-                            "wz": {"abi_revision": 1, "abi_major": major, "commit": built["commit"]},
+                            "core": {"abi_revision": 1, "abi_major": major, "commit": built["commit"]},
                             **({"libraries": libraries} if "libraries" in differs else {})}
                 (stage / MANIFEST).write_text(render_json(manifest), encoding="utf-8")
                 archive = out / f"{name}.zip"
@@ -4649,7 +4652,7 @@ def selftest() -> int:
         lacking = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / "lacking"
         lacking.mkdir()
         (lacking / MANIFEST).write_text(render_json({"format": FORMAT, "format_version": FORMAT_VERSION,
-                                                     "form": "single", "wz": {"abi_major": 1},
+                                                     "form": "single", "core": {"abi_major": 1},
                                                      "files": []}), encoding="utf-8")
         expect("a package with no statement, config.h or DLL to read its threading arm from is a finding "
                "for each, after its files are held to its manifest",

@@ -5945,13 +5945,15 @@ def build_of(decl: dict, abi: str, presets: list[pathlib.Path],
 # the value of every limit and policy it was built with, in the declaration's vocabulary, so
 # that whoever tests the build reads what it is from the build's own configuration instead of
 # from a hand-kept copy that can disagree with it.
-STATEMENT_FORMAT = "wz-conformance-statement"
+STATEMENT_FORMAT = "conformance-statement"
 # 2 (2026-11-07): `arm`, the layout switches that are not capabilities, joined the identity; a
 # version-1 digest could not tell two zenoh-c drop-ins of different type layouts apart.
 # 3 (2026-11-14): `engine` and `platform` joined the identity; a version-2 digest could not tell
 # a pico build on the tokio engine from one on the cooperative engine, or a host library from a
 # Zephyr one, when their capabilities were the same, and those builds run differently.
-STATEMENT_FORMAT_VERSION = 3
+# 4 (2026-12-04): the format took a neutral name, since a consumer's package ships the statement and
+# no shipped file names the core; a version-3 statement's format word was the core's.
+STATEMENT_FORMAT_VERSION = 4
 
 # The features of the pico ABI's crate that run its sessions on the cooperative engine
 # (docs/capi-pico-on-coop-engine.md): `os-host` on a host, `os-zephyr` in a Zephyr image, both
@@ -7248,7 +7250,7 @@ def cmd_selftest() -> int:
                "policies": [{"id": "p-one", "value": "on"}, {"id": "p-two", "value": "os-default"}]}
     expect("the build script's digest form gives the fixture the digest this one does",
            statement_digest(fixture)
-           == "sha256:1504af20a23a543a7613580140ff56e39f4f6324c8f15588f62ebc5d245da4bf")
+           == "sha256:dfa69c02112cb5a58e9a3218eda38afcf07323ca53c4941b3d2c338fefe5e740")
     on_coop = conformance_statement(decl, "pico", coop, defaults, upstream, {})
     same_on_tokio = conformance_statement(
         decl, "pico", ["engine-tokio"] + [f for f in coop if f != "os-host"], defaults,
