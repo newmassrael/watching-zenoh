@@ -664,31 +664,25 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         text.contains("definitions changed: layer_g_gate"),
         "explain names the definition that changed: {text}"
     );
-    // Red if a script that does not split is read as definitions anyway, or silently.
+    // Red if a script that does not split is read at all: whole, it made every lane opaque.
     let broken_text = doc_text.clone() + "cat <<NEVER\nno end\n";
     let broken = h.step(&[(RUNCI, Some(broken_text.as_str()))], &[]);
-    let unsplit = dg
-        .record(&broken.1, "C", Some(reader), None)
-        .expect("a record");
-    let whys: Vec<String> = match runci_of(&unsplit).get("why") {
-        Some(J::List(items)) => items.iter().map(|w| py::py_str(Some(w))).collect(),
-        _ => vec![],
+    let refused = match dg.record(&broken.1, "C", Some(reader), None) {
+        Err(Error::Digest(err)) => err,
+        other => panic!("a dispatch script that does not split was read: {other:?}"),
     };
     assert!(
-        runci_of(&unsplit).get("unit").and_then(J::as_str) == Some("file")
-            && files_of(&unsplit).contains(&RUNCI.to_string())
-            && whys.iter().any(|w| w.contains("heredoc")),
-        "a dispatch script that does not split is an input whole, and says why: {:?}",
-        runci_of(&unsplit)
+        refused.contains("does not parse") && refused.contains("heredoc"),
+        "a dispatch script that does not split has no digest, and says where: {refused}"
     );
+    let mended = h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
     let text = dg
-        .explain(&broken.0, &broken.1, "G", Some(reader))
+        .explain(&mended.0, &mended.1, "G", Some(reader))
         .expect("an explanation");
     assert!(
-        text.contains(&format!("{RUNCI} is an input whole")),
-        "explain says the dispatch script is an input whole: {text}"
+        text.starts_with("G: selected -- it has no digest at") && text.contains("does not parse"),
+        "a lane is selected over a base whose dispatch script does not split: {text}"
     );
-    h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
     let cls_text = DECL_FIXTURE.replace(
         "fn = \"layer_c_app\"\nclass = \"D\"",
         "fn = \"layer_c_app\"\nclass = \"E\"\nreason = \"r\"",
@@ -699,6 +693,27 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         moved(&mut dg, &cls, "C") && !moved(&mut dg, &cls, "G"),
         "a lane's declaration moves it"
     );
+    // Red if explain stops saying the base was opaque: the lane that declares what it builds
+    // would read as one that lost most of the tree.
+    let declared_text = cls_text.replace(
+        "fn = \"layer_o_opaque\"\nclass = \"D\"",
+        "fn = \"layer_o_opaque\"\nclass = \"D\"\npackages = [\"crates:core\"]",
+    );
+    let declared = h.step(&[(lane_decl::DECL_PATH, Some(declared_text.as_str()))], &[]);
+    let text = dg
+        .explain(&declared.0, &declared.1, "O", Some(reader))
+        .expect("an explanation");
+    assert!(
+        declared_text != cls_text
+            && text.contains(&format!(
+                "opaque at {} (its inputs there are the whole tree)",
+                declared.0
+            ))
+            && !text.contains("opaque (its inputs are the whole tree)")
+            && text.contains("files removed"),
+        "explain says the base side of a lane that stopped being opaque was the whole tree: {text}"
+    );
+    let cls = h.step(&[(lane_decl::DECL_PATH, Some(cls_text.as_str()))], &[]);
     set("rustc", "rustc 1.0.0 (another build)");
     // Red if the machine's toolchain leaves env.
     let fixed_rustc = |c: Option<&str>| {

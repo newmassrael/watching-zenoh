@@ -133,8 +133,6 @@ pub struct Base {
     pub hosted: IndexMap<String, Hosted>,
     pub dirs: HashSet<String>,
     pub spaces: IndexMap<String, Workspace>,
-    /// why the dispatch script could not be split ("" when it was)
-    pub runci_error: String,
     pub gitlinks: IndexMap<String, String>,
 }
 
@@ -631,9 +629,14 @@ impl Digester {
         let Some(text) = tree.text(RUNCI)?.map(str::to_string) else {
             return Err(digest_error(format!("{RUNCI} is not in the tree of {rev}")));
         };
-        let (funcs, preamble, runci_error) = match runci_plan::parse_runci(&text) {
-            Ok(defs) => (defs.funcs, defs.top, String::new()),
-            Err(err) => (IndexMap::new(), String::new(), err.0),
+        // A dispatch script that does not split is no key of any lane: bash cannot run it either.
+        let (funcs, preamble) = match runci_plan::parse_runci(&text) {
+            Ok(defs) => (defs.funcs, defs.top),
+            Err(err) => return Err(digest_error(format!(
+                "{RUNCI} at {} does not parse ({}): no lane of it can run, so none has a digest",
+                short(commit),
+                err.0
+            ))),
         };
         let dispatch = runci_plan::dispatch_re()
             .finditer(&text)
@@ -663,7 +666,6 @@ impl Digester {
             hosted,
             dirs,
             spaces,
-            runci_error,
             gitlinks,
         })
     }
@@ -808,12 +810,7 @@ impl Digester {
         // Why the dispatch script is an input whole; empty when the lane's key holds only the
         // definitions it runs.
         let mut whole: Vec<String> = Vec::new();
-        if !b.runci_error.is_empty() {
-            whole.push(format!(
-                "it does not split into its definitions ({})",
-                b.runci_error
-            ));
-        } else if !b.funcs.contains_key(func) {
+        if !b.funcs.contains_key(func) {
             whole.push(format!("it defines no function {func} this reader found"));
         }
         // A part's run executes the lane's function less the other parts' legs.
@@ -1486,6 +1483,15 @@ impl Digester {
                 _ => vec![],
             }
         };
+        // An opaque side's inputs are the whole tree: each side says so, or a lane that stopped
+        // being opaque reads as one that lost most of the tree.
+        let opaque_before = strings(before.get("opaque"));
+        if !opaque_before.is_empty() {
+            lines.push(format!(
+                "  opaque at {base} (its inputs there are the whole tree): {}",
+                opaque_before.join("; ")
+            ));
+        }
         let opaque = strings(after.get("opaque"));
         if !opaque.is_empty() {
             lines.push(format!(
