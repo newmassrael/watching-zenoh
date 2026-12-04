@@ -1,25 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `run_session` — the synchronous MCU session drive loop, on lwIP.
+//! The MCU session over lwIP's heap links, run as a task.
 //!
-//! R2915 — the loop itself is `wz_runtime_coop::session_drive`, generic over
-//! the network stack. This module is lwIP's side of that seam:
-//! [`LwipSessionLink`] implements `SessionDatagramLink` (pump lwIP's input
-//! path; take the peer's next datagram from the [`LwipUdpDriver`](crate::driver::LwipUdpDriver)),
-//! and `run_session` keeps the lwIP-typed signature its callers write, handing the link to the
-//! shared loop. A session spawned as a task runs over a link its sink owns (one of
-//! `crate::datagram::LwipIpLinks`): `session_actions` builds its actions over the link and
-//! `spawn_session` hosts its pump (`wz_runtime_coop::owned_session`); neither is on the
-//! `session-slot` profile.
+//! R2915 -- the loop itself is `wz_runtime_coop::session_drive`, generic over the network
+//! stack, and lwIP's links are the engine's own (`crate::datagram`). A session spawned as a task
+//! runs over a link its sink owns (one of `crate::datagram::LwipIpLinks`): `session_actions`
+//! builds its actions over the link and `spawn_session` hosts its pump
+//! (`wz_runtime_coop::owned_session`). Neither is on the `session-slot` profile, whose sessions
+//! are opened over `crate::datagram::LwipIpStack` and pumped from a table
+//! (`wz_runtime_coop::session_drive::PumpSlots` of `crate::datagram::LwipPump`).
 
-use core::ops::Deref;
-
-use wz_link_lwip::LwipLink;
-use wz_runtime_coop::session_drive::{self as coop_drive, SessionDatagramLink};
-pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
-// What the drive functions below name. `run_session` is absent under
-// `session-slot` with `reassembly`, and with it every one of these.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::ip_link::{opened_behind_tables, OwnedLink};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -27,110 +18,23 @@ use wz_runtime_coop::link_cells::OneTask;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey, HeldRefused};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_runtime_coop::session_drive::OpenedLink;
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
-use wz_runtime_coop::session_runtime::{SessionEntropy, SessionHandle};
+use wz_runtime_coop::session_drive::{OpenedLink, SessionDatagramLink};
+pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_runtime_coop::session_runtime::SessionEntropy;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::sync::Shared;
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
-use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
+use wz_runtime_coop::{ClockSource, CoopLocalJoinHandle, CoopLocalSet, CoopTime};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::BoxedLinkDriver;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::session_init_params::SessionInitParams;
 
-#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-use crate::driver::DriverHandle;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::links::{LwipLinkParts, LwipPump};
-
-/// lwIP's [`SessionDatagramLink`]: the `NO_SYS` stack is pumped from the
-/// loop's own thread, and inbound datagrams come off the session socket the
-/// [`LwipUdpDriver`](crate::driver::LwipUdpDriver) shares with the outbound send seam.
-///
-/// Generic over the link handle `L` rather than borrowing `&LwipLink`,
-/// because the two drivers hold the link differently: the synchronous loop
-/// borrows one off the caller's stack (`&LwipLink`), while a spawned task
-/// must be `'static` and therefore owns a share (`Rc<LwipLink>`). A
-/// `Deref<Target = LwipLink>` bound admits both at no runtime cost.
-pub struct LwipSessionLink<L: Deref<Target = LwipLink>> {
-    link: L,
-    driver: DriverHandle,
-}
-
-impl<L: Deref<Target = LwipLink>> LwipSessionLink<L> {
-    /// Pair the lwIP link whose input path is pumped with the driver whose
-    /// socket carries the session.
-    pub fn new(link: L, driver: DriverHandle) -> Self {
-        Self { link, driver }
-    }
-}
-
-impl<L: Deref<Target = LwipLink>> SessionDatagramLink for LwipSessionLink<L> {
-    fn service(&self) {
-        // Drive the lwIP input path (loopback / QEMU shape). Real-NIC
-        // deploys drive netif input from the RX ISR instead of
-        // poll_loopback (carry tail).
-        self.link.poll_loopback();
-        self.link.check_timeouts();
-    }
-
-    // The datagram is lent where the session socket's receive queue holds it:
-    // no heap copy, and no slot-sized value on the stack under the dispatch. The
-    // driver lends its peer's datagrams only (and binds an acceptor at its first
-    // `InitSyn`), so every reply goes to the peer.
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.driver.recv_with(f)
-    }
-}
-
-/// The shared pump, over an lwIP link held as `L`.
-pub type SessionPump<C, L> = coop_drive::SessionPump<C, LwipSessionLink<L>>;
-
-/// The pump table of an lwIP image under `session-slot`: `N` cells, each holding
-/// the pump of one session over an lwIP link held as `L` (a `&'static LwipLink`,
-/// the image's own). Declared in a `static`, as the session slot table is.
-#[cfg(feature = "session-slot")]
-pub type PumpSlots<C, L, const N: usize> =
-    coop_drive::PumpSlots<C, LwipSessionLink<L>, N, crate::driver::LwipUdpDriver>;
-
-/// Drive one logical session over the lwIP link to a terminal FSM state (or
-/// the `config.max_iters` cap) — `wz_runtime_coop::session_drive::run_session`
-/// over [`LwipSessionLink`].
-///
-/// - `link` — the [`LwipLink`] paired with its driver ([`LwipSessionLink::new`]):
-///   `poll_loopback` + `check_timeouts` drive the lwIP input path each tick (the
-///   loopback / QEMU shape — a real multi-NIC deploy drives netif input from the RX
-///   ISR instead), and the concrete [`LwipUdpDriver`](crate::driver::LwipUdpDriver)
-///   reads its peer's datagrams; the same driver lives inside `actions` as the
-///   session's link sink (`Rc<dyn BoxedLinkDriver>`, or under `session-slot` a
-///   reference into the slot that holds both) for the outbound send seam.
-///
-/// The other parameters are the shared loop's.
-///
-/// Absent under `session-slot` with `reassembly`, as the shared loop is.
-#[cfg(not(all(feature = "session-slot", feature = "reassembly")))]
-pub fn run_session<C, F>(
-    runtime: &CoopRuntime<C>,
-    link: LwipSessionLink<&LwipLink>,
-    actions: &SessionHandle<C>,
-    entropy: SessionEntropy,
-    clock: &CoopTime<C>,
-    config: SessionDriveConfig,
-    on_event: F,
-) -> DriverOutcome
-where
-    C: ClockSource,
-    F: FnMut(IterationEvent<'_, '_>),
-{
-    coop_drive::run_session(runtime, link, actions, entropy, clock, config, on_event)
-}
 
 /// A session over a link its sink owns as [`session_actions`] makes it on the clock `C`:
 /// the key the program reads it through, and what the session's task keeps of the link and the
@@ -199,10 +103,11 @@ mod tests {
     use wz_runtime_coop::link_body::LinkBody;
     use wz_runtime_coop::session_drive::{Locator, SessionLinks};
     use wz_runtime_coop::udp_link::DatagramSocket;
-    use wz_session_core::driver_loop::IterationEvent;
-    use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+    use wz_runtime_coop::CoopRuntime;
+    use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::reliability::Reliability;
     use wz_session_core::session_init_params::SessionInitParams;
+    use wz_session_core::session_timeouts::SessionTimeouts;
     use wz_session_core::signing_key::SigningKey;
     use wz_session_core::WhatAmI;
 

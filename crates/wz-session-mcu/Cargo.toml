@@ -15,7 +15,7 @@
 # not asked to carry the lwIP crate to run an admin node over some other stack.
 #
 # Deliberately depends on NO link crate. The runtime tier is link-agnostic and so
-# is this one; the lwIP-specific half (`LwipUdpDriver`, `LwipLinks`, the
+# is this one; the lwIP-specific half (`LwipDatagram`, `LwipLinks`, the
 # multicast drive loop) stays in `wz-session-lwip`, which depends on this crate
 # and re-exports it under its old paths.
 

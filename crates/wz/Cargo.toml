@@ -648,7 +648,7 @@ runtime-coop-fixed = [
 # Stage 4b — the MCU session shell. Pulls `runtime-coop` (the §5.P
 # runtime + §5.C link pair + the lwip-sys edge that drives lwip_real_build)
 # and the wz-session-lwip integration crate binding them to the session
-# SSOT. `wz::session_lwip::{run_session, SessionRole, LwipUdpDriver}` light
+# SSOT. `wz::session_lwip::{lwip_ip_links, SessionRole, LwipLinks}` light
 # up together with the lwip_real_build cfg, exactly like the link_lwip
 # re-export. The MCU live-session consumer the R311ir carry awaited.
 session-lwip = [

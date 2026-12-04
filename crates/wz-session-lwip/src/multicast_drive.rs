@@ -53,9 +53,9 @@ pub use wz_session_mcu::group_drive::{GroupTransmit, GroupTransport, MulticastPu
 
 /// The MCU multicast I/O seam: a [`SessionMulticastRxSocket`] (joined to the
 /// group at bind) plus the group `(addr, port)` the loop multicasts to. The
-/// multicast mirror of [`crate::driver::LwipUdpDriver`] (which carries the
-/// retargetable unicast peer): here the destination is the fixed group, so the
-/// loop owns the socket exclusively (no `Rc<RefCell>` — single-task, one
+/// multicast counterpart of a unicast link's socket ([`crate::datagram::LwipDatagram`],
+/// whose link carries the retargetable unicast peer): here the destination is the
+/// fixed group, so the loop owns the socket exclusively (no `Rc<RefCell>` — single-task, one
 /// consumer) and `send_to_group` / `try_recv` are direct `&mut` calls.
 pub struct LwipMulticastDriver {
     socket: SessionMulticastRxSocket,
@@ -127,8 +127,8 @@ fn peer_key(src_addr: u32, src_port: u16) -> SocketAddr {
 /// while a spawned session must be `'static` and owns the driver outright and
 /// shares the link (`Rc<LwipLink>`, or a `&'static LwipLink` on the slot profile).
 /// A `Deref<Target = LwipLink>` bound on the link and a `BorrowMut` on the driver
-/// admit all of them at no runtime cost, as `LwipSessionLink` does for the unicast
-/// loop. A transport that OWNS its driver gives the group socket back (its PCB
+/// admit all of them at no runtime cost, as `crate::links::LwipLinks` does for the
+/// unicast links. A transport that OWNS its driver gives the group socket back (its PCB
 /// returns to the pool) when the session releases its link, which the rejoining
 /// entry point relies on before it binds the same port again.
 pub struct LwipGroupTransport<L: Deref<Target = LwipLink>, D: BorrowMut<LwipMulticastDriver>> {
@@ -536,8 +536,9 @@ pub type MulticastRef<C, const MAX_PEERS: usize> =
     group::MulticastRef<C, SlotGroupTransport, MAX_PEERS>;
 
 /// The multicast table an lwIP image declares: `N` cells, each holding one multicast
-/// session and its pump, in a `static`. The counterpart of [`crate::PumpSlots`],
-/// declared the same way:
+/// session and its pump, in a `static`. The counterpart of the unicast pump table
+/// (`wz_runtime_coop::session_drive::PumpSlots` of `crate::datagram::LwipPump`), declared
+/// the same way:
 ///
 /// ```text
 /// static GROUPS: MulticastSlots<BoardClock, 4, 1> = MulticastSlots::new();
