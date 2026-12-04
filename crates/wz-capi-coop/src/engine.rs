@@ -2342,6 +2342,10 @@ pub(crate) struct Takes {
     /// Of the samples handed one row at a time, those read where their frame lies.
     #[cfg(not(wz_round))]
     pub(crate) pinned_lent: core::sync::atomic::AtomicUsize,
+    /// The callbacks the subscribers' one hand-out (`pinned`) handed a sample, one for each
+    /// callback, whatever the sample's source.
+    #[cfg(not(wz_round))]
+    pub(crate) pinned_calls: core::sync::atomic::AtomicUsize,
     /// The reads that found the one link holding input it had already taken from its stack, and
     /// so worked out no wait (`direct`).
     #[cfg(not(wz_round))]
@@ -19386,8 +19390,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         call.hand(sample);
     }
 
-    /// The history [`Self::hand_history`] hands, inside the delivery it entered.
-    #[cfg(feature = "liveliness")]
+    /// The history [`Self::hand_history`] hands, inside the delivery it entered. Where the round
+    /// is not kept, each token is handed by the subscribers' one hand-out (`pinned`).
+    #[cfg(all(feature = "liveliness", wz_round))]
     fn tell_history(&self, handle: LivelinessSubscriberHandle) {
         let begun = self.live().and_then(|core| {
             let tables = tables(&core.0.session.app);
@@ -19448,13 +19453,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     #[cfg(all(feature = "liveliness", wz_round))]
     fn end_liveliness_call(&self, call: LivelinessCall) {
         self.samples.end_liveliness_call(call);
-    }
-
-    /// End `call`, made of a liveliness subscriber's row: a row whose last call it was is let go
-    /// of here, with no lock held, as a Push's walk lets a subscriber's go (`pinned`).
-    #[cfg(all(feature = "liveliness", not(wz_round)))]
-    fn end_liveliness_call(&self, call: LivelinessCall) {
-        self.entity_call_ended(call.end());
     }
 
     /// Step the session until it has nothing more to do, move its link on, and notice a session

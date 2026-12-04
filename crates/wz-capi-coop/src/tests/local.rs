@@ -18,7 +18,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleView;
 
-use super::{open, open_delivering, until, CatchAll, Engine, Router};
+use super::{open, open_delivering, until, CatchAll, Command, Engine, Router};
 use crate::EngineHold;
 
 /// What each subscriber of [`subscribe_putting`] was handed: its index and the payload.
@@ -1223,5 +1223,65 @@ fn a_callback_that_closes_its_session_leaves_the_subscribers_after_it_unhanded()
         after.load(Ordering::SeqCst),
         0,
         "no callback after the close"
+    );
+}
+
+/// A Push the router sends, read where its frame lies, and a put of the session's own, the sample
+/// held in the put's frame, reach the same subscribers in one order, the table's: each sample is
+/// handed by the subscribers' one hand-out, as zenoh-pico's `_z_trigger_subscriptions_impl` hands
+/// a sample of either source. The CONTROL is the Push, handed to every subscriber in the order they
+/// were declared. Turned red by a source that hands its sample by a body of its own (the count of
+/// the one hand-out's calls short of the callbacks run) or in another order.
+#[test]
+fn a_held_and_a_lent_push_reach_the_same_callbacks_in_one_order() {
+    const SUBSCRIBERS: usize = 3;
+    let router = Router::start(CatchAll::None);
+    let engine = open_delivering(&router);
+    let handed: Handed = Arc::default();
+    for index in 0..SUBSCRIBERS {
+        let into = handed.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/both/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Subscriber {
+                    allowed_origin: Locality::Any,
+                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
+                        into.lock()
+                            .unwrap()
+                            .push((index, sample.payload().to_vec()));
+                    }),
+                },
+            )
+            .expect("a session with ids left declares");
+    }
+    until(&engine, "the router to hold the subscribers", || {
+        router.seen(|s| s.declares) >= SUBSCRIBERS
+    });
+    #[cfg(not(wz_round))]
+    let calls = engine.takes.pinned_calls.load(Ordering::SeqCst);
+    router.send(Command::Push("demo/both/lent", b"lent"));
+    until(&engine, "the Push at every subscriber", || {
+        handed.lock().unwrap().len() >= SUBSCRIBERS
+    });
+    let own = PublishOptions::put().with_locality(Locality::SessionLocal);
+    engine
+        .publish_on_wire_all("demo/both/held", &WireKey::literal(), b"held", &own)
+        .expect("the publish is accepted");
+    let expected: Vec<(usize, Vec<u8>)> = [b"lent".as_slice(), b"held".as_slice()]
+        .into_iter()
+        .flat_map(|payload| (0..SUBSCRIBERS).map(move |index| (index, payload.to_vec())))
+        .collect();
+    assert_eq!(
+        *handed.lock().unwrap(),
+        expected,
+        "each sample handed to every subscriber in the order they were declared"
+    );
+    #[cfg(not(wz_round))]
+    assert_eq!(
+        engine.takes.pinned_calls.load(Ordering::SeqCst) - calls,
+        2 * SUBSCRIBERS,
+        "every callback of both samples run by the subscribers' one hand-out"
     );
 }
