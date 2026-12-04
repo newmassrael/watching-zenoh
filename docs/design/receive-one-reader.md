@@ -767,18 +767,20 @@ the door's process-wide table (`ffi::callback_table`, a table of one entry in a 
 
 **The step.**
 
-- **D1.6a, one join in L3.** One body, `CoopEngine::join`, over a row's `CallLatch`: said under
-  the session's lock before the row is retired, waited for with no lock held on the deliveries' one
-  notice, the row let go of and dropped by the joiner after the last call's end. A matching
-  listener's row and a periodic job's row carry the latch an entity's row carries: a call or a run
-  pins it, its end unpins it, a stop retires it. The wait after the close is the same body over the
-  close's state: the row's latch where the row still stands, the count of drops under way once the
-  close took it. Deleted: `let_go_when_joined`'s two forms, `wait_for_closed_row`, the scans of
-  `undeclare_listener` and `stop_ticker`, and the job's runner word. Tests:
-  `an_undeclare_returns_after_its_call_on_another_thread_and_the_drop` (threads);
-  `an_undeclare_in_its_own_callback_returns_and_the_drop_follows_the_call` (both forms);
-  a listener's and a job's stop restated on the join; the close's test above kept; the refused case,
-  an undeclaration made inside another session's callback, waits.
+- **D1.6a, one join in L3** (as built). One body, `CoopEngine::join`: it waits with no lock held,
+  on the deliveries' one notice, until what it is handed reads no call in flight, and returns at
+  once on a thread that delivers for the session and in a build of one thread. Every wait is it:
+  an entity's or a get's row joined on its `CallLatch` (`let_go_when_joined`, which then lets
+  the row go and drops it); an undeclaration after the close, over the row out of its table and no
+  drop under way (`RowReleases`); a matching listener's row, whose calls never run two at once
+  and whose callback is out of its row for the one that runs, which is its pin, so it carries no
+  latch; and a periodic job's stop, over a job that runs once at a time, moved out of its row. A
+  job's run is now a delivery of the session, so the runner's word went: a stop made inside its
+  own run, or inside any delivery of the session, returns at once. Deleted:
+  `wait_for_closed_row`, the waits of `undeclare_listener` and `stop_ticker` of their own,
+  `ticker::runner_word` and `Stopped::InItsRun`. Tests: those named here were on main already
+  (`tests/local.rs`, `tests/closure_drops.rs`, the close's above); added
+  `a_stop_on_another_thread_returns_after_the_run_and_the_jobs_drop` (threads).
 - **D1.6b, the mark of a thread in a callback, with no room.** Ruling 4: `InCallback::run` marks
   the calling thread around each call of the program (every site that called `InCallback::enter`,
   which could refuse), and `InCallback::here` reads the mark. Deleted: `ffi::callback_table`,
