@@ -180,6 +180,16 @@ parallelism is across machines.
 The list is the dispatch table, in its order, and nothing else: every lane of
 the table is wired into hosted CI (`unwired_lane_lint.py`), so the table is the
 gate. A table this reader cannot find is a failure, never an empty plan.
+
+## Tiers
+
+Every lane is judged in one of two tiers (`docs/design/two-tier-verification.md`): presubmit,
+at the landing of a branch that moves it, or postsubmit, on main after the landing. The tier is
+the lane's `tier` in `scripts/lib/lanes.toml`, declared from the lane's own attributes (its
+class, whether its inputs can be read, its measured time), and every part of a parted lane is in
+its lane's tier. `--check` holds the declaration to the units planned here: a unit whose lane
+declares no tier is one neither tier's plan can place, so the check refuses it (`TIER`), and
+prints how many lanes and units each tier holds.
 """
 
 from __future__ import annotations
@@ -194,6 +204,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import armed_oracle_census as census
+import lane_decl
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
@@ -894,8 +905,35 @@ def selftest() -> int:
     got = upstream_rust_findings(hosted, None)
     assert len(got) == 1 and "there is no" in got[0], got
     cases += 1
+    tiered = [lane_decl.LaneDecl(i, "layer_x", "D", "", (), (), (), "", t)
+              for i, t in (("A", "presubmit"), ("Q", "postsubmit"), ("N", ""))]
+    found, counts = tier_findings([{"name": "A"}, {"name": "Q:p1"}, {"name": "Q:p2"}, {"name": "N"},
+                                   {"name": "U"}], tiered)
+    # Red if a lane whose entry is missing, or declares no tier, passes the check.
+    assert [f.split()[2] for f in found] == ["N", "U"], f"tier findings {found}: N and U have no tier"
+    cases += 1
+    # Red if a parted lane's parts are counted as lanes, or a tier's units are miscounted.
+    assert counts == {"presubmit": (1, 1), "postsubmit": (1, 2)}, f"tier counts {counts}"
+    cases += 1
     print(f"runci_plan selftest: {cases} cases pass")
     return 0
+
+
+def tier_findings(units: list[dict], entries: list[lane_decl.LaneDecl]
+                  ) -> tuple[list[str], dict[str, tuple[int, int]]]:
+    """The units' lanes held to their declared tiers (see "Tiers"): one `TIER` finding per lane
+    whose entry is missing, unreadable or declares no tier, and, per tier, how many lanes and
+    units it holds, in `lane_decl.TIERS` order."""
+    tier = {e.id: e.tier for e in entries}
+    units_of: dict[str, int] = {}
+    for u in units:
+        lane = u["name"].split(":")[0]
+        units_of[lane] = units_of.get(lane, 0) + 1
+    found = [f"TIER lane {lane} ({n} unit(s)) declares no tier in {lane_decl.DECL_PATH}: one of "
+             f"{', '.join(lane_decl.TIERS)}" for lane, n in units_of.items() if not tier.get(lane)]
+    counts = {t: (sum(1 for lane in units_of if tier.get(lane) == t),
+                  sum(n for lane, n in units_of.items() if tier.get(lane) == t)) for t in lane_decl.TIERS}
+    return found, counts
 
 
 def main() -> int:
@@ -930,7 +968,17 @@ def main() -> int:
             print(f"runci_plan: FAIL -- {line}", file=sys.stderr)
         if findings:
             return 1
-        print(f"runci_plan: OK -- {len(units)} unit(s) of [checks.ci] planned from the lanes of {RUNCI}")
+        decl = Path(lane_decl.DECL_PATH)
+        entries, _ = lane_decl.parse(decl.read_text(encoding="utf-8") if decl.is_file() else "")
+        found, counts = tier_findings(units, entries)
+        for f in found:
+            print(f"runci_plan: {f}", file=sys.stderr)
+        if found:
+            print(f"runci_plan: FAIL -- {len(found)} lane(s) of no tier", file=sys.stderr)
+            return 1
+        tiers = ", ".join(f"{t} {lanes} lane(s) ({n} unit(s))" for t, (lanes, n) in counts.items())
+        print(f"runci_plan: OK -- {len(units)} unit(s) of [checks.ci] planned from the lanes of "
+              f"{RUNCI}; {tiers}")
         return 0
     for u in units:
         print(json.dumps(u, separators=(",", ":")))

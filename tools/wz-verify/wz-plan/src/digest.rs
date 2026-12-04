@@ -1402,12 +1402,14 @@ impl Digester {
                 continue;
             };
             let cls = entry.cls.clone();
+            let tier = entry.tier.clone();
             let opaque = !self.analyse(&ctx, &lane)?.opaque.is_empty();
             out.push(J::Dict(vec![
                 ("id".into(), J::s(id.clone())),
                 ("lane".into(), J::s(lane)),
                 ("part".into(), part.map_or(J::Null, J::s)),
                 ("class".into(), J::s(cls)),
+                ("tier".into(), J::s(tier)),
                 ("opaque".into(), J::Bool(opaque)),
                 ("unit".into(), u),
             ]));
@@ -1652,7 +1654,23 @@ fn runci_lines(before: &J, after: &J) -> Vec<String> {
 #[cfg(test)]
 mod tests;
 
-/// `check`: every declared lane of HEAD has a digest, read with a fixed machine.
+/// `tier_findings`: an opaque lane is never presubmit, since every change would select it.
+pub fn tier_findings(decls: &IndexMap<String, LaneDecl>, opaque: &[String]) -> Vec<String> {
+    opaque
+        .iter()
+        .filter(|lane| decls.get(*lane).is_some_and(|e| e.tier == "presubmit"))
+        .map(|lane| {
+            format!(
+                "lane {lane} is presubmit and opaque (its inputs are the whole tree): declare \
+                 what it reads in {} or make it postsubmit",
+                lane_decl::DECL_PATH
+            )
+        })
+        .collect()
+}
+
+/// `check`: every declared lane of HEAD has a digest, read with a fixed machine, and no
+/// presubmit lane is opaque.
 pub fn check(root: &Path) -> Result<i32, Error> {
     let fixed = |_: Option<&str>| -> Machine {
         ["rustc", "cargo", "cc", "python", "machine"]
@@ -1691,6 +1709,10 @@ pub fn check(root: &Path) -> Result<i32, Error> {
             }
             Err(err) => return Err(err),
         }
+    }
+    for finding in tier_findings(&ctx.decls, &opaque) {
+        eprintln!("lane_digest: FAIL -- {finding}");
+        failed += 1;
     }
     if failed > 0 {
         return Ok(1);

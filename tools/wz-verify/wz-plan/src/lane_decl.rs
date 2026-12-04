@@ -9,8 +9,9 @@ use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 
 pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
-pub const SCHEMA: &str = "wz-lanes/1";
+pub const SCHEMA: &str = "wz-lanes/2";
 pub const CLASSES: [&str; 3] = ["D", "E", "S"];
+pub const TIERS: [&str; 2] = ["presubmit", "postsubmit"];
 pub const NONDET: [&str; 5] = [
     "wall-clock",
     "host-buffers",
@@ -18,8 +19,8 @@ pub const NONDET: [&str; 5] = [
     "interfaces",
     "cores",
 ];
-const KEYS: [&str; 8] = [
-    "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs",
+const KEYS: [&str; 9] = [
+    "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs", "tier",
 ];
 
 /// One `[[lane]]` entry that reads.
@@ -33,6 +34,8 @@ pub struct LaneDecl {
     pub decl: Vec<String>,
     pub packages: Vec<String>,
     pub legs: String,
+    /// "" when the entry declares none.
+    pub tier: String,
 }
 
 const HEADER_KEY: &str = r#"[A-Za-z0-9_-]+|'[^'\n]*'|"[^"\\\n]*""#;
@@ -416,6 +419,17 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
                 String::new()
             }
         };
+        let tier = match get("tier") {
+            None => String::new(),
+            Some(J::Str(s)) if s.is_empty() || TIERS.contains(&s.as_str()) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        if cls_word == "S" && tier == "presubmit" {
+            bad = true;
+        }
         if seen.contains(&lane) {
             findings.push(format!("DUPLICATE {DECL_PATH}: lane {lane}"));
             continue;
@@ -434,12 +448,14 @@ pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
             decl,
             packages,
             legs,
+            tier,
         });
     }
     (out, findings)
 }
 
-/// `lane_decl.canonical`: the entry as a lane's key holds it.
+/// `lane_decl.canonical`: the entry as a lane's key holds it. The tier is left out: it says when
+/// a lane runs, not what it judges.
 pub fn canonical(entry: &LaneDecl) -> J {
     J::Dict(vec![
         ("id".into(), J::s(&entry.id)),
@@ -487,11 +503,11 @@ mod tests {
     use super::*;
 
     const GOOD: &str = concat!(
-        "schema = \"wz-lanes/1\"\n\n",
-        "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\npackages = [\"crates:*\"]\n\n",
+        "schema = \"wz-lanes/2\"\n\n",
+        "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\ntier = \"presubmit\"\npackages = [\"crates:*\"]\n\n",
         "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
         "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
-        "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
+        "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\ntier = \"postsubmit\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
     );
 
     fn ids(text: &str) -> Vec<String> {
@@ -504,6 +520,12 @@ mod tests {
         assert!(findings.is_empty(), "{findings:?}");
         assert_eq!(ids(GOOD), vec!["C1", "E", "M"]);
         assert_eq!(canonical(&entries[0]).get("decl"), Some(&J::List(vec![])));
+        let tiers: Vec<&str> = entries.iter().map(|e| e.tier.as_str()).collect();
+        assert_eq!(tiers, vec!["presubmit", "", "postsubmit"]);
+        let mut moved = entries[0].clone();
+        moved.tier = "postsubmit".to_string();
+        assert_eq!(canonical(&entries[0]), canonical(&moved));
+        assert_eq!(canonical(&entries[0]).get("tier"), None);
         for (broken, word) in [
             (GOOD.replace("class = \"D\"", "class = \"X\""), "FIELD"),
             (
@@ -536,7 +558,15 @@ mod tests {
                 "FIELD",
             ),
             (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
-            (GOOD.replace("\"wz-lanes/1\"", "\"wz-lanes/0\""), "FIELD"),
+            (GOOD.replace("\"wz-lanes/2\"", "\"wz-lanes/1\""), "FIELD"),
+            (
+                GOOD.replace("tier = \"presubmit\"", "tier = \"nightly\""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("tier = \"postsubmit\"", "tier = \"presubmit\""),
+                "FIELD",
+            ),
         ] {
             let (_, found) = parse(&broken);
             assert!(
