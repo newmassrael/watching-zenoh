@@ -401,10 +401,16 @@ needs = ["bwrap"]
 # it runs on a copy on the build machine and only the files it changed come back, judged here
 # against `outputs` before any is written: `bx --action regen-codegen --host <alias>`.
 #
-# The inputs are not listed one by one: the run reads the sources, the generator crates and the
-# crates they compile, the pinned SCE checkout and the submodules it needs, and a list written by
-# hand is how an input is missed. It is run without `--isolate`, so the whole tracked copy is
-# visible and the declaration is judged only by what the run writes.
+# The inputs name the top-level entries the run reads and not `**`: an action whose inputs meet
+# another's outputs runs after it (bx RFC 0029, 4.8), and `**` met `file-round`'s
+# (`docs/.atomic/**`, `docs/rounds/pending/**`), so a regen filed the pending rounds first. A bx
+# pattern has no exclusion, so the tree is named by its entries instead of `**` less `docs/`: the
+# sources, the generator and the crates it compiles with their `third-party` patches and the
+# `.cargo` config, the pinned SCE and the other submodules, the deploy descriptions the codec leg
+# reads, the scripts the run sources and the crates include, and the toolchain pin. A new top-level
+# entry the run reads joins the list; `bx --action regen-codegen --learn` names a read it misses.
+# It is run without `--isolate`, so the whole tracked copy is visible and the declaration is judged
+# only by what the run writes.
 #
 # The action runs both stages of the script. Stage 2 (the switchboards) compiles `wz-session-core`,
 # so in the middle of a pin move, before the callers follow the new codec tree, the action fails and
@@ -413,7 +419,20 @@ needs = ["bwrap"]
 # between actions bx cannot declare.
 [actions.regen-codegen]
 run = "bash scripts/regen-codegen.sh"
-inputs = ["**"]
+inputs = [
+    ".cargo/**",
+    ".gitmodules",
+    "README.md",
+    "crates/**",
+    "deploy/**",
+    "out/**",
+    "rust-toolchain.toml",
+    "scripts/**",
+    "sources/**",
+    "third-party/**",
+    "vendor/**",
+    "xtask/**",
+]
 outputs = ["out/**"]
 
 # THE LEDGER ROUND A COMMIT CARRIES (`scripts/file-round.sh`): a descriptor under
@@ -424,8 +443,8 @@ outputs = ["out/**"]
 # is a fact of the tree it lands on and not of the commit. `scripts/land.sh` writes a descriptor
 # from an author's append-round arguments and submits it, so there is one way to file a round.
 #
-# The inputs are listed here, unlike `regen-codegen`'s, because what a filing reads is small and
-# known: the descriptors, the store, the workspace declaration and the scripts. A missed input is
+# The inputs are listed here file by file because what a filing reads is small and known: the
+# descriptors, the store, the workspace declaration and the scripts. A missed input is
 # not silent: the run is judged by what it writes, and a read outside this list is what
 # `bx --action file-round --trace` names.
 [actions.file-round]
