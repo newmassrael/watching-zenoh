@@ -1664,7 +1664,7 @@ fn a_get_under_a_token_is_ended_by_its_cancel_through_the_port(
                 of: wz_capi_port::GetOf::Query(&QueryOptions::default()),
             },
             Some(TokenRef::shared(token.clone())),
-            wz_capi_port::ReplyCallback::shared(move |_: &dyn ReplyView| {
+            wz_capi_port::ReplyCallback::shared(move |_: &ReplyRef<'_>| {
                 let _held = &end;
             }),
         );
