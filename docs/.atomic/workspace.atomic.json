@@ -13133,6 +13133,24 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4924": {
+      "decision_summary": "Land lane D6's lifecycle answers. A declaration refused on a closing session answers Closed; an undeclaration of a row the close took waits for that row's call and drop and answers Closed; pico answers ENTITY_UNKNOWN for a gravestone and SESSION_CLOSED after the close where pico does, the advanced subscriber included; a callback that ends its own entity does not wait.",
+      "changes_bullets": [
+        "coop: a closing session refuses declarations and waits out its rows",
+        "pico: undeclarations answer as pico does after a close or a gravestone",
+        "design: an end inside a callback does not wait; the last release drops"
+      ],
+      "verification_bullets": [
+        "Coop, core and ext-pubsub checked clean; the close tests passed by name in both lock forms (coop 2 and 1, pico 4 and 5, advanced subscriber 1 each), the host undeclaration test with the gate leg's features, and the closure-drop test in pico's tokio-engine form. Clippy and the C1cs size run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
