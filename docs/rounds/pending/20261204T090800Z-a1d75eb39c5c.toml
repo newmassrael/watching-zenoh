@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land lane D1's step D1.6: one join in the cooperative engine. An undeclaration, a get's cancel, a close's walk, an undeclaration after the close, a matching listener's end and a ticker's stop all wait through CoopEngine::join, which waits for the row's calls and drop unless the thread is delivering for this engine, and then returns at once. A tick's run is now a delivery. Whether a thread is inside a program callback is known without a table: one byte without threads, a thread-local depth on hosts with std, and a set of links in the delivering frames on no_std builds with threads, so the process-wide callback table is gone from every build and zext_callbacks_get_refused answers 0.
+'''
+changes = '''
+- capi-coop: every wait for a row's calls and drop is one join
+- platform: a thread set of frame links tells a callback without a table
+- capi-pico: the process-wide callback table is gone from every build
+'''
+verification = '''
+Named tests passed: platform thread_set 2, pico ffi 3 (default) and 3 (tokio engine), ext_interface and object_slot 2, coop's undeclare, closure-drop, listener and ticker tests 62 with ticker, local-subscriber, local-queryable, queryable and listen, and ticker 18 without default features. Clippy, Miri and the size reading run once after the landing with every other lane.
+'''
+carry = '''
+None.
+'''

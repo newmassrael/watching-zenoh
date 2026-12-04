@@ -156,10 +156,9 @@ zext_interface_bytes_view(const z_loaned_bytes_t *bytes, const uint8_t **data,
  * waiting, as it does from a callback the library runs itself, since the
  * wait would be for the callback that is waiting.
  *
- * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing;
- * ZEXT_ERR_SYSTEM_OUT_OF_MEMORY, running nothing, when the library marks the
- * threads in callbacks in a table of fixed room (a build without std) and
- * other threads fill it (zext_callbacks_get_refused). */
+ * Z_OK once body returned; ZEXT_ERR_NULL for a NULL body, which runs nothing.
+ * Every thread is marked, however many run callbacks at once, so no body is
+ * refused. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_interface_run_in_callback(void (ZEXT_CALL *body)(void *context),
                                void *context);

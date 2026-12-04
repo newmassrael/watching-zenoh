@@ -720,6 +720,80 @@ not weigh.
   `FaceRead`), and every receive takes it as a type parameter, so a build compiles one body for its
   one sink and calls it directly. What the row priced is the adapter and the second match.
 
+### 8.7 D1.6: one join for every wait on a call in flight
+
+Read 2026-12-04 on main `78bcc5672b` (D4.5 and the D6 lifecycle landed), before the step's code.
+Ruled by the coordinator the same day on the three points this section names.
+
+**What stands.** Five waits on a call in flight, and two ways of knowing the caller's own call:
+
+| wait | where | what it waits on |
+|---|---|---|
+| a row's join | `CoopEngine::let_go_when_joined` (entities, a get's cancel, the close's walk) | the row's `CallLatch`: `JOINED` said before the row is retired, woken by the last call's end (`CallEnd::Joined`) |
+| an undeclaration after the close | `CoopEngine::wait_for_closed_row` | the row out of its table and no drop under way (`RowReleases`), counted by the close's walk and by `call_ended` |
+| a matching listener's undeclaration | `CoopEngine::undeclare_listener` | a scan of the listener's slot under the session's lock |
+| a periodic job's stop | `stop_ticker` | a scan of the job's row (`Tickers::holds`), its own run known by the runner's word |
+| the door's owners | `wz_capi_pico::ffi::OpenClosures::wait_none` | a count of closures per owner (G3's second copy; D3-10 removes it) |
+
+The caller's own call is known by the engine's deliveries (`Deliveries::delivers_here`: one byte
+without `threads`, the owner's word and a list of the threads beside it with them, per engine) and by
+the door's process-wide table (`ffi::callback_table`, a table of one entry in a build of one thread).
+
+**The rulings.**
+
+1. An undeclaration made after the close waits for its row's drop, wherever the row is let go of (the
+   close's walk, or the last call of a row the close did not join because it was made inside a
+   callback). It is zenoh-pico's contract, held by
+   `an_undeclaration_after_the_close_waits_for_the_rows_call_and_answers_closed`. The count of drops
+   under way stays, inside the one join's body.
+2. The registry of the caller's own call is the engine's: `Deliveries`, per engine, as the port's
+   contract states (`wz_capi_port::EngineDeliveries`: an undeclaration made inside another
+   session's callback waits). The door asks it through a hook, and the process-wide table goes in
+   every build.
+3. A periodic job is a program's or the advanced plane's job (`Tick`), and its stop keeps the
+   undeclaration's contract (a run in flight waited for, the job dropped after its last run, at once
+   inside its own run or a delivery of the engine). It is joined by the same body.
+4. Two questions, two answers, both kept. Whether the calling thread delivers for one engine (an
+   undeclaration's wait) is that engine's `Deliveries`. Whether it is inside any of the program's
+   callbacks (the exported `zext_interface_run_in_callback`, whose signature names no session and
+   stays as it is; the supervision hook's replacement from inside a hook; the advanced plane's miss
+   callbacks; the door's own waits until D3-10) is a mark of the thread, raised around each call of
+   the program and lowered as it returns or unwinds, in three forms: a thread-local count where
+   `std` is linked (the tokio engine's build); without `std` and with threads, a set each thread
+   is in by the owner's word or by a link in its own frame (`wz_platform::os::ThreadSet`, the
+   shape of the engine's `Deliveries`), as an MCU kernel gives a Rust image no thread-local
+   storage; and one count in the single-threaded arm. None has a room to fill, so a refusal is
+   structurally absent: `zext_callbacks_get_refused` stays exported and answers 0.
+
+**The step.**
+
+- **D1.6a, one join in L3** (as built). One body, `CoopEngine::join`: it waits with no lock held,
+  on the deliveries' one notice, until what it is handed reads no call in flight, and returns at
+  once on a thread that delivers for the session and in a build of one thread. Every wait is it:
+  an entity's or a get's row joined on its `CallLatch` (`let_go_when_joined`, which then lets
+  the row go and drops it); an undeclaration after the close, over the row out of its table and no
+  drop under way (`RowReleases`); a matching listener's row, whose calls never run two at once
+  and whose callback is out of its row for the one that runs, which is its pin, so it carries no
+  latch; and a periodic job's stop, over a job that runs once at a time, moved out of its row. A
+  job's run is now a delivery of the session, so the runner's word went: a stop made inside its
+  own run, or inside any delivery of the session, returns at once. Deleted:
+  `wait_for_closed_row`, the waits of `undeclare_listener` and `stop_ticker` of their own,
+  `ticker::runner_word` and `Stopped::InItsRun`. Tests: those named here were on main already
+  (`tests/local.rs`, `tests/closure_drops.rs`, the close's above); added
+  `a_stop_on_another_thread_returns_after_the_run_and_the_jobs_drop` (threads).
+- **D1.6b, the mark of a thread in a callback, with no room.** Ruling 4: `InCallback::run` marks
+  the calling thread around each call of the program (every site that called `InCallback::enter`,
+  which could refuse), and `InCallback::here` reads the mark. Deleted: `ffi::callback_table`,
+  its room and its count of refusals. The set's tests run two threads beside the owner, each
+  nesting, out of the middle of the list and off its head, and a section that unwinds; the
+  interpreter's lane reads them (`os::`, the unit `host-os`). Not moved: the answer heads of the
+  engine's queries (`Heads<CALLBACK_THREADS>`), a value per thread rather than a set, which
+  `CALLBACK_THREADS` now bounds alone.
+
+**Expected bytes** (estimates before the code, on the 12-02 ruler): api (`pico-api-coop-nostd`,
+`threads`) -1.0 to -2.5 KB, client (`pico-client-coop-nostd`) -0.3 to -0.8 KB; read by the
+coordinator once the step lands.
+
 ## 9. Documents it amends, and why
 
 Brought in line at D1.8: each section named below opens with a note of what this design replaced
