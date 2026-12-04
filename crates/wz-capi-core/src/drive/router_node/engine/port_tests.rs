@@ -1916,12 +1916,12 @@ mod shared_memory {
                 false, allowed_origin: Locality::Any, sink: QueryableSink::shared(
                     move |query: &QueryRef<'_>, _row: QueryRow| {
                         let shared = query
-                            .payload_shared()
+                            .payload_shared
                             .and_then(|bytes| bytes.shm_chunk())
                             .is_some();
                         sink.lock()
                             .unwrap()
-                            .push((query.payload().unwrap_or_default().to_vec(), shared));
+                            .push((query.payload.unwrap_or_default().to_vec(), shared));
                     },
                 ) },
             )
