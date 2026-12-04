@@ -1063,13 +1063,14 @@ mod tests {
         assert!(out[0].ends_with("..HEAD, 2 blob version(s) counted, 0 added home-path file(s)"));
         assert!(out[1].starts_with("home-path-range: selftest passed -- a commit that adds"));
         let err: Vec<&str> = report.stderr.lines().collect();
-        assert_eq!(err.len(), 2);
+        // git words a bad revision over several lines of its own, carried as it said them.
+        assert!(err.len() >= 2, "{err:?}");
         assert!(err[0].starts_with(
             "home-path-range FAIL: git rev-list --reverse --parents no-such-ref..HEAD failed \
              (128): "
         ));
         assert_eq!(
-            err[1],
+            err[err.len() - 1],
             "home-path-range FAIL: the term is empty or /, so there is nothing to scan for"
         );
     }
