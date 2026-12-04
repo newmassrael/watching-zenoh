@@ -525,7 +525,7 @@ fn iso_days(text: &str) -> Option<i64> {
 }
 
 /// A date of days from the epoch, as `date.isoformat` writes it.
-fn iso_text(days: i64) -> String {
+pub fn iso_text(days: i64) -> String {
     let z = days + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -539,7 +539,7 @@ fn iso_text(days: i64) -> String {
 }
 
 /// Today, in UTC, as days from the epoch.
-fn today() -> i64 {
+pub fn today() -> i64 {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
