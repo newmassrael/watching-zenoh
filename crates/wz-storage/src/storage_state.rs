@@ -2478,7 +2478,8 @@ mod tests {
             outside.refuse_listing.set(false);
             s.apply_sample(
                 &wz_session_core::sample::Sample::new_put("demo/a", vec![1])
-                    .with_timestamp(ts(5, 1)),
+                    .with_timestamp(ts(5, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(
@@ -2788,7 +2789,9 @@ mod tests {
         fn under_mount_key_is_stored_relative_and_restored_on_query() {
             let mut s = stripped("home/kitchen");
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![21]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![21])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             // Stored under the RELATIVE key, not the full keyexpr.
@@ -2816,7 +2819,9 @@ mod tests {
             // the backend's `None` slot (zenoh Ok(None)), restored to the prefix.
             let mut s = stripped("home/kitchen");
             s.apply_sample(
-                &Sample::new_put("home/kitchen", vec![7]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen", vec![7])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(
@@ -2840,7 +2845,9 @@ mod tests {
         fn a_key_not_under_the_prefix_is_dropped() {
             let mut s = stripped("home/kitchen");
             s.apply_sample(
-                &Sample::new_put("away/x", vec![1]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("away/x", vec![1])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2854,7 +2861,9 @@ mod tests {
             // with_strip_prefix(None) is equivalent to new(): keys stored as-is.
             let mut s = StorageState::with_strip_prefix(MemoryStorage::new(), None).unwrap();
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![5]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![5])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert_eq!(
@@ -2874,11 +2883,15 @@ mod tests {
             // OLDER Put on the same full keyexpr (no resurrection through strip).
             let mut s = stripped("home/kitchen");
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![21]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![21])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             s.apply_sample(
-                &Sample::new_del("home/kitchen/temp").with_timestamp(ts(50, 1)),
+                &Sample::new_del("home/kitchen/temp")
+                    .with_timestamp(ts(50, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2888,7 +2901,9 @@ mod tests {
             // An OLDER put on the full keyexpr is rejected — the tombstone keyed
             // on the stripped "temp" holds across the strip transform.
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![99]).with_timestamp(ts(40, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![99])
+                    .with_timestamp(ts(40, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2904,11 +2919,15 @@ mod tests {
             // OLDER Put on EXACTLY the prefix is rejected.
             let mut s = stripped("home/kitchen");
             s.apply_sample(
-                &Sample::new_put("home/kitchen", vec![7]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen", vec![7])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             s.apply_sample(
-                &Sample::new_del("home/kitchen").with_timestamp(ts(50, 1)),
+                &Sample::new_del("home/kitchen")
+                    .with_timestamp(ts(50, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2918,7 +2937,9 @@ mod tests {
             // An OLDER put on the mount root is rejected — the tombstone keyed
             // on the `None` slot holds.
             s.apply_sample(
-                &Sample::new_put("home/kitchen", vec![99]).with_timestamp(ts(40, 1)),
+                &Sample::new_put("home/kitchen", vec![99])
+                    .with_timestamp(ts(40, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2935,7 +2956,9 @@ mod tests {
             // not-under-prefix case takes, for a different reason).
             let mut s = stripped("home/*");
             s.apply_sample(
-                &Sample::new_put("home/x/y", vec![1]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/x/y", vec![1])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             assert!(
@@ -2978,13 +3001,15 @@ mod tests {
 
         fn wput(s: &mut StorageState<MemoryStorage>, ke: &str, payload: Vec<u8>, t: u64, zid: u8) {
             s.apply_sample(
-                &Sample::new_put(ke, payload).with_timestamp(ts(t, zid)),
+                &Sample::new_put(ke, payload)
+                    .with_timestamp(ts(t, zid))
+                    .record(),
                 || unreachable!(),
             );
         }
         fn wdel(s: &mut StorageState<MemoryStorage>, ke: &str, t: u64, zid: u8) {
             s.apply_sample(
-                &Sample::new_del(ke).with_timestamp(ts(t, zid)),
+                &Sample::new_del(ke).with_timestamp(ts(t, zid)).record(),
                 || unreachable!(),
             );
         }
@@ -3342,7 +3367,7 @@ mod tests {
                     SampleKind::Put => wput(&mut s, "demo/a", vec![0xBB], 10, 1),
                     SampleKind::Del => {
                         s.apply_sample(
-                            &Sample::new_del("demo/a").with_timestamp(ts(10, 1)),
+                            &Sample::new_del("demo/a").with_timestamp(ts(10, 1)).record(),
                             || unreachable!(),
                         );
                     }
@@ -3518,7 +3543,7 @@ mod tests {
             // Register a wildcard-delete at `secs` (registers, backend empty).
             fn reg_wdel(s: &mut StorageState<MemoryStorage>, ke: &str, secs: u64) {
                 s.apply_sample(
-                    &Sample::new_del(ke).with_timestamp(tsecs(secs, 1)),
+                    &Sample::new_del(ke).with_timestamp(tsecs(secs, 1)).record(),
                     || unreachable!(),
                 );
             }
@@ -3618,7 +3643,9 @@ mod tests {
             // both registries.
             fn reg_wput(s: &mut StorageState<MemoryStorage>, ke: &str, secs: u64) {
                 s.apply_sample(
-                    &Sample::new_put(ke, vec![0xAA]).with_timestamp(tsecs(secs, 1)),
+                    &Sample::new_put(ke, vec![0xAA])
+                        .with_timestamp(tsecs(secs, 1))
+                        .record(),
                     || unreachable!(),
                 );
             }
@@ -3701,17 +3728,23 @@ mod tests {
                 // Under-mount key (stored relative as "temp") + the exact mount
                 // root (stored under the None slot).
                 s.apply_sample(
-                    &Sample::new_put("home/kitchen/temp", vec![21]).with_timestamp(ts(10, 1)),
+                    &Sample::new_put("home/kitchen/temp", vec![21])
+                        .with_timestamp(ts(10, 1))
+                        .record(),
                     || unreachable!(),
                 );
                 s.apply_sample(
-                    &Sample::new_put("home/kitchen", vec![7]).with_timestamp(ts(10, 1)),
+                    &Sample::new_put("home/kitchen", vec![7])
+                        .with_timestamp(ts(10, 1))
+                        .record(),
                     || unreachable!(),
                 );
                 // A full-keyexpr wildcard-delete matches BOTH via the restored
                 // full key (home/kitchen/** ⊇ home/kitchen and home/kitchen/temp).
                 s.apply_sample(
-                    &Sample::new_del("home/kitchen/**").with_timestamp(ts(50, 1)),
+                    &Sample::new_del("home/kitchen/**")
+                        .with_timestamp(ts(50, 1))
+                        .record(),
                     || unreachable!(),
                 );
                 assert!(
@@ -3850,11 +3883,15 @@ mod tests {
                 StorageState::with_strip_prefix(HistoryStorage::new(), Some("home/kitchen".into()))
                     .unwrap();
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![1]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![1])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![2]).with_timestamp(ts(20, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![2])
+                    .with_timestamp(ts(20, 1))
+                    .record(),
                 || unreachable!(),
             );
             // Stored under the RELATIVE key with both versions retained.
@@ -4075,7 +4112,7 @@ mod tests {
 
             fn wput(s: &mut StorageState<MemoryStorage>, ke: &str, t: TimestampHint) {
                 s.apply_sample(
-                    &Sample::new_put(ke, vec![9]).with_timestamp(t),
+                    &Sample::new_put(ke, vec![9]).with_timestamp(t).record(),
                     || unreachable!(),
                 );
             }
@@ -4190,12 +4227,16 @@ mod tests {
                     .unwrap();
             // The mount-root value (stored under the backend `None` key) ...
             s.apply_sample(
-                &Sample::new_put("home/kitchen", vec![7]).with_timestamp(ts(10, 1)),
+                &Sample::new_put("home/kitchen", vec![7])
+                    .with_timestamp(ts(10, 1))
+                    .record(),
                 || unreachable!(),
             );
             // ... and an under-mount value (stored under the stripped "temp").
             s.apply_sample(
-                &Sample::new_put("home/kitchen/temp", vec![21]).with_timestamp(ts(11, 1)),
+                &Sample::new_put("home/kitchen/temp", vec![21])
+                    .with_timestamp(ts(11, 1))
+                    .record(),
                 || unreachable!(),
             );
 
@@ -5006,7 +5047,9 @@ mod tests {
                 .unwrap();
                 // A concrete key stored RELATIVE ("temp") under the mount.
                 s.apply_sample(
-                    &Sample::new_put("home/kitchen/temp", vec![21]).with_timestamp(at(5, 0)),
+                    &Sample::new_put("home/kitchen/temp", vec![21])
+                        .with_timestamp(at(5, 0))
+                        .record(),
                     || unreachable!(),
                 );
                 // A WildcardDelete whose Action ke is the FULL "home/kitchen/**"
@@ -5037,13 +5080,15 @@ mod tests {
 
                 fn wput(s: &mut StorageState<MemoryStorage>, ke: &str, payload: Vec<u8>, t: u64) {
                     s.apply_sample(
-                        &Sample::new_put(ke, payload).with_timestamp(at(t, 0)),
+                        &Sample::new_put(ke, payload)
+                            .with_timestamp(at(t, 0))
+                            .record(),
                         || unreachable!(),
                     );
                 }
                 fn wdel(s: &mut StorageState<MemoryStorage>, ke: &str, t: u64) {
                     s.apply_sample(
-                        &Sample::new_del(ke).with_timestamp(at(t, 0)),
+                        &Sample::new_del(ke).with_timestamp(at(t, 0)).record(),
                         || unreachable!(),
                     );
                 }
@@ -5120,7 +5165,9 @@ mod tests {
                     let mut s = state();
                     wdel(&mut s, "demo/**", 50);
                     s.apply_sample(
-                        &Sample::new_put("demo/a", vec![9]).with_timestamp(at(30, 0)),
+                        &Sample::new_put("demo/a", vec![9])
+                            .with_timestamp(at(30, 0))
+                            .record(),
                         || unreachable!(),
                     );
                     let concrete: Vec<EventMetadata> = s
