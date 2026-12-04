@@ -29,12 +29,15 @@ port gates side by side and merge without a conflict.
 
    `python()` is the script's path from the root. The gate's name (its command-line word and
    its file's stem) is derived from it; a test (`gates::tests`) fails when the two disagree.
-3. The command line. The default `Gate::main` mirrors the argparse of a script that takes
-   `--check`, `--selftest` and (with `fn lists() -> true`) `--list [NAME]`: abbreviations,
-   `ap.error` texts and exit 2 included, with the script's file name as the program name. A
-   script whose argparse differs overrides `main(&self, cx, argv)` and mirrors its own, word for
-   word; `argv` is the script's argv without the program name. A script that `run-ci.sh` or
-   the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
+3. The command line. A port states its script's argparse as a table in `Gate::cli`
+   (`wz_corpus::argparse::Cli`: the description, each `add_argument` as an `Arg` in the
+   script's order, each mutually exclusive group, the epilog), copying every string from the
+   script; `argparse` reads the argv and prints help, usage and every `ap.error` text as
+   CPython 3.12 does. The default `Gate::main` parses with it, then runs `--selftest`, `--list`
+   (with `fn lists() -> true`) or `--check`, and gives the script's own `ap.error` when none is
+   given. A script whose `main` does more overrides `main(&self, cx, argv)` too, parses with
+   `self.cli()` and calls `Cli::error` for its own `ap.error`; `argv` is the script's argv
+   without the program name. A script that `run-ci.sh` or the hook runs with arguments other than `--check` overrides `check_args`, which `run` and
    `parity --all` use.
 4. Exit codes. `Report::code` is the script's exit code, whatever it is: 0, 1, 2 for argparse,
    and any other the script returns (some exit 3). Keep every one.

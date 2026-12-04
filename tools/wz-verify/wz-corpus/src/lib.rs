@@ -16,9 +16,11 @@
 //! same place in the other and in the syntax.
 //!
 //! The Python semantics a ported gate's output depends on live here too, once: `re` ([`pyre`]),
-//! `str`, `os.path` and `json.dumps` ([`py`]), a Python 3.12 parser ([`pytok`], [`pyparse`],
+//! `str`, `os.path`, `json.dumps` and `textwrap.wrap` ([`py`]), `argparse` over a declared table
+//! ([`argparse`]), a Python 3.12 parser ([`pytok`], [`pyparse`],
 //! [`ast`]), PyYAML's `safe_load` ([`yaml`]) and the shell reader of `lane_digest` ([`shell`]).
 
+pub mod argparse;
 pub mod ast;
 mod cfg;
 pub mod git;

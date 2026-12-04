@@ -23,7 +23,9 @@ tools/wz-verify/
                         lazy per-file views (text, TOML, JSON), cargo metadata once per question
     git.rs              git as git_tree.py runs it; one cat-file --batch per commit
     scratch.rs          temporary directories and fixture repositories
-    py.rs, pyre.rs      Python's str, os.path, json.dumps and re, where an output depends on them
+    py.rs, pyre.rs      Python's str, os.path, json.dumps, textwrap.wrap and re, where an output
+                        depends on them
+    argparse.rs         CPython 3.12's argparse over a table a port declares: parse, help, errors
     pytok.rs, pyparse.rs, ast.rs   a Python 3.12 parser
     yaml.rs, shell.rs   PyYAML's safe_load; the shell reader of lane_digest
     strip.rs            comments (and literal bodies) blanked, by ra_ap_rustc_lexer
@@ -62,8 +64,9 @@ gives and a line number all name the same place.
 exposing `pub const GATE: &dyn Gate`; `build.rs` declares every such file and lists it in
 `gates::ALL`, so a port adds one file and edits no list. `Gate::python` is the script's path;
 `Gate::main` takes the script's own argv and returns what it prints and its exit code (0 pass,
-1 fail, 2 usage, and any other the script gives). Its default mirrors the argparse of a gate that
-takes `--check`, `--selftest` and `--list`, with the script's name as the program name.
+1 fail, 2 usage, and any other the script gives). Its default reads the argv with the table
+`Gate::cli` gives (`wz_corpus::argparse`, CPython 3.12's argparse over a declared table) and runs
+`--selftest`, `--list` or `--check`, with the script's name as the program name.
 
 ```
 wz-verify [--root DIR] <module> [ARGS...]   one gate, as the script runs
@@ -149,8 +152,10 @@ Population and inputs:
     validating the whole declaration is `wz_config.py`'s own gate.
 14. A file the grammar cannot read as items, statements or an expression fails the gate with
     its line; Python reads such a file by regex.
-15. `-h` prints the usage line only; argparse prints the description and every option's help
-    as well. A usage error is argparse's, word for word, with the script's name as the program.
+15. `-h` prints argparse's help, word for word, for a port that states its script's table in
+    `Gate::cli`; a port that has not prints the options without their help strings or the
+    description. Help wraps at `COLUMNS` less 2, else 78; Python asks the terminal when
+    `COLUMNS` is unset, which for a gate's piped stdout is 80 as well.
 
 ## Porting further gates
 

@@ -247,6 +247,122 @@ impl J {
     }
 }
 
+/// `textwrap.wrap(text, width)` with every other argument its default: tabs expanded to
+/// columns of 8, every ASCII whitespace character made a space, the text split where
+/// `TextWrapper.wordsep_re` splits it (spaces, and after the hyphen of a hyphenated word), each
+/// line as long as `width` allows, a word longer than a line broken (after a hyphen in it when
+/// one fits), and the spaces at the ends of the lines dropped. Lengths are counted in
+/// characters, as `len` counts them. A width of 0 is the caller's error, as it is Python's.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    assert!(width > 0, "textwrap.wrap: invalid width 0 (must be > 0)");
+    let mut munged = String::with_capacity(text.len());
+    let mut column = 0usize;
+    for c in text.chars() {
+        match c {
+            '\t' => {
+                let pad = 8 - column % 8;
+                munged.extend(std::iter::repeat(' ').take(pad));
+                column += pad;
+            }
+            '\n' | '\r' => {
+                munged.push(' ');
+                column = 0;
+            }
+            '\x0b' | '\x0c' => {
+                munged.push(' ');
+                column += 1;
+            }
+            c => {
+                munged.push(c);
+                column += 1;
+            }
+        }
+    }
+    let mut chunks: Vec<String> = Vec::new();
+    let mut at = 0;
+    for found in wordsep().finditer(&munged) {
+        chunks.push(munged[at..found.start()].to_string());
+        chunks.push(found.whole().to_string());
+        at = found.end();
+    }
+    chunks.push(munged[at..].to_string());
+    chunks.retain(|chunk| !chunk.is_empty());
+    wrap_chunks(chunks, width)
+}
+
+/// `TextWrapper.wordsep_re`, its verbose layout removed.
+fn wordsep() -> &'static crate::pyre::Re {
+    static WORDSEP: std::sync::OnceLock<crate::pyre::Re> = std::sync::OnceLock::new();
+    WORDSEP.get_or_init(|| {
+        let ws = r"[\t\n\x0b\x0c\r ]";
+        let nws = r"[^\t\n\x0b\x0c\r ]";
+        let wp = r#"[\w!"'&.,?]"#;
+        let lt = r"[^\d\W]";
+        let pattern = format!(
+            r"({ws}+|(?<={wp})-{{2,}}(?=\w)|{nws}+?(?:-(?:(?<={lt}{{2}}-)|(?<={lt}-{lt}-))(?={lt}-?{lt})|(?={ws}|\Z)|(?<={wp})(?=-{{2,}}\w)))"
+        );
+        crate::pyre::Re::new(&pattern, crate::pyre::NONE)
+    })
+}
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// `TextWrapper._wrap_chunks` with no indent and no line limit.
+fn wrap_chunks(mut chunks: Vec<String>, width: usize) -> Vec<String> {
+    let blank = |chunk: &str| strip(chunk).is_empty();
+    let mut lines: Vec<String> = Vec::new();
+    chunks.reverse();
+    while !chunks.is_empty() {
+        let mut line: Vec<String> = Vec::new();
+        let mut len = 0usize;
+        if !lines.is_empty() && chunks.last().is_some_and(|c| blank(c)) {
+            chunks.pop();
+        }
+        while let Some(next) = chunks.last() {
+            let n = chars(next);
+            if len + n > width {
+                break;
+            }
+            len += n;
+            line.extend(chunks.pop());
+        }
+        if chunks.last().is_some_and(|next| chars(next) > width) {
+            long_word(&mut chunks, &mut line, len, width);
+        }
+        if line.last().is_some_and(|c| blank(c)) {
+            line.pop();
+        }
+        if !line.is_empty() {
+            lines.push(line.concat());
+        }
+    }
+    lines
+}
+
+/// `TextWrapper._handle_long_word`: as much of the next chunk as fits, broken after its last
+/// hyphen that fits when non-hyphens come before it.
+fn long_word(chunks: &mut [String], line: &mut Vec<String>, len: usize, width: usize) {
+    let space_left = if width < 1 { 1 } else { width - len };
+    let Some(chunk) = chunks.last_mut() else {
+        return;
+    };
+    let letters: Vec<char> = chunk.chars().collect();
+    let mut end = space_left;
+    if letters.len() > space_left {
+        let hyphen = letters[..space_left].iter().rposition(|&c| c == '-');
+        if let Some(hyphen) = hyphen {
+            if hyphen > 0 && letters[..hyphen].iter().any(|&c| c != '-') {
+                end = hyphen + 1;
+            }
+        }
+    }
+    let end = end.min(letters.len());
+    line.push(letters[..end].iter().collect());
+    *chunk = letters[end..].iter().collect();
+}
+
 /// `hashlib.sha256(data).hexdigest()`.
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut out = String::with_capacity(64);
@@ -721,5 +837,27 @@ mod tests {
         ] {
             assert!(json_loads(data).is_err(), "{data:?}");
         }
+    }
+
+    #[test]
+    fn py_wrap_is_textwraps() {
+        assert_eq!(
+            wrap("Hold the tree to a rule that a long description states over more than one line of the help, so that it wraps where textwrap wraps it, hyphen-ated words and all.", 38),
+            [
+                "Hold the tree to a rule that a long",
+                "description states over more than one",
+                "line of the help, so that it wraps",
+                "where textwrap wraps it, hyphen-ated",
+                "words and all."
+            ]
+        );
+        assert_eq!(
+            wrap("goof-ball goof-ball", 7),
+            ["goof-", "ball", "goof-", "ball"]
+        );
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("a\tb  c", 80), ["a       b  c"]);
+        assert_eq!(wrap("   ", 10), Vec::<String>::new());
+        assert_eq!(wrap("x -- y", 3), ["x", "--", "y"]);
     }
 }
