@@ -3048,15 +3048,19 @@ fn a_site_that_allocates_once_a_window_reads_as_its_family_does() {
     );
 }
 
-/// The receive bound the sessions of the pipe's split test state for their links: past every
-/// frame of their handshake, their declarations and a short put, short of the frame of a put of
-/// `3 * SHORT_LINK_BOUND` bytes, which one batch of every build holds.
+/// The least receive bound a link holds, which the sessions of the pipe's bound test state for
+/// their links: the wider batch and its two-byte length, one whole frame of either kind and no
+/// more, so a frame queued unread leaves no room for the next.
 #[cfg(feature = "config-limits")]
-const SHORT_LINK_BOUND: usize = 512;
+fn least_link_bound() -> usize {
+    wz_session_core::caps::PICO_UNICAST_BATCH_BYTES
+        .max(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
+        + 2
+}
 
 #[cfg(feature = "config-limits")]
-unsafe fn short_link_bound(config: &mut wz_capi_pico::z_owned_config_t) {
-    let limits = std::ffi::CString::new(format!("APP_LINK_QUEUE_BYTES={SHORT_LINK_BOUND}"))
+unsafe fn least_link_bound_stated(config: &mut wz_capi_pico::z_owned_config_t) {
+    let limits = std::ffi::CString::new(format!("APP_LINK_QUEUE_BYTES={}", least_link_bound()))
         .expect("the statement has no NUL");
     assert_eq!(
         wz_capi_pico::zp_config_insert(
@@ -3069,16 +3073,15 @@ unsafe fn short_link_bound(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
-/// The pipe hands a stream's bytes to the other session as a program's transport must: a frame
-/// longer than the receiving link takes in one call goes over in shorter calls (zext/transport.h,
-/// THE RECEIVE BOUND), and the put whose frame it is crosses. The short put is the control: its
-/// frame goes in one call, as it did when the pipe handed every frame whole and a frame past the
-/// bound ended the link.
+/// Over links held to the least bound, a put longer than a batch crosses: its fragments go as
+/// whole frames, each filling the receiving link's queue, so the next is refused as full until
+/// the session has read the queue down and the pipe hands it in again (zext/transport.h, THE
+/// RECEIVE BOUND). The short put is the control: its frame goes in at once.
 #[cfg(feature = "config-limits")]
 #[test]
-fn a_frame_longer_than_the_receiving_links_bound_crosses_the_pipe() {
+fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
     unsafe {
-        let pair = Pair::open_shaped(true, short_link_bound);
+        let pair = Pair::open_shaped(true, least_link_bound_stated);
         let counts = &pair.counts;
         let heard = counts.heard.load(Ordering::SeqCst);
         let mut short = payload();
@@ -3089,9 +3092,16 @@ fn a_frame_longer_than_the_receiving_links_bound_crosses_the_pipe() {
         );
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put whose frame is within the receiving link's bound crosses"
+            "a put of one short frame crosses"
         );
-        let long = vec![0x5A_u8; 3 * SHORT_LINK_BOUND];
+        let bound = least_link_bound();
+        let length = (bound + bound / 2)
+            .min(wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_sub(BATCH_HEADROOM));
+        assert!(
+            length > bound,
+            "the build reassembles a put longer than one frame"
+        );
+        let long = vec![0x5A_u8; length];
         let mut bytes: z_owned_bytes_t = std::mem::zeroed();
         assert_eq!(
             z_bytes_copy_from_buf(&mut bytes, long.as_ptr(), long.len()),
@@ -3101,7 +3111,7 @@ fn a_frame_longer_than_the_receiving_links_bound_crosses_the_pipe() {
         assert_eq!(put(pair.dialler(), &mut bytes), Z_OK, "a long put is taken");
         assert!(
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put whose frame is past the receiving link's bound crosses in parts"
+            "a put of frames that each fill the receiving link's queue crosses"
         );
         let (balanced, dropped) = pair.close();
         assert!(balanced, "every closure the library was handed is dropped");

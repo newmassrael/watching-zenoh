@@ -3878,6 +3878,8 @@ def limit_spec_rust(lim: dict) -> list[str]:
     ty = "Quota" if bound else "usize"
     driven = f"Some(Driven::{camel(lim['driven'])})" if bound else "None"
     out = rust_doc(f"`{lid}`: {first_sentence(lim['help'])}", "")
+    if "derived" in lim:
+        out = derived_least_rust(lim) + out
     out += ["#[derive(Clone, Copy, Debug, PartialEq, Eq)]", f"pub struct {name};", "",
             f"impl LimitSpec for {name} {{", f"    type Value = {ty};",
             f"    const LIMIT: &'static str = {rust_word(lid)};",
@@ -3897,7 +3899,13 @@ def limit_spec_rust(lim: dict) -> list[str]:
         least, most = lim["range"]
         domain = (f"LimitDomain::of_parameter({least}, {most}, Self::CAPACITY, Self::DEFAULT, "
                   "DEFAULTS_ONLY)")
-    out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
+    if "derived" in lim:
+        # The floor the resolver holds a statement of the build to (`derive_limits`), held to a
+        # statement of a session as well: one under it is outside the domain. Laid out as rustfmt
+        # lays out a chain whose first link fills the line.
+        out += [f"    const DOMAIN: LimitDomain = {domain}", f"        .at_least({lid}_LEAST);"]
+    else:
+        out += rust_assoc_const("DOMAIN", "LimitDomain", domain)
     out += rust_assoc_const("DEFAULT", ty, limit_default_rust(lim))
     out += ["}", ""]
     # An associated constant is evaluated only where it is used, so the domain's own refusal of a
@@ -3912,6 +3920,19 @@ def limit_spec_rust(lim: dict) -> list[str]:
     if bound:
         held.append("/// A table the bound limits keeps it so, and asks it [`Limited::admits`].")
     return out + held + alias_lines
+
+
+def derived_least_rust(lim: dict) -> list[str]:
+    """The floor of a derived limit (`[limit.derived]`) as the build's values make it, the const
+    its domain is held to (`LimitDomain::at_least`)."""
+    rule = lim["derived"]
+    named = " and ".join(f"`{source}`" for source in rule["max_of"])
+    doc = textwrap.wrap(f"The least `{lim['id']}` holds: the widest of {named}, plus {rule['plus']}.",
+                        width=RUST_MAX_WIDTH - 4, break_long_words=False, break_on_hyphens=False)
+    return ([f"/// {line}" for line in doc]
+            + [f"const {lim['id']}_LEAST: usize = crate::limit_binding::widest_plus(", "    &["]
+            + [f"        caps::{source}," for source in rule["max_of"]]
+            + ["    ],", f"    {rule['plus']},", ");", ""])
 
 
 def camel_limit(lid: str) -> str:
@@ -7983,6 +8004,14 @@ def cmd_selftest() -> int:
            all(f"const _: () = assert!(\n    QUEUE >= {s}.saturating_add(2),\n" in derived_rust
                for s in ("BATCH_A", "BATCH_B"))
            and "assert!" not in emit_rust_limits({"limits": [batch_a, batch_b]}))
+    derived_spec = "\n".join(limit_spec_rust(queue))
+    expect("a derived limit's domain refuses a statement under the floor the build's values of "
+           "what it is derived from make",
+           "const QUEUE_LEAST: usize = crate::limit_binding::widest_plus(\n    &[\n"
+           "        caps::BATCH_A,\n        caps::BATCH_B,\n    ],\n    2,\n);\n" in derived_spec
+           and "    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, "
+           "Self::DEFAULT, DEFAULTS_ONLY)\n        .at_least(QUEUE_LEAST);\n" in derived_spec
+           and "_LEAST" not in "\n".join(limit_spec_rust(batch_a)))
 
     def derivation_problems(**rule: object) -> list[str]:
         return validate_limit_derivations({"limit": [batch_a, batch_b, {
