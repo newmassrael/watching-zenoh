@@ -5261,6 +5261,9 @@ impl<P: Storage> InterestSide<P> {
 
     /// Drop the rows and the staging, in place.
     fn forget(&mut self, keys: &P::Keys) {
+        // The rows the keys lend are kept interests', which a build without them has none of.
+        #[cfg(not(feature = "interest-future"))]
+        let _ = keys;
         #[cfg(feature = "interest-future")]
         Self::rows_mut(&mut self.rows, keys).clear();
         self.staged.rows().clear();
@@ -5872,6 +5875,9 @@ impl<P: Storage> SubscriberPeer<P> {
         subs: &'a L,
         item: &SubInterestReply,
     ) -> Option<(u64, &'a str)> {
+        // Only an aggregate reply resolves through the kept rows the keys lend.
+        #[cfg(not(feature = "interest-future"))]
+        let _ = keys;
         match item {
             #[cfg(feature = "interest-future")]
             SubInterestReply::Aggregate { interest_id } => self
