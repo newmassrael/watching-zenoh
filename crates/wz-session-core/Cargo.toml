@@ -199,6 +199,20 @@ south-subregions = ["alloc", "handshake-regions"]
 # name is on.
 handshake-regions = []
 
+# `lease-expiry-close`: a session whose peer's lease expired tells the peer so with a
+# Close(EXPIRED) before it lets the link go, as zenoh-pico's lease task does
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`).
+# Off, the lease's expiry ends the link as a loss of it, with nothing on the wire, as zenoh's
+# receive task does: it returns an error at the expiry and the link is deleted unannounced
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`).
+# Either way the session leaves `Established` through the same exit, its lease and keep-alive
+# stopped. Read by the session machine (`sources/session/session_fsm_unicast.scxml`) and the
+# proposed transport chart; off by default, as in zenoh's and zenoh-c's builds of the session
+# core, and turned on by the ABI crates through their capability of the same name
+# (deploy/wz-config.toml), which the zenoh-pico preset selects and the zenoh presets do not.
+lease-expiry-close = []
+
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33, `ext_body_rules`): an entry of the reserved encoding refused, a timestamp
 # stack read, a zid held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255

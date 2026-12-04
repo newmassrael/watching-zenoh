@@ -1,0 +1,61 @@
+{
+  "v": 1,
+  "implementations": [
+    {
+      "seam": "sources/session/proposed/transport_seam.scxml",
+      "lane": "rust",
+      "crate": "crates/wz-session-core",
+      "type": "TransportRowBody",
+      "file": "crates/wz-session-core/src/seams/transport_body.rs",
+      "interface": "crate::seams::transport_generated::transport_seam",
+      "limits": {
+        "frame_max": 2048
+      },
+      "mutants": [
+        {
+          "breaks": "an InitAck goes out without its A flag, so the peer reads an InitSyn",
+          "from": "world.encode(T_MID_INIT, true)",
+          "to": "world.encode(T_MID_INIT, false)"
+        },
+        {
+          "breaks": "a frame the link dropped is answered sent, so the handshake goes on unanswered",
+          "from": "Ok(result) => result,",
+          "to": "Ok(_) => TxResult::Sent,"
+        },
+        {
+          "breaks": "a released link is still held, so the row sends on a link it let go",
+          "from": "        world.release();\n        self.open = false;\n",
+          "to": "        world.release();\n"
+        },
+        {
+          "breaks": "the Close carries another reason than the one the machine chose",
+          "from": "world.encode_close(reason)",
+          "to": "world.encode_close(0)"
+        }
+      ]
+    },
+    {
+      "seam": "sources/session/proposed/session_seam.scxml",
+      "lane": "rust",
+      "crate": "crates/wz-session-core",
+      "type": "SessionRowBody",
+      "file": "crates/wz-session-core/src/seams/session_body.rs",
+      "interface": "crate::seams::session_generated::session_seam",
+      "mutants": [
+        {
+          "breaks": "the face stays up after the row left Established",
+          "from": "self.up = false;",
+          "to": "self.up = true;"
+        },
+        {
+          "breaks": "a lost member stays admitted after its loss was told",
+          "from": "self.member = false;",
+          "to": "self.member = true;"
+        }
+      ]
+    }
+  ],
+  "statecharts": [
+    "sources/session/proposed/transport.scxml"
+  ]
+}

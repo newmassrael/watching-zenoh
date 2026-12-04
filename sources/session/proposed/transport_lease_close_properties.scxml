@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  How the transport leaves Established, and the reason its Close carries, as the zenoh-pico
+  presets build it (lease-expiry-close on): an expired lease is told to the peer with a Close
+  carrying EXPIRED. Judged within transport_lease_close_exploration.scxml; what holds under every
+  preset is transport_properties.scxml, whose assumptions and form this document shares, and the
+  zenoh presets' setting is transport_lease_silent_properties.scxml.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0" sce:kind="properties" name="transport_lease_close_properties">
+  <sce:machine src="transport.scxml"/>
+  <sce:assume>
+    <sce:arrival when="settled"/>
+  </sce:assume>
+  <sce:guarantee>
+    <!-- TR-ESTABLISHED-EXIT.
+         An established row leaves only by a close it sends (asked by its session or its owner, a
+         framing error, or its lease expiring), a close it receives, the link lost or the link
+         unable to carry more; a close it decides itself goes through Closing, which sends the
+         Close, and a close received or a lost link lets go of the link without one.
+         Upstream sends the Close on every link before it deletes the transport,
+         `io/zenoh-transport/src/unicast/universal/transport.rs` @ `p.push_transport_message(msg, Priority::Background);`,
+         deletes it on a Close received without answering,
+         `io/zenoh-transport/src/unicast/universal/rx.rs` @ `fn handle_close(&self, link: &Link, _reason: u8, session: bool)`,
+         and drops a link whose reader failed or expired,
+         `io/zenoh-transport/src/unicast/universal/link.rs` @ `tracing::debug!("RX task failed: {}", e);`.
+         The expired lease sends a Close as zenoh-pico's lease task does,
+         `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`.
+         Broken by: the transition session.close of Established taken out, and the condition of
+         the lease.check of Established that re-arms the lease made true. -->
+    <sce:step req="TR-ESTABLISHED-EXIT"
+               cond="(!previous(In('Established')) || In('Established')
+                     || _event.name == 'session.close' || _event.name == 'link.close'
+                     || _event.name == 'framing.error' || _event.name == 'lease.check'
+                     || _event.name == 'peer.close' || _event.name == 'link.lost'
+                     || _event.name == 'tx.congestion.exhaust') &amp;&amp; (!(previous(In('Established'))
+                     &amp;&amp; (_event.name == 'session.close' || _event.name == 'link.close'
+                     || _event.name == 'framing.error' || _event.name == 'lease.check'))
+                     || In('Closing')) &amp;&amp; (!(previous(In('Established'))
+                     &amp;&amp; (_event.name == 'peer.close' || _event.name == 'link.lost'
+                     || _event.name == 'tx.congestion.exhaust')) || In('Released') || In('Departing'))"/>
+    <!-- TR-CLOSE-REASON.
+         Each way into Closing writes the one reason the Close carries: expired for the lease,
+         invalid for a framing error or a node at its count of sessions, connection to self for a
+         dial to this node, max links for a peer at its count of links, generic for every other.
+         An expired lease closes with EXPIRED as zenoh-pico does,
+         `vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`,
+         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const EXPIRED: u8 = 0x05;`.
+         The values are the wire values,
+         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const GENERIC: u8 = 0x00;`,
+         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const INVALID: u8 = 0x02;`,
+         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const MAX_LINKS: u8 = 0x04;`,
+         `commons/zenoh-protocol/src/transport/close.rs` @ `pub const CONNECTION_TO_SELF: u8 = 0x07;`.
+         An invalid message closes with INVALID as upstream accepts,
+         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.map_err(|e| (e, Some(close::reason::INVALID)))?;`,
+         and each refused admission closes as upstream refuses it: a dial to this node itself,
+         `io/zenoh-transport/src/unicast/manager.rs` @ `close::reason::CONNECTION_TO_SELF,`,
+         a node at its count of sessions, with INVALID and not MAX_SESSIONS,
+         `io/zenoh-transport/src/unicast/manager.rs` @ `"Max transports reached ({}). Denying new transport with peer: {}",`,
+         a peer at its count of links,
+         `io/zenoh-transport/src/unicast/universal/transport.rs` @ `return Err((e.into(), l, asl, close::reason::MAX_LINKS));`,
+         and credentials the user-password authentication refuses, with GENERIC,
+         `io/zenoh-transport/src/unicast/establishment/accept.rs` @ `.recv_open_syn((&mut state.link.ext_auth, open_syn.ext_auth))`.
+         Broken by: the value lease.check of Established writes to close_reason changed, and the
+         value admission.to_self of SentInitAck writes to close_reason changed. -->
+    <sce:step req="TR-CLOSE-REASON"
+               cond="!In('Closing') || previous(In('Closing'))
+                     || (_event.name == 'lease.check' &amp;&amp; close_reason == 5)
+                     || (_event.name == 'framing.error' &amp;&amp; close_reason == 2)
+                     || (_event.name == 'admission.to_self' &amp;&amp; close_reason == 7)
+                     || (_event.name == 'admission.session_cap' &amp;&amp; close_reason == 2)
+                     || (_event.name == 'admission.link_cap' &amp;&amp; close_reason == 4)
+                     || (_event.name != 'lease.check' &amp;&amp; _event.name != 'framing.error'
+                     &amp;&amp; _event.name != 'admission.to_self' &amp;&amp; _event.name != 'admission.session_cap'
+                     &amp;&amp; _event.name != 'admission.link_cap' &amp;&amp; close_reason == 0)"/>
+  </sce:guarantee>
+</scxml>

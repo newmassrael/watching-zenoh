@@ -34,6 +34,7 @@ use wz_runtime_tokio::session_glue::{
     LeaseCheckOutcome, SessionActionsBinding, SessionLinkActions,
 };
 use wz_runtime_tokio_test_support::{fixture_session_init_params, NoopOutboundDriver};
+use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
 
 fn fresh_setup() -> (
     Arc<SessionLinkActions>,
@@ -45,6 +46,16 @@ fn fresh_setup() -> (
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     (actions, engine)
+}
+
+/// What an expired lease leaves an established session in: Closing where the session core tells the
+/// peer of the expiry (`lease-expiry-close`), and ended, as a lost link ends it, elsewhere.
+fn assert_ended_by_the_lease(engine: &SessionFsmUnicastMachine<SessionActionsBinding>) {
+    if LEASE_EXPIRY_CLOSES {
+        assert_eq!(engine.get_current_state(), S::Closing);
+    } else {
+        assert!(engine.is_in_final_state());
+    }
 }
 
 fn drive_to_established(engine: &mut SessionFsmUnicastMachine<SessionActionsBinding>) {
@@ -177,16 +188,27 @@ fn r84_expired_via_established_baseline_alone() {
          (pre-R84 this was NoBaseline indefinitely — wire-spec gap); \
          got {outcome:?}"
     );
-    assert_eq!(
-        engine.get_current_state(),
-        S::Closing,
-        "Expired via established_at must drive Established -> Closing"
-    );
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Expired),
-        "Closing.onentry must set close_reason=Expired"
-    );
+    // The expiry is told to the peer only where the session core does so (`lease-expiry-close`,
+    // zenoh-pico's lease task); elsewhere it ends the session as a lost link does, as zenoh's
+    // receive task ends the link.
+    if LEASE_EXPIRY_CLOSES {
+        assert_eq!(
+            engine.get_current_state(),
+            S::Closing,
+            "Expired via established_at must drive Established -> Closing"
+        );
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Expired),
+            "Closing.onentry must set close_reason=Expired"
+        );
+    } else {
+        assert!(
+            engine.is_in_final_state(),
+            "Expired via established_at must end the session as a lost link does"
+        );
+        assert_eq!(actions.close_reason(), None, "and stage no reason");
+    }
 }
 
 // ── R84 Scenario C: both slots populated; the more recent stamp wins
@@ -279,21 +301,30 @@ fn r77_expired_drives_established_to_closing() {
         LeaseCheckOutcome::Expired,
         "20s >= 10s lease must surface Expired; got {outcome:?}"
     );
-    assert_eq!(
-        engine.get_current_state(),
-        S::Closing,
-        "Expired must drive Established -> Closing via lease.expired"
-    );
     let trace = actions.trace_snapshot();
-    assert_eq!(
-        actions.close_reason(),
-        Some(CloseReason::Expired),
-        "Closing.onentry must set close_reason=Expired"
-    );
-    assert_eq!(
-        trace.send_close_frame_with_reason, 1,
-        "Closing.onentry must dispatch send_close_frame_with_reason"
-    );
+    if LEASE_EXPIRY_CLOSES {
+        assert_eq!(
+            engine.get_current_state(),
+            S::Closing,
+            "Expired must drive Established -> Closing via lease.expired"
+        );
+        assert_eq!(
+            actions.close_reason(),
+            Some(CloseReason::Expired),
+            "Closing.onentry must set close_reason=Expired"
+        );
+        assert_eq!(
+            trace.send_close_frame_with_reason, 1,
+            "Closing.onentry must dispatch send_close_frame_with_reason"
+        );
+    } else {
+        assert!(
+            engine.is_in_final_state(),
+            "Expired must end the session as a lost link does"
+        );
+        assert_eq!(actions.close_reason(), None, "with no reason staged");
+        assert_eq!(trace.send_close_frame_with_reason, 0, "and no Close sent");
+    }
     assert_eq!(
         trace.stop_keepalive_worker, 1,
         "Established.onexit must stop the keepalive worker"
@@ -334,7 +365,7 @@ fn r77_expired_at_exact_lease_boundary() {
         LeaseCheckOutcome::Expired,
         "exact lease boundary must surface Expired (>= comparator)"
     );
-    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_ended_by_the_lease(&engine);
 }
 
 // ── R311kv: the governing window is min(local, peer-advertised) —
@@ -360,7 +391,7 @@ fn r311kv_shorter_peer_lease_governs_deadline() {
         LeaseCheckOutcome::Expired,
         "the peer's 2s advertisement governs, not the local 10s"
     );
-    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_ended_by_the_lease(&engine);
 }
 
 // ── R311kv: a peer advertising LONGER than the local window cannot
@@ -383,7 +414,7 @@ fn r311kv_local_cap_bounds_longer_peer_lease() {
         LeaseCheckOutcome::Expired,
         "local 10s cap bounds the peer's 60s advertisement"
     );
-    assert_eq!(engine.get_current_state(), S::Closing);
+    assert_ended_by_the_lease(&engine);
 }
 
 // ── R311la: any-RX lease baseline (zenoh-pico `_received` parity,

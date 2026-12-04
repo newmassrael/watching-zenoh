@@ -16,7 +16,8 @@
 //        Opening -> init_ack.timeout -> Closing (reason=Generic)
 //        Opening -> open_ack.timeout -> Closing (reason=Generic)
 //        Opening -> framing.error -> Closing (reason=Invalid)
-//        Established -> lease.expired -> Closing (reason=Expired)
+//        Established -> lease.expired -> Closing (reason=Expired) where the
+//          session core tells the peer (`lease-expiry-close`), Closed elsewhere
 //        Established -> framing.error -> Closing (reason=Invalid)
 //        Established -> tx.congestion.exhaust -> Closed (no Close frame)
 //        Established -> peer.close -> Closed (direct)
@@ -179,19 +180,28 @@ fn r61_opening_open_ack_timeout_to_closing() {
     assert_eq!(actions.close_reason(), Some(CloseReason::Generic));
 }
 
-// ── 7. Established -> lease.expired -> Closing (Expired)
+// ── 7. Established -> lease.expired -> Closing (Expired) where the session
+// core tells the peer of the expiry (`lease-expiry-close`, zenoh-pico's lease
+// task), and -> Closed with no Close elsewhere (zenoh's receive task).
 // R311fr — asserts stop_keepalive_worker == 1 at Established.onexit;
 // that action only exists when transport-keepalive is on.
 #[cfg(feature = "transport-keepalive")]
 #[test]
 fn r61_established_lease_expired_to_closing_expired() {
+    use wz_session_core::close_reason::LEASE_EXPIRY_CLOSES;
     let (actions, mut engine) = fresh_engine();
     drive_to_established(&mut engine);
     engine.process_event(E::LeaseExpired);
-    assert_eq!(engine.get_current_state(), S::Closing);
     let t = actions.trace_snapshot();
-    assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
-    assert_eq!(t.send_close_frame_with_reason, 1);
+    if LEASE_EXPIRY_CLOSES {
+        assert_eq!(engine.get_current_state(), S::Closing);
+        assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
+        assert_eq!(t.send_close_frame_with_reason, 1);
+    } else {
+        assert!(engine.is_in_final_state());
+        assert_eq!(actions.close_reason(), None);
+        assert_eq!(t.send_close_frame_with_reason, 0);
+    }
     // Established.onexit ran, and stopped both duties.
     assert_eq!(t.stop_keepalive_worker, 1);
     assert_eq!(t.stop_lease_monitor, 1);

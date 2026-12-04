@@ -804,7 +804,9 @@ Established
   │   ├─Keepalive region (timer kind, reset on any msg)
   │   ├─RX dispatch region
   │   └─TX scheduling region
-  └─on Close received OR lease.expired → Closing
+  ├─on Close received → Closing
+  └─on lease.expired → Closing with EXPIRED (lease-expiry-close, the
+    zenoh-pico presets), else Closed with nothing on the wire (zenoh)
 
 Closing → Closed
 ```
