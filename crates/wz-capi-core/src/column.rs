@@ -25,6 +25,8 @@ use wz_capi_port::column::{Column, ColumnHold, ColumnLife, Entry, Finisher};
 use wz_capi_port::EntityRow;
 use wz_platform::os;
 
+use crate::deliveries::Deliveries;
+
 /// One column: the machine, the lock its walks are made under, the thread that holds it, and the
 /// engine's hold of its place, let go of as the last count of the column goes.
 struct Held {
@@ -33,6 +35,9 @@ struct Held {
     /// The word of the thread that holds `lock`, or 0.
     holder: AtomicUsize,
     hold: ColumnHold,
+    /// The deliveries of the engine whose column it is: each hand-out runs as one of them, as it
+    /// calls the program's callbacks, so a wait of that engine made inside it reads it as such.
+    deliveries: Deliveries,
     /// Said once the hold above went, which ran the place's let-go: the last field, so it is
     /// dropped after the hold ([`join_detached`]).
     gone: LetGoneOnDrop,
@@ -102,10 +107,12 @@ impl Held {
         // SAFETY: the column's walks are made one at a time, under its lock or inside this
         // thread's hold of it, and the column stands while the table or a walk holds it.
         unsafe { self.column.walk(entry, now_ms) };
-        // SAFETY: no lock of the session is held, and the column's walks and hand-outs are made
-        // one at a time under its lock, save one from inside this hand-out on this thread; `lent`
-        // is the sample of the walk just made.
-        unsafe { self.column.hand_out(lent) };
+        self.deliveries.within(|| {
+            // SAFETY: no lock of the session is held, and the column's walks and hand-outs are
+            // made one at a time under its lock, save one from inside this hand-out on this thread;
+            // `lent` is the sample of the walk just made.
+            unsafe { self.column.hand_out(lent) }
+        });
     }
 }
 
@@ -144,7 +151,8 @@ fn columns() -> MutexGuard<'static, Vec<Named>> {
     COLUMNS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Hold `column` as the machine of the subscriber `row` of the engine at `engine`, the engine's
+/// Hold `column` as the machine of the subscriber `row` of the engine at `engine`, whose
+/// deliveries `deliveries` are, each hand-out of it made as one of them, the engine's
 /// first hold of its place taken on `life` and let go of once the row's callback, every reach held
 /// with it and every walk have let the column go. `keep` lets the column go with the row's
 /// callback, after its last call, and answers whether it did: `false` for a row whose callback was
@@ -153,8 +161,9 @@ fn columns() -> MutexGuard<'static, Vec<Named>> {
 ///
 /// # Safety
 /// As `SessionEngine::attach_column`'s, for `column` and `life`.
-pub unsafe fn attach(
+pub(crate) unsafe fn attach(
     engine: *const (),
+    deliveries: Deliveries,
     row: EntityRow,
     column: Column,
     life: NonNull<ColumnLife>,
@@ -174,6 +183,7 @@ pub unsafe fn attach(
         holder: AtomicUsize::new(0),
         // SAFETY: the caller's: no hold of the place was taken, and nothing else reaches it yet.
         hold: unsafe { ColumnLife::first_hold(life, Finisher::at_once()) },
+        deliveries,
         gone: LetGoneOnDrop(Arc::new(AtomicBool::new(false))),
     });
     let kept: Arc<dyn Send + Sync> = Arc::<Held>::clone(&held);
@@ -347,6 +357,7 @@ mod tests {
     use core::ffi::c_void;
     use core::ptr::NonNull;
     use std::sync::atomic::AtomicU64;
+    use wz_capi_port::EngineDeliveries;
     use wz_session_core::sample::Sample;
     use wz_session_core::sink::SampleRef;
 
@@ -474,7 +485,16 @@ mod tests {
         let (let_go, _) = counted_life();
         let release = Release::default();
         // SAFETY: the machine and the let-go are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, let_go, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                let_go,
+                keep_in(&release),
+            )
+        });
         walk(
             engine as *const (),
             row,
@@ -546,11 +566,29 @@ mod tests {
         let (let_go, runs) = counted_life();
         let release = Release::default();
         // SAFETY: the machine and the let-goes are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, let_go, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                let_go,
+                keep_in(&release),
+            )
+        });
         let (second, second_runs) = counted_life();
         let other = Release::default();
         // SAFETY: as above.
-        let refused = unsafe { attach(engine as *const (), row, column, second, keep_in(&other)) };
+        let refused = unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                second,
+                keep_in(&other),
+            )
+        };
         assert!(!refused, "one column a row");
         assert_eq!(
             second_runs.load(Ordering::SeqCst),
@@ -575,7 +613,16 @@ mod tests {
         let other_row = EntityRow::by_id(7);
         let (gone, gone_runs) = counted_life();
         // SAFETY: as above.
-        let refused = unsafe { attach(engine as *const (), other_row, column, gone, |_| false) };
+        let refused = unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                other_row,
+                column,
+                gone,
+                |_| false,
+            )
+        };
         assert!(!refused, "a row whose callback went holds no column");
         assert_eq!(
             gone_runs.load(Ordering::SeqCst),
@@ -647,7 +694,16 @@ mod tests {
         let (life, runs) = counted_life();
         let release = Release::default();
         // SAFETY: the machine and the life are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, life, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                life,
+                keep_in(&release),
+            )
+        });
         // SAFETY: `now_seventy` reads nothing, from any thread.
         let router = unsafe { Router::new(engine as *const (), now_seventy) };
         let side = router.subscriber_sink(SubscriberSink::column(row, Side::Heartbeat));
@@ -715,7 +771,16 @@ mod tests {
         let (life, runs) = counted_life();
         let release = Release::default();
         // SAFETY: the machine and the life are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, life, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                life,
+                keep_in(&release),
+            )
+        });
         let threads = 8;
         let holds: Vec<_> = (0..threads)
             .map(|_| held_by(column.at()).expect("the column stands at its place"))
@@ -770,7 +835,16 @@ mod tests {
         let _ = END_RUNS.set(runs);
         let release = Release::default();
         // SAFETY: the machine and the life are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, life, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                life,
+                keep_in(&release),
+            )
+        });
         // SAFETY: neither function reads the owner, which is the column's place.
         let callback = unsafe {
             wz_capi_port::ReplyCallback::of_owner(
@@ -822,7 +896,16 @@ mod tests {
         let _ = TICK_RUNS.set(runs);
         let release = Release::default();
         // SAFETY: the machine and the life are leaked.
-        assert!(unsafe { attach(engine as *const (), row, column, life, keep_in(&release)) });
+        assert!(unsafe {
+            attach(
+                engine as *const (),
+                Deliveries::new(),
+                row,
+                column,
+                life,
+                keep_in(&release),
+            )
+        });
         // SAFETY: the job reads no owner, which is the column's place.
         let tick = unsafe { wz_capi_port::Tick::of_owner(tick_reads_runs, column.at().cast_mut()) };
         let job = crate::held_job::HeldJob::of(tick);
@@ -834,5 +917,103 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), 0, "the job still holds it");
         drop(job);
         assert_eq!(runs.load(Ordering::SeqCst), 1, "and it went with the job");
+    }
+
+    /// What a hand-out of [`a_columns_hand_out_is_a_delivery_of_its_engine_alone`] reads: the
+    /// deliveries of its own engine and of another, what each hand-out saw of them, and the column
+    /// of the other engine a hand-out walks from inside itself, once.
+    struct Seen {
+        mine: Deliveries,
+        other: Deliveries,
+        saw: Mutex<Vec<(bool, bool)>>,
+        nested: Mutex<Option<(usize, EntityRow)>>,
+    }
+
+    unsafe fn walk_seen(_at: *mut c_void, _entry: Entry<'_>, _now_ms: u64) {}
+
+    unsafe fn hand_seen(at: *mut c_void, _lent: Option<&SampleRef<'_>>) {
+        // SAFETY: the column's place is a `Seen` the test leaked.
+        let seen = unsafe { &*at.cast::<Seen>() };
+        seen.saw
+            .lock()
+            .unwrap()
+            .push((seen.mine.delivers_here(), seen.other.delivers_here()));
+        let nested = seen.nested.lock().unwrap().take();
+        if let Some((engine, row)) = nested {
+            walk(engine as *const (), row, Entry::GetEnd { tag: 1 }, || 0);
+        }
+    }
+
+    /// A column's hand-out runs as a delivery of the engine whose column it is, and of no other
+    /// engine: a walk made on a thread that delivers for none hands out inside its own engine's
+    /// delivery alone, and the column of another engine walked from inside that hand-out hands out
+    /// inside both. Both end with the hand-out. Turned red by a hand-out made outside its engine's
+    /// mark (`Held::walk`), whose miss callbacks an undeclaration of that engine would then wait
+    /// for from inside one of them.
+    #[test]
+    fn a_columns_hand_out_is_a_delivery_of_its_engine_alone() {
+        let (first, second) = (Deliveries::new(), Deliveries::new());
+        let (first_engine, second_engine) = (0x5a0usize, 0x5b0usize);
+        let row = EntityRow::by_id(9);
+        let outer: &'static Seen = Box::leak(Box::new(Seen {
+            mine: first,
+            other: second,
+            saw: Mutex::default(),
+            nested: Mutex::new(Some((second_engine, row))),
+        }));
+        let inner: &'static Seen = Box::leak(Box::new(Seen {
+            mine: second,
+            other: first,
+            saw: Mutex::default(),
+            nested: Mutex::new(None),
+        }));
+        let (first_release, second_release) = (Release::default(), Release::default());
+        for (engine, deliveries, seen, release) in [
+            (first_engine, first, outer, &first_release),
+            (second_engine, second, inner, &second_release),
+        ] {
+            // SAFETY: the `Seen` is leaked and read through shared borrows.
+            let column =
+                unsafe { Column::new(NonNull::from(seen).cast::<c_void>(), walk_seen, hand_seen) };
+            let (life, _) = counted_life();
+            // SAFETY: the machine and the let-go are leaked.
+            let attached = unsafe {
+                attach(
+                    engine as *const (),
+                    deliveries,
+                    row,
+                    column,
+                    life,
+                    keep_in(release),
+                )
+            };
+            assert!(attached);
+        }
+        assert!(
+            !first.delivers_here() && !second.delivers_here(),
+            "CONTROL: the test's thread delivers for neither"
+        );
+        walk(
+            first_engine as *const (),
+            row,
+            Entry::GetEnd { tag: 1 },
+            || 0,
+        );
+        assert_eq!(
+            *outer.saw.lock().unwrap(),
+            [(true, false)],
+            "the hand-out delivers for its own engine and not for another"
+        );
+        assert_eq!(
+            *inner.saw.lock().unwrap(),
+            [(true, true)],
+            "the other engine's hand-out inside it delivers for both"
+        );
+        assert!(
+            !first.delivers_here() && !second.delivers_here(),
+            "each delivery ended with its hand-out"
+        );
+        detach(first_engine as *const (), row);
+        detach(second_engine as *const (), row);
     }
 }

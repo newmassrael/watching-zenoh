@@ -1322,8 +1322,9 @@ unsafe fn let_go_adv_sample(context: *mut c_void) {
 }
 
 /// The scope the column's hand-outs call the program's miss callbacks in: inside one of the
-/// program's callbacks, as each of zenoh-pico's is, so an undeclare made from inside one does not
-/// wait for itself.
+/// program's callbacks, as each of zenoh-pico's is, for a question that names no session. Whether
+/// a retraction made inside one waits is its session's to say (`retract_for`): the engine runs
+/// the hand-out as one of its deliveries.
 fn in_callback_scope(tell: &mut dyn FnMut()) {
     crate::ffi::InCallback::run(tell);
 }
@@ -1660,9 +1661,9 @@ unsafe fn give_back_core(context: *mut c_void) {
 /// go of its sample callback after the last call; every miss listener it owns, background and
 /// handled, is retracted, as zenoh-pico clears its miss handlers at the undeclare; the release
 /// waits for the closures still running (pico's `_z_sync_group_wait`) unless it is made from
-/// inside a callback, where without `advanced-miss-self-retract` (the capability, or its policy
-/// on the session) it waits for the listener rows' lock as zenoh-pico's waits for its
-/// subscriber's; and the place goes back with the last of the handle, the listeners' handles and
+/// inside a callback of the subscriber's own session, where without `advanced-miss-self-retract`
+/// (the capability, or its policy on the session) it waits for the listener rows' lock as
+/// zenoh-pico's waits for its subscriber's; and the place goes back with the last of the handle, the listeners' handles and
 /// the closures. Answers what the undeclarations of its subscriptions found
 /// (`EngineSubscriber::undeclare`).
 ///
@@ -1672,10 +1673,7 @@ unsafe fn free_advanced_subscriber(state: *mut AdvSubState) -> wz_capi_port::Ret
     // The listeners first, while their subscription names them, with this release's wait: the
     // subscriber's own retraction of them after waits for none.
     if let (Some(rows), Some(owner)) = (listener_rows(state), owner_of(state)) {
-        #[cfg(feature = "advanced-miss-self-retract")]
-        rows.retract_owner(owner, !crate::ffi::InCallback::here());
-        #[cfg(not(feature = "advanced-miss-self-retract"))]
-        rows.retract_owner(owner);
+        rows.retract_owner_for(owner, EngineHold::as_ref(place_engine(state)));
     }
     // The undeclaration joins the engine's let-goes last, so the closures it let go of were
     // dropped when it returns.
@@ -1952,16 +1950,13 @@ pub unsafe extern "C" fn ze_undeclare_sample_miss_listener(
             let state = handle.cast::<AdvSubState>();
             // A live listener's handle is a keep of its subscriber's place parted into its word
             // (`KeptIn::into_place`), taken back once, here, and let go of after its row is
-            // retracted: outside a callback the retraction returns when no call runs its closure
-            // and its `drop(context)` has run, so the engine of the rows stands until then. A row
-            // its subscriber's undeclare retracted first is named by nothing now, and nothing
-            // happens.
+            // retracted: outside a callback of its session the retraction returns when no call
+            // runs its closure and its `drop(context)` has run, so the engine of the rows stands
+            // until then. A row its subscriber's undeclare retracted first is named by nothing
+            // now, and nothing happens.
             let kept = crate::object_slot::adopt_keep::<AdvSubState, AdvSubKept>(state);
             if let Some(rows) = listener_rows(state) {
-                #[cfg(feature = "advanced-miss-self-retract")]
-                rows.retract(row_of(row), !crate::ffi::InCallback::here());
-                #[cfg(not(feature = "advanced-miss-self-retract"))]
-                rows.retract(row_of(row));
+                rows.retract_for(row_of(row), EngineHold::as_ref(place_engine(state)));
             }
             drop(kept);
             (*listener)._this = ze_owned_sample_miss_listener_t::null_value();

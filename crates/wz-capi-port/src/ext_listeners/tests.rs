@@ -793,3 +793,181 @@ fn a_row_taken_again_as_its_last_call_leaves_stays_taken() {
     );
     assert!(rows.named(&rows.book.lock(), again).is_some());
 }
+
+/// The deliveries of one session as a test marks them: the threads inside one of its callbacks
+/// now, as an engine marks the threads that deliver for it.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[derive(Default)]
+struct Session(std::sync::Mutex<Vec<std::thread::ThreadId>>);
+
+#[cfg(feature = "ext-listeners-reentrant")]
+impl Session {
+    /// Run `f` as a callback of this session on the calling thread.
+    fn within<R>(&self, f: impl FnOnce() -> R) -> R {
+        let me = std::thread::current().id();
+        self.0.lock().unwrap().push(me);
+        let out = f();
+        let mut marks = self.0.lock().unwrap();
+        if let Some(at) = marks.iter().position(|thread| *thread == me) {
+            marks.swap_remove(at);
+        }
+        out
+    }
+}
+
+#[cfg(feature = "ext-listeners-reentrant")]
+impl EngineDeliveries for Session {
+    fn delivers_here(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .contains(&std::thread::current().id())
+    }
+}
+
+/// A call of a row of `rows` held at a gate on another thread inside a callback of `session`,
+/// as the session's hand-out calls its listeners: the call has entered when this returns, and goes
+/// on once the gate is opened or its opener dropped.
+#[cfg(feature = "ext-listeners-reentrant")]
+fn held_call<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    rows: &'s ExtListenerRows,
+    session: &'s Session,
+    owner: usize,
+    ended: &'s AtomicBool,
+) -> mpsc::Sender<()> {
+    let (enter, entered) = mpsc::channel::<()>();
+    let (open, gate) = mpsc::channel::<()>();
+    scope.spawn(move || {
+        session.within(|| {
+            rows.each(owner, &mut |_| {
+                enter.send(()).expect("the test waits for the call");
+                let _ = gate.recv();
+                ended.store(true, Ordering::SeqCst);
+            });
+        });
+    });
+    entered.recv().expect("the call entered");
+    open
+}
+
+/// A retraction made inside a callback of another session waits for the running call of the row
+/// it retracts and returns once the call ended and the callback's drop ran: a callback of one
+/// session is no delivery of another, so nothing below on the retracting thread's stack is the
+/// call it waits for.
+///
+/// # Control
+///
+/// A retraction that skips its wait inside a callback of any session (one mark for every session
+/// of the thread) returns while the call is held.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_retraction_inside_another_sessions_callback_waits_for_the_running_call() {
+    let rows = table(false);
+    let (listener, counts) = counted();
+    let Ok(row) = rows.insert(5, listener, 4) else {
+        panic!("a free row");
+    };
+    let (rows_session, other) = (Session::default(), Session::default());
+    let (ended, returned) = (AtomicBool::new(false), AtomicBool::new(false));
+    let (rows, rows_session, other, ended, returned) =
+        (&*rows, &rows_session, &other, &ended, &returned);
+    std::thread::scope(move |scope| {
+        let open = held_call(scope, rows, rows_session, 5, ended);
+        let retractor = scope.spawn(move || {
+            other.within(|| rows.retract_for(row, rows_session));
+            returned.store(true, Ordering::SeqCst);
+            (
+                ended.load(Ordering::SeqCst),
+                counts.drops.load(Ordering::SeqCst),
+            )
+        });
+        while rows.waiting() == 0 && !returned.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        assert!(
+            !returned.load(Ordering::SeqCst),
+            "the retraction returned while the call of its row was held"
+        );
+        open.send(()).expect("the call holds at its gate");
+        let (ended_first, drops) = retractor.join().expect("the retracting thread");
+        assert!(ended_first, "the retraction returned after the call ended");
+        assert_eq!(drops, 1, "and after the callback's drop");
+    });
+}
+
+/// A retraction made inside a call of a row of its own session returns at once, with no wait for
+/// the call below it on its own stack, and the row's callback goes as that call leaves.
+///
+/// # Control
+///
+/// A retraction that waits whatever session the thread delivers for waits for its own call and
+/// never returns.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_retraction_inside_its_own_sessions_call_does_not_wait_for_it() {
+    let rows = table(false);
+    let (listener, counts) = counted();
+    let Ok(row) = rows.insert(6, listener, 4) else {
+        panic!("a free row");
+    };
+    let session = Session::default();
+    session.within(|| {
+        rows.each(6, &mut |_| {
+            rows.retract_for(row, &session);
+            assert_eq!(
+                counts.drops.load(Ordering::SeqCst),
+                0,
+                "the call still reads its callback"
+            );
+        });
+    });
+    assert_eq!(
+        counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go as its call left"
+    );
+    assert_eq!(rows.declared(6), 0);
+}
+
+/// A thread inside a callback of the rows' session and, nested in it, one of another session
+/// delivers for both: a retraction made there returns at once while a call of the row runs on
+/// another thread, as one made in the outer callback alone would, and the row's callback goes with
+/// that call.
+///
+/// # Control
+///
+/// A mark that keeps only the innermost session of the thread reads the rows' session as not
+/// delivering there, and the retraction waits for the held call.
+#[cfg(feature = "ext-listeners-reentrant")]
+#[test]
+fn a_retraction_nested_in_another_sessions_callback_is_still_inside_its_own() {
+    let rows = table(false);
+    let (listener, counts) = counted();
+    let Ok(row) = rows.insert(7, listener, 4) else {
+        panic!("a free row");
+    };
+    let (rows_session, other) = (Session::default(), Session::default());
+    let ended = AtomicBool::new(false);
+    let (rows, rows_session, other, ended) = (&*rows, &rows_session, &other, &ended);
+    std::thread::scope(move |scope| {
+        let open = held_call(scope, rows, rows_session, 7, ended);
+        rows_session.within(|| other.within(|| rows.retract_for(row, rows_session)));
+        assert!(
+            !ended.load(Ordering::SeqCst),
+            "the retraction returned while the call was held"
+        );
+        assert_eq!(
+            counts.drops.load(Ordering::SeqCst),
+            0,
+            "the held call still reads its callback"
+        );
+        open.send(()).expect("the call holds at its gate");
+    });
+    assert_eq!(
+        counts.drops.load(Ordering::SeqCst),
+        1,
+        "let go as the held call left"
+    );
+    assert_eq!(rows.declared(7), 0);
+}

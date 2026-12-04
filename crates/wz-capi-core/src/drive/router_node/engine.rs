@@ -412,6 +412,14 @@ impl wz_capi_port::face_record::FaceFeed for RouterState {
     }
 }
 
+// Whether this thread is inside a callback of the node's session: the one mark its callbacks run
+// under.
+impl wz_capi_port::EngineDeliveries for RouterState {
+    fn delivers_here(&self) -> bool {
+        wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries)
+    }
+}
+
 impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
@@ -927,6 +935,7 @@ impl SessionEngine for RouterState {
         let attached = unsafe {
             crate::column::attach(
                 core::ptr::from_ref(self).cast(),
+                self.engine.deliveries,
                 row,
                 machine,
                 life,

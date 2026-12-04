@@ -289,6 +289,13 @@ impl Drop for AbiValue {
     }
 }
 
+// Whether this thread is inside a callback of the session: the one mark its callbacks run under.
+impl wz_capi_port::EngineDeliveries for SharedSession {
+    fn delivers_here(&self) -> bool {
+        wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries())
+    }
+}
+
 impl SessionEngine for SharedSession {
     fn is_closed(&self) -> bool {
         SharedSession::is_closed(self)
@@ -934,6 +941,7 @@ impl SessionEngine for SharedSession {
         let attached = unsafe {
             crate::column::attach(
                 core::ptr::from_ref(self).cast(),
+                self.deliveries(),
                 row,
                 machine,
                 life,

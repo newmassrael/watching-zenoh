@@ -352,6 +352,13 @@ impl wz_capi_port::Tickers for Script {
     }
 }
 
+// The script calls the subscriber from the test's own frames, which no wait of it waits under.
+impl wz_capi_port::EngineDeliveries for Script {
+    fn delivers_here(&self) -> bool {
+        false
+    }
+}
+
 impl SessionEngine for Script {
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
