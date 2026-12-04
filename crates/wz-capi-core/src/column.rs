@@ -285,6 +285,7 @@ mod tests {
     use core::ptr::NonNull;
     use std::sync::atomic::AtomicU64;
     use wz_session_core::sample::Sample;
+    use wz_session_core::sink::SampleRef;
 
     /// The let-go of a test's place: counts its runs in the counter it names.
     unsafe fn count_let_go(at: *mut c_void) {
