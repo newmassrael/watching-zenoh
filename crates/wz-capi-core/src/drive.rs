@@ -5424,7 +5424,7 @@ mod tests {
                 ..LinkRxConf::default()
             },
             accept: AcceptBounds::default(),
-            policy: SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: SessionLimits::BUILD,
             key_gate: OutboundKeyGate::AsHeld,
         };
@@ -5506,7 +5506,7 @@ mod tests {
             },
             rx: LinkRxConf::default(),
             accept: AcceptBounds::default(),
-            policy: SessionPolicy::defaults(),
+            policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
             limits: handed,
             key_gate: OutboundKeyGate::Canon,
         };
@@ -5889,7 +5889,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },
@@ -6053,7 +6055,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },
@@ -6154,7 +6158,9 @@ mod tests {
                         },
                         rx: LinkRxConf::default(),
                         accept: AcceptBounds::default(),
-                        policy: SessionPolicy::defaults(),
+                        policy: SessionPolicy::of_original(
+                            wz_session_core::policy::Original::ZenohC,
+                        ),
                         limits: SessionLimits::BUILD,
                         key_gate: OutboundKeyGate::Canon,
                     },

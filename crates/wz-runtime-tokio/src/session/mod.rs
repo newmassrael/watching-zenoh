@@ -3177,9 +3177,13 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
     /// `drain_local_fires_if_inline`, whose callers it shares.
     #[cfg(feature = "pubsub-allow-loop")]
     fn has_local_subscriber(&self, keyexpr: &str) -> bool {
-        // Nothing in this process can want it: answered without the observer's lock. A
-        // publisher with no subscriber of its own asks this once per message.
-        if self.local_live.load(core::sync::atomic::Ordering::Acquire) == 0 {
+        // A session whose `local-subscriber` policy is off delivers to none of its own, as
+        // zenoh-pico's default build; nothing in this process can want it either way when no
+        // subscriber is live, which is answered without the observer's lock. A publisher with no
+        // subscriber of its own asks this once per message.
+        if !self.policy.local_subscriber()
+            || self.local_live.load(core::sync::atomic::Ordering::Acquire) == 0
+        {
             return false;
         }
         R::with_mutex_mut(&self.observer, |observer| {
@@ -5075,7 +5079,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         payload: ShmHand<'_>,
         opts: &PublishOptions,
     ) -> usize {
-        if !opts.allowed_destination.allows_local() {
+        if !opts.allowed_destination.allows_local() || !self.policy.local_subscriber() {
             return 0;
         }
         let listened_to = R::with_mutex_mut(&self.observer, |o| {
@@ -6503,14 +6507,19 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
         #[cfg(feature = "query-get")]
         {
             let rid = Tp::alloc_request_id(&self.transport);
-            let allows_local = opts.allowed_destination.allows_local();
+            // A session whose `local-queryable` policy is off asks none of its own queryables, as
+            // zenoh-pico's default build.
+            let allows_local =
+                opts.allowed_destination.allows_local() && self.policy.local_queryable();
             // One final per peer the transport reaches, plus the loopback's: a unicast session
             // reaches one peer, a group the members it holds now.
             let remote_targets = Tp::remote_query_targets(&self.transport);
             // A query with no peer to reach sends nothing: a group with no member, or one the
             // session was never told the membership of.
             let allows_remote = opts.allowed_destination.allows_remote() && remote_targets > 0;
-            let expected_finals = opts.expected_finals(remote_targets);
+            let expected_finals = opts
+                .remote_finals(remote_targets)
+                .saturating_add(u32::from(allows_local));
             // And one that reaches nobody at all is over at once, on the caller's thread, as
             // pico finishes it (`vendor/zenoh-pico/src/net/primitives.c` @
             // `_z_drop_handler_execute(dropper, arg);`): nothing is registered, and the final

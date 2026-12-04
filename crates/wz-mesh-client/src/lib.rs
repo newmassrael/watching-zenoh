@@ -295,9 +295,10 @@ fn run(
 
 /// The snapshot a client's sessions are made with. The client opens its sessions from a
 /// configuration of its own, so it is their creator, and this is where it resolves the snapshot:
-/// the build defaults until it reads a run-time document.
+/// zenoh's own values, the client being a zenoh client on this runtime's zenoh API, until it reads
+/// a run-time document.
 fn resolve_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+    SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh)
 }
 
 /// The parameters a client opens a session with: the shape the watching-zenoh demo opens its client

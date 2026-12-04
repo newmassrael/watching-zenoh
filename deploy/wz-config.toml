@@ -1422,31 +1422,38 @@ default = "off"
 implies = ["queryable", "unstable-api"]
 help = "pico's admin space: zp_start_admin_space, zp_stop_admin_space and the @/<zid>/pico/** documents."
 
-# pico's session-local delivery (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`, both
-# off upstream). On, a session's own put reaches its own subscribers, and its own get its own
-# queryables, inside the call and on the caller's thread as pico delivers them; the option
-# structs gain `allowed_origin` and `allowed_destination`, so the layouts differ from the
-# default arm's; and a publisher's or querier's write filter and matching status count the
-# session's own entities.
+# Session-local delivery: a session's own put reaches its own subscribers, and its own get its own
+# queryables, inside the call and on the caller's thread, and a publisher's or querier's write
+# filter and matching status count the session's own entities. zenoh's session delivers them in a
+# default build (`zenoh/src/api/session.rs` @
+# `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), a
+# destination admitting both by default (`zenoh/src/api/sample.rs` @
+# `/// Request / serve data to both local and remote entities`), and zenoh-c's session is zenoh's.
+# zenoh-pico's switches (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) are off
+# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`, so
+# the pico ABI's layouts differ from its default arm's and that ABI leaves them off unless named.
+# Either engine runs the delivery only where the session's policy of the same name is on.
 [[capability]]
 id = "local-subscriber"
 kconfig = "WZ_CAP_LOCAL_SUBSCRIBER"
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-default = "off"
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
-help = "pico's session-local subscriptions: a session's own put reaches its own subscribers."
+help = "Session-local subscriptions: a session's own put reaches its own subscribers, as zenoh's does and zenoh-pico's with its local subscriber switch."
 
 [[capability]]
 id = "local-queryable"
 kconfig = "WZ_CAP_LOCAL_QUERYABLE"
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-default = "off"
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = []
-help = "pico's session-local queryables: a session's own get reaches its own queryables."
+help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
 
 # pico's header arm for its tasks. On, the C ABI is the one pico's multi-threaded headers declare:
 # the read and lease task doors, the host mutex, condvar and task, and the channel collections
@@ -7365,9 +7372,17 @@ zenoh-pico's default build, they go to its peers alone, and a publisher's write
 filter and matching status count no subscriber of the session's own. On, they
 also reach the session's own subscribers whose origin admits them, inside the
 call and on the caller's thread, and the write filter and matching status count
-those subscribers. A build without the local-subscriber capability has only
-off.
+those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
+local-subscriber capability has only off.
 '''
+
+[policy.original_default]
+# zenoh's put calls the session's own subscribers unless its destination is remote alone
+# (`zenoh/src/api/session.rs` @
+# `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), and
+# zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
 
 [[policy]]
 id = "local-queryable"
@@ -7387,9 +7402,16 @@ default build, a get is asked of the session's peers alone, and a querier's
 write filter and matching status count no queryable of the session's own. On, a
 get is also answered by the session's own queryables whose origin admits it,
 inside the call and on the caller's thread, and the write filter and matching
-status count those queryables. A build without the local-queryable capability
-has only off.
+status count those queryables, as zenoh's and zenoh-c's sessions do. A build
+without the local-queryable capability has only off.
 '''
+
+[policy.original_default]
+# zenoh's get asks the session's own queryables unless its destination is remote alone
+# (`zenoh/src/api/session.rs` @ `pub(crate) fn handle_query(`, called with `local` true),
+# and zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
 
 [[policy]]
 id = "advanced-source-retention"

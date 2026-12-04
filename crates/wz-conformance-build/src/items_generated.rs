@@ -60,8 +60,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-event-cause", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("admin-space", &["core", "pico"]),
-    ("local-subscriber", &["core", "pico"]),
-    ("local-queryable", &["core", "pico"]),
+    ("local-subscriber", &["core", "pico", "c"]),
+    ("local-queryable", &["core", "pico", "c"]),
     ("multi-thread", &["core", "pico"]),
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
@@ -929,6 +929,10 @@ pub const ORIGINALS: &[(&str, &str)] =
 /// environment name, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
+    ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),
+    ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh-c", "on"),
+    ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh", "on"),
     ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh-c", "on"),
     ("WZ_POLICY_SCOUT_WILDCARD_ASK", "zenoh", "on"),
 ];

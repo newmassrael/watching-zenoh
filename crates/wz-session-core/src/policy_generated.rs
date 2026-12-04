@@ -1136,6 +1136,10 @@ impl Original {
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("handshake-cookie", Original::ZenohPico, "fixed"),
+    ("local-subscriber", Original::ZenohC, "on"),
+    ("local-subscriber", Original::Zenoh, "on"),
+    ("local-queryable", Original::ZenohC, "on"),
+    ("local-queryable", Original::Zenoh, "on"),
     ("scout-wildcard-ask", Original::ZenohC, "on"),
     ("scout-wildcard-ask", Original::Zenoh, "on"),
 ];
@@ -1489,6 +1493,8 @@ impl SessionPolicy {
     pub const fn of_original(original: Original) -> Self {
         Self {
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
+            local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
+            local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
             ..Self::from_build()
         }
@@ -5080,6 +5086,28 @@ impl LocalSubscriber {
     );
 }
 
+impl LocalSubscriber {
+    /// Whether the build's environment states `local-subscriber` (`WZ_POLICY_LOCAL_SUBSCRIBER`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_SUBSCRIBER").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+}
+
 const _: () = assert!(
     LocalSubscriber::stated().is_some(),
     "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
@@ -5199,6 +5227,28 @@ impl LocalQueryable {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl LocalQueryable {
+    /// Whether the build's environment states `local-queryable` (`WZ_POLICY_LOCAL_QUERYABLE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOCAL_QUERYABLE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
 }
 
 const _: () = assert!(

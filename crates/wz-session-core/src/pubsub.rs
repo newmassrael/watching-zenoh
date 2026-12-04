@@ -7907,6 +7907,30 @@ mod tests {
         );
     }
 
+    /// A criterion of a session that counts none of its own subscribers (its `local-subscriber`
+    /// policy off) sees none of them, whatever the publisher's destination admits, and one that
+    /// counts them, as a criterion does unless told otherwise, sees the subscriber that hears the
+    /// session. Red on `PublisherCriterion::matches_local` not reading `counts_own`.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_criterion_that_counts_no_own_subscriber_sees_none() {
+        use crate::declare::subscriber::PublisherCriterion;
+        use crate::locality::Locality;
+        let mut table = SubscriberTable::<crate::sink::BoxedSink>::new();
+        table
+            .register_with_locality("home/temp", Locality::Any, |_s| {})
+            .expect("no quota is stated on this table");
+        for destination in [Locality::Any, Locality::SessionLocal] {
+            let criterion = PublisherCriterion::new("home/*", destination).expect("a short key");
+            assert!(criterion.counts_own, "{destination:?}");
+            assert!(criterion.matches_local(&table), "{destination:?}");
+            assert!(
+                !criterion.counting_own(false).matches_local(&table),
+                "{destination:?}: a session that counts none of its own sees none"
+            );
+        }
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_subscriber() {
         // The DISCRIMINATOR against reading the table alone: the entry is

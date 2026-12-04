@@ -8286,6 +8286,29 @@ mod local_matching_tests {
         );
     }
 
+    /// A criterion of a session that counts none of its own queryables (its `local-queryable`
+    /// policy off) sees none of them, whatever the querier's destination admits, and one that
+    /// counts them, as a criterion does unless told otherwise, sees the queryable that answers
+    /// the session. Red on `QuerierCriterion::matches_local` not reading `counts_own`.
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_criterion_that_counts_no_own_queryable_sees_none() {
+        use crate::declare::queryable::QuerierCriterion;
+        let mut reg = QueryableRegistry::new();
+        reg.register_with_locality("home/temp", Locality::Any, |_q, _r| {})
+            .expect("no quota is stated on this table");
+        for destination in [Locality::Any, Locality::SessionLocal] {
+            let criterion =
+                QuerierCriterion::new("home/temp", destination, false).expect("a short key");
+            assert!(criterion.counts_own, "{destination:?}");
+            assert!(criterion.matches_local(&reg), "{destination:?}");
+            assert!(
+                !criterion.counting_own(false).matches_local(&reg),
+                "{destination:?}: a session that counts none of its own sees none"
+            );
+        }
+    }
+
     #[test]
     fn has_local_matching_ignores_a_remote_only_queryable() {
         let mut reg = QueryableRegistry::new();

@@ -141,6 +141,10 @@ default = [
     # A scouting window's wildcard ask socket on a host that lists no interface
     # (`scout-wildcard-ask`).
     "scout-wildcard-ask",
+    # A session's own put and get delivered to its own subscribers and queryables
+    # (`local-subscriber`, `local-queryable`).
+    "local-subscriber",
+    "local-queryable",
     # wz's own doors of the pico ABI that were in every build before each had a feature of its own
     # (`deploy/wz-config.toml`): on here as they are declared.
     "session-step",
@@ -773,8 +777,12 @@ declarations-synced-event = ["wz-session-core/declarations-synced-event", "wz-ru
 # A declaration event names the peer it came from (`deploy/wz-config.toml`, off by default). The
 # event and the session that stages it are the runtime's.
 remote-declaration-watch = ["wz-runtime-tokio/remote-declaration-watch"]
-local-subscriber = []
-local-queryable = []
+# A session's own put delivered to its own subscribers, and its own get to its own queryables
+# (`deploy/wz-config.toml`, `local-subscriber`, `local-queryable`): this engine's sessions have the
+# code in every build and run it where the session's policy of the same name is on, which the
+# carrier lets a stage after the build select.
+local-subscriber = ["wz-session-core/carries-local-subscriber"]
+local-queryable = ["wz-session-core/carries-local-queryable"]
 # The tracing span current where a session is opened rides onto every task and thread the drive
 # runs it on (`caller_span`), and the runtime's own spawns carry it on from there, as upstream's
 # `tracing-instrument` makes its runtime's spawns carry it. No door of an ABI: the facade crate

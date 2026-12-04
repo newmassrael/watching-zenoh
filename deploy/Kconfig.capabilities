@@ -313,17 +313,17 @@ config WZ_CAP_LOCAL_SUBSCRIBER
 	bool "local-subscriber"
 	default n
 	help
-	  pico's session-local subscriptions: a session's own put reaches its own subscribers.
+	  Session-local subscriptions: a session's own put reaches its own subscribers, as zenoh's does and zenoh-pico's with its local subscriber switch.
 	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_SUBSCRIBER.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_LOCAL_QUERYABLE
 	bool "local-queryable"
 	default n
 	help
-	  pico's session-local queryables: a session's own get reaches its own queryables.
+	  Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch.
 	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_QUERYABLE.
-	  Exported by: pico.
+	  Exported by: pico, c.
 
 config WZ_CAP_MULTI_THREAD
 	bool "multi-thread"

@@ -1559,8 +1559,8 @@ config WZ_POLICY_LOCAL_SUBSCRIBER
 	  filter and matching status count no subscriber of the session's own. On, they
 	  also reach the session's own subscribers whose origin admits them, inside the
 	  call and on the caller's thread, and the write filter and matching status count
-	  those subscribers. A build without the local-subscriber capability has only
-	  off.
+	  those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
+	  local-subscriber capability has only off.
 	  Upstream: zenoh-pico's default build delivers a session's own put and delete
 	  to no subscriber of that session
 	  (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1593,8 +1593,8 @@ config WZ_POLICY_LOCAL_QUERYABLE
 	  write filter and matching status count no queryable of the session's own. On, a
 	  get is also answered by the session's own queryables whose origin admits it,
 	  inside the call and on the caller's thread, and the write filter and matching
-	  status count those queryables. A build without the local-queryable capability
-	  has only off.
+	  status count those queryables, as zenoh's and zenoh-c's sessions do. A build
+	  without the local-queryable capability has only off.
 	  Upstream: zenoh-pico's default build asks a session's own get of no queryable
 	  of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 	  `set(Z_FEATURE_LOCAL_QUERYABLE 0`).

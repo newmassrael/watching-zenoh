@@ -118,6 +118,10 @@ default = [
     # The scout's ask socket on the family wildcard where the host lists no multicast interface,
     # as zenoh-c's `z_scout` asks (`deploy/wz-config.toml`, `scout-wildcard-ask`).
     "scout-wildcard-ask",
+    # A session's own put and get delivered to its own subscribers and queryables, as zenoh-c's
+    # session delivers them (`deploy/wz-config.toml`, `local-subscriber`, `local-queryable`).
+    "local-subscriber",
+    "local-queryable",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -136,6 +140,17 @@ scout = ["link-udp", "wz-capi-core/scout"]
 scout-wildcard-ask = [
     "wz-capi-core/scout-wildcard-ask",
     "wz-session-core/carries-scout-wildcard-ask",
+]
+# A session's own put delivered to its own subscribers, and its own get to its own queryables, as
+# zenoh-c's session delivers them: the session's `local-subscriber` and `local-queryable` policies
+# turn each on, and the zenoh-c original's own values are on (`deploy/wz-config.toml`).
+local-subscriber = [
+    "wz-capi-core/local-subscriber",
+    "wz-session-core/carries-local-subscriber",
+]
+local-queryable = [
+    "wz-capi-core/local-queryable",
+    "wz-session-core/carries-local-queryable",
 ]
 # `z_get` and the querier, the requesting end of a query.
 query = ["wz-capi-core/query"]

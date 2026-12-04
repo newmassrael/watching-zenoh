@@ -5094,11 +5094,14 @@ impl RouterForwarder {
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: the build defaults, until a run-time document is read
-    /// here. Such a forwarder runs under the build's runtime limits as well. A node whose creator
-    /// holds its own snapshots is made by [`Self::for_node`].
+    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// router, until a run-time document is read here. Such a forwarder runs under the build's
+    /// runtime limits as well. A node whose creator holds its own snapshots is made by
+    /// [`Self::for_node`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        )
     }
 
     /// The snapshot of this node's policies.

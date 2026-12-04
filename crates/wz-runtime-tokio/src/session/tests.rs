@@ -2360,7 +2360,7 @@ fn a_multicast_session_holds_the_snapshot_it_is_given() {
         SubscriberOverload::Reject,
         SubscriberOverload::KeepLatest,
     ] {
-        let mut policy = SessionPolicy::defaults();
+        let mut policy = wz_runtime_tokio_test_support::fixture_policy();
         if policy.select_subscriber_overload(value).is_err() {
             continue;
         }
@@ -9334,6 +9334,101 @@ fn publisher_get_matching_status_true_for_a_session_local_subscriber() {
     );
 }
 
+/// The session opened with `policy`, over the recording driver, as [`build_session`] opens one with
+/// the fixture's.
+fn build_session_under(
+    policy: wz_session_core::policy::SessionPolicy,
+) -> (TokioSession, Arc<RecordingLinkDriver>) {
+    let mut params = fixture_session_init_params();
+    params.policy = policy;
+    session_over(recording_actions_with_params(params))
+}
+
+/// A session reads its own `local-subscriber` policy: under zenoh's value (on) its put reaches its
+/// own subscriber and its publisher counts that subscriber, and under zenoh-pico's (off) neither,
+/// the put still sent to the peer. Red on `has_local_subscriber` or the publisher's poll not
+/// reading the session's policy.
+#[cfg(all(
+    feature = "codec-push",
+    feature = "declare-subscriber",
+    feature = "pubsub-allow-loop"
+))]
+#[test]
+fn a_session_delivers_to_its_own_subscriber_only_under_its_local_subscriber_policy() {
+    use crate::session::subscriber::SubscribeOptions;
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        assert_eq!(policy.local_subscriber(), own, "{original:?}");
+        let (session, driver) = build_session_under(policy);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let counter = heard.clone();
+        let _sub =
+            session.declare_subscriber("home/temp", SubscribeOptions::default(), move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            });
+        let publisher = session.declare_publisher("home/temp", PublishOptions::put());
+        assert_eq!(
+            publisher.get_matching_status(),
+            MatchingStatus { matching: own },
+            "{original:?}: the publisher counts the session's own subscriber"
+        );
+        let sent = driver.frame_count();
+        let fired = session
+            .publish("home/temp", b"22.5", PublishOptions::put())
+            .unwrap();
+        assert_eq!(fired, usize::from(own), "{original:?}");
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            usize::from(own),
+            "{original:?}"
+        );
+        assert_eq!(
+            driver.frame_count(),
+            sent + 1,
+            "{original:?}: the put reaches the peer"
+        );
+    }
+}
+
+/// A session reads its own `local-queryable` policy: under zenoh's value (on) its get asks its own
+/// queryable, and under zenoh-pico's (off) it does not, the get still sent to the peer. Red on
+/// `query_via` not reading the session's policy.
+#[cfg(all(feature = "query-get", feature = "query-queryable"))]
+#[test]
+fn a_session_asks_its_own_queryable_only_under_its_local_queryable_policy() {
+    use wz_session_core::policy::{Original, SessionPolicy};
+    for (original, own) in [(Original::Zenoh, true), (Original::ZenohPico, false)] {
+        let policy = SessionPolicy::of_original(original);
+        assert_eq!(policy.local_queryable(), own, "{original:?}");
+        let (session, driver) = build_session_under(policy);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asked_cb = asked.clone();
+        session.observer().lock().unwrap().with_app(|app_half| {
+            app_half
+                .queryables
+                .register("home/temp", move |_q, responder| {
+                    asked_cb.fetch_add(1, Ordering::SeqCst);
+                    let _ = responder.send(AnswerParts::put(b"22.5"));
+                })
+                .expect("no quota is stated on this table")
+        });
+        session
+            .query("home/temp", QueryOptions::get(), |_| {}, |_| {})
+            .expect("query-get feature is ON in this test build");
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            usize::from(own),
+            "{original:?}"
+        );
+        assert_eq!(
+            driver.frame_count(),
+            1,
+            "{original:?}: the get reaches the peer"
+        );
+    }
+}
+
 #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
 #[test]
 fn publisher_get_matching_status_ignores_local_when_destination_is_remote() {
@@ -15733,7 +15828,9 @@ fn tapped_qos_group_session() -> (
     TokioMulticastSession,
     crate::multicast_pipeline::MulticastTxTap,
 ) {
-    tapped_qos_group_session_under(wz_session_core::policy::SessionPolicy::defaults())
+    tapped_qos_group_session_under(wz_session_core::policy::SessionPolicy::of_original(
+        wz_session_core::policy::Original::Zenoh,
+    ))
 }
 
 /// [`tapped_qos_group_session`] whose parameters carry `policy`, the snapshot the group's
@@ -19815,7 +19912,7 @@ fn a_subscription_takes_the_overload_answer_of_the_session_unless_it_says_its_ow
     ];
     assert_eq!(SubscribeOptions::default().overload(), None);
     for value in ALL {
-        let mut policy = SessionPolicy::defaults();
+        let mut policy = wz_runtime_tokio_test_support::fixture_policy();
         if policy.select_subscriber_overload(value).is_err() {
             continue;
         }
