@@ -62,19 +62,21 @@
 //!   name as its `type`, where pico could not encode the document at all.
 
 use alloc::sync::Arc;
+use core::fmt::Write;
 
 use wz_capi_port::{QueryRow, QueryableSink, SessionEngine};
 use wz_host_sync::{Mutex, MutexGuard};
-use wz_session_core::face::FaceSnapshot;
+use wz_session_core::face::FaceLinkRow;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
 use wz_session_core::link::LinkKind;
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sample::EncodingHint;
+use wz_session_core::text_out::{FixedText, SliceText};
 use wz_session_core::WhatAmI;
 
 use crate::ffi::guarded;
 use crate::link_properties::pico_link_properties;
-use crate::prelude::{format, String, ToOwned, Vec};
+use crate::prelude::{format, String, ToOwned};
 use crate::query::PlainQueryable;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
 use crate::session::{engine_held, session_handle, z_loaned_session_t, PicoSessionHandle};
@@ -307,28 +309,116 @@ struct Answerer {
 
 impl Answerer {
     /// Answer `query`, whose call's row is `row`, with every document it asks for.
+    ///
+    /// The documents are written before the query is answered, so the faces are read with no
+    /// responder held, and into one area of the payload pools as long as they are
+    /// ([`with_written`]): no document is kept on the heap, and none on the stack, whose frame
+    /// would have to be as large as the most faces a session can have.
     fn answer(&self, query: &QueryRef<'_>, row: QueryRow) {
         // A session that is gone answers nothing, as pico drops the query of a
         // closed session.
         let Some(engine) = self.session.upgrade() else {
             return;
         };
-        // The documents describe the unicast transport: a member of a joined group is a
-        // transport of its own, which the C surface lists and these documents do not.
-        let faces: Vec<FaceSnapshot> = SessionEngine::face_snapshots(&*engine)
-            .into_iter()
-            .filter(|face| !face.is_multicast)
-            .collect();
-        let replies = replies(&self.identity, &faces, query.keyexpr);
-        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
-            write_replies(out, &replies);
+        let faces = EngineRows(&*engine);
+        let write = |out: &mut dyn Write| write_replies(out, &self.identity, &faces, query.keyexpr);
+        let _ = with_written(&write, |records| {
+            SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+                send_records(out, records);
+            })
         });
     }
 }
 
-/// Write each `(key, document)` of `replies` into `out`, in order.
-fn write_replies(out: &mut dyn ReplyOut, replies: &[(String, String)]) {
-    for (key, body) in replies {
+/// How many times the documents are written before a query is left unanswered: once to count
+/// them and once into an area of that length, and again for each time a face came up between the
+/// last count and its write, which a session met while it answers only by a race.
+const WRITES: usize = 3;
+
+/// The text `write` writes, counted and then written into an area of the payload pools of that
+/// length, handed to `use_text`; an empty text takes no area. A text that grew between its count
+/// and its write (a face came up) is written again into an area of its new length, up to
+/// [`WRITES`] times in all. `None` past them, and when the pools have no area that long.
+fn with_written<R>(write: &dyn Fn(&mut dyn Write), use_text: impl FnOnce(&str) -> R) -> Option<R> {
+    let mut nothing = [0u8; 0];
+    let mut counted = SliceText::new(&mut nothing);
+    write(&mut counted);
+    let mut room = match counted.finish() {
+        Ok(_) => return Some(use_text("")),
+        Err(over) => over.needed,
+    };
+    let mut use_text = Some(use_text);
+    for _ in 1..WRITES {
+        let written = crate::bytes::lend_area(room, |area| {
+            let mut text = SliceText::new(area);
+            write(&mut text);
+            match text.finish() {
+                Ok(text) => Ok(use_text.take().map(|use_text| use_text(text))),
+                Err(over) => Err(over.needed),
+            }
+        })
+        .ok()?;
+        match written {
+            Ok(used) => return used,
+            Err(needed) => room = needed,
+        }
+    }
+    None
+}
+
+/// The rows of a session's established faces, read one at a time where the session keeps them
+/// (`SessionEngine::face_link_at`), with no copy of them all.
+trait FaceRows {
+    /// The row at cursor `at`; `None` past the last.
+    fn row_at(&self, at: usize) -> Option<FaceLinkRow>;
+}
+
+/// The faces of a session's engine.
+struct EngineRows<'a>(&'a crate::session::Engine);
+
+impl FaceRows for EngineRows<'_> {
+    fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
+        SessionEngine::face_link_at(self.0, at).map(|(row, _)| row)
+    }
+}
+
+/// A peer of the transport, as the documents name it.
+#[derive(Clone, Copy)]
+struct Peer {
+    zid: [u8; 16],
+    /// The role as the raw 2-bit INIT wire form.
+    whatami: u8,
+}
+
+impl Peer {
+    /// The role pico's encoder writes; `None` for one outside the three, which it refuses.
+    fn role(&self) -> Option<WhatAmI> {
+        WhatAmI::from_wire(self.whatami)
+    }
+}
+
+/// The transport's peers: one for each unicast face, read off the row of its first link. The
+/// documents describe the unicast transport: a member of a joined group is a transport of its own,
+/// which the C surface lists and these documents do not.
+fn peers(faces: &dyn FaceRows) -> impl Iterator<Item = Peer> + '_ {
+    let mut at = 0usize;
+    core::iter::from_fn(move || {
+        let row = faces.row_at(at)?;
+        // No engine holds a row at `usize::MAX`, so the walk ends there.
+        at = at.saturating_add(1);
+        Some(row)
+    })
+    .filter(|row| row.link == 0 && !row.is_multicast)
+    .map(|row| Peer {
+        zid: row.zid,
+        whatami: row.whatami,
+    })
+}
+
+/// Send each record of `records` ([`write_replies`]) into `out`, in order.
+fn send_records(out: &mut dyn ReplyOut, records: &str) {
+    let mut fields = records.split('\0');
+    while let (Some(key), Some(body)) = (fields.next(), fields.next()) {
         // Every key intersects the query, so a refusal is a full reply
         // stage, which pico logs and moves past to the next reply.
         let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
@@ -339,105 +429,159 @@ fn write_replies(out: &mut dyn ReplyOut, replies: &[(String, String)]) {
     }
 }
 
-/// Every `(key, document)` pico answers a query on `query` with, in pico's
-/// order.
-fn replies(identity: &Identity, faces: &[FaceSnapshot], query: &str) -> Vec<(String, String)> {
-    let base = format!("@/{}/pico", identity.zid);
-    let mut out = Vec::new();
-    answer(&mut out, query, base.clone(), || {
-        Some(format!("{{\"session\":{}}}", session_doc(identity, faces)?))
-    });
-    answer(&mut out, query, format!("{base}/session"), || {
-        session_doc(identity, faces)
-    });
-    answer(
-        &mut out,
-        query,
-        format!("{base}/session/transports"),
-        || Some(format!("[{}]", transport_doc(identity, faces)?)),
-    );
-    answer(
-        &mut out,
-        query,
-        format!("{base}/session/transports/0"),
-        || transport_doc(identity, faces),
-    );
-    answer(
-        &mut out,
-        query,
-        format!("{base}/session/transports/0/peers"),
-        || peers_doc(faces),
-    );
-    for face in faces {
-        let key = format!(
-            "{base}/session/transports/0/peers/{}",
-            zid_string(&face.zid)
-        );
-        answer(&mut out, query, key, || peer_doc(face));
+/// The longest key a document is answered under: the key of a peer's.
+const KEY_BYTES: usize = "@/".len() + 32 + "/pico/session/transports/0/peers/".len() + 32;
+
+/// Write every `(key, document)` pico answers a query on `query` with, in pico's order, into
+/// `out` as records: the key, a zero byte, the document and a zero byte. Neither holds a zero byte
+/// of its own (a key is the zid's digits and fixed text, a document escapes every control byte,
+/// [`push_json_str`]), so the records read back by splitting at them ([`send_records`]). Only a
+/// key the query reaches has its document written, so a narrow query pays for the documents it
+/// asked for and no others.
+fn write_replies(out: &mut dyn Write, identity: &Identity, faces: &dyn FaceRows, query: &str) {
+    let base = |key: &mut FixedText<KEY_BYTES>, tail: &str| {
+        put(key, "@/");
+        put(key, &identity.zid);
+        put(key, "/pico");
+        put(key, tail);
+    };
+    // A document that holds a peer pico cannot encode is not sent, nor is one that holds the
+    // transport when there is no link to report.
+    let peers_written = peers(faces).all(|peer| peer.role().is_some());
+    let transport = identity.link.as_ref().filter(|_| peers_written);
+
+    let mut key = FixedText::<KEY_BYTES>::new();
+    let mut each = |tail: &str, written: bool, document: &dyn Fn(&mut dyn Write)| {
+        if !written {
+            return;
+        }
+        key.clear();
+        base(&mut key, tail);
+        if let Some(key) = reached(&key, query) {
+            record(out, key, document);
+        }
+    };
+    let root = |out: &mut dyn Write| {
+        if let Some(link) = transport {
+            put(out, "{\"session\":");
+            session_doc(out, identity, link, faces);
+            put(out, "}");
+        }
+    };
+    let session = |out: &mut dyn Write| {
+        if let Some(link) = transport {
+            session_doc(out, identity, link, faces);
+        }
+    };
+    let transports = |out: &mut dyn Write| {
+        if let Some(link) = transport {
+            put(out, "[");
+            transport_doc(out, link, faces);
+            put(out, "]");
+        }
+    };
+    let transport_zero = |out: &mut dyn Write| {
+        if let Some(link) = transport {
+            transport_doc(out, link, faces);
+        }
+    };
+    let peer_list = |out: &mut dyn Write| peers_doc(out, faces);
+    let with_transport = transport.is_some();
+    each("", with_transport, &root);
+    each("/session", with_transport, &session);
+    each("/session/transports", with_transport, &transports);
+    each("/session/transports/0", with_transport, &transport_zero);
+    each("/session/transports/0/peers", peers_written, &peer_list);
+    for peer in peers(faces) {
+        let Some(role) = peer.role() else {
+            continue;
+        };
+        key.clear();
+        base(&mut key, "/session/transports/0/peers/");
+        put(&mut key, zid_text(&peer.zid).as_str());
+        if let Some(key) = reached(&key, query) {
+            record(out, key, &|out: &mut dyn Write| {
+                peer_doc(out, &peer.zid, role)
+            });
+        }
     }
-    out
 }
 
-/// Push `(key, document)` when `key` intersects `query` and the document can be
-/// written. `document` runs only for a key the query reaches, so a narrow query
-/// pays for the documents it asked for and no others.
-fn answer(
-    out: &mut Vec<(String, String)>,
-    query: &str,
-    key: String,
-    document: impl FnOnce() -> Option<String>,
-) {
-    if !keyexpr_intersects_text(query, &key) {
-        return;
-    }
-    if let Some(body) = document() {
-        out.push((key, body));
-    }
+/// The key `key` holds, when the whole of it was written and `query` reaches it.
+fn reached<'k>(key: &'k FixedText<KEY_BYTES>, query: &str) -> Option<&'k str> {
+    key.finish()
+        .ok()
+        .filter(|key| keyexpr_intersects_text(query, key))
+}
+
+/// Write one record of [`write_replies`]: `key`, then `document`, each closed by a zero byte.
+fn record(out: &mut dyn Write, key: &str, document: &dyn Fn(&mut dyn Write)) {
+    put(out, key);
+    put(out, "\0");
+    document(out);
+    put(out, "\0");
+}
+
+/// Write `piece` into `out`. A sink that refuses it counts it ([`SliceText`],
+/// [`FixedText`]), and the text is then refused whole, so there is nothing to do here.
+fn put(out: &mut dyn Write, piece: &str) {
+    let _ = out.write_str(piece);
 }
 
 /// `{"zid":..,"whatami":..,"transports":[TRANSPORT]}`.
-fn session_doc(identity: &Identity, faces: &[FaceSnapshot]) -> Option<String> {
-    let mut doc = String::from("{\"zid\":");
-    push_json_str(&mut doc, &identity.zid);
-    doc.push_str(",\"whatami\":");
-    push_json_str(&mut doc, identity.mode.to_str());
-    doc.push_str(",\"transports\":[");
-    doc.push_str(&transport_doc(identity, faces)?);
-    doc.push_str("]}");
-    Some(doc)
+fn session_doc(
+    out: &mut dyn Write,
+    identity: &Identity,
+    link: &TransportLink,
+    faces: &dyn FaceRows,
+) {
+    put(out, "{\"zid\":");
+    push_json_str(out, &identity.zid);
+    put(out, ",\"whatami\":");
+    push_json_str(out, identity.mode.to_str());
+    put(out, ",\"transports\":[");
+    transport_doc(out, link, faces);
+    put(out, "]}");
 }
 
 /// `{"type":"unicast","link":LINK,"peers":[PEER, ...]}`: the C surface
 /// establishes unicast transports only.
-fn transport_doc(identity: &Identity, faces: &[FaceSnapshot]) -> Option<String> {
-    let link = identity.link.as_ref()?;
-    Some(format!(
-        "{{\"type\":\"unicast\",\"link\":{},\"peers\":{}}}",
-        link_doc(link),
-        peers_doc(faces)?
-    ))
+fn transport_doc(out: &mut dyn Write, link: &TransportLink, faces: &dyn FaceRows) {
+    put(out, "{\"type\":\"unicast\",\"link\":");
+    link_doc(out, link);
+    put(out, ",\"peers\":");
+    peers_doc(out, faces);
+    put(out, "}");
 }
 
 /// pico's link document (`_ze_admin_space_encode_link`), with the flow and
 /// reliability pico's link of that kind reports.
-fn link_doc(link: &TransportLink) -> String {
+fn link_doc(out: &mut dyn Write, link: &TransportLink) {
     let (_, is_streamed, is_reliable) = pico_link_properties(link_kind(&link.protocol), 0);
-    let mut doc = String::from("{\"type\":");
-    push_json_str(&mut doc, &link.protocol);
-    doc.push_str(",\"endpoint\":{\"locator\":{\"metadata\":{},\"protocol\":");
-    push_json_str(&mut doc, &link.protocol);
-    doc.push_str(",\"address\":");
-    push_json_str(&mut doc, &link.address);
-    doc.push_str("},\"config\":{}},\"capabilities\":{\"transport\":\"unicast\",\"flow\":");
-    doc.push_str(if is_streamed {
-        "\"stream\""
-    } else {
-        "\"datagram\""
-    });
-    doc.push_str(",\"is_reliable\":");
-    doc.push_str(if is_reliable { "true" } else { "false" });
-    doc.push_str("}}");
-    doc
+    put(out, "{\"type\":");
+    push_json_str(out, &link.protocol);
+    put(
+        out,
+        ",\"endpoint\":{\"locator\":{\"metadata\":{},\"protocol\":",
+    );
+    push_json_str(out, &link.protocol);
+    put(out, ",\"address\":");
+    push_json_str(out, &link.address);
+    put(
+        out,
+        "},\"config\":{}},\"capabilities\":{\"transport\":\"unicast\",\"flow\":",
+    );
+    put(
+        out,
+        if is_streamed {
+            "\"stream\""
+        } else {
+            "\"datagram\""
+        },
+    );
+    put(out, ",\"is_reliable\":");
+    put(out, if is_reliable { "true" } else { "false" });
+    put(out, "}}");
 }
 
 /// The link kind a locator's protocol names, for the flags pico's link of that
@@ -457,60 +601,117 @@ fn link_kind(protocol: &str) -> Option<LinkKind> {
     }
 }
 
-/// `[PEER, ...]`, one per established face.
-fn peers_doc(faces: &[FaceSnapshot]) -> Option<String> {
-    let mut doc = String::from("[");
-    for (i, face) in faces.iter().enumerate() {
-        if i > 0 {
-            doc.push(',');
+/// `[PEER, ...]`, one per established face. A peer pico cannot encode is left out, which only a
+/// face that came up after [`write_replies`] read the roles meets.
+fn peers_doc(out: &mut dyn Write, faces: &dyn FaceRows) {
+    put(out, "[");
+    let mut first = true;
+    for peer in peers(faces) {
+        let Some(role) = peer.role() else {
+            continue;
+        };
+        if !first {
+            put(out, ",");
         }
-        doc.push_str(&peer_doc(face)?);
+        first = false;
+        peer_doc(out, &peer.zid, role);
     }
-    doc.push(']');
-    Some(doc)
+    put(out, "]");
 }
 
-/// `{"zid":..,"whatami":..}`; `None` for a role outside the three, which pico's
-/// encoder refuses.
-fn peer_doc(face: &FaceSnapshot) -> Option<String> {
-    let whatami = WhatAmI::from_wire(face.whatami)?;
-    let mut doc = String::from("{\"zid\":");
-    push_json_str(&mut doc, &zid_string(&face.zid));
-    doc.push_str(",\"whatami\":");
-    push_json_str(&mut doc, whatami.to_str());
-    doc.push('}');
-    Some(doc)
+/// `{"zid":..,"whatami":..}`.
+fn peer_doc(out: &mut dyn Write, zid: &[u8; 16], role: WhatAmI) {
+    put(out, "{\"zid\":");
+    push_json_str(out, zid_text(zid).as_str());
+    put(out, ",\"whatami\":");
+    push_json_str(out, role.to_str());
+    put(out, "}");
 }
 
-/// A zid as `z_id_to_string` spells it.
+/// A zid as `z_id_to_string` spells it, in place.
+struct ZidText([u8; 32]);
+
+impl ZidText {
+    fn as_str(&self) -> &str {
+        // The digits are ASCII.
+        core::str::from_utf8(&self.0).unwrap_or_default()
+    }
+}
+
+fn zid_text(zid: &[u8; 16]) -> ZidText {
+    ZidText(zid_hex(zid))
+}
+
+/// A zid as `z_id_to_string` spells it, kept for the life of an admin space.
 fn zid_string(zid: &[u8; 16]) -> String {
-    zid_hex(zid).iter().map(|&b| char::from(b)).collect()
+    zid_text(zid).as_str().to_owned()
 }
 
 /// `value` as a JSON string, escaped exactly as pico's encoder escapes: the two
 /// mandatory escapes, the five short forms, `\u00xx` for any other control
 /// byte, and everything else verbatim.
-fn push_json_str(out: &mut String, value: &str) {
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
+fn push_json_str(out: &mut dyn Write, value: &str) {
+    put(out, "\"");
+    // The bytes between two escapes are written as one piece.
+    let mut plain = 0;
+    for (at, c) in value.char_indices() {
+        let mut code = [b'\\', b'u', b'0', b'0', 0, 0];
+        let escape = match c {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\u{08}' => "\\b",
+            '\u{0c}' => "\\f",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            c if u32::from(c) < 0x20 => {
+                const DIGITS: &[u8; 16] = b"0123456789abcdef";
+                let byte = c as usize;
+                code[4] = DIGITS[byte >> 4];
+                code[5] = DIGITS[byte & 0xf];
+                core::str::from_utf8(&code).unwrap_or_default()
+            }
+            _ => continue,
+        };
+        put(out, &value[plain..at]);
+        put(out, escape);
+        plain = at + c.len_utf8();
     }
-    out.push('"');
+    put(out, &value[plain..]);
+    put(out, "\"");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prelude::Vec;
+    use core::cell::Cell;
+    use wz_session_core::face::FaceSnapshot;
+
+    impl FaceRows for &[FaceLinkRow] {
+        fn row_at(&self, at: usize) -> Option<FaceLinkRow> {
+            self.get(at).copied()
+        }
+    }
+
+    /// Every `(key, document)` [`write_replies`] writes, read back from its records.
+    fn replies(identity: &Identity, faces: &[FaceLinkRow], query: &str) -> Vec<(String, String)> {
+        let mut records = String::new();
+        write_replies(&mut records, identity, &faces, query);
+        records
+            .split('\0')
+            .collect::<Vec<_>>()
+            .chunks_exact(2)
+            .map(|record| (record[0].to_owned(), record[1].to_owned()))
+            .collect()
+    }
+
+    /// What `write` writes.
+    fn text(write: impl Fn(&mut dyn Write)) -> String {
+        let mut out = String::new();
+        write(&mut out);
+        out
+    }
 
     const ZID: &str = "0123456789abcdef0123456789abcdef";
 
@@ -522,18 +723,18 @@ mod tests {
         }
     }
 
-    /// A face whose zid is `first` followed by zeros, of wire role `whatami`.
-    fn face(first: u8, whatami: u8) -> FaceSnapshot {
+    /// The row of a face whose zid is `first` followed by zeros, of wire role `whatami`.
+    fn face(first: u8, whatami: u8) -> FaceLinkRow {
         let mut zid = [0u8; 16];
         zid[0] = first;
-        FaceSnapshot {
+        FaceLinkRow::of_face_alone(&FaceSnapshot {
             zid,
             whatami,
             is_qos: false,
             is_multicast: false,
             is_shm: false,
             links: Vec::new(),
-        }
+        })
     }
 
     fn keys(replies: &[(String, String)]) -> Vec<&str> {
@@ -662,17 +863,21 @@ mod tests {
 
     #[test]
     fn a_link_reports_the_flags_of_picos_link_of_that_kind() {
-        let udp = link_doc(&TransportLink::parse("udp/10.0.0.1:7447").unwrap());
+        let link = |endpoint: &str| {
+            let link = TransportLink::parse(endpoint).unwrap();
+            text(|out| link_doc(out, &link))
+        };
+        let udp = link("udp/10.0.0.1:7447");
         assert!(
             udp.contains("\"flow\":\"datagram\",\"is_reliable\":false"),
             "{udp}"
         );
-        let ws = link_doc(&TransportLink::parse("ws/10.0.0.1:7447").unwrap());
+        let ws = link("ws/10.0.0.1:7447");
         assert!(
             ws.contains("\"flow\":\"datagram\",\"is_reliable\":true"),
             "{ws}"
         );
-        let quic = link_doc(&TransportLink::parse("quic/10.0.0.1:7447").unwrap());
+        let quic = link("quic/10.0.0.1:7447");
         assert!(quic.starts_with("{\"type\":\"quic\""), "{quic}");
     }
 
@@ -681,6 +886,79 @@ mod tests {
         let mut out = String::new();
         push_json_str(&mut out, "a\"b\\c\u{08}\u{0c}\n\r\t\u{01}\u{1f}\u{7f}é");
         assert_eq!(out, "\"a\\\"b\\\\c\\b\\f\\n\\r\\t\\u0001\\u001f\u{7f}é\"");
+    }
+
+    /// A face's later links and a member of a joined group name no peer of their own: the peers
+    /// are the unicast faces, one each.
+    #[test]
+    fn a_peer_is_a_unicast_face_named_once() {
+        let first = face(1, 1);
+        let second_link = FaceLinkRow {
+            link: 1,
+            links: 2,
+            ..first
+        };
+        let member = FaceLinkRow {
+            is_multicast: true,
+            ..face(2, 1)
+        };
+        let rows = [first, second_link, member];
+        let got = replies(&identity(None), &rows, &format!("@/{ZID}/pico/**"));
+        let peers = format!("@/{ZID}/pico/session/transports/0/peers");
+        let peer = format!("{peers}/{}", zid_string(&first.zid));
+        assert_eq!(keys(&got), [peers.as_str(), peer.as_str()]);
+        assert_eq!(
+            got[0].1,
+            "[{\"zid\":\"00000000000000000000000000000001\",\"whatami\":\"peer\"}]"
+        );
+    }
+
+    /// The documents are counted, then written whole into an area of that length; an empty text
+    /// takes none.
+    #[test]
+    fn a_text_is_counted_then_written_whole_into_an_area_of_its_length() {
+        let long: String = core::iter::repeat_n('x', 1000).collect();
+        let got = with_written(&|out: &mut dyn Write| put(out, &long), |text: &str| {
+            text.to_owned()
+        });
+        assert_eq!(got.as_deref(), Some(long.as_str()));
+        assert_eq!(
+            with_written(&|_: &mut dyn Write| {}, |text: &str| text.len()),
+            Some(0)
+        );
+    }
+
+    /// A text that grew between its count and its write (a face came up) is written again at its
+    /// new length; one that grows at every write is not answered.
+    #[test]
+    fn a_text_that_grows_after_its_count_is_written_again_at_its_new_length() {
+        let calls = Cell::new(0usize);
+        let grows_once = |out: &mut dyn Write| {
+            let call = calls.get();
+            calls.set(call + 1);
+            put(out, if call == 0 { "ab" } else { "abc" });
+        };
+        assert_eq!(
+            with_written(&grows_once, |text: &str| text.to_owned()).as_deref(),
+            Some("abc")
+        );
+        calls.set(0);
+        let grows_always = |out: &mut dyn Write| {
+            let call = calls.get();
+            calls.set(call + 1);
+            for _ in 0..=call {
+                put(out, "a");
+            }
+        };
+        assert_eq!(
+            with_written(&grows_always, |text: &str| text.to_owned()),
+            None
+        );
+        assert_eq!(
+            calls.get(),
+            WRITES,
+            "counted once and written at most twice"
+        );
     }
 
     #[test]

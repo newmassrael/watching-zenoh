@@ -232,6 +232,15 @@ unsafe fn give_back_block(at: NonNull<u8>, bytes: usize) {
     );
 }
 
+/// Lend `use_area` an area of `len` bytes, zeroed, in a block of the payload pools, given back when
+/// it returns: room for a text whose length is known only once it has been counted
+/// (`wz_session_core::text_out::SliceText`), which no frame of the caller's stack is sized for.
+/// `NoRoom` when there is no block that large.
+#[cfg(feature = "admin-space")]
+pub(crate) fn lend_area<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Result<R, NoRoom> {
+    Block::lend_room(len, use_area).ok_or(NoRoom)
+}
+
 /// One holder's share of a block: a payload's storage, or a string's or a slice's that payloads
 /// made over it share, or an encoding's kept schema. The last share let go runs the caller's
 /// release, for the record of an alias, and gives the block back.
@@ -299,6 +308,20 @@ impl Block {
             at = at.saturating_add(part.len());
         }
         Some(block)
+    }
+
+    /// Lend `use_area` the first `len` bytes of a new block, zeroed, the block given back when it
+    /// returns.
+    #[cfg(feature = "admin-space")]
+    fn lend_room<R>(len: usize, use_area: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+        let block = Self::with_room(len)?;
+        // SAFETY: a new block, of one holder, with room for `len` bytes of its own, which are
+        // written before they are read and lent only for the call, which the block outlives.
+        let area = unsafe {
+            core::ptr::write_bytes(block.contents(), 0, len);
+            core::slice::from_raw_parts_mut(block.contents(), len)
+        };
+        Some(use_area(area))
     }
 
     /// A block holding the record of the caller's `len` bytes at `start`, which `release` lets
