@@ -47,13 +47,13 @@ use wz_capi_pico::{
     z_loaned_sample_t, z_open, z_owned_bytes_t, z_owned_config_t, z_owned_publisher_t,
     z_owned_queryable_t, z_owned_session_t, z_owned_slice_t, z_owned_subscriber_t,
     z_publisher_loan, z_publisher_move, z_publisher_options_default, z_publisher_options_t,
-    z_publisher_put, z_put, z_put_options_default, z_put_options_t, z_query_keyexpr, z_query_reply,
-    z_queryable_move, z_queryable_options_default, z_queryable_options_t, z_reply_is_ok,
-    z_sample_payload, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
-    z_slice_data, z_slice_drop, z_slice_len, z_slice_loan, z_slice_move, z_subscriber_move,
-    z_undeclare_publisher, z_undeclare_queryable, z_undeclare_subscriber, z_view_keyexpr_from_str,
-    z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
-    Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
+    z_publisher_put, z_put, z_put_options_default, z_put_options_t, z_query_consolidation_none,
+    z_query_keyexpr, z_query_reply, z_queryable_move, z_queryable_options_default,
+    z_queryable_options_t, z_reply_is_ok, z_sample_payload, z_session_drop, z_session_loan,
+    z_session_loan_mut, z_session_move, z_slice_data, z_slice_drop, z_slice_len, z_slice_loan,
+    z_slice_move, z_subscriber_move, z_undeclare_publisher, z_undeclare_queryable,
+    z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
+    zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 use wz_runtime_tokio_test_support::free_port;
 
@@ -567,6 +567,10 @@ unsafe fn get(session: &z_owned_session_t) -> Option<Got> {
     let ke = view(EVERY_ASK);
     let mut opts: z_get_options_t = std::mem::zeroed();
     z_get_options_default(&mut opts);
+    // Every queryable answers on the key the get asked, so the default consolidation, the latest
+    // reply of each key, would hand the get one reply of all those made for it; the run counts
+    // each reply made against the replies the gets were handed.
+    opts.consolidation = z_query_consolidation_none();
     opts.timeout_ms = u64::try_from(GET_TIMEOUT.as_millis()).unwrap_or(u64::MAX);
     assert_eq!(
         z_get(
