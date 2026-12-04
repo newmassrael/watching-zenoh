@@ -84,8 +84,8 @@ impl<Rec> RegistryRegion<Rec> {
         // SAFETY: the caller's contract: the half's tables are empty at their zero bytes, and are
         // referenced alone, their rows lying apart from them.
         unsafe {
-            let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
-            (*app).tables.keep_keys_in(LentKeys::from(keys));
+            let app = &mut *addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            app.tables.keep_keys_in(LentKeys::from(keys));
         }
     }
 
