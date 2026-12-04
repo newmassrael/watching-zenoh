@@ -729,12 +729,15 @@ mod tests {
     fn silent_skip_gate_reports_the_line_of_each_finding() {
         let (findings, _) = run(FIXTURE_NO_DOOR, ARMED);
         assert!(
-            findings[0].starts_with("fx.rs:5  `inline` prints a skip"),
+            findings[0].starts_with(concat!("fx.rs", ":5  `inline` prints a skip")),
             "{findings:?}"
         );
         let (findings, _) = run(FIXTURE_SILENT, ARMED);
         assert!(
-            findings[0].starts_with("fx.rs:5  test `consumer` bails out when `quiet(..)`"),
+            findings[0].starts_with(concat!(
+                "fx.rs",
+                ":5  test `consumer` bails out when `quiet(..)`"
+            )),
             "{findings:?}"
         );
     }

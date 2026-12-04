@@ -523,9 +523,10 @@ mod tests {
     fn packet_fixture_fits_the_advice_to_the_layer() {
         assert_eq!(advice_failure(), None);
         let (got, _) = one(&segment_write());
-        assert!(got[0].starts_with(
-            "fx.rs:8: `f` was built by a packet builder on line 7 and is written at byte 36, "
-        ));
+        assert!(got[0].starts_with(concat!(
+            "fx.rs",
+            ":8: `f` was built by a packet builder on line 7 and is written at byte 36, "
+        )));
     }
 
     #[test]

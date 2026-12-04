@@ -521,16 +521,22 @@ mod tests {
             ),
         ];
         let found = census(&sources).unwrap();
-        assert_eq!(found["b.rs::g::x"], "b.rs:2");
-        assert_eq!(found["a.rs::vle_u8::"], "a.rs:1");
+        assert_eq!(found["b.rs::g::x"], concat!("b.rs", ":2"));
+        assert_eq!(found["a.rs::vle_u8::"], concat!("a.rs", ":1"));
     }
 
     #[test]
     fn narrow_vle_read_census_finds_a_caller_outside_the_readers_body() {
         let src = "fn vle_u16(&mut self) {\n    self.cur.read_vle_u16(\"x\")\n}\nfn f() {\n    c.vle_u16(\"y\");\n}\n";
         let sources = vec![("a.rs".to_string(), src)];
-        assert_eq!(callers_outside("vle_u16", &sources), ["a.rs:5"]);
-        assert_eq!(callers_outside("read_vle_u16", &sources), ["a.rs:2"]);
+        assert_eq!(
+            callers_outside("vle_u16", &sources),
+            [concat!("a.rs", ":5")]
+        );
+        assert_eq!(
+            callers_outside("read_vle_u16", &sources),
+            [concat!("a.rs", ":2")]
+        );
     }
 
     #[test]

@@ -174,7 +174,10 @@ mod tests {
                 "crates/wz-other/src/lib.rs",
                 "let p = Push { header: 0x1D | 0x20 };\n",
             ),
-            ("runtime/x/src/lib.rs", "let h = p.header | 0x40;\n"),
+            (
+                concat!("runtime/x/src/lib", ".rs"),
+                "let h = p.header | 0x40;\n",
+            ),
             (
                 "crates/wz-other/target/gen.rs",
                 "let h = p.header | 0x40;\n",

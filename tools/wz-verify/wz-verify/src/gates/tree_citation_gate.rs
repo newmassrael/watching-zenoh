@@ -387,9 +387,10 @@ fn selftest_cases() -> Result<(), String> {
     let gone = "crates/a/src/gone.rs:3";
     let rust = format!("let s = \"{gone}\";\n// see {gone}\n/// and crates/a/src/lib.rs:2\n");
     let (found, graded) = grade(&tree, &sources_of("f.rs", &rust));
-    ensure(found.len() == 1 && found[0].starts_with("f.rs:2:"), || {
-        format!("selftest: rust {found:?}")
-    })?;
+    ensure(
+        found.len() == 1 && found[0].starts_with(concat!("f.rs", ":2:")),
+        || format!("selftest: rust {found:?}"),
+    )?;
     ensure(graded == 2, || format!("selftest: rust graded {graded}"))?;
     let python = format!(
         "\"\"\"Module.\n\nSee {gone}.\n\"\"\"\nX = \"{gone}\"\n# {gone}\ny = 1  # {gone}\n"

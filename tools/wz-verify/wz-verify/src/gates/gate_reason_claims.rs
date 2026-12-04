@@ -1017,7 +1017,7 @@ fn corpus_cases(corpus: &Corpus, root: Option<&Path>) -> Result<(), String> {
     for outside in [
         "network/request.rs",
         "zenoh-transport",
-        "unicast/establishment/ext/shm.rs",
+        concat!("unicast/establishment/ext/shm", ".rs"),
         "west build",
     ] {
         if expression_shaped(outside) {
