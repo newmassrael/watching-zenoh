@@ -145,8 +145,9 @@ mod tests {
         drop((second, third));
 
         let open = PendingGets::new(None);
-        let held: Vec<_> = (0..64).map(|_| open.admit().expect("no bound")).collect();
-        assert_eq!(held.len(), 64);
+        let past = wz_session_core::caps::MAX_PENDING_QUERIES + 1;
+        let held: Vec<_> = (0..past).map(|_| open.admit().expect("no bound")).collect();
+        assert_eq!(held.len(), past, "more than the build's bound");
     }
 
     /// The bounds of a session's limits are its limits within the build's values: the build's
