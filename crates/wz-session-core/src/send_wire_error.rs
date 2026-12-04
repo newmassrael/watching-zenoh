@@ -193,7 +193,7 @@ pub enum SendWireError {
     /// session whose owner names no such way never answers it.
     ///
     /// Present in every build: a crate that matches this type whole cannot name the feature the
-    /// way is behind (`tx-probe`).
+    /// way is behind (`alloc`).
     ///
     /// Variant ordering: appended at end so existing match arms in
     /// downstream crates surface a non-exhaustive-match warning rather

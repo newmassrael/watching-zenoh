@@ -1135,6 +1135,7 @@ impl Original {
 /// Each policy whose value in an original's own build is not its declared default: the
 /// policy, the original and that value.
 pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
+    ("tx-expiry-keeps-session", Original::ZenohPico, "on"),
     ("handshake-cookie", Original::ZenohPico, "fixed"),
     ("local-subscriber", Original::ZenohC, "on"),
     ("local-subscriber", Original::Zenoh, "on"),
@@ -1356,9 +1357,6 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
     /// `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`).
     scouting_ext_read_past: ScoutingExtReadPastBound,
-    /// `tx-probe`. Upstream: zenoh-pico's transport has no send that declines to wait: its
-    /// peer writes each of its sockets in turn under one transmit lock.
-    tx_probe: TxProbeBound,
     /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget
     /// and ends at the fragment whose write failed, with no fragment that tells the peer
     /// the chain was cut.
@@ -1366,9 +1364,6 @@ pub struct SessionPolicy {
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
     /// drops the message when another send holds it.
     tx_held_wait: TxHeldWaitBound,
-    /// `tx-stream-owed`. Upstream: zenoh-pico's link write waits in its socket's send until
-    /// the batch is taken whole and keeps nothing for later.
-    tx_stream_owed: TxStreamOwedBound,
     /// `dial-in-flight`. Upstream: zenoh-pico's open connects and waits in one call,
     /// walking the resolver's addresses there.
     dial_in_flight: DialInFlightBound,
@@ -1468,10 +1463,8 @@ impl SessionPolicy {
             scout_wildcard_ask: Bound::build_default(),
             scout_rx_verdicts: Bound::build_default(),
             scouting_ext_read_past: Bound::build_default(),
-            tx_probe: Bound::build_default(),
             tx_fragment_credit: Bound::build_default(),
             tx_held_wait: Bound::build_default(),
-            tx_stream_owed: Bound::build_default(),
             dial_in_flight: Bound::build_default(),
             dial_address_reader: Bound::build_default(),
             interest_future: Bound::build_default(),
@@ -1496,6 +1489,7 @@ impl SessionPolicy {
     /// environment states none (the policy's `of_original`), else the build default.
     pub const fn of_original(original: Original) -> Self {
         Self {
+            tx_expiry_keeps_session: Bound::inside(TxExpiryKeepsSession::of_original(original)),
             handshake_cookie: Bound::inside(HandshakeCookie::of_original(original)),
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
@@ -2147,17 +2141,6 @@ impl SessionPolicy {
         Ok(())
     }
 
-    /// `tx-probe` as this snapshot holds it: `true` for `on`.
-    pub const fn tx_probe(&self) -> bool {
-        self.tx_probe.get().is_on()
-    }
-
-    /// Selects `tx-probe`, when the build's domain holds `value`.
-    pub fn select_tx_probe(&mut self, value: TxProbe) -> Result<(), OutsideDomain<TxProbe>> {
-        self.tx_probe = Bound::select(value)?;
-        Ok(())
-    }
-
     /// `tx-fragment-credit` as this snapshot holds it: `true` for `on`.
     pub const fn tx_fragment_credit(&self) -> bool {
         self.tx_fragment_credit.get().is_on()
@@ -2183,20 +2166,6 @@ impl SessionPolicy {
         value: TxHeldWait,
     ) -> Result<(), OutsideDomain<TxHeldWait>> {
         self.tx_held_wait = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `tx-stream-owed` as this snapshot holds it: `true` for `on`.
-    pub const fn tx_stream_owed(&self) -> bool {
-        self.tx_stream_owed.get().is_on()
-    }
-
-    /// Selects `tx-stream-owed`, when the build's domain holds `value`.
-    pub fn select_tx_stream_owed(
-        &mut self,
-        value: TxStreamOwed,
-    ) -> Result<(), OutsideDomain<TxStreamOwed>> {
-        self.tx_stream_owed = Bound::select(value)?;
         Ok(())
     }
 
@@ -2590,6 +2559,27 @@ impl PolicyValue for TxExpiryKeepsSession {
 
     fn index(self) -> usize {
         self as usize
+    }
+}
+
+impl TxExpiryKeepsSession {
+    /// Whether the build's environment states `tx-expiry-keeps-session` (`WZ_POLICY_TX_EXPIRY_KEEPS_SESSION`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
     }
 }
 
@@ -6316,137 +6306,6 @@ impl PolicyField for ScoutingExtReadPast {
     }
 }
 
-/// `tx-probe` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TxProbe {
-    /// `off`, upstream's behaviour.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl TxProbe {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_TX_PROBE");
-        policy_bool(stated)
-    }
-}
-
-impl From<bool> for TxProbe {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<TxProbe> for bool {
-    fn from(value: TxProbe) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for TxProbe {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `tx-probe` is held: in no byte when its domain is one value.
-type TxProbeBound = Bound<TxProbe, { TxProbe::HELD }>;
-
-impl PolicyValue for TxProbe {
-    const POLICY: &'static str = "tx-probe";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "tx-probe\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-tx-probe"),
-    )
-    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
-    const DEFAULT: Self = match option_env!("WZ_POLICY_TX_PROBE") {
-        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
-        _ => match Self::stated() {
-            Some(on) => Self::from_bool(on),
-            None => Self::Off,
-        },
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Timing;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl TxProbe {
-    /// The domain the build states of `tx-probe`, read as though it carried
-    /// `carries-tx-probe`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TX_PROBE_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-const _: () = assert!(
-    TxProbe::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<TxProbe>(TxProbe::DEFAULT as usize),
-    "the default of tx-probe is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-const _: () = assert!(
-    !cfg!(feature = "fixed-by-engine-tokio") || TxProbe::DEFAULT.is_on(),
-    "WZ_POLICY_TX_PROBE states a value the tokio engine does not run"
-);
-
-impl PolicyField for TxProbe {
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_tx_probe(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.tx_probe.get()
-    }
-}
-
 /// `tx-fragment-credit` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFragmentCredit {
@@ -6688,137 +6547,6 @@ impl PolicyField for TxHeldWait {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.tx_held_wait.get()
-    }
-}
-
-/// `tx-stream-owed` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TxStreamOwed {
-    /// `off`, upstream's behaviour.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl TxStreamOwed {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_TX_STREAM_OWED");
-        policy_bool(stated)
-    }
-}
-
-impl From<bool> for TxStreamOwed {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<TxStreamOwed> for bool {
-    fn from(value: TxStreamOwed) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for TxStreamOwed {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `tx-stream-owed` is held: in no byte when its domain is one value.
-type TxStreamOwedBound = Bound<TxStreamOwed, { TxStreamOwed::HELD }>;
-
-impl PolicyValue for TxStreamOwed {
-    const POLICY: &'static str = "tx-stream-owed";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "tx-stream-owed\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-tx-stream-owed"),
-    )
-    .engine_fixed(cfg!(feature = "fixed-by-engine-tokio"), Self::On as usize);
-    const DEFAULT: Self = match option_env!("WZ_POLICY_TX_STREAM_OWED") {
-        None if cfg!(feature = "fixed-by-engine-tokio") => Self::On,
-        _ => match Self::stated() {
-            Some(on) => Self::from_bool(on),
-            None => Self::Off,
-        },
-    };
-    const SCOPE: Scope = Scope::Link;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::Timing;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl TxStreamOwed {
-    /// The domain the build states of `tx-stream-owed`, read as though it carried
-    /// `carries-tx-stream-owed`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TX_STREAM_OWED_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-const _: () = assert!(
-    TxStreamOwed::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<TxStreamOwed>(TxStreamOwed::DEFAULT as usize),
-    "the default of tx-stream-owed is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-const _: () = assert!(
-    !cfg!(feature = "fixed-by-engine-tokio") || TxStreamOwed::DEFAULT.is_on(),
-    "WZ_POLICY_TX_STREAM_OWED states a value the tokio engine does not run"
-);
-
-impl PolicyField for TxStreamOwed {
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_tx_stream_owed(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.tx_stream_owed.get()
     }
 }
 
@@ -8115,7 +7843,7 @@ impl PolicyField for OutboundKeyCanon {
 
 /// How many policies the declaration states: the length of [`POLICIES`] and of every table kept
 /// per policy.
-pub const POLICY_COUNT: usize = 60;
+pub const POLICY_COUNT: usize = 58;
 
 /// Every policy as a reader that names it by its id sees it, in the order of the fields of
 /// [`SessionPolicy`].
@@ -8166,10 +7894,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ScoutWildcardAsk>(),
     PolicyEntry::of::<ScoutRxVerdicts>(),
     PolicyEntry::of::<ScoutingExtReadPast>(),
-    PolicyEntry::of::<TxProbe>(),
     PolicyEntry::of::<TxFragmentCredit>(),
     PolicyEntry::of::<TxHeldWait>(),
-    PolicyEntry::of::<TxStreamOwed>(),
     PolicyEntry::of::<DialInFlight>(),
     PolicyEntry::of::<DialAddressReader>(),
     PolicyEntry::of::<InterestFuture>(),
@@ -8235,10 +7961,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
-        Statement::new("tx-probe", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("tx-stream-owed", "off"),
         Statement::new("dial-in-flight", "off"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("interest-future", "off"),
@@ -8253,7 +7977,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 60);
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 58);
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8311,10 +8035,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("scout-wildcard-ask", "off"),
         Statement::new("scout-rx-verdicts", "off"),
         Statement::new("scouting-ext-read-past", "off"),
-        Statement::new("tx-probe", "off"),
         Statement::new("tx-fragment-credit", "off"),
         Statement::new("tx-held-wait", "off"),
-        Statement::new("tx-stream-owed", "off"),
         Statement::new("dial-in-flight", "off"),
         Statement::new("dial-address-reader", "off"),
         Statement::new("interest-future", "off"),
@@ -8329,7 +8051,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 60);
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 58);
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8383,10 +8105,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("scout-wildcard-ask", "on"),
         Statement::new("scout-rx-verdicts", "on"),
         Statement::new("scouting-ext-read-past", "on"),
-        Statement::new("tx-probe", "on"),
         Statement::new("tx-fragment-credit", "on"),
         Statement::new("tx-held-wait", "on"),
-        Statement::new("tx-stream-owed", "on"),
         Statement::new("dial-in-flight", "on"),
         Statement::new("dial-address-reader", "on"),
         Statement::new("interest-future", "on"),
@@ -8401,7 +8121,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 60);
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 58);
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

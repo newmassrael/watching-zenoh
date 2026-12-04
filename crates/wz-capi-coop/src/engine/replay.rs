@@ -189,6 +189,14 @@ pub(super) trait SendTo<C: ClockSource + 'static, D: ?Sized + DynSink> {
     /// keeps of each face its message reaches (a get's legs), told where the message is written,
     /// now or at a plan's write. Nothing by default.
     fn told(&self, _at: usize, _took: bool) {}
+
+    /// The face at place `at` was written nothing of it at a plan's write: the link its leg was
+    /// decided on is no longer the face's, having ended between the decision and the write. By
+    /// default what an operation keeps of a face whose link refused it ([`Self::told`]).
+    #[cfg(wz_plans)]
+    fn told_no_link(&self, at: usize) {
+        self.told(at, false);
+    }
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink, F: Fn(&LinkActions<C, D>) -> bool> SendTo<C, D>

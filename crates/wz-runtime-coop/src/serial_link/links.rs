@@ -241,15 +241,12 @@ impl<D, M: CountKind> Drop for LineLease<D, M> {
 }
 
 /// What every serial link of a [`SerialLinks`] is given besides its line: the session's tables
-/// and cells when it lent them, the slots its frames are encoded into, whether its owner waits,
-/// and whether it keeps what its line did not take.
+/// and cells when it lent them, the slots its frames are encoded into, and whether its owner
+/// waits.
 struct SerialShape<N: CountKind> {
     lent: N::Buffers,
     cells: N::Cells,
     owner_waits: bool,
-    /// Whether a link keeps what its line did not take ([`SessionLinks::owe_streams`]).
-    #[cfg(feature = "tx-stream-owed")]
-    owes_streams: bool,
     tx_slots: usize,
     tx_capacity: usize,
 }
@@ -269,8 +266,6 @@ impl<N: CountKind> Default for SerialShape<N> {
             lent: Default::default(),
             cells: Default::default(),
             owner_waits: false,
-            #[cfg(feature = "tx-stream-owed")]
-            owes_streams: true,
             tx_slots: 0,
             tx_capacity: 0,
         }
@@ -303,8 +298,6 @@ impl<N: CountKind> SerialShape<N> {
         N::Flag: HoldsSocket<LineLease<D, N::Shared>>,
     {
         let owner_waits = self.owner_waits;
-        #[cfg(feature = "tx-stream-owed")]
-        let owes_streams = self.owes_streams;
         // A line's ends are its device's name, which every row of the build holds.
         let placed = T::place(&self.cells, true, |place| {
             let link = StreamFlow::erased_in(
@@ -318,8 +311,6 @@ impl<N: CountKind> SerialShape<N> {
             if owner_waits {
                 link.wait_by_owner();
             }
-            #[cfg(feature = "tx-stream-owed")]
-            link.owe_stream(owes_streams);
             link
         })?;
         Ok(T::opened(placed))
@@ -695,8 +686,6 @@ impl<S, O: SerialOpen, N: CountKind> SerialLinks<S, O, N> {
                 lent: Default::default(),
                 cells: Default::default(),
                 owner_waits: self.shape.owner_waits,
-                #[cfg(feature = "tx-stream-owed")]
-                owes_streams: self.shape.owes_streams,
                 tx_slots: self.shape.tx_slots,
                 tx_capacity: self.shape.tx_capacity,
             },
@@ -832,13 +821,6 @@ where
         self.links.lend_cells(cells);
     }
 
-    // A serial link keeps what its line did not take as the stack's stream links do.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        self.shape.owes_streams = owes;
-        self.links.owe_streams(owes);
-    }
-
     // A serial dial is the stack's own; the stack it wraps is told.
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
@@ -967,14 +949,12 @@ mod tests {
 
     /// A line of the test: what the link reads (the peer's writes), what it wrote, how many more
     /// bytes the line takes, and whether it hung up. A wait on it lets the test's clock run for
-    /// the wait, and delivers what the peer writes meanwhile (`later`); a wait for room makes
-    /// room for every byte when the line `refills`.
+    /// the wait, and delivers what the peer writes meanwhile (`later`).
     struct TestLine {
         inbox: Queue,
         outbox: Queue,
         later: Queue,
         room: Rc<Cell<usize>>,
-        refills: Rc<Cell<bool>>,
         hung: Rc<Cell<bool>>,
         now_us: Rc<Cell<u64>>,
     }
@@ -997,9 +977,6 @@ mod tests {
         }
 
         fn wait_writable(&self, _timeout_us: u64) -> (bool, u64) {
-            if self.refills.get() {
-                self.room.set(usize::MAX);
-            }
             (self.room.get() > 0, 0)
         }
 
@@ -1069,7 +1046,6 @@ mod tests {
         outbox: Queue,
         later: Queue,
         room: Rc<Cell<usize>>,
-        refills: Rc<Cell<bool>>,
         hung: Rc<Cell<bool>>,
         opens: Rc<Cell<usize>>,
         now_us: Rc<Cell<u64>>,
@@ -1106,7 +1082,6 @@ mod tests {
                 outbox: Rc::clone(&self.outbox),
                 later: Rc::clone(&self.later),
                 room: Rc::clone(&self.room),
-                refills: Rc::clone(&self.refills),
                 hung: Rc::clone(&self.hung),
                 now_us: Rc::clone(&self.now_us),
             })
@@ -1281,11 +1256,10 @@ mod tests {
         assert_eq!(next, b"uvw");
     }
 
-    /// A link that keeps what its line did not take (`tx-stream-owed`, as the stack is told by
-    /// default) owes the rest of a frame the line took in part and the frames handed over behind
-    /// it, and the next step that finds the line room writes them, in the order they were handed
-    /// over. Turned red by a send that waits for the line, or a frame written ahead of one owed.
-    #[cfg(feature = "tx-stream-owed")]
+    /// A link keeps what its line did not take: it owes the rest of a frame the line took in part
+    /// and the frames handed over behind it, and the next step that finds the line room writes
+    /// them, in the order they were handed over. Turned red by a send that waits for the line, or
+    /// a frame written ahead of one owed.
     #[test]
     fn a_frame_the_line_takes_in_part_is_owed_and_finished_by_the_next_step() {
         let open = TestOpen::new();
@@ -1307,37 +1281,6 @@ mod tests {
         let mut both = frame(DATA_HEADER, b"abcdef");
         both.extend(frame(DATA_HEADER, b"next"));
         assert_eq!(open.written(), both);
-    }
-
-    /// A link told to write each frame whole (`tx-stream-owed` off, and every link of a build
-    /// without it) waits for the line in the send until the frame is written, as zenoh-pico's
-    /// serial write does, and owes nothing after it. Turned red by a send that returns with the
-    /// frame owed, or by links that are not told the stack's policy.
-    #[test]
-    fn a_link_that_writes_each_frame_whole_waits_for_the_line_in_the_send() {
-        let open = TestOpen::new();
-        #[cfg(feature = "tx-stream-owed")]
-        let links = {
-            let mut links = links(&open);
-            links.owe_streams(false);
-            links
-        };
-        #[cfg(not(feature = "tx-stream-owed"))]
-        let links = links(&open);
-        let mut dial = links.begin_initiator(serial(50_000, true)).expect("a dial");
-        open.written();
-        open.peer_sends(SERIAL_FLAG_INIT | SERIAL_FLAG_ACK, &[]);
-        let Some(Ok(link)) = dial.poll() else {
-            panic!("the peer's INIT|ACK makes the link");
-        };
-        open.room.set(3);
-        open.refills.set(true);
-        assert_eq!(
-            link.sink().send_blocking(b"abcdef", Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-        assert!(!link.pump().owes_write(), "written whole in the send");
-        assert_eq!(open.written(), frame(DATA_HEADER, b"abcdef"));
     }
 
     #[test]

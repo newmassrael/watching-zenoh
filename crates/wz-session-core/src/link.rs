@@ -957,6 +957,27 @@ pub trait BoxedLinkDriver {
         self.wait_for_room(priority, wait)
     }
 
+    /// [`Self::wait_for_room_for`] with the room taken: a `Free` answer may carry the slot the
+    /// frame is to be written in, lent as [`Self::tx_slot_acquire`] lends one, and the session
+    /// writes the frame there without asking for a slot again. A link whose slots other
+    /// sessions' links lend too (a pool) answers so, since between a `Free` that only looked
+    /// and the acquire that follows another link can take the slot the answer saw, and the
+    /// frame is then refused for a slot after it was told it had room. A slot that comes with
+    /// any other answer, or that the session does not write, it gives back unsent
+    /// ([`Self::tx_slot_abort`]).
+    ///
+    /// The default lends nothing with its answer: a link whose slots are its own, which the
+    /// session's lock of the conduit already keeps from being taken in between. A driver that
+    /// WRAPS another must forward this, or the session behind it asks for its slot apart again.
+    fn wait_for_room_lent(
+        &self,
+        class: Reliability,
+        priority: crate::qos::Priority,
+        wait: RoomWait,
+    ) -> (RoomAnswer, Option<TxSlotGrant>) {
+        (self.wait_for_room_for(class, priority, wait), None)
+    }
+
     /// [`Self::try_reserve_room`] for a frame of one reliability class, as
     /// [`Self::wait_for_room_for`] is for [`Self::wait_for_room`]. A driver that
     /// WRAPS another must forward this.
@@ -1445,6 +1466,16 @@ pub trait BoxedLinkDriver {
     /// are its own.
     fn tx_slot_claimable(&self) -> bool {
         true
+    }
+
+    /// Let the frames handed over from now on take the slot the link keeps for the frames its
+    /// peer waits on, or stop letting them, and answer whether they were let before: what the
+    /// session's owner sets around such a frame (a query's `Final`) and restores after it. A
+    /// link whose slots are its own keeps none, and the default answers `false` and keeps
+    /// nothing; a frame of the control priority may take it whatever this says.
+    fn tx_reserve(&self, on: bool) -> bool {
+        let _ = on;
+        false
     }
 }
 

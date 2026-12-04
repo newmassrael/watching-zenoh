@@ -22,7 +22,6 @@ use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
 
-#[cfg(feature = "session-unicast-accept")]
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
 use wz_session_core::caps;
@@ -254,7 +253,6 @@ pub trait FaceWire: FaceSession {
     fn room_wait(&self) -> Option<WaitOn>;
 
     /// Have the link write what it owes its stack, as far as the stack takes it now.
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self);
 
     /// What a read's wait reads of the link ([`WireLook`]), in one look: a handle whose every
@@ -485,7 +483,6 @@ impl<S: FaceSession, E: LinkEnd, N: CountKind> FaceWire for Wire<S, E, N> {
         self.room
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.link.fact_write_owed_now();
     }
@@ -1370,7 +1367,6 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceAt<K, P, E> {
 
     /// `f` on the wire of the parts when the place lends them now, through the one body of the
     /// lend (`Self::lend_wire`); nothing while another holder has the place.
-    #[cfg(feature = "session-unicast-accept")]
     #[inline(always)]
     fn act(&self, f: impl Fn(&P::Wire) + Send) {
         let _ = self.lend_wire(&mut ActOn(f));
@@ -1412,10 +1408,8 @@ trait OnWire<W> {
 }
 
 /// An act on the wire (`FaceAt::act`).
-#[cfg(feature = "session-unicast-accept")]
 struct ActOn<F>(F);
 
-#[cfg(feature = "session-unicast-accept")]
 impl<W, F: Fn(&W)> OnWire<W> for ActOn<F> {
     fn on(&mut self, wire: &W) {
         (self.0)(wire);
@@ -1525,7 +1519,6 @@ impl<K: LockKind, P: WireParts, E: LinkEnd> FaceWire for FaceAt<K, P, E> {
         self.site().close_or_owe();
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.act(|wire| wire.write_owed_now());
     }
@@ -2262,11 +2255,9 @@ impl IdleWait {
 /// the heap. A link owes its stack the rest of a frame only from an outbound slot it holds, so the
 /// links that owe are at most the build's `TX_POOL_SLOTS`, and at most the faces a session holds
 /// (`MAX_FACES` and the dial role's): a publish waits for a slot only while the slots are fewer.
-#[cfg(feature = "session-unicast-accept")]
 pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
 
 /// The room of [`OwingWaits`]: the fewer of the build's outbound slots and its faces.
-#[cfg(feature = "session-unicast-accept")]
 const OWING_WAITS: usize = {
     let faces = caps::MAX_FACES.saturating_add(1);
     if caps::TX_POOL_SLOTS < faces {
@@ -3781,7 +3772,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
 
     /// Have every face's link write what it owes its stack, as far as the stack takes it now, so
     /// a link whose stack has room by now gives back the outbound slot its frame held.
-    #[cfg(feature = "session-unicast-accept")]
     pub fn write_owed_now<P: FacePlaces<F, N>>(&self, faces: &P) {
         for wire in faces
             .placed()
@@ -3794,7 +3784,6 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// What a publish that waits for an outbound slot waits on: each face's link that owes its
     /// stack the rest of a frame, for its room and its input. A link whose stack gives no wait is
     /// not in it.
-    #[cfg(feature = "session-unicast-accept")]
     pub fn owing_waits<P: FacePlaces<F, N>>(&self, faces: &P) -> OwingWaits {
         let mut waits = OwingWaits::new_static();
         let owing = faces
@@ -5392,7 +5381,6 @@ mod tests {
             None
         }
 
-        #[cfg(feature = "session-unicast-accept")]
         fn write_owed_now(&self) {}
     }
 

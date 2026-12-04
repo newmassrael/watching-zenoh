@@ -2843,8 +2843,8 @@ pub mod unicast_link {
 pub mod link_life;
 
 // The sending side of a session's faces as a value with no I/O: what a droppable publish behind
-// a held session does, the order of a publish's fan-outs and what each face is sent. Gated as the
-// link's life is, the transport's other value a driver carries out.
+// a held session does, what each face is sent and what a probe of a face's room answers. Gated as
+// the link's life is, the transport's other value a driver carries out.
 #[cfg(feature = "session-unicast")]
 pub mod face_send;
 

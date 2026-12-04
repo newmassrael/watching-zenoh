@@ -140,28 +140,6 @@ pub(super) const SEEDS: [u64; 8] = [
     u64::MAX,
 ];
 
-/// `policy` with the session's stream links keeping what their streams did not take (the
-/// `tx-stream-owed` policy on), what a test of a stream that fills stands on: a link that writes
-/// each frame whole waits inside its write for room the world withholds. The build carries the
-/// capability, so its policy admits on.
-#[cfg(feature = "tx-stream-owed")]
-pub(super) fn owing(
-    mut policy: wz_session_core::policy::SessionPolicy,
-) -> wz_session_core::policy::SessionPolicy {
-    policy
-        .select_tx_stream_owed(wz_session_core::policy::TxStreamOwed::On)
-        .expect("a build carrying tx-stream-owed admits it on");
-    policy
-}
-
-/// [`each_seed`] for a test whose sessions open with the `tx-stream-owed` policy on
-/// ([`owing`]), which the build is held to admit before the first seed runs.
-#[cfg(feature = "tx-stream-owed")]
-pub(super) fn each_owing_seed(test: impl Fn(u64)) {
-    let _ = owing(wz_session_core::policy::SessionPolicy::defaults());
-    each_seed(test);
-}
-
 /// Run `test` under each of [`SEEDS`] in order. The first seed it fails under fails the test,
 /// that seed named in the message: a run of one seed is a function of it, so the seed is all a
 /// failure needs to be had again.
@@ -1971,15 +1949,6 @@ impl Sim {
             .expect("the session opens")
     }
 
-    /// [`Self::open_ip`] with its stream links keeping what their streams did not take
-    /// ([`owing`]), in a test run by [`each_owing_seed`].
-    #[cfg(feature = "tx-stream-owed")]
-    pub(super) fn open_ip_owing(&self, config: CoopConfig) -> EngineHold<IpEngine> {
-        let policy = owing(crate::engine::resolve_policy(&config));
-        self.open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
-            .expect("the session opens")
-    }
-
     /// [`Self::open_ip_on`] under `policy`, holding the key ids `key_ids` names
     /// (`CoopEngine::open_with_key_ids`): its answer handed back, so a test holds an open to its
     /// refusal as well as to the session it opens.
@@ -2281,6 +2250,13 @@ impl Sim {
     /// socket takes each datagram whole.
     pub(super) fn withhold_room(&self, peer: SocketAddr) {
         self.net.state().withheld.insert(peer);
+    }
+
+    /// Where the newest stream `host` dialled to `to` is bound on `host`: the peer the streams
+    /// of the session it dialled to are read at, which [`Self::withhold_room`] names.
+    #[cfg(feature = "listen")]
+    pub(super) fn dialled_from(&self, host: IpAddr, to: SocketAddr) -> Option<SocketAddr> {
+        self.net.state().dialled_from(host, to)
     }
 
     /// Give back the room [`Self::withhold_room`] withheld from the streams to `peer`.
@@ -3363,17 +3339,16 @@ fn a_wake_of_the_world_is_found_once_and_a_hook_that_brings_nothing_spends_its_w
 /// write the put out, the stand-in hears it, and a wait at rest runs the hook. The CONTROL is the
 /// world with the session at rest: a wait runs the hook. Turned red by a wait at rest read from a
 /// turn that moved nothing, which runs the hook while the write is owed.
-#[cfg(feature = "tx-stream-owed")]
 #[test]
 fn a_wait_is_at_rest_only_while_the_world_rests_by_its_facts() {
     use wz_session_core::publish_options::PublishOptions;
 
     const WAITS: usize = 256;
 
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip_owing(CoopConfig {
+        let engine = sim.open_ip(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });
@@ -4124,15 +4099,14 @@ fn an_unread_end_and_an_untaken_connection_wait_for_their_readers() {
 /// rest comes once the session read the push, and once the stream had room again and the session
 /// wrote the put out, which the stand-in then hears. The CONTROL is the session at rest after its
 /// open. Turned red by a rest that counts an unread datagram, or a write still owed, as rest.
-#[cfg(feature = "tx-stream-owed")]
 #[test]
 fn neither_input_waiting_nor_a_write_owed_is_rest() {
     use wz_session_core::publish_options::PublishOptions;
 
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-        let engine = sim.open_ip_owing(CoopConfig {
+        let engine = sim.open_ip(CoopConfig {
             endpoints: vec![format!("tcp/{STAND_IN_AT}")],
             ..sim.config()
         });

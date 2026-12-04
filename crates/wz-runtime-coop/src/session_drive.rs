@@ -102,7 +102,6 @@ pub trait LinkReadiness {
     fn fact_waits_for_buffer(&self) -> bool;
 
     /// [`SessionDatagramLink::write_owed_now`].
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self);
 }
 
@@ -124,7 +123,6 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
         self.waits_for_buffer()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn fact_write_owed_now(&self) {
         self.write_owed_now();
     }
@@ -299,7 +297,6 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// pool held asks it of every link, so a link whose stack has room by now gives its slot back
     /// without a step of its own. The provided form owes nothing. Only a build that accepts links
     /// has pools.
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {}
 
     /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
@@ -615,7 +612,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -698,7 +694,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -781,7 +776,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         (**self).write_owed_now()
     }
@@ -1647,17 +1641,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// The default ignores it, as a stack whose `link_cell_bytes` is `0` does.
     fn lend_cells(&mut self, cells: N::Cells) {
         let _ = cells;
-    }
-
-    /// Whether every stream link the stack opens from now on keeps the part of a frame its stream
-    /// did not take, owed for a later step, or writes each frame whole, waiting for its stream as
-    /// zenoh-pico's link write does: the `tx-stream-owed` policy of the session the links serve
-    /// (`StreamFlow::owe_stream`), told before the session dials or listens. A stack told
-    /// nothing keeps what its links owe. The default ignores it, as a stack that opens no stream
-    /// link does.
-    #[cfg(feature = "tx-stream-owed")]
-    fn owe_streams(&mut self, owes: bool) {
-        let _ = owes;
     }
 
     /// Whether a stream dial the stack begins from now on is left under way, asked at each step
@@ -3486,7 +3469,6 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.owes_write_if_free()
     }
 
-    #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
         self.0.write_owed_now()
     }

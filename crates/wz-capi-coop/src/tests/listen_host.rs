@@ -1986,6 +1986,66 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     );
 }
 
+/// A peer's get whose one face went between the decision and the plan's write asks nobody: the
+/// session passes over a face whose link ended before the write, as over one whose link ended
+/// under its send, so the get is answered as one that reached nobody and ends before it returns,
+/// and is not refused for a link the face no longer holds. The CONTROL is the same get on that
+/// face while it keeps its link and refuses the message at its write, which is the link's refusal
+/// (`Refusal::Unavailable`). Turned red by a leg written on no link told to the get as one its
+/// link refused (`SendTo::told_no_link`).
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+#[test]
+fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
+    let (listener, endpoint) = listening(|config| config.max_faces = 2);
+    let mut peer = Some(client(&endpoint, 0xc1));
+    until("the face", || listener.faces_up() == 1);
+    // The face at place 1 refuses the get's message at its write and keeps its link.
+    listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
+    let (refused, leg) = ask(&*listener, "demo/went/x", &remote_get(), None, None);
+    listener.takes.refuse_own_at.store(0, Ordering::SeqCst);
+    assert_eq!(
+        refused,
+        Err(wz_capi_port::Refusal::Unavailable),
+        "CONTROL: the link's refusal"
+    );
+    assert!(
+        leg.lock().unwrap().ended,
+        "CONTROL: the refused get ended before it returned"
+    );
+    assert_eq!(listener.faces_up(), 1, "CONTROL: the face kept its link");
+
+    let waits = listener.takes.plan_place_waits.load(Ordering::SeqCst);
+    let off_link = listener.takes.legs_off_link.load(Ordering::SeqCst);
+    let (issued, leg) = std::thread::scope(|scope| {
+        let mut asking = None;
+        let held = holding_place_beside(scope, &listener, 1, || {
+            asking =
+                Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None, None)));
+            until("the get's writer to wait for the face's place", || {
+                listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
+            });
+            // The face's peer goes, the get's leg to it still to be written.
+            drop(peer.take());
+            until("the face to go", || listener.faces_up() == 0);
+        });
+        assert!(held, "the client's face holds its link at place 1");
+        asking
+            .expect("the get began")
+            .join()
+            .expect("the get returns once the face's place is free")
+    });
+    assert_eq!(
+        listener.takes.legs_off_link.load(Ordering::SeqCst) - off_link,
+        1,
+        "the face's leg reached no link"
+    );
+    assert_eq!(issued, Ok(0), "the get asked nobody");
+    assert!(
+        leg.lock().unwrap().ended,
+        "the get ended before it returned"
+    );
+}
+
 /// A get's leg the plan's write finds refused while its face keeps its link is taken back by the
 /// write's report alone, by the face's place: no loss of the face clears that place, so only the
 /// report (`GetSend::told`, then `SessionTables::unsent_leg`) lets the get end at the other
