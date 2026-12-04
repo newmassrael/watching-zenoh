@@ -96,7 +96,8 @@ impl<Rec> RegistryRegion<Rec> {
     }
 
     /// Make the placed registry region at `at` the session's application's half and hand back its
-    /// handle: the application's tables are held to `tables` and every table to `limits`.
+    /// handle: its watchers and its tables lent their rows where the region keeps them, the
+    /// tables held to `tables` and every table to `limits`.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` the region's open placed (`StateRegion::place`), that
@@ -113,8 +114,10 @@ impl<Rec> RegistryRegion<Rec> {
         // stay where they are while the handle stands.
         unsafe {
             let app = addr_of_mut!((*at.as_ptr()).app).cast::<AppHold>();
+            let watchers = addr_of_mut!((*at.as_ptr()).rows.app);
             let rows = addr_of_mut!((*at.as_ptr()).rows.tables);
             let mut app = RegionField::new(NonNull::new_unchecked(app));
+            app.lend_rows(NonNull::new_unchecked(watchers));
             app.tables.lend_rows(NonNull::new_unchecked(rows));
             app.limit_to(limits);
             app.tables.limit_to(tables);
