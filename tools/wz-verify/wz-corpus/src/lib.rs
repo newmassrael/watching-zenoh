@@ -8,17 +8,20 @@
 //! bodies) blanked, its syntax (items, structs, the spans that exist only in a test build, its
 //! module declarations), the file read as TOML or as JSON. Each is computed on first use and at
 //! most once per file per process, so gates that run in one process over one corpus share one
-//! read, one lex and one parse of every file; [`Corpus::cargo_metadata`] runs one cargo per
-//! question the same way.
+//! read, one lex and one parse of every file; [`Corpus::cargo_metadata`] and
+//! [`Corpus::cargo_tree`] run one cargo per question the same way.
 //!
 //! Every offset this crate hands out is a byte offset into the file's own text. The blanked text
 //! has the same length and the same line breaks as the text, so an offset found in one is the
 //! same place in the other and in the syntax.
 //!
 //! The Python semantics a ported gate's output depends on live here too, once: `re` ([`pyre`]),
-//! `str`, `os.path` and `json.dumps` ([`py`]), a Python 3.12 parser ([`pytok`], [`pyparse`],
-//! [`ast`]), PyYAML's `safe_load` ([`yaml`]) and the shell reader of `lane_digest` ([`shell`]).
+//! `str`, `os.path`, `json.dumps` and `textwrap.wrap` ([`py`]), `argparse` over a declared table
+//! ([`argparse`]), a Python 3.12 parser ([`pytok`], [`pyparse`],
+//! [`ast`]), PyYAML's `safe_load` ([`yaml`]), the shell reader of `lane_digest` ([`shell`]) and
+//! `xml.etree.ElementTree` over expat ([`xml`]).
 
+pub mod argparse;
 pub mod ast;
 mod cfg;
 pub mod git;
@@ -33,12 +36,15 @@ pub mod shell;
 mod strip;
 mod syntax;
 mod tree;
+pub mod xml;
 pub mod yaml;
 
 pub use lines::LineIndex;
 pub use strip::{strip, Literals};
 pub use syntax::{ItemSpan, ModDecl, StructDef, StructField, Syntax};
-pub use tree::{glob_regex, CargoMetadata, Corpus, Entry, Error, ObjectId, Result, SourceFile};
+pub use tree::{
+    glob_regex, CargoMetadata, CargoRun, Corpus, Entry, Error, ObjectId, Result, SourceFile,
+};
 
 /// Whether `path` (relative to the root, `/`-separated) is under a crate's `tests/`, the
 /// integration tests cargo builds as crates of their own.

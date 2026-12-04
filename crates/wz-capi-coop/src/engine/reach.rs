@@ -232,12 +232,12 @@ impl RowPlaces {
     /// `count` places in one block of the heap; `None`, nothing taken, for none, or when the heap
     /// has no room for the block.
     fn take(_locked: &Locked, count: usize) -> Option<Self> {
-        let layout = core::alloc::Layout::array::<GrownRow>(count).ok()?;
-        if layout.size() == 0 {
-            return None;
-        }
-        // SAFETY: the layout is not of zero bytes.
-        let block = NonNull::new(unsafe { alloc::alloc::alloc(layout) })?.cast::<GrownRow>();
+        // A layout of no bytes takes no block.
+        let block = wz_session_core::on_use::take_block(
+            core::alloc::Layout::array::<GrownRow>(count).ok()?,
+            false,
+        )?
+        .cast::<GrownRow>();
         #[cfg(all(test, feature = "std"))]
         ROWS_TAKEN_HERE.with(|taken| taken.set(taken.get().saturating_add(1)));
         Some(Self {

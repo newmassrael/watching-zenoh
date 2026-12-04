@@ -57,9 +57,9 @@ use wz_session_core::delivery_lane::{DeliveryLane, Next, Overload, Refusal, Stat
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SubscriberOverload;
 use wz_session_core::reliability::Reliability;
-use wz_session_core::sample::{EncodingHint, QosLevel, SourceInfo, TimestampHint};
+use wz_session_core::sample::{QosLevel, SourceInfo, TimestampHint};
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{SampleRef, SampleView};
+use wz_session_core::sink::SampleRef;
 
 use super::buffered::{BufferedDrain, BufferedWork, RegisteredDrain};
 use super::*;
@@ -136,8 +136,8 @@ struct Captured<'a> {
 }
 
 impl<'a> Captured<'a> {
-    fn of(view: &'a dyn SampleView) -> Self {
-        let record = SampleRef::of(view);
+    fn of(record: &SampleRef<'a>) -> Self {
+        let record = *record;
         let key = record.keyexpr.as_bytes();
         let schema = record.encoding.and_then(|(_, schema)| schema);
         let slices = [Some(key), Some(record.payload), record.attachment, schema];
@@ -277,7 +277,7 @@ impl OffloadLane {
     /// Copy `view` in and wake the consumer, or count why it was refused. Runs on the drive loop,
     /// under the observer lock, so it takes the lane's lock for the length of one copy and nothing
     /// else.
-    fn admit(&self, view: &dyn SampleView, overload: SubscriberOverload) {
+    fn admit(&self, view: &SampleRef<'_>, overload: SubscriberOverload) {
         let captured = Captured::of(view);
         let reliability = captured.meta.reliability;
         let admission = self.state.with(|state| {
@@ -398,13 +398,13 @@ impl OffloadLane {
     }
 }
 
-/// The view a callback is handed: the copy the lane held, cut back into its parts.
+/// The sample a callback is handed: the copy the lane held, cut back into its parts.
 struct LaneSample<'a> {
     key: &'a str,
     payload: &'a [u8],
     attachment: Option<&'a [u8]>,
     meta: &'a Meta,
-    encoding: Option<EncodingHint>,
+    encoding: Option<(u32, Option<&'a [u8]>)>,
 }
 
 impl<'a> LaneSample<'a> {
@@ -418,58 +418,36 @@ impl<'a> LaneSample<'a> {
             }
             None => (None, rest),
         };
-        let schema = meta.schema.map(|len| rest[..len].to_vec());
+        let schema = meta.schema.map(|len| &rest[..len]);
         Self {
             // The bytes were a `&str` when they went in, so they are text.
             key: std::str::from_utf8(key).unwrap_or(""),
             payload,
             attachment,
             meta,
-            encoding: meta
-                .encoding_id
-                .map(|packed_id| EncodingHint { packed_id, schema }),
+            encoding: meta.encoding_id.map(|packed_id| (packed_id, schema)),
         }
     }
-}
 
-impl SampleView for LaneSample<'_> {
-    fn keyexpr(&self) -> &str {
-        self.key
-    }
-    fn payload(&self) -> &[u8] {
-        self.payload
-    }
-    fn kind(&self) -> SampleKind {
-        self.meta.kind
-    }
-    fn reliability(&self) -> Reliability {
-        self.meta.reliability
-    }
-    fn qos(&self) -> Option<QosLevel> {
-        self.meta.qos
-    }
-    fn attachment(&self) -> Option<&[u8]> {
-        self.attachment
-    }
-    fn timestamp(&self) -> Option<&TimestampHint> {
-        self.meta.timestamp.as_ref()
-    }
-    fn encoding(&self) -> Option<&EncodingHint> {
-        self.encoding.as_ref()
-    }
-    fn source_info(&self) -> Option<&SourceInfo> {
-        self.meta.source_info.as_ref()
-    }
-    fn timestamp_parts(&self) -> Option<(u64, &[u8])> {
-        self.meta
-            .timestamp
-            .as_ref()
-            .map(|hint| (hint.time, hint.zid.as_slice()))
-    }
-    fn encoding_parts(&self) -> Option<(u32, Option<&[u8]>)> {
-        self.encoding
-            .as_ref()
-            .map(|hint| (hint.packed_id, hint.schema.as_deref()))
+    /// The sample as the record a callback is handed, every part read where the lane holds it.
+    fn record(&self) -> SampleRef<'_> {
+        SampleRef {
+            qos: self.meta.qos,
+            attachment: self.attachment,
+            timestamp: self
+                .meta
+                .timestamp
+                .as_ref()
+                .map(|hint| (hint.time, hint.zid.as_slice())),
+            encoding: self.encoding,
+            source_info: self.meta.source_info.as_ref(),
+            ..SampleRef::new(
+                self.key,
+                self.payload,
+                self.meta.kind,
+                self.meta.reliability,
+            )
+        }
     }
 }
 
@@ -485,7 +463,7 @@ enum Slot<F> {
 /// callback instead of bringing it back.
 struct CallbackCell<F>(Mutex<Slot<F>>);
 
-impl<F: FnMut(&dyn SampleView)> CallbackCell<F> {
+impl<F: FnMut(&SampleRef<'_>)> CallbackCell<F> {
     fn new(callback: F) -> Self {
         Self(Mutex::new(Slot::At(callback)))
     }
@@ -500,7 +478,7 @@ impl<F: FnMut(&dyn SampleView)> CallbackCell<F> {
         *self.lock() = Slot::Dead;
     }
 
-    fn call(&self, view: &dyn SampleView) {
+    fn call(&self, view: &SampleRef<'_>) {
         // One guard for the whole take: a guard taken in the scrutinee lives to the end of the
         // `match`, and a second lock inside an arm would wait for it for ever.
         let taken = {
@@ -541,7 +519,7 @@ impl Drop for StopOnDrop {
     }
 }
 
-async fn consume<F: FnMut(&dyn SampleView) + Send + 'static>(
+async fn consume<F: FnMut(&SampleRef<'_>) + Send + 'static>(
     lane: Arc<OffloadLane>,
     cell: Arc<CallbackCell<F>>,
 ) {
@@ -550,7 +528,7 @@ async fn consume<F: FnMut(&dyn SampleView) + Send + 'static>(
     loop {
         while let Some(meta) = lane.take_head(&mut scratch) {
             let sample = LaneSample::of(&scratch, &meta);
-            cell.call(&sample);
+            cell.call(&sample.record());
             lane.complete();
         }
         if lane.is_stopped() {
@@ -637,7 +615,7 @@ pub struct OffloadFeed {
 
 impl OffloadFeed {
     /// Copy `view` into the lane and wake the consumer, or count why it was refused. Never waits.
-    pub fn admit(&self, view: &dyn SampleView) {
+    pub fn admit(&self, view: &SampleRef<'_>) {
         self.lane.admit(view, self.overload);
     }
 }
@@ -650,7 +628,7 @@ impl DetachedOffload {
         runtime: &tokio::runtime::Handle,
         limits: &SessionLimits,
         overload: SubscriberOverload,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<Self, DetachedOffloadError> {
         if overload == SubscriberOverload::Block {
             return Err(DetachedOffloadError::BlockHasNoDrain);
@@ -715,7 +693,7 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         &self,
         keyexpr: impl Into<String>,
         options: SubscribeOptions,
-        callback: impl FnMut(&dyn SampleView) + Send + 'static,
+        callback: impl FnMut(&SampleRef<'_>) + Send + 'static,
     ) -> Result<OffloadedSubscriber<R>, OffloadError>
     where
         wz_session_core::session_actions::SessionLinkActions<R, T>: Send + Sync,
@@ -759,6 +737,7 @@ mod detached_tests {
     use std::thread::ThreadId;
     use std::time::{Duration, Instant};
     use wz_session_core::limit_binding::Quota;
+    use wz_session_core::sample::EncodingHint;
 
     type Seen = Arc<Mutex<Vec<(u16, ThreadId)>>>;
 
@@ -799,18 +778,18 @@ mod detached_tests {
             .with_source_info(source.clone())
             .with_qos(QosLevel::DEFAULT);
 
-        let Held { bytes, meta } = Captured::of(&sample).held();
+        let Held { bytes, meta } = Captured::of(&sample.record()).held();
         let back = LaneSample::of(&bytes, &meta);
 
-        assert_eq!(back.keyexpr(), "demo/k");
-        assert_eq!(back.payload(), b"value");
-        assert_eq!(back.attachment(), Some(&b"meta"[..]));
-        assert_eq!(back.encoding_parts(), Some((7, Some(&b"schema"[..]))));
-        assert_eq!(back.timestamp_parts(), Some((0x1234, &[0x11, 0x22][..])));
-        assert_eq!(back.source_info(), Some(&source));
-        assert_eq!(back.kind(), SampleKind::Put);
-        assert_eq!(back.reliability(), Reliability::Reliable);
-        assert_eq!(back.qos(), Some(QosLevel::DEFAULT));
+        assert_eq!(back.record().keyexpr, "demo/k");
+        assert_eq!(back.record().payload, b"value");
+        assert_eq!(back.record().attachment, Some(&b"meta"[..]));
+        assert_eq!(back.record().encoding, Some((7, Some(&b"schema"[..]))));
+        assert_eq!(back.record().timestamp, Some((0x1234, &[0x11, 0x22][..])));
+        assert_eq!(back.record().source_info, Some(&source));
+        assert_eq!(back.record().kind, SampleKind::Put);
+        assert_eq!(back.record().reliability, Reliability::Reliable);
+        assert_eq!(back.record().qos, Some(QosLevel::DEFAULT));
     }
 
     /// A sample that holds its timestamp and its encoding only where they lie, with no hint built
@@ -825,11 +804,11 @@ mod detached_tests {
         let back = LaneSample::of(&bytes, &meta);
 
         assert_eq!(
-            back.timestamp_parts(),
+            back.record().timestamp,
             Some((0x42, &[0x0a, 0x0b, 0x0c][..]))
         );
-        assert_eq!(back.encoding_parts(), Some((9, None)));
-        assert_eq!(back.reliability(), Reliability::BestEffort);
+        assert_eq!(back.record().encoding, Some((9, None)));
+        assert_eq!(back.record().reliability, Reliability::BestEffort);
     }
 
     /// A Del with nothing but its key goes in and comes out as one.
@@ -837,20 +816,20 @@ mod detached_tests {
     fn a_held_del_carries_no_optional_part() {
         let sample = crate::sample::Sample::new_del("demo/k");
 
-        let Held { bytes, meta } = Captured::of(&sample).held();
+        let Held { bytes, meta } = Captured::of(&sample.record()).held();
         let back = LaneSample::of(&bytes, &meta);
 
-        assert_eq!(back.kind(), SampleKind::Del);
-        assert!(back.payload().is_empty());
-        assert_eq!(back.attachment(), None);
-        assert_eq!(back.encoding_parts(), None);
-        assert_eq!(back.timestamp_parts(), None);
-        assert_eq!(back.source_info(), None);
+        assert_eq!(back.record().kind, SampleKind::Del);
+        assert!(back.record().payload.is_empty());
+        assert_eq!(back.record().attachment, None);
+        assert_eq!(back.record().encoding, None);
+        assert_eq!(back.record().timestamp, None);
+        assert_eq!(back.record().source_info, None);
     }
 
     fn admit_n(feed: &OffloadFeed, n: u16) {
         let (bytes, meta) = sample_bytes(n);
-        feed.admit(&LaneSample::of(&bytes, &meta));
+        feed.admit(&LaneSample::of(&bytes, &meta).record());
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -889,7 +868,7 @@ mod detached_tests {
         let record = seen.clone();
         let mut first = true;
         let offload = DetachedOffload::spawn(rt.handle(), limits, overload, move |view| {
-            let payload = view.payload();
+            let payload = view.payload;
             let n = u16::from_le_bytes([payload[0], payload[1]]);
             record
                 .lock()

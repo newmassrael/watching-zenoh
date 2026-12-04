@@ -269,11 +269,11 @@ programs() {
             log="$out_home/$lane/program-$(basename "${program%.c}")-$pass.log"
             set +e
             if [[ "$pass" == "$sanitizer" ]]; then
-                (cd "$repo_root" && WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" WZ_EXAMPLE_GROUP_IFACE=lo \
+                (cd "$repo_root" && WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" ZEXT_EXAMPLE_GROUP_IFACE=lo \
                     bash scripts/pico-c-program.sh "$program" "$what" "$features") 2>&1 | tee "$log"
             else
                 (cd "$repo_root" && plain env WZ_PICO_ENGINE=coop WZ_PICO_SANITIZER="$pass" \
-                    WZ_EXAMPLE_GROUP_IFACE=lo UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
+                    ZEXT_EXAMPLE_GROUP_IFACE=lo UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1" \
                     bash scripts/pico-c-program.sh "$program" "$what" "$features") 2>&1 | tee "$log"
             fi
             rc=${PIPESTATUS[0]}

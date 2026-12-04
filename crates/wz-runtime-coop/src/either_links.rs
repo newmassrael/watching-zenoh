@@ -22,7 +22,7 @@
 use core::task::Waker;
 
 use wz_session_core::group_locator::GroupLocator;
-use wz_session_core::link::{BoxedLinkDriver, LostCause, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LostCause};
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::LinkCarrier;
 
@@ -35,6 +35,7 @@ use crate::session_drive::{
     OpenedLink, PendingDial, PortOpen, SessionDatagramLink, SessionLinks, SessionWake, SharedPump,
     WaitOn,
 };
+use crate::stream_link::DialPeer;
 
 /// One of two network stacks, the one a session opens over: every link it opens is that stack's;
 /// or, with `link-settings`, both, each link opened over the one its endpoint states.
@@ -400,20 +401,12 @@ impl<P: SessionDatagramLink, Q: SessionDatagramLink> SessionDatagramLink for Eit
         on_side!(EitherPump, self, link => link.uses_wake_budget())
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        on_side!(EitherPump, self, link => link.try_recv())
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         on_side!(EitherPump, self, link => link.recv_with(f))
     }
 
     fn lost(&self) -> Option<LostCause> {
         on_side!(EitherPump, self, link => link.lost())
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        on_side!(EitherPump, self, link => link.take_rx_dropped())
     }
 
     fn holds_input(&self) -> bool {
@@ -836,11 +829,23 @@ where
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE)
+    }
+
+    // The chosen stack's dial is handed the endpoint it reaches.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
         match self {
-            Self::Left(links) => links.begin_initiator(to).map(EitherDial::Left),
-            Self::Right(links) => links.begin_initiator(to).map(EitherDial::Right),
+            Self::Left(links) => links.begin_initiator_for(to, peer).map(EitherDial::Left),
+            Self::Right(links) => links.begin_initiator_for(to, peer).map(EitherDial::Right),
             #[cfg(feature = "link-settings")]
-            Self::Both(both) => both.program.begin_initiator(to).map(EitherDial::Right),
+            Self::Both(both) => both
+                .program
+                .begin_initiator_for(to, peer)
+                .map(EitherDial::Right),
         }
     }
 
@@ -849,25 +854,26 @@ where
         &self,
         earlier: &Self::Dial,
         to: Locator,
+        peer: DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
         match (self, earlier) {
-            (Self::Left(links), EitherDial::Left(earlier)) => {
-                links.begin_initiator_as(earlier, to).map(EitherDial::Left)
-            }
-            (Self::Right(links), EitherDial::Right(earlier)) => {
-                links.begin_initiator_as(earlier, to).map(EitherDial::Right)
-            }
+            (Self::Left(links), EitherDial::Left(earlier)) => links
+                .begin_initiator_as(earlier, to, peer)
+                .map(EitherDial::Left),
+            (Self::Right(links), EitherDial::Right(earlier)) => links
+                .begin_initiator_as(earlier, to, peer)
+                .map(EitherDial::Right),
             #[cfg(feature = "link-settings")]
             (Self::Both(both), EitherDial::Left(earlier)) => both
                 .system
-                .begin_initiator_as(earlier, to)
+                .begin_initiator_as(earlier, to, peer)
                 .map(EitherDial::Left),
             #[cfg(feature = "link-settings")]
             (Self::Both(both), EitherDial::Right(earlier)) => both
                 .program
-                .begin_initiator_as(earlier, to)
+                .begin_initiator_as(earlier, to, peer)
                 .map(EitherDial::Right),
-            _ => self.begin_initiator(to),
+            _ => self.begin_initiator_for(to, peer),
         }
     }
 
@@ -899,7 +905,7 @@ where
     #[cfg(all(feature = "link-settings", target_has_atomic = "ptr"))]
     fn begin_dial_on(
         &self,
-        endpoint: &str,
+        peer: DialPeer<'_>,
         carrier: LinkCarrier,
     ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
     where
@@ -907,12 +913,12 @@ where
     {
         match self {
             Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                crate::dial::begin::<N, B>(endpoint, &both.program)
+                crate::dial::begin::<N, B>(peer, &both.program)
                     .map(|begun| sided(begun, EitherDial::Right))
             }
-            Self::Both(both) => crate::dial::begin::<N, A>(endpoint, &both.system)
+            Self::Both(both) => crate::dial::begin::<N, A>(peer, &both.system)
                 .map(|begun| sided(begun, EitherDial::Left)),
-            _ => crate::dial::begin::<N, Self>(endpoint, self),
+            _ => crate::dial::begin::<N, Self>(peer, self),
         }
     }
 
@@ -969,20 +975,18 @@ mod tests {
     const LEFT: u8 = 1;
     const RIGHT: u8 = 2;
 
-    /// A link that reads and sends through, has nothing to read, and holds input exactly when the
-    /// first stack opened it, so a test reads which stack's link it was handed through any handle
-    /// on it; what it dropped is its tag.
+    /// A link that sends through, lends its tag as the one datagram it reads, and holds input
+    /// exactly when the first stack opened it, so a test reads which stack's link it was handed
+    /// through any handle on it.
     struct Held(u8);
     impl SessionDatagramLink for Held {
         fn service(&self) {}
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+            f(&[self.0]);
+            true
         }
         fn holds_input(&self) -> bool {
             self.0 == LEFT
-        }
-        fn take_rx_dropped(&self) -> usize {
-            usize::from(self.0)
         }
     }
     impl BoxedLinkDriver for Held {
@@ -1158,21 +1162,30 @@ mod tests {
         EitherLinks::Right(Second)
     }
 
-    /// What a link dropped is asked of the side that holds it, and of the link a shared handle
-    /// names. Turned red by a pump or a handle that answers it itself (the trait's provided form)
-    /// instead of passing the question on.
+    /// The receive is asked of the link of the side that holds it, and of the link a shared
+    /// handle names, and lends that link's datagram. Turned red by a pump or a handle that reads
+    /// the other side's link, or answers the receive itself instead of passing it on.
     #[test]
-    fn a_pump_answers_what_the_link_of_its_side_dropped() {
+    fn a_pump_lends_what_the_link_of_its_side_reads() {
         // SAFETY: each pump is read while its owner, kept to the test's end, lives.
         let (_left_owner, left_pump) = unsafe { made(LEFT).into_parts() };
         // SAFETY: as above.
         let (_right_owner, right_pump) = unsafe { made(RIGHT).into_parts() };
         let left: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Left(left_pump);
         let right: EitherPump<OwnedHeapLink, OwnedHeapLink> = EitherPump::Right(right_pump);
-        assert_eq!(left.take_rx_dropped(), usize::from(LEFT));
-        assert_eq!(right.take_rx_dropped(), usize::from(RIGHT));
+        fn lent(link: &dyn SessionDatagramLink) -> Option<u8> {
+            let mut tag = None;
+            assert!(link.recv_with(&mut |bytes| {
+                if let [only] = bytes {
+                    tag = Some(*only);
+                }
+            }));
+            tag
+        }
+        assert_eq!(lent(&left), Some(LEFT));
+        assert_eq!(lent(&right), Some(RIGHT));
         let shared = crate::session_drive::SharedPump::<crate::link_cells::OneTask>::share(left);
-        assert_eq!(shared.take_rx_dropped(), usize::from(LEFT));
+        assert_eq!(lent(&shared), Some(LEFT));
     }
 
     /// Either of two stacks whose links one owner holds hands the sink of a link it dials on as
@@ -1344,8 +1357,10 @@ mod tests {
         assert!(Resolving::Left(Second).resolves());
         let chosen = Resolving::Right(First);
         assert!(!chosen.resolves(), "the chosen stack has no resolver");
-        let begun =
-            crate::dial::begin::<crate::link_cells::OneTask, _>("udp/10.0.0.7:7447", &chosen);
+        let begun = crate::dial::begin::<crate::link_cells::OneTask, _>(
+            DialPeer::of("udp/10.0.0.7:7447"),
+            &chosen,
+        );
         assert!(
             matches!(
                 begun,
@@ -1717,16 +1732,18 @@ mod tests {
         fn a_dial_opens_over_the_stack_its_endpoint_states() {
             let links = both();
             let endpoint = "udp/10.0.0.7:7447";
-            let Ok(begun) = links.begin_dial_on(endpoint, LinkCarrier::System) else {
+            let Ok(begun) = links.begin_dial_on(DialPeer::of(endpoint), LinkCarrier::System) else {
                 panic!("the system's stack dials udp/");
             };
             assert!(matches!(begun.pending, EitherDial::Left(_)));
             assert!(
-                links.begin_dial_on(endpoint, LinkCarrier::Program).is_err(),
+                links
+                    .begin_dial_on(DialPeer::of(endpoint), LinkCarrier::Program)
+                    .is_err(),
                 "the program's transport refuses every dial"
             );
             assert!(matches!(
-                links.begin_initiator_as(&begun.pending, Locator::udp(AT)),
+                links.begin_initiator_as(&begun.pending, Locator::udp(AT), DialPeer::of(endpoint)),
                 Ok(EitherDial::Left(_))
             ));
             assert!(matches!(

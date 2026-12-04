@@ -23,7 +23,7 @@
 use alloc::vec::Vec;
 
 use crate::vle::encode_vle_u64_into;
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{Bytes, CodecError};
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufValueField};
 
@@ -87,9 +87,7 @@ pub fn encode_source_info_ext_entry<S: for<'x> ExtEntryFrom<'x>>(
     sn: u32,
 ) -> Result<ExtEntryOwned<S>, CodecError> {
     let value = encode_source_info_ext_body(zid, eid, sn).ok_or(CodecError::LengthOutOfRange)?;
-    let held = Bounded::new(value.as_slice())
-        .ok_or(CodecError::LengthOutOfRange)?
-        .store::<S, ExtZbufValueField>()?;
+    let held = Bytes::try_from(value.as_slice())?.store::<S, ExtZbufValueField>()?;
     Ok(ExtEntryOwned {
         header: SOURCE_INFO_EXT_HEADER_ENC_ZBUF | SOURCE_INFO_EXT_ID,
         body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {

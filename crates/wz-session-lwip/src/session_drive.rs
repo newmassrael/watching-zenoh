@@ -19,8 +19,6 @@ use wz_runtime_coop::session_drive::{self as coop_drive, SessionDatagramLink};
 pub use wz_runtime_coop::session_drive::{SessionDriveConfig, SessionRole};
 // What the drive functions below name. `run_session` is absent under
 // `session-slot` with `reassembly`, and with it every one of these.
-#[cfg(feature = "alloc")]
-use wz_runtime_coop::link_storage::{copied_receive, RxDrops};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session, HeldKey, HeldRefused};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -37,8 +35,6 @@ use wz_runtime_coop::{CoopLocalJoinHandle, CoopLocalSet};
 use wz_session_core::driver_loop::{DriverOutcome, IterationEvent};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::link::BoxedLinkDriver;
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_session_core::session_init_params::SessionInitParams;
 
@@ -61,51 +57,13 @@ use crate::links::{LwipLinkParts, LwipPump};
 pub struct LwipSessionLink<L: Deref<Target = LwipLink>> {
     link: L,
     driver: DriverHandle,
-    /// `session-slot`: the lane of the listener this session was accepted by. A
-    /// session accepted on a listener reads from the one socket every such
-    /// session shares, and its driver takes only the datagrams its own peer
-    /// sent, leaving the others' for them; the lane holds that peer for the
-    /// listener, and is given back when this link drops, which is when the
-    /// session's pump does. Held for that drop and never read.
-    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-    _lane: Option<crate::listener::LaneGuard>,
-    /// The datagrams the copying receive let go of for want of heap room, until the loop takes
-    /// them.
-    #[cfg(feature = "alloc")]
-    rx_drops: RxDrops,
 }
 
 impl<L: Deref<Target = LwipLink>> LwipSessionLink<L> {
     /// Pair the lwIP link whose input path is pumped with the driver whose
     /// socket carries the session.
     pub fn new(link: L, driver: DriverHandle) -> Self {
-        Self {
-            link,
-            driver,
-            #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-            _lane: None,
-            #[cfg(feature = "alloc")]
-            rx_drops: RxDrops::new(),
-        }
-    }
-
-    /// [`Self::new`] for a session a listener accepted: `driver` reads and sends
-    /// through the listener's socket, bound to the peer the listener reserved
-    /// `lane` for, and the link keeps the lane for as long as the session runs.
-    #[cfg(all(feature = "session-slot", feature = "session-unicast-accept"))]
-    pub fn with_lane(link: L, driver: DriverHandle, lane: crate::listener::LaneGuard) -> Self {
-        debug_assert_eq!(
-            driver.peer(),
-            Some(lane.peer()),
-            "a listener binds the driver of an admitted session to its lane's peer"
-        );
-        Self {
-            link,
-            driver,
-            _lane: Some(lane),
-            #[cfg(feature = "alloc")]
-            rx_drops: RxDrops::new(),
-        }
+        Self { link, driver }
     }
 }
 
@@ -118,23 +76,10 @@ impl<L: Deref<Target = LwipLink>> SessionDatagramLink for LwipSessionLink<L> {
         self.link.check_timeouts();
     }
 
-    // The copying receive is the heap profile's: its frame is an owned `RxFrame`,
-    // copied from where the lending receive below holds the datagram, and a
-    // datagram the heap has no room for is dropped and counted. The driver hands
-    // over its peer's datagrams only (and binds an acceptor at its first
-    // `InitSyn`), so every reply goes to the peer.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        copied_receive(self, &self.rx_drops)
-    }
-
-    #[cfg(feature = "alloc")]
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
-    }
-
     // The datagram is lent where the session socket's receive queue holds it:
-    // no heap copy, and no slot-sized value on the stack under the dispatch.
+    // no heap copy, and no slot-sized value on the stack under the dispatch. The
+    // driver lends its peer's datagrams only (and binds an acceptor at its first
+    // `InitSyn`), so every reply goes to the peer.
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.driver.recv_with(f)
     }
@@ -248,6 +193,13 @@ mod tests {
     use wz_session_core::WhatAmI;
 
     use crate::driver::{LwipUdpDriver, SharedSessionSocket};
+
+    /// The next datagram `link` lends, copied out for the test to read.
+    fn lent<L: SessionDatagramLink + ?Sized>(link: &L) -> Option<alloc::vec::Vec<u8>> {
+        let mut got = None;
+        link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
+        got
+    }
 
     /// The source of sessions these tests never let finish a handshake as acceptor: it has no
     /// bytes, so an InitAck it drew for would mint no cookie.
@@ -460,23 +412,16 @@ mod tests {
         send(&speaker, syn);
 
         session_link.service();
-        let frame = session_link.try_recv().expect("the InitSyn is handed over");
-        std::assert_eq!(&frame.bytes[..], syn, "the stray before it was let go");
+        let frame = lent(&session_link).expect("the InitSyn is handed over");
+        std::assert_eq!(&frame[..], syn, "the stray before it was let go");
         std::assert_eq!(driver.peer(), Some((ipv4_addr_loopback(), speaker_port)));
 
         send(&stranger, syn);
         send(&speaker, b"peer");
         session_link.service();
-        let frame = session_link.try_recv().expect("the peer's next datagram");
-        std::assert_eq!(
-            &frame.bytes[..],
-            b"peer",
-            "the stranger's InitSyn was refused"
-        );
-        std::assert!(
-            session_link.try_recv().is_none(),
-            "nothing else is the peer's"
-        );
+        let frame = lent(&session_link).expect("the peer's next datagram");
+        std::assert_eq!(&frame[..], b"peer", "the stranger's InitSyn was refused");
+        std::assert!(lent(&session_link).is_none(), "nothing else is the peer's");
         std::assert_eq!(driver.peer(), Some((ipv4_addr_loopback(), speaker_port)));
         std::assert_eq!(
             driver.foreign(),
@@ -854,10 +799,7 @@ mod tests {
             LinkSendOutcome::Sent
         );
         peer.pump().service();
-        std::assert!(
-            peer.pump().try_recv().is_some(),
-            "the InitSyn bound the peer"
-        );
+        std::assert!(lent(peer.pump()).is_some(), "the InitSyn bound the peer");
 
         let payload: &[u8] = b"lent over an owned link";
         let before = actions.frame_lend_counts();
@@ -874,9 +816,9 @@ mod tests {
             "the push left as the slot the driver lent, none of it on the heap"
         );
         peer.pump().service();
-        let frame = peer.pump().try_recv().expect("the peer reads the push");
+        let frame = lent(peer.pump()).expect("the peer reads the push");
         std::assert!(
-            frame.bytes.windows(payload.len()).any(|w| w == payload),
+            frame.windows(payload.len()).any(|w| w == payload),
             "CONTROL: the datagram carries the payload"
         );
     }

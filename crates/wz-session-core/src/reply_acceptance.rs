@@ -44,7 +44,7 @@ use core::fmt;
 
 use crate::bounded::{KeyMaker, KeyUnkept, Profile, Storage};
 use crate::keyexpr_match;
-use crate::reply_sink::{ReplyKind, ReplyView};
+use crate::reply_sink::{ReplyKind, ReplyRef};
 
 /// The kind of reply key expressions a get accepts. Mirrors zenoh's
 /// `ReplyKeyExpr` (`zenoh/src/api/query.rs:195-201`) and pico's
@@ -241,21 +241,21 @@ impl<P: Storage> ReplyAcceptanceStored<P> {
     /// test against in the first place — gating it would invent a refusal
     /// neither upstream performs and would swallow the error a caller is
     /// waiting on.
-    pub(crate) fn admits(&self, reply: &dyn ReplyView) -> bool {
+    pub(crate) fn admits(&self, reply: &ReplyRef<'_>) -> bool {
         admits_reply(self.keyexpr.as_deref(), reply)
     }
 }
 
 /// Whether a get whose replies must intersect `gate` admits `reply`, `None` being pico's
 /// `_anyke`: the rule of `ReplyAcceptanceStored::admits`, over a key however the get keeps it.
-pub fn admits_reply(gate: Option<&str>, reply: &dyn ReplyView) -> bool {
+pub fn admits_reply(gate: Option<&str>, reply: &ReplyRef<'_>) -> bool {
     let Some(keyexpr) = gate else {
         return true;
     };
-    if reply.kind() == ReplyKind::Err {
+    if reply.kind == ReplyKind::Err {
         return true;
     }
-    reply_key_admitted(keyexpr, reply.keyexpr())
+    reply_key_admitted(keyexpr, reply.keyexpr)
 }
 
 /// Whether a reply keyed `reply` belongs to a get asked under `gate`: a reply keyed with the

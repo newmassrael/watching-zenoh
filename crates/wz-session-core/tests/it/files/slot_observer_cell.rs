@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use wz_session_core::locality::Locality;
-use wz_session_core::sink::{BoxedSink, SampleView};
+use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::slot_observer::{AlreadyInitialised, HeapSinks, ObserverCell, SlotObserverOf};
 
 /// What a registered sink does when the observer drops it: counts.
@@ -34,7 +34,7 @@ impl Drop for CountOnDrop {
 
 fn sink_that_counts_its_drop(drops: &Arc<AtomicUsize>) -> BoxedSink {
     let guard = CountOnDrop(Arc::clone(drops));
-    BoxedSink::new(move |_sample: &dyn SampleView| {
+    BoxedSink::new(move |_sample: &SampleRef<'_>| {
         let _ = &guard;
     })
 }

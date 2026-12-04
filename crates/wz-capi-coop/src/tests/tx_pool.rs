@@ -37,7 +37,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[cfg(feature = "threads")]
@@ -87,15 +87,16 @@ impl StreamDial for SlowReader {
 }
 
 /// The slow peer's links: the host's, their streams dialled by [`SlowReader`], held as the engine's
-/// form holds a link and waited for by their owner.
-type SlowLinks = IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount>;
+/// form holds a link, read as the one type it composes of them and waited for by their owner.
+type SlowLinks = <IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
 fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, PosixClock>> {
     CoopEngine::open(
         IpLinks::<PosixUdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         PosixClock,
         PosixEntropy,
         CoopConfig {
@@ -203,9 +204,9 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         None,
         wz_capi_port::EntityOrder::Subscriber {
             allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                if sample.payload().len() < PAYLOAD {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+            sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                if sample.payload.len() < PAYLOAD {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }
             }),
         },
@@ -444,9 +445,9 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        if sample.payload().len() < PAYLOAD {
-                            into.lock().unwrap().push(sample.payload().to_vec());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        if sample.payload.len() < PAYLOAD {
+                            into.lock().unwrap().push(sample.payload.to_vec());
                         }
                     }),
                 },

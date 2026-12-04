@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# wz-heap -- the one body every block of the global heap is taken and given back through: the
+# session core's on-use tables, the cooperative runtime's own places and the engine's. It is the
+# first implementation of `wz_runtime_core::Allocator` (`GlobalHeap`), which keeps no
+# implementation of its own. A refusal of the heap is answered as a value, never the end of the
+# process. No `std`, no feature.
+
+[package]
+name = "wz-heap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "The global heap as wz_runtime_core::Allocator: one out-of-line body every heap block is taken and given back through."
+publish = false
+
+[lib]
+name = "wz_heap"
+path = "src/lib.rs"
+
+[dependencies]
+wz-runtime-core = { path = "../wz-runtime-core", default-features = false }
+
+[lints]
+workspace = true

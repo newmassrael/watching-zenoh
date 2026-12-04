@@ -36,6 +36,8 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::link::LostCause;
 
+#[cfg(feature = "serial")]
+use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
@@ -61,6 +63,10 @@ pub enum Flow {
     Datagram,
     /// An ordered stream of bytes over a connection.
     Stream,
+    /// An ordered stream of bytes over a serial line, which has no ends a locator names and no
+    /// connection to make or end: what is written is read at the other end of the line.
+    #[cfg(feature = "serial")]
+    Line,
 }
 
 /// Why a socket's call failed, as the link over it acts on it: the loss of the link and its
@@ -90,9 +96,10 @@ impl SocketFault {
     }
 }
 
-/// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`]): each a
-/// forward to the socket's trait over the place its [`ErasedSocket`] holds it in. A call of the
-/// other flow's is a shared body that answers it refused.
+/// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`], and a
+/// serial line's `line`): each a forward to the socket's trait over the place its
+/// [`ErasedSocket`] holds it in. A call of another flow's is a shared body that answers it
+/// refused.
 pub struct SocketOps {
     flow: Flow,
     /// The socket's type, which a test asks before it reads the socket as its own.
@@ -126,7 +133,16 @@ pub struct SocketOps {
     recv_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<Received>, SocketFault>,
     holds_datagram: unsafe fn(&SocketPlace) -> bool,
     can_set_receive_timeout: bool,
+    /// The longest datagram the socket lends where it queued it, `0` for a socket that does not
+    /// lend (`DatagramSocket::LENT_CAPACITY`).
+    lent_capacity: usize,
+    lend_recv: LendRecv,
 }
+
+/// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
+/// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
+type LendRecv =
+    unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
 
 /// The socket of type `S` in `place`.
 ///
@@ -184,6 +200,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
         recv_posted: no_recv,
         holds_datagram: no_answer,
         can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -221,6 +239,53 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
         recv_posted: datagram_recv_posted::<S>,
         holds_datagram: datagram_holds_datagram::<S>,
         can_set_receive_timeout: S::CAN_SET_RECEIVE_TIMEOUT,
+        lent_capacity: match S::LENT_CAPACITY {
+            Some(len) => len,
+            None => 0,
+        },
+        lend_recv: datagram_lend_recv::<S>,
+    };
+}
+
+/// The table of the serial line `S`: a stream's reads and writes, and nothing of a connection.
+#[cfg(feature = "serial")]
+struct LineTable<S>(PhantomData<fn() -> S>);
+
+#[cfg(feature = "serial")]
+impl<S: SerialDevice + 'static> LineTable<S> {
+    const OPS: SocketOps = SocketOps {
+        flow: Flow::Line,
+        #[cfg(test)]
+        type_id: core::any::TypeId::of::<S>,
+        drop: drop_socket::<S>,
+        wait_readable: line_wait_readable::<S>,
+        posted_read: no_posted_read,
+        completes_into_buffer: false,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        input_wait: line_input_wait::<S>,
+        write: line_write::<S>,
+        wait_writable: line_wait_writable::<S>,
+        try_read: line_try_read::<S>,
+        read_posted: line_try_read::<S>,
+        connected: no_connection,
+        shutdown: no_shutdown,
+        ends: no_ends,
+        peer_credential_zid: no_credential,
+        // A line's write takes what it has room for and returns (`SerialDevice::write`).
+        writes_now: true,
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        room_wait: line_room_wait::<S>,
+        local: no_local,
+        send_to: no_send_to,
+        times_out: no_answer,
+        set_receive_timeout: no_receive_timeout,
+        recv_waiting: no_recv,
+        try_recv: no_recv,
+        recv_posted: no_recv,
+        holds_datagram: no_answer,
+        can_set_receive_timeout: false,
+        lent_capacity: 0,
+        lend_recv: no_lend,
     };
 }
 
@@ -233,6 +298,12 @@ impl SocketOps {
     /// The table of the datagram socket `S`, made once for the type.
     pub const fn datagram<S: DatagramSocket + 'static>() -> &'static Self {
         &DatagramTable::<S>::OPS
+    }
+
+    /// The table of the serial line `S`, made once for the type.
+    #[cfg(feature = "serial")]
+    pub const fn line<S: SerialDevice + 'static>() -> &'static Self {
+        &LineTable::<S>::OPS
     }
 
     /// How the sockets of this table carry their bytes.
@@ -294,6 +365,15 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         F: HoldsSocket<S>,
     {
         Self::hold(socket, SocketOps::datagram::<S>())
+    }
+
+    /// `line`, a serial line, held in the place.
+    #[cfg(feature = "serial")]
+    pub fn line<S: SerialDevice + 'static>(line: S) -> Self
+    where
+        F: HoldsSocket<S>,
+    {
+        Self::hold(line, SocketOps::line::<S>())
     }
 
     /// `socket` written into the place, read from here on by `ops` alone, the table of its type.
@@ -507,6 +587,22 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.holds_datagram)(self.place()) }
     }
+
+    /// Whether the socket lends each datagram where it queued it
+    /// (`DatagramSocket::LENT_CAPACITY`).
+    pub fn lends_in_place(&self) -> bool {
+        self.ops.lent_capacity != 0
+    }
+
+    /// Lend the oldest queued datagram to `f` where the socket holds it
+    /// (`DatagramSocket::lend_recv`).
+    pub fn lend_recv(
+        &self,
+        f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+    ) -> Result<bool, SocketFault> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.lend_recv)(self.place(), f) }
+    }
 }
 
 impl<P, F: CellFlag> Drop for ErasedSocket<P, F> {
@@ -630,6 +726,64 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
     unsafe { socket::<S>(place) }.peer_credential_zid()
 }
 
+/// A serial line's failure as the link acts on it: its link ends, for a failure the line names no
+/// number for.
+#[cfg(feature = "serial")]
+fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
+    SocketFault {
+        lost: Some(LostCause::OsError(0)),
+        no_room: false,
+    }
+}
+
+// The serial line's calls. Each: the caller's contract is that `place` holds a live `S`.
+
+#[cfg(feature = "serial")]
+unsafe fn line_wait_readable<S: SerialDevice>(place: &SocketPlace, timeout_ms: c_int) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_readable(timeout_ms);
+}
+
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+unsafe fn line_input_wait<S: SerialDevice>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.input_wait()
+}
+
+#[cfg(all(feature = "serial", feature = "alloc", not(feature = "session-slot")))]
+unsafe fn line_room_wait<S: SerialDevice>(place: &SocketPlace) -> Option<WaitOn> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.room_wait()
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_write<S: SerialDevice>(
+    place: &SocketPlace,
+    bytes: &[u8],
+) -> Result<usize, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .write(bytes)
+        .map_err(line_fault::<S>)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_wait_writable<S: SerialDevice>(place: &SocketPlace, timeout_us: u64) -> (bool, u64) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn line_try_read<S: SerialDevice>(
+    place: &SocketPlace,
+    buf: &mut [u8],
+) -> Result<Option<usize>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .try_read(buf)
+        .map_err(line_fault::<S>)
+}
+
 // The datagram socket's calls. Each: the caller's contract is that `place` holds a live `S`.
 
 unsafe fn datagram_wait_readable<S: DatagramSocket>(place: &SocketPlace, timeout_ms: c_int) {
@@ -708,6 +862,16 @@ unsafe fn datagram_holds_datagram<S: DatagramSocket>(place: &SocketPlace) -> boo
     unsafe { socket::<S>(place) }.holds_datagram()
 }
 
+unsafe fn datagram_lend_recv<S: DatagramSocket>(
+    place: &SocketPlace,
+    f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .lend_recv(f)
+        .map_err(datagram_fault::<S>)
+}
+
 // The other flow's calls, one body each for every table: none reads the place.
 
 unsafe fn no_write(_: &SocketPlace, _: &[u8]) -> Result<usize, SocketFault> {
@@ -720,6 +884,11 @@ unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
 
 unsafe fn no_read(_: &SocketPlace, _: &mut [u8]) -> Result<Option<usize>, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
+}
+
+#[cfg(feature = "serial")]
+unsafe fn no_posted_read(_: &SocketPlace) -> PostedRead {
+    PostedRead::None
 }
 
 unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
@@ -758,6 +927,13 @@ unsafe fn no_receive_timeout(_: &SocketPlace, _: c_int) -> bool {
 }
 
 unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, SocketFault> {
+    Err(SocketFault::WRONG_FLOW)
+}
+
+unsafe fn no_lend(
+    _: &SocketPlace,
+    _: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+) -> Result<bool, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 

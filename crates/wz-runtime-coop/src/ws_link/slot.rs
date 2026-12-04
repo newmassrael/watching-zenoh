@@ -4,7 +4,7 @@
 //! The WebSocket links of the slot profile: [`WsStack`], the stack of the session host whose
 //! `ws/` dials open the stack's own plain streams and frame them with `WsFraming`, and
 //! [`WsAcceptor`], which answers the opening requests of the connections a listener takes. A link
-//! is the [`IpDriver`] the stack's other links are, so a session slot holds one type for every
+//! is the [`LinkBody`] the stack's other links are, so a session slot holds one type for every
 //! protocol and the session host runs it unchanged. Nothing here touches a heap: a link's buffers
 //! are claimed from the image's byte tables, as a `tcp/` link's are, and the opening handshake
 //! runs in them.
@@ -26,28 +26,30 @@ use wz_session_core::session_slot::SlotDriver;
 
 use super::handshake::{answer_request, client_keys, read_answer, send_request, OPEN_WAIT_US};
 use super::{WsFraming, WsSource};
-use crate::ip_stack::{named, opens_ipv6, IpDriver, IpDriverOf, IpStack, SlotSockets};
+use crate::ip_stack::{named, opens_ipv6, IpDriverOf, IpStack, SlotSockets};
 use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, LinkOpenError, Locator, SlotStack};
-use crate::stream_link::{StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket};
+use crate::stream_link::{
+    DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+};
 use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
 /// `source`: made by [`IpStack::with_ws`]. Every other locator is the stack's own.
-pub struct WsStack<U, D, L, W> {
+pub struct WsStack<U: DatagramSocket, D, L, W> {
     ip: IpStack<U, D, L>,
     source: W,
 }
 
 // Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
-impl<U, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<U, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
 
 impl<U, D, L> IpStack<U, D, L>
 where
@@ -91,9 +93,21 @@ where
         to: Locator,
         out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
     ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, DialPeer::NONE, out)
+    }
+
+    /// [`Self::bind_initiator_in`] of a dial of `peer`'s endpoint: a `tcp/` or `tls/` stream is
+    /// dialled as an address of it (`IpStack::bind_initiator_in_for`); a `ws/` request names the
+    /// address it dials as its host, so it reads no more of the endpoint.
+    pub fn bind_initiator_in_for(
+        &self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
         match to.as_ws() {
             Some(ws) => self.dial_ws_in(ws.at, out),
-            None => self.ip.bind_initiator_in(to, out),
+            None => self.ip.bind_initiator_in_for(to, peer, out),
         }
     }
 
@@ -113,7 +127,7 @@ where
         let deadline = self.source.now_us().saturating_add(OPEN_WAIT_US);
         let mut filled = 0usize;
         let held = loop {
-            if let Some(read) = read_answer(&stream, &mut rx, &mut filled, &key) {
+            if let Some(read) = read_answer(&stream, rx.bytes(), &mut filled, &key) {
                 break read?;
             }
             let now = self.source.now_us();
@@ -185,6 +199,15 @@ where
     ) -> Result<(), LinkOpenError> {
         self.bind_initiator_in(to, out)
     }
+
+    fn bind_in_for(
+        &mut self,
+        to: Locator,
+        peer: DialPeer<'_>,
+        out: &mut MaybeUninit<IpDriverOf<U, D, L>>,
+    ) -> Result<(), LinkOpenError> {
+        self.bind_initiator_in_for(to, peer, out)
+    }
 }
 
 impl<U, D, L, W> SlotStack for WsStack<U, D, L, W>
@@ -201,7 +224,7 @@ where
     type Lane = ();
 
     fn pump(&self, driver: SlotDriver<IpDriverOf<U, D, L>>, _lane: Option<()>) -> Self::Pump {
-        DriverPump(driver)
+        DriverPump(driver, None)
     }
 }
 
@@ -219,7 +242,7 @@ struct Handshake<P> {
 
 /// The accepting end of a `ws/` port of a [`WsStack`]: the listener, and a table of `H` rows,
 /// each a connection whose opening request is still to be answered. Made by
-/// [`WsStack::acceptor`]; it yields the same [`IpDriver`] a `ws/` dial does, the server's end of
+/// [`WsStack::acceptor`]; it yields the same [`LinkBody`] a `ws/` dial does, the server's end of
 /// the link, in the same place: the stream it accepts is the stack's plain stream and `L` its
 /// secure channel ([`SlotSockets`]).
 pub struct WsAcceptor<A: StreamListen, U, L, W, const H: usize> {
@@ -282,7 +305,7 @@ where
     }
 }
 
-impl<A, U, L, W, const H: usize> Accept<IpDriver<SlotSockets<U, A::Stream, L>>>
+impl<A, U, L, W, const H: usize> Accept<LinkBody<SlotSockets<U, A::Stream, L>>>
     for WsAcceptor<A, U, L, W, H>
 where
     A: StreamListen,
@@ -294,7 +317,7 @@ where
     /// The server's end of the first link whose request is answered, `Ok(None)` while none is. A
     /// handshake that failed or ran past ten seconds is let go, its connection closed and its
     /// buffers back in the tables, and its row free for the next connection.
-    fn accept(&mut self) -> Result<Option<IpDriver<SlotSockets<U, A::Stream, L>>>, LinkOpenError> {
+    fn accept(&mut self) -> Result<Option<LinkBody<SlotSockets<U, A::Stream, L>>>, LinkOpenError> {
         self.take_next()?;
         let now = self.source.now_us();
         for row in &mut self.rows {
@@ -302,7 +325,11 @@ where
                 continue;
             };
             let since_us = shake.since_us;
-            match answer_request(&shake.stream, &mut shake.rx, &mut shake.filled) {
+            match answer_request(
+                &shake.stream,
+                Some(shake.rx.as_mut_slice()),
+                &mut shake.filled,
+            ) {
                 None if now.saturating_sub(since_us) < OPEN_WAIT_US => {}
                 None | Some(Err(_)) => *row = None,
                 Some(Ok(held)) => {

@@ -425,8 +425,8 @@ impl OpenClosures {
 
 /// The program's callbacks, run with the calling thread marked as inside one for as long as each
 /// runs: what a question that names no session asks of the thread (an interface run in a
-/// callback, a supervision hook replaced from inside one, an advanced subscriber's miss listener
-/// retracted from inside one). Every thread is marked, however many run callbacks at once, so no
+/// callback, a supervision hook replaced from inside one). A wait on a session's own calls asks
+/// that session instead (`wz_capi_port::EngineDeliveries`). Every thread is marked, however many run callbacks at once, so no
 /// callback is refused for want of room.
 pub(crate) struct InCallback;
 
@@ -440,7 +440,7 @@ impl InCallback {
     }
 
     /// Whether the calling thread is inside one of the program's callbacks.
-    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
+    #[cfg(any(test, feature = "supervision"))]
     pub(crate) fn here() -> bool {
         callback_depth::here()
     }
@@ -472,7 +472,7 @@ mod callback_depth {
         call();
     }
 
-    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.with(|depth| depth.get()) > 0
     }
@@ -502,7 +502,7 @@ mod callback_depth {
         IN_CALLBACK.within(call);
     }
 
-    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         IN_CALLBACK.holds_current()
     }
@@ -527,7 +527,7 @@ mod callback_depth {
         call();
     }
 
-    #[cfg(any(test, feature = "supervision", feature = "advanced-miss-self-retract"))]
+    #[cfg(any(test, feature = "supervision"))]
     pub(super) fn here() -> bool {
         DEPTH.load(Ordering::Relaxed) > 0
     }

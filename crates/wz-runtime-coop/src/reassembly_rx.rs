@@ -121,7 +121,7 @@ pub fn mcu_reassembly_in<'a>(
     )
 }
 
-/// How many chains of one link's copying receive are staged at once in buffers its session lent:
+/// How many chains of one link's receive are staged at once in buffers its session lent:
 /// the chains the per-peer quota admits, since a unicast link carries one peer. It is also how many
 /// buffers the session's one table holds, which its links share, each claimed when a chain's first
 /// fragment arrives: one for each reliability a peer has a chain open in, as zenoh-pico keeps one
@@ -295,6 +295,30 @@ const _: () =
 pub type SessionReassembly<P, S = SessionChains> =
     ReassemblyDispatcher<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }, S, P>;
 
+/// A link's own buffers of a session, one for each reliability, claimed of the session's chain
+/// buffers `S` (the session's chain table, or each chain's own buffer, as its [`ChainStore`]
+/// says): what a link's receive rejoins its messages in where its engine names no Router, as
+/// zenoh-pico rejoins a peer's messages in a buffer for each reliability.
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+pub type SessionFaceRejoin<S = SessionChains> = wz_session_core::face_rejoin::FaceRejoin<
+    SESSION_REASSEMBLY_SLOTS,
+    { caps::PICO_FRAG_MAX_BYTES },
+    S,
+>;
+
+/// The buffers of a group's members of a session, two for each of `MEMBERS` rows of the group's
+/// member table, claimed of the session's chain buffers `S`: what a group's read rejoins its
+/// members' messages in where its engine names no Router, as each of zenoh-pico's member entries
+/// holds a buffer for each reliability.
+#[cfg(any(feature = "alloc", feature = "session-slot"))]
+pub type SessionMemberRejoin<const MEMBERS: usize, S = SessionChains> =
+    wz_session_core::face_rejoin::MemberRejoin<
+        MEMBERS,
+        SESSION_REASSEMBLY_SLOTS,
+        { caps::PICO_FRAG_MAX_BYTES },
+        S,
+    >;
+
 /// The Router of a session whose snapshot is `policy`, staging into `chains`, holding the chains
 /// of the peers `P` says. Its owner lends it to the receives of the links it serves for the length
 /// of each step (`wz_session_core::unicast_rx::RouterLend`).
@@ -430,17 +454,11 @@ mod in_place {
         #[cfg(not(feature = "session-slot"))]
         pub fn try_owned() -> Option<Self> {
             let layout = core::alloc::Layout::new::<ReassemblyPoolMcu>();
-            // SAFETY: `alloc_zeroed` returns a block of `layout`, sized and
-            // aligned for the table; the all-zero pattern is a valid table
-            // (above), so the block holds an initialised value before
-            // `from_raw` takes ownership of it.
-            let pool = unsafe {
-                let raw = alloc::alloc::alloc_zeroed(layout) as *mut ReassemblyPoolMcu;
-                if raw.is_null() {
-                    return None;
-                }
-                Box::from_raw(raw)
-            };
+            let raw = wz_heap::take_block(layout, true)?.cast::<ReassemblyPoolMcu>();
+            // SAFETY: the block is the global allocator's, zeroed, of the table's
+            // layout; the all-zero pattern is a valid table (above), so the block
+            // holds an initialised value before `from_raw` takes ownership of it.
+            let pool = unsafe { Box::from_raw(raw.as_ptr()) };
             assert_eq!(
                 pool.free_count(),
                 SLOT_COUNT,

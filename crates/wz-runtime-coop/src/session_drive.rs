@@ -52,8 +52,6 @@ use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::driver_loop::{DriverOutcome, EventSink};
 use wz_session_core::link::BoxedLinkDriver;
 use wz_session_core::link::LostCause;
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 #[cfg(feature = "serial")]
 use wz_session_core::locator_grammar::{
     write_serial_address_with_config, SerialAddress, SerialOptions, SERIAL_SCHEME,
@@ -85,7 +83,7 @@ use crate::{CoopLocalJoinHandle, CoopLocalSet};
 /// What a face reads of its link with no step of it: whether the link holds input, owes its stack a
 /// write or waits for a receive buffer. A face keeps its link behind this table alone
 /// (`crate::faces::Wire`), so a link of a closed set is read by the face through these entries and
-/// the rest of [`SessionDatagramLink`] (the copying receive among it) is reached by no table. Every
+/// the rest of [`SessionDatagramLink`] (the receive among it) is reached by no table. Every
 /// link answers it from [`SessionDatagramLink`]; nothing implements it by hand.
 pub trait LinkReadiness {
     /// [`SessionDatagramLink::holds_input`].
@@ -181,48 +179,18 @@ pub trait SessionDatagramLink: LinkReadiness {
         keep(self)
     }
 
-    /// The next inbound datagram from the link's peer as a frame, or `None`
-    /// when none is queued. A link has one peer, fixed once known
-    /// (`wz_session_core::datagram_peer`): an initiator's from its dial, an
-    /// acceptor's from the first `InitSyn` it takes. A datagram from anyone
-    /// else never reaches the session and moves none of its replies. It is
-    /// the read of a heap profile's link with no buffer of its own to lend
-    /// (the frame is an owned [`RxFrame`]), which the provided
-    /// [`Self::recv_with`] lends; a build with no allocator has no such
-    /// method and a link answers [`Self::recv_with`] alone.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame>;
-
-    /// Lend the next inbound datagram's bytes to `f` WHERE THE LINK HOLDS
-    /// THEM, and let it go once `f` returns; `false` when nothing is queued.
-    /// Only the peer's, as [`Self::try_recv`] takes, and the `InitSyn` that
-    /// binds an acceptor is bound before `f` runs, so what `f` sends goes to
-    /// the peer.
+    /// Lend the next inbound datagram from the link's peer to `f` WHERE THE LINK HOLDS IT, and
+    /// let it go once `f` returns; `false` when nothing is queued. A link has one peer, fixed
+    /// once known (`wz_session_core::datagram_peer`): an initiator's from its dial, an acceptor's
+    /// from the first `InitSyn` it takes, bound before `f` runs, so what `f` sends goes to the
+    /// peer. A datagram from anyone else never reaches the session and moves none of its replies.
     ///
-    /// The receive the session's loop makes. The bytes are valid for the
-    /// call only, which is what lets a link hand over its own buffer instead
-    /// of a copy of it. `f` may send on the session (the link's outbound half
-    /// must stay usable while it runs) but must not receive.
-    ///
-    /// The provided form takes the datagram through [`Self::try_recv`], so it
-    /// costs that frame's copy: right for a link with no buffer of its own to
-    /// lend, and what every link answered before this existed. A link that
-    /// holds its datagrams overrides it. With no allocator there is no owned
-    /// frame to read into, so every link states this one.
-    #[cfg(feature = "alloc")]
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        match self.try_recv() {
-            Some(frame) => {
-                f(&frame.bytes);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Lend the next inbound datagram's bytes to `f` where the link holds them
-    /// (see the form above); with no allocator a link states it.
-    #[cfg(not(feature = "alloc"))]
+    /// The one receive of a link, as zenoh-pico's link reads into its transport's buffer and
+    /// nowhere else (`vendor/zenoh-pico/src/link/link.c` @
+    /// `size_t _z_link_recv_zbuf(const _z_link_t *link, _z_zbuf_t *zbf, _z_slice_t *addr) {`):
+    /// the bytes are valid for the call only, which lets a link hand over its own buffer and
+    /// copies nothing, so no datagram is lost for want of room for a copy. `f` may send on the
+    /// session (the link's outbound half must stay usable while it runs) but must not receive.
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool;
 
     /// Whether the link under the session is gone, and how: a stream whose peer
@@ -233,15 +201,6 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// lease's to judge.
     fn lost(&self) -> Option<LostCause> {
         None
-    }
-
-    /// How many inbound datagrams the link let go of since it was last asked, before the session
-    /// read them: a copying receive that finds no heap room for the copy drops the datagram, as a
-    /// socket drops one it has no buffer for (`link_storage::copied_receive`). The loop asks after
-    /// each receive and charges them to the session's receive drops. The provided form drops
-    /// none, which is right for a link that lends or moves what it received and copies nothing.
-    fn take_rx_dropped(&self) -> usize {
-        0
     }
 
     /// Whether the link holds input it has already taken from its stack: a whole batch read
@@ -578,20 +537,12 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        (**self).try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         (**self).recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        (**self).take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {
@@ -661,20 +612,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        (**self).try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         (**self).recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        (**self).take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {
@@ -744,20 +687,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        (**self).try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         (**self).recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         (**self).lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        (**self).take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {
@@ -1724,6 +1659,21 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         self.open_initiator(to).map(Into::into)
     }
 
+    /// [`Self::begin_initiator`] of `to` as one address of `peer`, the endpoint a dial of the
+    /// session reaches (`crate::dial`): what every dial of an endpoint begins its link with. A
+    /// stack whose links name no peer of their own (a datagram, a plain stream) opens at the
+    /// address alone, the provided form; a stack that carries a secure channel hands `peer` to it,
+    /// which checks the server by the host the endpoint names and takes that endpoint's material,
+    /// and a stack that wraps another hands `peer` on.
+    fn begin_initiator_for(
+        &self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+    ) -> Result<Self::Dial, LinkOpenError> {
+        let _ = peer;
+        self.begin_initiator(to)
+    }
+
     /// A listener on `at`, which yields one link for each connection a peer opens to it. A stack
     /// that does not listen, or not for the locator's protocol, is
     /// [`LinkOpenError::Unsupported`]: the default, so a stack that never accepts a stream
@@ -1750,22 +1700,23 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
-    /// [`Self::begin_initiator`] at `to`, the next address of the host a dial that began as
+    /// [`Self::begin_initiator_for`] at `to`, the next address of `peer`'s host a dial that began as
     /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
-    /// more than one. The provided form is [`Self::begin_initiator`].
+    /// more than one. The provided form is [`Self::begin_initiator_for`].
     fn begin_initiator_as(
         &self,
         earlier: &Self::Dial,
         to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
         let _ = earlier;
-        self.begin_initiator(to)
+        self.begin_initiator_for(to, peer)
     }
 
-    /// The dial of `endpoint` (`crate::dial`) over the stack a link stated to ride `carrier`
-    /// rides (`link-settings`). The provided form dials over these links whatever is stated: a
-    /// stack of one network carries every link of its session, and the open refused a statement
-    /// that names another (`crate::either_links::EitherLinks::Both` routes each).
+    /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
+    /// `carrier` rides (`link-settings`). The provided form dials over these links whatever is
+    /// stated: a stack of one network carries every link of its session, and the open refused a
+    /// statement that names another (`crate::either_links::EitherLinks::Both` routes each).
     #[cfg(all(
         feature = "link-settings",
         feature = "alloc",
@@ -1773,14 +1724,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     ))]
     fn begin_dial_on(
         &self,
-        endpoint: &str,
+        peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
     ) -> Result<crate::dial::Begun<Self::Dial>, crate::transport::Refusal>
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(endpoint, self)
+        crate::dial::begin::<N, Self>(peer, self)
     }
 
     /// [`Self::open_listener`] over the stack a link stated to ride `carrier` rides
@@ -2858,12 +2809,6 @@ impl<
         on_event: &mut F,
     ) -> Option<(InputTurn<'t, R>, bool)> {
         let took = self.take_input(&mut turn, on_event);
-        // What the link let go of before the session could read it is charged before the link
-        // is judged gone, so the drops of its last receives are counted with the session's.
-        let dropped = self.link.take_rx_dropped();
-        if dropped != 0 {
-            wz_session_core::drive::note_rx_dropped(&self.actions, dropped);
-        }
         if took {
             return Some((turn, true));
         }
@@ -2981,6 +2926,23 @@ impl<D, H> MakeRouter<wz_session_core::unicast_rx::RouterLend<D, H>>
         self,
         place: &mut MaybeUninit<wz_session_core::unicast_rx::RouterLend<D, H>>,
     ) -> &mut wz_session_core::unicast_rx::RouterLend<D, H> {
+        place.write(self)
+    }
+}
+
+/// A link's own buffers, one for each reliability (`wz_session_core::face_rejoin`), are their own
+/// maker: the pump holds them as the receive's stage, and nothing is lent to it.
+#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
+impl<const SLOTS: usize, const CAP: usize, S>
+    MakeRouter<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>
+    for wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>
+where
+    S: wz_session_core::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    fn make_in(
+        self,
+        place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>,
+    ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S> {
         place.write(self)
     }
 }
@@ -3366,6 +3328,20 @@ pub trait Bind<D> {
         out.write(self.bind(to)?);
         Ok(())
     }
+
+    /// [`Self::bind_in`] of a dial of `peer`'s endpoint, `to` one of its addresses: a stack whose
+    /// links know their peer by more than an address hands the endpoint on as the heap profile's
+    /// dial does (`StreamDial::dial_for`), so a secure channel reads the host name the endpoint
+    /// writes by the one reading. The default dials `to` as no endpoint's.
+    fn bind_in_for(
+        &mut self,
+        to: Locator,
+        peer: crate::stream_link::DialPeer<'_>,
+        out: &mut MaybeUninit<D>,
+    ) -> Result<(), LinkOpenError> {
+        let _ = peer;
+        self.bind_in(to, out)
+    }
 }
 
 /// How a stack takes the link of a session the other end opened: the listening half of [`Bind`].
@@ -3395,13 +3371,17 @@ impl<D> Accept<D> for NoAccept {
 
 /// The pump of a stack whose driver is itself the datagram link: the drive loop's calls go to
 /// the driver in the slot, through the handle that keeps the slot for as long as the loop
-/// reads. What a stack with no input path of its own to advance (Zephyr's sockets: the kernel's
-/// threads run it) uses as [`SlotStack::Pump`]; one that does (lwIP) writes its own.
+/// reads. The second field is the lane an admitted session holds ([`SlotStack::Lane`]), kept
+/// for as long as the pump runs and given back when it ends; with the default `A` it is no
+/// byte at all.
 #[cfg(feature = "session-slot")]
-pub struct DriverPump<D: 'static>(pub wz_session_core::session_slot::SlotDriver<D>);
+pub struct DriverPump<D: 'static, A: 'static = core::convert::Infallible>(
+    pub wz_session_core::session_slot::SlotDriver<D>,
+    pub Option<A>,
+);
 
 #[cfg(feature = "session-slot")]
-impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
+impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for DriverPump<D, A> {
     fn service(&self) {
         self.0.service();
     }
@@ -3414,21 +3394,12 @@ impl<D: SessionDatagramLink + 'static> SessionDatagramLink for DriverPump<D> {
         self.0.uses_wake_budget()
     }
 
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.0.recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.0.take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {
@@ -3810,7 +3781,7 @@ mod wake_budget_tests {
     use alloc::vec;
     use alloc::vec::Vec;
     use core::cell::RefCell;
-    use wz_session_core::link::{LinkSendOutcome, RxFrame};
+    use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::reliability::Reliability;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::session_timeouts::SessionTimeouts;
@@ -3839,8 +3810,6 @@ mod wake_budget_tests {
         gone: core::cell::Cell<Option<LostCause>>,
         /// How many times the link was asked for a datagram.
         reads: core::cell::Cell<u32>,
-        /// The datagrams the link let go of that its loop has not taken yet.
-        dropped: core::cell::Cell<usize>,
     }
 
     impl SessionDatagramLink for Recording {
@@ -3851,15 +3820,12 @@ mod wake_budget_tests {
         fn uses_wake_budget(&self) -> bool {
             true
         }
-        fn try_recv(&self) -> Option<RxFrame> {
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
             self.reads.set(self.reads.get() + 1);
-            None
+            false
         }
         fn lost(&self) -> Option<LostCause> {
             self.gone.get()
-        }
-        fn take_rx_dropped(&self) -> usize {
-            self.dropped.replace(0)
         }
     }
 
@@ -3939,33 +3905,6 @@ mod wake_budget_tests {
             clock,
         )
         .expect("the heap has room")
-    }
-
-    /// The datagrams a link let go of before the session read them are taken off it by the next
-    /// step, through the handle the pump holds it by, and charged to the session. Turned red by a
-    /// step that does not ask (`take_rx_dropped` left out of `SessionPump::step`), or by the `Rc`
-    /// handle not passing the question on.
-    #[test]
-    fn a_step_takes_the_datagrams_its_link_dropped() {
-        let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
-        let clock = CoopTime::new(&runtime);
-        let (actions, _hold, _key) = held(Null, clock.clone());
-        let entropy = SessionEntropy::try_new(Counting(0)).expect("the heap has room");
-        let link = Rc::new(Recording::default());
-        link.dropped.set(2);
-        let config = SessionDriveConfig {
-            timeouts: SessionTimeouts::from_build(),
-            role: SessionRole::Acceptor,
-            max_iters: None,
-        };
-        let mut pump = SessionPump::try_new(runtime, link.clone(), actions, entropy, clock, config)
-            .expect("the heap has room");
-        let _ = pump.step(&mut |_event: IterationEvent<'_, '_>| {});
-        assert_eq!(
-            link.dropped.get(),
-            0,
-            "the step took the drops off the link"
-        );
     }
 
     /// A pump whose reassembly table the heap has no room for is not made, and the session it was
@@ -4882,7 +4821,7 @@ mod wake_budget_tests {
 
         use wz_session_core::driver_loop::IterationEvent;
         use wz_session_core::handshake_encode::encode_keep_alive;
-        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
+        use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
         use wz_session_core::session_fsm_unicast::{
             SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
@@ -4921,12 +4860,13 @@ mod wake_budget_tests {
         impl SessionDatagramLink for Peer {
             fn service(&self) {}
 
-            fn try_recv(&self) -> Option<RxFrame> {
+            fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
                 if !self.flooding {
-                    return None;
+                    return false;
                 }
                 self.taken.set(self.taken.get() + 1);
-                Some(RxFrame::new(encode_keep_alive().to_vec()))
+                f(&encode_keep_alive());
+                true
             }
         }
 

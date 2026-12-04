@@ -30,7 +30,6 @@
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::lent::{MsgDel, MsgPut};
 use wz_codecs::msg_put::MsgPutExtensionsHas0x12;
-use wz_codecs::Bounded;
 
 /// A default Put holds the inline layout with an empty payload and no chain.
 ///
@@ -62,7 +61,7 @@ fn a_default_msg_put_is_an_empty_inline_put() {
 fn msg_put_default_encode_decode_roundtrip() {
     // The default, with the length a decode of it reads.
     let put = MsgPut {
-        payload_len: Some(0),
+        payload_len: Some(0).into(),
         ..MsgPut::default()
     };
     let encoded = put.encode_to_vec();
@@ -202,7 +201,8 @@ fn stream_envelope_wire_bytes_match_zenoh_pico_reference() {
     for (i, (payload, expected_wire)) in cases.iter().enumerate() {
         let env = StreamEnvelope {
             payload_len: payload.len() as u16,
-            payload: Bounded::new(*payload).expect("a case payload fits a u16 length"),
+            payload: wz_codecs::Bytes::try_from(*payload)
+                .expect("a case payload fits a u16 length"),
         };
         let wire = env.encode_to_vec();
         assert_eq!(

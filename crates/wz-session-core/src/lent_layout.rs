@@ -233,7 +233,7 @@ pub(crate) fn store_tx<B: TxBuf<Error = CodecError> + ?Sized>(
 ))]
 pub(crate) const UNUSED_ENTRY: ExtEntryParts<'static> = ExtEntryParts {
     header: 0,
-    body: ExtEntryPartsBody::CodecZenohExtZint(&ExtZintParts { value: 0 }),
+    body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value: 0 }),
 };
 
 /// The entries of `wanted` that are there, in order, at the front of `chain`, and the part of

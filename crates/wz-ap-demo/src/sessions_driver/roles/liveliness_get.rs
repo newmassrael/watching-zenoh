@@ -33,7 +33,7 @@ async fn run(ctx: Ctx) {
     let asked = ctx.session.liveliness_get(
         key.clone(),
         LivelinessGetOptions::default().with_timeout_ms(timeout),
-        move |reply| replies.line(&format!("reply key={}", reply.keyexpr())),
+        move |reply| replies.line(&format!("reply key={}", reply.keyexpr)),
         move |_interest_id| finals.line("final"),
     );
     match asked {

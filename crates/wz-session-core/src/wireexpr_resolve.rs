@@ -83,11 +83,15 @@ pub fn id_and_suffix<S: WireexprStorage>(
     match body {
         WireexprOwnedVariant::WireexprLocal(arm) => (
             arm.id,
-            arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+            arm.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         ),
         WireexprOwnedVariant::WireexprNonlocal(arm) => (
             arm.id,
-            arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+            arm.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
         ),
     }
 }
@@ -362,7 +366,7 @@ enum OwnSpaceRepr<'a, P: Storage> {
     Handle(&'a dyn OwnMappingSpace),
     /// The session's table of its declarations; under the lent policy its keys lie in the
     /// session's key arena.
-    Table(&'a crate::session_tables::Keyexprs<P>),
+    Table(crate::session_tables::KeyexprsRef<'a, P>),
 }
 
 impl<P: Storage> Clone for OwnSpaceRepr<'_, P> {
@@ -381,7 +385,7 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
 
     /// The session's table of its declarations, as its own space.
     #[cfg(feature = "storage-profile")]
-    pub(crate) fn of_keyexprs(table: &'a crate::session_tables::Keyexprs<P>) -> Self {
+    pub(crate) fn of_keyexprs(table: crate::session_tables::KeyexprsRef<'a, P>) -> Self {
         Self(OwnSpaceRepr::Table(table))
     }
 
@@ -1038,8 +1042,12 @@ pub fn id_and_suffix_view<'k, D: WireexprLentStorage>(
     body: &WireexprVariantIn<Lent<'k, D>>,
 ) -> (crate::wire_id::ExprId, Option<&'k str>) {
     match body {
-        WireexprVariantIn::WireexprLocal(arm) => (arm.id, arm.suffix.map(|s| s.into_inner())),
-        WireexprVariantIn::WireexprNonlocal(arm) => (arm.id, arm.suffix.map(|s| s.into_inner())),
+        WireexprVariantIn::WireexprLocal(arm) => {
+            (arm.id, arm.suffix.as_option().map(|s| s.inner().as_str()))
+        }
+        WireexprVariantIn::WireexprNonlocal(arm) => {
+            (arm.id, arm.suffix.as_option().map(|s| s.inner().as_str()))
+        }
     }
 }
 
@@ -1696,8 +1704,12 @@ mod bounded_space_tests {
     ) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 
@@ -1708,8 +1720,12 @@ mod bounded_space_tests {
     ) -> WireexprOwnedVariant {
         WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id,
-            suffix_len: suffix.map(|s| s.len() as u64),
-            suffix: suffix.map(owned_string).transpose().expect("suffix fits"),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
+            suffix: suffix
+                .map(owned_string)
+                .transpose()
+                .expect("suffix fits")
+                .into(),
         })
     }
 

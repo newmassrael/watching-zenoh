@@ -6,7 +6,10 @@
 //!
 //! # The column
 //!
-//! A [`FirstUse`] is made with its count and no memory. Its first value takes all its count's rows
+//! A [`FirstUse`] is made with its count and no memory. The count is kept as how far it lies under
+//! the build's bound, so a column of all zero bytes is an empty one of the build's bound
+//! ([`ZeroEmpty`]): a zeroed block holds such columns as the session's open would make them, with
+//! nothing written. Its first value takes all its count's rows
 //! in one allocation, taken and given back by one body for every row type (`take_column`,
 //! `give_rows`); it never grows, so a row stays where it was put while it stands, and a value past
 //! the count, or one the allocator refuses, is handed back as a value past a fixed table's capacity
@@ -47,6 +50,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::bounded::{
     drop_row, drop_rows, ByteBacking, CapacityFull, KeyBacking, KeyMaker, KeyUnkept, SeqBacking,
+    ZeroEmpty,
 };
 #[cfg(debug_assertions)]
 use crate::key_arena::OwnerLock;
@@ -61,28 +65,26 @@ fn rows_layout(size: usize, align: usize, rows: usize) -> Option<Layout> {
     Layout::from_size_align(size.checked_mul(rows)?, align).ok()
 }
 
-/// The memory of `rows` rows of `size` bytes each, aligned to `align`: one allocation, or `None`
-/// where the allocator refuses it, where it is past the address space, or where it is of no bytes
-/// (a column of no rows, or of rows of no bytes, takes no memory).
+// The one body the policy takes and gives back its memory through (a column's rows, a key, a place
+// a session takes of its own), the heap's for the cooperative runtime and the engine too, so each
+// of them is a call of it and not a copy of the allocator's entry.
+pub use wz_heap::{give_block, take_block};
+
+/// The memory of `rows` rows of `size` bytes each, aligned to `align`: one block
+/// ([`take_block`]), or `None` where the allocator refuses it, where it is past the address space,
+/// or where it is of no bytes (a column of no rows, or of rows of no bytes, takes no memory).
 fn take_rows(size: usize, align: usize, rows: usize) -> Option<NonNull<u8>> {
-    let layout = rows_layout(size, align, rows)?;
-    if layout.size() == 0 {
-        return None;
-    }
-    // SAFETY: the layout's size is not zero.
-    NonNull::new(unsafe { alloc::alloc::alloc(layout) })
+    take_block(rows_layout(size, align, rows)?, false)
 }
 
-/// Give back the memory [`take_rows`] took for the same `size`, `align` and `rows`. One body for
-/// every row type.
+/// Give back the memory [`take_rows`] took for the same `size`, `align` and `rows`.
 ///
 /// # Safety
 /// `at` is what `take_rows` answered for these three, given back once and read by nothing after.
-#[inline(never)]
 unsafe fn give_rows(at: NonNull<u8>, size: usize, align: usize, rows: usize) {
     if let Some(layout) = rows_layout(size, align, rows) {
-        // SAFETY: the caller's contract: `take_rows` allocated `at` with this layout.
-        unsafe { alloc::alloc::dealloc(at.as_ptr(), layout) };
+        // SAFETY: the caller's contract: `take_rows` took `at` with this layout.
+        unsafe { give_block(at, layout) };
     }
 }
 
@@ -107,12 +109,18 @@ pub struct FirstUse<T, const N: usize> {
     /// The rows, once the first value took them (`take_column`, which knows no row type): `None`
     /// before, and a dangling mark for rows of no bytes, which take none.
     rows: Option<NonNull<u8>>,
-    /// The rows that hold values: never more than `count`.
+    /// The rows that hold values: never more than the count.
     len: u32,
-    /// The rows the first value takes, and the most values the column holds.
-    count: u32,
+    /// How many rows the count lies under the build's bound ([`Self::BOUND`]), never more than the
+    /// bound: zero for a column of the bound, so all zero bytes are an empty column of `N`. The
+    /// count is the rows the first value takes, and the most values the column holds.
+    lowered: u32,
     _owns: PhantomData<T>,
 }
+
+// SAFETY: zero bytes are no rows taken (`None`), no value held and a count of the build's bound;
+// a column that took no rows and holds no value gives nothing back.
+unsafe impl<T, const N: usize> ZeroEmpty for FirstUse<T, N> {}
 
 // SAFETY: the column owns its values and the rows it took, which nothing else reaches, as a `Vec`
 // owns its buffer: it may move to another thread when its values may, and be shared when they may be.
@@ -121,20 +129,47 @@ unsafe impl<T: Send, const N: usize> Send for FirstUse<T, N> {}
 unsafe impl<T: Sync, const N: usize> Sync for FirstUse<T, N> {}
 
 impl<T, const N: usize> FirstUse<T, N> {
-    /// A column of at most `rows` values, held to the build's `N`, that has taken no memory.
+    /// The most values a column holds: the build's `N`, at most what a `u32` counts.
+    const BOUND: u32 = if N > u32::MAX as usize {
+        u32::MAX
+    } else {
+        N as u32
+    };
+
+    /// A column of at most `rows` values, held to the build's `N`, that has taken no memory; one
+    /// of `N` rows is all zero bytes.
     pub const fn counted(rows: usize) -> Self {
-        let most = if rows < N { rows } else { N };
-        let count = if most > u32::MAX as usize {
-            u32::MAX
-        } else {
-            most as u32
-        };
         Self {
             rows: None,
             len: 0,
-            count,
+            lowered: Self::lowered_by(rows),
             _owns: PhantomData,
         }
+    }
+
+    /// How far a count of `rows`, held to the bound, lies under the bound.
+    const fn lowered_by(rows: usize) -> u32 {
+        let count = if rows < Self::BOUND as usize {
+            rows as u32
+        } else {
+            Self::BOUND
+        };
+        // `count` is at most the bound, chosen above.
+        Self::BOUND.wrapping_sub(count)
+    }
+
+    /// Hold the column to at most `rows` values, under the build's `N`: what an open writes over a
+    /// column where it lies, whose zero bytes are a column of the bound. A column that took its rows
+    /// keeps the count they were taken for, which their give-back reads.
+    pub fn count_to(&mut self, rows: usize) {
+        debug_assert!(
+            self.rows.is_none(),
+            "a column is counted before its first value takes its rows"
+        );
+        if self.rows.is_some() {
+            return;
+        }
+        self.lowered = Self::lowered_by(rows);
     }
 
     /// Whether the column took its rows.
@@ -144,7 +179,8 @@ impl<T, const N: usize> FirstUse<T, N> {
 
     /// The most values the column holds.
     pub fn count(&self) -> usize {
-        self.count as usize
+        // `lowered` never passes the bound.
+        Self::BOUND.wrapping_sub(self.lowered) as usize
     }
 
     /// The rows that hold values.
@@ -875,8 +911,8 @@ impl HeapBytes {
         if !budget.charge(cost) {
             return Err(budget.refuse());
         }
-        // SAFETY: the layout holds the header, so its size is not zero.
-        let Some(head) = NonNull::new(unsafe { alloc::alloc::alloc(layout) }) else {
+        // The layout holds the header, so it is of some bytes.
+        let Some(head) = take_block(layout, false) else {
             budget.refund(cost);
             return Err(budget.refuse());
         };
@@ -966,8 +1002,8 @@ impl Drop for HeapBytes {
         let len = len as usize;
         budget.refund(block_bytes(len).unwrap_or(0));
         if let Some(layout) = key_layout(len) {
-            // SAFETY: the last holder gives back the allocation `make` took with this layout, once.
-            unsafe { alloc::alloc::dealloc(at.cast::<u8>(), layout) };
+            // SAFETY: the last holder gives back the block `make` took with this layout, once.
+            unsafe { give_block(head.cast::<u8>(), layout) };
         }
     }
 }
@@ -1068,6 +1104,10 @@ impl PartialEq<&str> for HeapKey {
 /// is handed with its count, or none for a table made by `Default`, which keeps no key.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BudgetKeys(Option<NonNull<KeyBudget>>);
+
+// SAFETY: the null pointer is `None`, guaranteed for an `Option` of a `NonNull`: a handle of no
+// budget, which keeps no key and holds nothing to give back.
+unsafe impl ZeroEmpty for BudgetKeys {}
 
 impl BudgetKeys {
     /// The budget the table's keys are counted against, if it was handed one.
@@ -1219,6 +1259,55 @@ mod tests {
         assert!(!none.holds_rows());
     }
 
+    /// A column of all zero bytes is an empty column of the build's bound, as one counted to the
+    /// bound is, and the on-use policy's sequences are empty at zero bytes (`ZeroSeqs`), so a zeroed
+    /// block holds its tables as the open would make them; a column counted under the bound keeps
+    /// its count, and a bound past a `u32` is held to what one counts. Turned red by a count kept as
+    /// itself (zero bytes would be a column of no rows) or a lowered count read the wrong way round.
+    #[test]
+    fn a_column_of_zero_bytes_is_an_empty_one_of_the_builds_bound() {
+        fn zero_seqs<P: crate::bounded::ZeroSeqs>() {}
+        zero_seqs::<crate::bounded::OnUse>();
+        let at_bound = FirstUse::<u64, 8>::counted(8);
+        assert_eq!(
+            (at_bound.rows, at_bound.len, at_bound.lowered),
+            (None, 0, 0),
+            "a column of the bound is all zero bytes"
+        );
+        // SAFETY: `FirstUse` is `ZeroEmpty`: all zero bytes are a valid, empty column.
+        let mut zeroed: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        assert_eq!(zeroed.count(), 8);
+        assert_eq!(zeroed.free_slots(), 8);
+        assert!(!zeroed.holds_rows());
+        assert!(zeroed.push(7).is_ok());
+        assert!(zeroed.holds_rows());
+        assert_eq!(zeroed.as_slice(), &[7]);
+        let lowered = FirstUse::<u64, 8>::counted(3);
+        assert_eq!((lowered.lowered, lowered.count()), (5, 3));
+        assert_eq!(FirstUse::<u8, { usize::MAX }>::counted(5).count(), 5);
+        // SAFETY: as above.
+        let widest: FirstUse<u8, { usize::MAX }> = unsafe { core::mem::zeroed() };
+        assert_eq!(widest.count(), u32::MAX as usize);
+    }
+
+    /// A zeroed column counted in place holds the count `counted` would have made, and a count of
+    /// the bound is all zero bytes still. Turned red by `count_to` reading its count the other way
+    /// round from `counted`, or writing a count of the bound as itself.
+    #[test]
+    fn a_zeroed_column_counted_in_place_is_the_column_counted_would_make() {
+        // SAFETY: `FirstUse` is `ZeroEmpty`: all zero bytes are a valid, empty column.
+        let mut column: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        column.count_to(3);
+        let made = FirstUse::<u64, 8>::counted(3);
+        assert_eq!((column.lowered, column.count()), (made.lowered, 3));
+        assert!(column.push(1).is_ok());
+        assert_eq!(column.free_slots(), 2);
+        // SAFETY: as above.
+        let mut bound: FirstUse<u64, 8> = unsafe { core::mem::zeroed() };
+        bound.count_to(100);
+        assert_eq!((bound.lowered, bound.count()), (0, 8));
+    }
+
     /// Order, removal and the bulk forms keep the shape every policy's sequence keeps, and the
     /// bulk forms refuse whole: a slice or a resize past the count takes nothing and changes
     /// nothing. Turned red by a refused bulk form that wrote part of itself.
@@ -1314,6 +1403,38 @@ mod tests {
         assert!(take_rows(usize::MAX, 8, 2).is_none());
         assert!(take_rows(1, 1, usize::MAX).is_none());
         assert!(take_rows(8, 8, 0).is_none());
+    }
+
+    /// The policy's one entry takes a block of the layout, its bytes zero where asked, takes no
+    /// block for a layout of no bytes though the allocator has room, and answers the allocator's
+    /// refusal as `None`. Turned red by a zeroed take that hands out what the allocator left
+    /// there, a block handed out for no bytes, or a refusal answered as a block.
+    #[test]
+    fn the_policys_entry_takes_a_block_zeroed_where_asked_and_answers_a_refusal() {
+        let layout = Layout::from_size_align(64, 16).expect("a layout");
+        let at = take_block(layout, false).expect("CONTROL: the allocator has room");
+        assert_eq!(at.as_ptr() as usize % 16, 0, "aligned for the layout");
+        // SAFETY: a block of 64 bytes, this test's alone, given back once.
+        unsafe {
+            at.as_ptr().write_bytes(0xa5, 64);
+            give_block(at, layout);
+        }
+        let zeroed = take_block(layout, true).expect("the allocator has room");
+        // SAFETY: as above.
+        unsafe {
+            let bytes = core::slice::from_raw_parts(zeroed.as_ptr(), 64);
+            assert!(
+                bytes.iter().all(|byte| *byte == 0),
+                "a zeroed block reads zero"
+            );
+            give_block(zeroed, layout);
+        }
+        let none = Layout::from_size_align(0, 8).expect("a layout");
+        assert!(take_block(none, true).is_none(), "no block for no bytes");
+        assert!(
+            crate::test_heap::refused(|| take_block(layout, false)).is_none(),
+            "a refusal is no block"
+        );
     }
 
     /// The one body that takes a column's rows marks rows of no bytes taken without asking the

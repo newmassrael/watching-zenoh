@@ -378,9 +378,9 @@ pub enum SceType {
 /// access (e.g. `"decoded.sensor_id"`).
 ///
 /// SCE decodes a scalar `string` / `bytes` codec field as a **borrowed** view
-/// within the field's bound — `Bounded<&'a str, MAX>` / `Bounded<&'a [u8], MAX>`
-/// (SCE ADR 0077), the lifetime tied to the wire buffer; `.into_inner()` is the
-/// view itself. The native-lowered payload struct, by contrast, holds the field
+/// within the field's bound — `Text<'a, MAX>` / `Bytes<'a, MAX>`, a `Bounded` of a
+/// `FrameText` / `FrameSlice` (SCE ADR 0180), the lifetime tied to the wire buffer;
+/// `.into_inner().as_str()` / `.into_inner().as_slice()` is the view itself. The native-lowered payload struct, by contrast, holds the field
 /// **owned** — `String` / `Vec<u8>`, no lifetime: it derives `Clone + Default`
 /// and the engine queues it past the buffer's life. For `string`, `.into()`
 /// bridges `<&str as Into<SceString>>`: the payload struct's text is still the
@@ -395,7 +395,7 @@ pub enum SceType {
 /// primitive-only golden byte-identical.
 fn owned_field_move(sce_type: &SceType, expr: &str) -> String {
     match sce_type {
-        SceType::Primitive(p) if p == "string" => format!("{expr}.into_inner().into()"),
+        SceType::Primitive(p) if p == "string" => format!("{expr}.into_inner().as_str().into()"),
         _ => expr.to_string(),
     }
 }
@@ -834,7 +834,7 @@ pub fn generate(input: &GenInput) -> Result<String, CodegenError> {
                         .map(|f| match &f.sce_type {
                             SceType::Primitive(p) if p == "bytes" => {
                                 pre_conversions.push_str(&format!(
-                                    "\n        let {id} = match ::sce_rust_runtime::SceBytes::from_slice(decoded.{id}.into_inner()) {{\n            \
+                                    "\n        let {id} = match ::sce_rust_runtime::SceBytes::from_slice(decoded.{id}.into_inner().as_slice()) {{\n            \
                                      Ok(_v) => _v,\n            Err(_) => return false,\n        }};",
                                     id = f.id
                                 ));
@@ -2164,12 +2164,12 @@ pub fn dispatch_switchboard(
         // Borrowed string view, out of its bound, is deep-copied via `.into()`
         // (`&str -> sce_rust_runtime::SceString`, the runtime's own text type,
         // so the infallible `From` holds).
-        assert!(out.contains("sensor_id: decoded.sensor_id.into_inner().into(),"));
+        assert!(out.contains("sensor_id: decoded.sensor_id.into_inner().as_str().into(),"));
         // Borrowed bytes view goes through the FALLIBLE `SceBytes::from_slice`
         // (N-preserving newtype since SCE 1d439ea07) in a pre-conversion that
         // bails like a decode miss — never `.into()`, never a panic.
         assert!(out.contains(
-            "let raw = match ::sce_rust_runtime::SceBytes::from_slice(decoded.raw.into_inner()) {"
+            "let raw = match ::sce_rust_runtime::SceBytes::from_slice(decoded.raw.into_inner().as_slice()) {"
         ));
         assert!(out.contains("Err(_) => return false,"));
         assert!(out.contains("\n            raw,"));

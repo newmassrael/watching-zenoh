@@ -35,7 +35,7 @@ use wz_runtime_tokio::router_forward::{
 use wz_session_core::locality::Locality;
 use wz_session_core::reply::ReplyRegistry;
 use wz_session_core::reply_acceptance::{ReplyAcceptance, ReplyKeyExpr};
-use wz_session_core::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyView};
+use wz_session_core::reply_sink::{BoxedReplySink, ConsolidatingSink, ReplyRef};
 
 use crate::caller_span::CallerSpan;
 
@@ -43,7 +43,7 @@ use crate::caller_span::CallerSpan;
 pub type LivelinessHandler = Box<dyn for<'a> FnMut(LivelinessSample<'a>) + Send + 'static>;
 
 /// What a query of the face is handed each reply to, on the face's thread.
-pub type ReplyHandler = Box<dyn for<'a> FnMut(&'a dyn ReplyView) + Send + 'static>;
+pub type ReplyHandler = Box<dyn FnMut(&ReplyRef<'_>) + Send + 'static>;
 
 /// What a query of the face is told its end by, on the face's thread: once, after the last reply.
 pub type FinalHandler = Box<dyn FnMut() + Send + 'static>;
@@ -409,7 +409,7 @@ impl State {
                     ConsolidatingSink::new(
                         consolidation,
                         BoxedReplySink::new(
-                            move |reply: &dyn ReplyView| on_reply(reply),
+                            move |reply: &ReplyRef<'_>| on_reply(reply),
                             move |_| (ended.lock().unwrap_or_else(|p| p.into_inner()))(),
                         )
                         .with_deadline_told(told),
@@ -1061,8 +1061,8 @@ mod tests {
             on_reply: Box::new(move |view| {
                 replied.lock().unwrap().push(format!(
                     "{:?} {:?}",
-                    view.kind(),
-                    view.err_encoding().map(|(id, _)| id)
+                    view.kind,
+                    view.encoding.map(|(id, _)| id)
                 ));
             }),
             on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),

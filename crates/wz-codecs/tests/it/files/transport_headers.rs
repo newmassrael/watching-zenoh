@@ -50,7 +50,7 @@ macro_rules! chain_headers {
     ($view:expr) => {
         $view
             .extensions
-            .as_ref()
+            .as_option()
             .map(|list| list.inner().iter())
             .into_iter()
             .flatten()

@@ -88,10 +88,10 @@ fn push_message(payload: &[u8]) -> Vec<u8> {
         header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
         keyexpr: literal("demo/temp"),
         body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-            payload_len: Some(payload.len() as u64),
+            payload_len: Some(payload.len() as u64).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(payload).unwrap(),
+                payload: wz_codecs::Bytes::try_from(payload).unwrap(),
             },
             ..Default::default()
         }),

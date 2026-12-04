@@ -19,9 +19,9 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::{KeyWireForm, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen, SharedKeyIds};
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -151,8 +151,8 @@ fn hear(engine: &IpEngine, pattern: &str, wire: WireKey) -> Arc<Mutex<Vec<String
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.keyexpr().to_owned());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.keyexpr.to_owned());
                     })
                 },
             },
@@ -330,11 +330,11 @@ fn a_get_by_a_shared_id_and_the_rest_is_answered_where_the_dictionary_is_held() 
                 of: wz_capi_port::GetOf::Query(&remote_get()),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
                 into.lock()
                     .unwrap()
-                    .push((view.keyexpr().to_owned(), view.payload().to_vec()));
+                    .push((view.keyexpr.to_owned(), view.payload.to_vec()));
             }),
         );
         assert_eq!(issued, Ok(1), "one leg for the one face");
@@ -931,7 +931,7 @@ fn alive_by(engine: &IpEngine, declared: ExprId) {
             },
         },
         None,
-        ReplyCallback::shared(|_: &dyn ReplyView| {}),
+        ReplyCallback::shared(|_: &ReplyRef<'_>| {}),
     );
     assert_eq!(issued, Ok(1), "one leg for the one face");
 }
@@ -1145,7 +1145,7 @@ fn unanswerable_get_ends_at_once(sim: &Sim, listener_policy: SessionPolicy) -> b
             of: wz_capi_port::GetOf::Query(&remote_get()),
         },
         None,
-        ReplyCallback::shared(move |_: &dyn ReplyView| {
+        ReplyCallback::shared(move |_: &ReplyRef<'_>| {
             let _held = &end;
         }),
     );

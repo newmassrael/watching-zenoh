@@ -9,8 +9,8 @@
 //! it, the calls of a row are counted under the table's lock, and a row's callback is written only
 //! while no call reads it, so a call reads it unlocked and a listener may retract itself from inside
 //! its own call. A row retracted while a call runs it is let go of by the last such call; the
-//! retraction waits for that unless its caller says it is made from inside a callback, where the
-//! call it would wait for may be its own.
+//! retraction waits for that unless the thread delivers for the session whose rows they are
+//! ([`ExtListenerRows::retract_for`]), where the call it would wait for may be its own.
 //!
 //! A table of a build with the switch is told at its making which of the two it holds
 //! ([`ExtListenerRows::write_in`]): a session's `advanced-miss-self-retract` policy, off as
@@ -38,7 +38,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_session_core::bounded::PlacedRows;
 use wz_session_core::caps::MAX_SAMPLE_MISS_LISTENERS;
 
-use crate::CDrop;
+use crate::{CDrop, EngineDeliveries};
 #[cfg(feature = "ext-listeners-reentrant")]
 use wz_platform::os::{condvar_in, Condvar};
 use wz_platform::os::{mutex_in, Mutex, MutexGuard};
@@ -706,6 +706,20 @@ impl ExtListenerRows {
             let _ = wait;
             self.retract_owner(owner);
         }
+    }
+
+    /// [`Self::retract_waiting`] made for the session whose rows these are, `session` that
+    /// session's deliveries: the retraction waits for a call that runs the row unless this thread
+    /// delivers for `session` now, where the call may be below on its own stack. A callback of
+    /// another session is no delivery of this one, so a retraction made inside it waits.
+    pub fn retract_for(&self, row: ExtRow, session: &(impl EngineDeliveries + ?Sized)) {
+        self.retract_waiting(row, !session.delivers_here());
+    }
+
+    /// [`Self::retract_owner_waiting`] made for the session whose rows these are, as
+    /// [`Self::retract_for`] is.
+    pub fn retract_owner_for(&self, owner: usize, session: &(impl EngineDeliveries + ?Sized)) {
+        self.retract_owner_waiting(owner, !session.delivers_here());
     }
 
     /// Whether this build counts the calls of a row, so a table of it may be made reentrant.

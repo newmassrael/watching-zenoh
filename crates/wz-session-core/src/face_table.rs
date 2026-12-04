@@ -136,45 +136,49 @@ unsafe impl<Pl> PlaceStore<Pl> for Strided<Pl> {
 }
 
 /// Places each made at its first use in an allocation of its own and kept until the store is
-/// dropped: where the session's tables take their memory on use.
+/// dropped: where the session's tables take their memory on use. At most `N`, the build's bound;
+/// the column of where each place lies is taken at the first place made, so a store of the bound
+/// that made none is all zero bytes.
 #[cfg(feature = "alloc")]
-pub struct Allocated<Pl> {
-    places: alloc::vec::Vec<Option<NonNull<Pl>>>,
+pub struct Allocated<Pl, const N: usize> {
+    places: BoundedVec<Option<NonNull<Pl>>, N, OnUse>,
 }
 
 // SAFETY: the store holds no value, only the allocations the places lie in, which it gives back.
 #[cfg(feature = "alloc")]
-unsafe impl<Pl: Send> Send for Allocated<Pl> {}
+unsafe impl<Pl: Send, const N: usize> Send for Allocated<Pl, N> {}
 // SAFETY: as `Send`.
 #[cfg(feature = "alloc")]
-unsafe impl<Pl: Sync> Sync for Allocated<Pl> {}
+unsafe impl<Pl: Sync, const N: usize> Sync for Allocated<Pl, N> {}
+
+// SAFETY: zero bytes are a column of the build's bound that took no rows (`ZeroEmpty` of the
+// on-use `BoundedVec`): no place made, so nothing to give back.
+#[cfg(feature = "alloc")]
+unsafe impl<Pl, const N: usize> crate::bounded::ZeroEmpty for Allocated<Pl, N> {}
 
 #[cfg(feature = "alloc")]
-impl<Pl> Allocated<Pl> {
-    /// `places` places, none made: `None` when the allocator has no room for their count.
-    pub fn counted(places: usize) -> Option<Self> {
+impl<Pl, const N: usize> Allocated<Pl, N> {
+    /// `places` places, held to the build's `N`, none made and no memory taken.
+    pub const fn counted(places: usize) -> Self {
         const {
             assert!(
                 core::mem::size_of::<Pl>() != 0,
                 "a place of its own holds some bytes"
             )
         };
-        let mut made = alloc::vec::Vec::new();
-        made.try_reserve_exact(places).ok()?;
-        made.resize(places, None);
-        Some(Self { places: made })
+        Self {
+            places: BoundedVec::counted(places),
+        }
     }
 }
 
 #[cfg(feature = "alloc")]
-impl<Pl> Drop for Allocated<Pl> {
+impl<Pl, const N: usize> Drop for Allocated<Pl, N> {
     fn drop(&mut self) {
         for at in self.places.iter().flatten() {
-            // SAFETY: the allocation was made of `Pl`'s layout (`Self::place`) and is given back
+            // SAFETY: the block was taken of `Pl`'s layout (`Self::place`) and is given back
             // once, here; the table that held a value in it dropped the value first.
-            unsafe {
-                alloc::alloc::dealloc(at.as_ptr().cast::<u8>(), core::alloc::Layout::new::<Pl>())
-            };
+            unsafe { crate::on_use::give_block(at.cast::<u8>(), core::alloc::Layout::new::<Pl>()) };
         }
     }
 }
@@ -182,19 +186,27 @@ impl<Pl> Drop for Allocated<Pl> {
 // SAFETY: each place is an allocation of `Pl`'s layout of its own, made once and kept, unmoved,
 // until the store is dropped.
 #[cfg(feature = "alloc")]
-unsafe impl<Pl> PlaceStore<Pl> for Allocated<Pl> {
+unsafe impl<Pl, const N: usize> PlaceStore<Pl> for Allocated<Pl, N> {
     fn places(&self) -> usize {
-        self.places.len()
+        self.places.count()
     }
 
     fn place(&mut self, at: usize) -> Option<NonNull<Pl>> {
+        if at >= self.places.count() {
+            return None;
+        }
+        // The column's first value takes every row; the rest of its count is filled behind it, so
+        // a place's row is found by its index. A refused column leaves it empty and the place
+        // unmade.
+        if !self.places.holds_rows() {
+            while self.places.push(None).is_ok() {}
+        }
         let place = self.places.get_mut(at)?;
         if let Some(made) = *place {
             return Some(made);
         }
-        // SAFETY: `Pl` has some bytes (`Self::counted`), so its layout is not of zero size.
-        let made = NonNull::new(unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<Pl>()) })?
-            .cast::<Pl>();
+        // `Pl` has some bytes (`Self::counted`), so the policy's entry takes a block of it.
+        let made = crate::on_use::take_block(core::alloc::Layout::new::<Pl>(), false)?.cast::<Pl>();
         *place = Some(made);
         Some(made)
     }

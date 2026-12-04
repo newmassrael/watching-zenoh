@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! zenoh's framing of a serial line as a stream link reads and writes it
+//! ([`crate::stream_link::StreamFraming::Serial`]): each batch one frame of the session core's
+//! serial framing (`wz_session_core::serial_link`), its header, length and CRC stuffed with it and
+//! the frame closed by an end marker. The line under it is a stream of bytes with no ends and no
+//! connection, held as a link holds its socket ([`crate::erased_socket::ErasedSocket::line`]).
+
+use core::cell::{Cell, RefCell};
+
+use wz_session_core::link::{LinkEnds, LinkKind};
+use wz_session_core::serial_link::{
+    decode_frame_in, stuff_frame, DestuffBuffer, StuffBuffer, SERIAL_EOP, SERIAL_MTU,
+};
+
+use crate::session_drive::{SerialLine, SerialLocator};
+use crate::stream_link::Front;
+
+/// The header of a frame that carries a batch: no flag set. The receiver reads no header on the
+/// data path, as zenoh-pico's does not.
+pub(crate) const DATA_HEADER: u8 = 0;
+
+/// The largest batch whose frame a buffer of `capacity` bytes holds whole: the frame adds a
+/// header, a length and a CRC (seven bytes), COBS one code byte and one more for every 254 bytes
+/// it stuffs, and the EOP; never more than the serial MTU.
+pub(crate) const fn payload_bound(capacity: usize) -> usize {
+    let bound = capacity.saturating_sub((capacity / 254).saturating_add(9));
+    if bound < SERIAL_MTU {
+        bound
+    } else {
+        SERIAL_MTU
+    }
+}
+
+/// The framing of one link over the line its locator names. A frame is read where the line's
+/// bytes lie: destuffed and checked into a buffer of the framing's, its batch copied back over
+/// the frame's own bytes, so the batch is lent from the link's receive buffer as a stream's is. A
+/// batch is stuffed out of its slot into the framing's other buffer and the frame written back
+/// over the slot, which holds it whole (`mtu` leaves the room).
+pub struct SerialFraming {
+    at: SerialLocator,
+    destuffed: RefCell<DestuffBuffer>,
+    stuffed: RefCell<StuffBuffer>,
+    /// The batch the last consuming read lent, until it is passed over: a batch kept is lent
+    /// again as it lies, its frame already read.
+    kept: Cell<Option<Front>>,
+}
+
+impl SerialFraming {
+    /// The room in front of a batch: none, the frame is written over the slot.
+    pub(crate) const HEADROOM: usize = 0;
+
+    /// The framing of a link over the line `at` names.
+    pub fn new(at: SerialLocator) -> Self {
+        Self {
+            at,
+            destuffed: RefCell::new(DestuffBuffer::new()),
+            stuffed: RefCell::new(StuffBuffer::new()),
+            kept: Cell::new(None),
+        }
+    }
+
+    pub(crate) fn front(&self, held: &mut [u8], capacity: usize, consume: bool) -> Front {
+        if let Some(kept) = self.kept.get() {
+            return kept;
+        }
+        let Some(eop) = held.iter().position(|&byte| byte == SERIAL_EOP) else {
+            // A buffer full with no end marker holds no frame: its bytes are passed over and the
+            // reading finds the next frame past the next end marker, as the session core's reader
+            // does (`wz_session_core::serial_link::next_frame_in`).
+            // The frame ends at a marker not yet read, which the next byte may be.
+            return if held.len() >= capacity {
+                Front::Skip(held.len())
+            } else {
+                Front::Partial {
+                    need: held.len().saturating_add(1),
+                }
+            };
+        };
+        let used = eop.saturating_add(1);
+        if !consume {
+            return Front::Skip(used);
+        }
+        let mut destuffed = self.destuffed.borrow_mut();
+        let front = match decode_frame_in(held.get(..eop).unwrap_or_default(), &mut destuffed) {
+            // A frame is longer than the batch it carries, so the batch fits over its bytes.
+            Ok((_header, payload)) if !payload.is_empty() => match held.get_mut(..payload.len()) {
+                Some(at) => {
+                    at.copy_from_slice(payload);
+                    Front::Batch {
+                        at: 0,
+                        len: payload.len(),
+                        used,
+                    }
+                }
+                None => Front::Skip(used),
+            },
+            // A frame the line damaged is dropped, as zenoh-pico drops one whose CRC fails, and a
+            // frame of no batch (a handshake's) is passed over.
+            _ => Front::Skip(used),
+        };
+        if matches!(front, Front::Batch { .. }) {
+            self.kept.set(Some(front));
+        }
+        front
+    }
+
+    pub(crate) fn passed(&self) {
+        self.kept.set(None);
+    }
+
+    /// The frame of `slot[start..end]` written over the slot from its first byte: where it lies,
+    /// `None` when the batch is past the MTU or the slot has no room for its frame.
+    pub(crate) fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
+        let mut stuffed = self.stuffed.borrow_mut();
+        stuff_frame(DATA_HEADER, slot.get(start..end)?, &mut stuffed).ok()?;
+        let body = stuffed.as_slice();
+        let to = body.len().checked_add(1)?;
+        let (frame, eop) = slot.get_mut(..to)?.split_at_mut(body.len());
+        frame.copy_from_slice(body);
+        *eop.first_mut()? = SERIAL_EOP;
+        Some((0, to))
+    }
+
+    /// A device's path names both ends, as upstream names a dialled serial link's; a pin pair has
+    /// no name a locator row holds.
+    pub(crate) fn link_ends(&self) -> Option<LinkEnds<'_>> {
+        match &self.at.line {
+            SerialLine::Device(path) => Some(LinkEnds::named(
+                LinkKind::Serial,
+                path.as_str(),
+                path.as_str(),
+            )),
+            SerialLine::Pins { .. } => None,
+        }
+    }
+
+    #[cfg(feature = "alloc")]
+    pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
+        use wz_session_core::link::LinkSubject;
+        static SERIAL: LinkSubject = LinkSubject {
+            kind: Some(LinkKind::Serial),
+            ..LinkSubject::UNKNOWN
+        };
+        &SERIAL
+    }
+
+    pub(crate) const fn mtu(slot_len: usize) -> usize {
+        payload_bound(slot_len)
+    }
+
+    pub(crate) const fn rx_capacity(rx_len: usize) -> usize {
+        payload_bound(rx_len)
+    }
+}

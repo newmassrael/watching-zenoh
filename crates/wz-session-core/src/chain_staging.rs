@@ -54,6 +54,45 @@ use crate::byte_cells::{ByteBuf, KeptBytes, LentByteCells};
 #[cfg(feature = "alloc")]
 use crate::byte_cells::{HeapByteCells, OwnBuf};
 
+/// A completed chain's bytes, as a staging hands them to their delivery, whatever rejoined them:
+/// a face's Router or a link's own buffers (ARCHITECTURE section 9.3: the event carries the stage
+/// buffer).
+///
+/// - [`ChainBytes::Borrowed`] is the chain where it was staged, BORROWED for
+///   the length of the delivery call: the staging is reclaimed the moment the
+///   call returns, so nothing decoded out of it may keep pointing there. This
+///   is the synchronous dispatch's contract, and every arena can answer it.
+/// - `ChainBytes::Lent` (only where frames can be shared, `rx-shared-bytes`)
+///   is the staging itself handed up as shared storage: what is decoded out of
+///   it is a range of it, and it goes home when the last range drops. An arena
+///   answers it when it can (`ChainStaging::lend`); the pooled arena lends
+///   its slot, the heap arena moves its buffer, so neither copies the chain.
+/// - [`ChainBytes::Kept`] is the chain's buffer taken out of the staging and
+///   handed to the delivery, which holds it for as long as it reads what was
+///   decoded out of it: no chain stages into it until the delivery drops it.
+///   An arena answers it when it can ([`ChainStaging::keep`]).
+pub enum ChainBytes<'a> {
+    /// Borrowed from the staging for the delivery call only.
+    Borrowed(&'a [u8]),
+    /// The staging itself, shared; it outlives the call.
+    #[cfg(feature = "rx-shared-bytes")]
+    Lent(crate::link::RxBytes),
+    /// The chain's buffer, the delivery's until it drops it.
+    Kept(crate::byte_cells::KeptBytes),
+}
+
+impl ChainBytes<'_> {
+    /// The chain's bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            ChainBytes::Borrowed(bytes) => bytes,
+            #[cfg(feature = "rx-shared-bytes")]
+            ChainBytes::Lent(bytes) => bytes.as_slice(),
+            ChainBytes::Kept(bytes) => bytes.as_slice(),
+        }
+    }
+}
+
 /// Why an arena refused bytes.
 ///
 /// A named type rather than `Err(())` — which is what the pre-seam private

@@ -112,7 +112,7 @@ async fn acceptor_answers(
         }) = parse_inbound(bytes)
         {
             announced = peer_region(&extensions).expect("wz's own emit is a valid region");
-            cookie = body.cookie.map(|c| c.to_vec());
+            cookie = body.cookie.into_option().map(|c| c.to_vec());
         }
     }
     if let Some(cookie) = cookie {

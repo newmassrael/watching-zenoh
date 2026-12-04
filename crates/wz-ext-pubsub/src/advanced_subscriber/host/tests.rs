@@ -32,14 +32,17 @@ use wz_session_core::sample::{EntityGlobalId, Sample, SourceInfo};
 use wz_session_core::serde_codec::z_serialize;
 use wz_session_core::session_tables::KEY_LOAN_WORDS;
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleRef;
 use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
 use crate::advanced_contract::AdvancedContract;
 
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
+use super::super::options::PeriodicJobs;
 use super::super::options::{
-    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, PeriodicJobs, RecoveryConfig,
-    SubscriberDetection,
+    AdvancedSubscriberOptions, EntityForm, HistoryConfig, Kept, RecoveryConfig, SubscriberDetection,
 };
 use super::super::state::{Delivery, Miss, MissHandlers, OnSample, State};
 use super::{
@@ -52,7 +55,7 @@ use wz_capi_port::lodge::{Lodging, Strong};
 const ZID: [u8; 4] = [0xAB, 0xCD, 0xEF, 0x01];
 
 /// What a subscription's sink mints.
-type SampleFn = Box<dyn FnMut(&dyn wz_session_core::sink::SampleView) + Send>;
+type SampleFn = Box<dyn FnMut(&wz_session_core::sink::SampleRef<'_>) + Send>;
 /// A liveliness subscription's callback as a test calls it.
 type TokenFn = Box<dyn FnMut(LivelinessSample<'_>) + Send>;
 
@@ -94,7 +97,9 @@ struct GetRecord {
     /// The parameters as the get sends them, the reply-keyexpr-any flag included.
     parameters: String,
     /// The parameters the host stated, which the flag rides beside rather than in.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     stated: String,
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     destination: Locality,
     legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
     owner: Option<usize>,
@@ -208,15 +213,12 @@ impl Script {
     fn callback(self: &Arc<Self>, n: usize) -> SampleFn {
         let row = Arc::clone(&self.subscriptions.lock().unwrap()[n].3);
         let script = Arc::clone(self);
-        Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+        Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
             if !row.stands.load(Ordering::SeqCst) {
                 return;
             }
             match row.sink.column_route() {
-                Some(route) => script.walk_column(
-                    route.row,
-                    Entry::Side(route.side, &wz_session_core::sink::SampleRef::of(sample)),
-                ),
+                Some(route) => script.walk_column(route.row, Entry::Side(route.side, &*sample)),
                 None => row.sink.call(sample),
             }
         })
@@ -271,7 +273,7 @@ impl Script {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().clone();
         if let Some(callback) = callback {
-            callback.call(reply);
+            callback.call(&reply.record());
         }
     }
 
@@ -347,6 +349,13 @@ impl wz_capi_port::Tickers for Script {
                 .map(|at| holds.swap_remove(at))
         };
         drop(hold);
+    }
+}
+
+// The script calls the subscriber from the test's own frames, which no wait of it waits under.
+impl wz_capi_port::EngineDeliveries for Script {
+    fn delivers_here(&self) -> bool {
+        false
     }
 }
 
@@ -682,8 +691,10 @@ impl SessionEngine for Script {
             keyexpr: keyexpr.to_owned(),
             parameters: String::from_utf8(opts.sent_parameters().unwrap_or_default().into_owned())
                 .expect("parameters are text"),
+            #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             stated: String::from_utf8(opts.parameters.as_deref().unwrap_or_default().to_vec())
                 .expect("parameters are text"),
+            #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
             destination: opts.allowed_destination,
             legs,
             owner,
@@ -850,7 +861,7 @@ fn recording(script: &Arc<Script>, options: AdvancedSubscriberOptions) -> Record
         &engine(script),
         "demo/data",
         options,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss| m.lock().unwrap().push(miss.nb()),
     )
     .expect("the subscriber declares on the scripted engine");
@@ -863,12 +874,19 @@ fn publisher_hex() -> String {
 
 /// Whether this build sweeps the sources that went away (`advanced-retention`), and so starts the
 /// retention job beside what a test asks for.
+#[cfg(any(
+    feature = "contract-zenoh",
+    not(feature = "contract-zenoh-pico"),
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 fn sweeps() -> bool {
     cfg!(feature = "advanced-retention")
 }
 
 /// The events of `events` this build records: each one marked as the retention job's (`true`) is
 /// left out of a build that starts no such job.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 fn events_of(events: &[(bool, &str)]) -> Vec<String> {
     events
         .iter()
@@ -892,10 +910,10 @@ fn a_plain_subscriber_orders_reports_a_miss_and_is_named_by_the_trimmed_zid() {
     assert_eq!(subscriber.keyexpr(), "demo/data");
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(1, 11));
-    callback(&sample(1, 99)); // a duplicate
-    callback(&sample(4, 14)); // a forward gap of two
+    callback(&sample(0, 10).record());
+    callback(&sample(1, 11).record());
+    callback(&sample(1, 99).record()); // a duplicate
+    callback(&sample(4, 14).record()); // a forward gap of two
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 14]);
     assert_eq!(*misses.lock().unwrap(), [2]);
     assert_eq!(script.get_count(), 0, "no recovery was asked for");
@@ -942,9 +960,9 @@ fn the_miss_listeners_are_called_in_their_hosts_scope() {
         })
         .background();
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
+    callback(&sample(0, 10).record());
     assert_eq!(SCOPES.load(SeqCst), 0, "no hole, no scope");
-    callback(&sample(4, 14)); // a forward gap of three
+    callback(&sample(4, 14).record()); // a forward gap of three
     assert_eq!(*told.lock().unwrap(), [(3, 1)], "told inside the scope");
     assert_eq!(SCOPES.load(SeqCst), 1);
     drop(subscriber);
@@ -952,6 +970,7 @@ fn the_miss_listeners_are_called_in_their_hosts_scope() {
 
 /// A recovering subscriber that sees a gap asks the publisher's cache for the range, buffers what
 /// arrived past the hole, and delivers it in order when the get is over.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     let script = Script::new(2);
@@ -962,8 +981,8 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     let (subscriber, delivered, misses) = recording(&script, options);
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 3 waits for the hole");
     assert_eq!(script.get_count(), 1);
     {
@@ -998,43 +1017,51 @@ fn a_gap_asks_the_cache_and_the_get_ends_with_the_last_leg() {
     drop(subscriber);
 }
 
-/// Each contract's gets carry the parameters in its upstream's text: zenoh-pico's open with the
-/// flag, which the host writes and the get then does not append again, and write the history's age
-/// as `%.17f` of its milliseconds in seconds; zenoh's have the get append the flag after them and
-/// write the age as the seconds it is. Turned red by a zenoh-pico get with the flag last or twice,
-/// by its age in zenoh's text, or by zenoh's gets in zenoh-pico's.
+/// The gets a subscriber of `contract` asks, its history and the recovery a gap asks, carry
+/// `history` and `recovery` as their parameters.
+fn the_gets_of(contract: AdvancedContract, history: &str, recovery: &str) {
+    let script = Script::new(1);
+    let options = AdvancedSubscriberOptions::new()
+        .with_recovery(RecoveryConfig::new())
+        .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
+        .with_get_locality(Locality::SessionLocal)
+        .with_contract(contract);
+    let (subscriber, delivered, _misses) = recording(&script, options);
+    script.end_leg(0, 0);
+    let mut callback = script.callback(0);
+    callback(&sample(0, 10).record());
+    callback(&sample(3, 13).record());
+    assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
+    let gets = script.gets.lock().unwrap();
+    let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
+    assert_eq!(sent, [history, recovery], "{contract:?}");
+    drop(gets);
+    drop(subscriber);
+}
+
+/// zenoh-pico's gets open with the flag, which the host writes and the get then does not append
+/// again, and write the history's age as `%.17f` of its milliseconds in seconds. Turned red by a
+/// zenoh-pico get with the flag last or twice, or by its age in zenoh's text.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_get_writes_anyke_first_and_the_age_as_printf_does() {
-    for (contract, history, recovery) in [
-        (
-            AdvancedContract::ZenohPico,
-            "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
-            "_anyke;_sn=1..",
-        ),
-        (
-            AdvancedContract::Zenoh,
-            "_max=4;_time=[now(-0.1s)..];_anyke",
-            "_sn=1..;_anyke",
-        ),
-    ] {
-        let script = Script::new(1);
-        let options = AdvancedSubscriberOptions::new()
-            .with_recovery(RecoveryConfig::new())
-            .with_history(HistoryConfig::new().max_samples(4).max_age(0.1))
-            .with_get_locality(Locality::SessionLocal)
-            .with_contract(contract);
-        let (subscriber, delivered, _misses) = recording(&script, options);
-        script.end_leg(0, 0);
-        let mut callback = script.callback(0);
-        callback(&sample(0, 10));
-        callback(&sample(3, 13));
-        assert_eq!(*delivered.lock().unwrap(), [10], "{contract:?}: sn 3 waits");
-        let gets = script.gets.lock().unwrap();
-        let sent: Vec<&str> = gets.iter().map(|get| get.parameters.as_str()).collect();
-        assert_eq!(sent, [history, recovery], "{contract:?}");
-        drop(gets);
-        drop(subscriber);
-    }
+    the_gets_of(
+        AdvancedContract::ZenohPico,
+        "_anyke;_max=4;_time=[now(-0.10000000000000001s)..]",
+        "_anyke;_sn=1..",
+    );
+}
+
+/// zenoh's gets have the get append the flag after the parameters and write the age as the
+/// seconds it is. Turned red by zenoh's gets in zenoh-pico's text.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[test]
+fn a_zenoh_get_appends_anyke_and_writes_the_age_as_its_seconds() {
+    the_gets_of(
+        AdvancedContract::Zenoh,
+        "_max=4;_time=[now(-0.1s)..];_anyke",
+        "_sn=1..;_anyke",
+    );
 }
 
 /// A reply keyed outside the subscription is refused here, though `_anyke` invited it.
@@ -1044,8 +1071,8 @@ fn a_reply_outside_the_subscription_is_dropped() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
 
     let mut stray = reply(1, 11);
     stray.keyexpr_literal = "other/key".into();
@@ -1066,8 +1093,8 @@ fn a_get_with_no_leg_ends_at_once() {
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (_subscriber, delivered, misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1);
     assert_eq!(*delivered.lock().unwrap(), [10, 12]);
     assert_eq!(*misses.lock().unwrap(), [1]);
@@ -1077,14 +1104,15 @@ fn a_get_with_no_leg_ends_at_once() {
 /// nothing more: the callback the application gave may be freed the moment the handle is. The
 /// engine's let-goes are joined once, after the last retraction, so the column's place a job or a
 /// get let go of last has gone too; a drop after an undeclare joins none again.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (subscriber, delivered, misses) = recording(&script, options);
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1);
 
     drop(subscriber);
@@ -1095,7 +1123,7 @@ fn a_teardown_cancels_the_get_and_the_ending_legs_deliver_nothing() {
         .lock()
         .unwrap()
         .is_none());
-    callback(&sample(3, 13));
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10]);
     let get = format!(
         "get {}",
@@ -1131,8 +1159,8 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     let (subscriber, delivered, misses) = recording(&script, options);
     let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(2, 12));
+    live(&sample(0, 10).record());
+    live(&sample(2, 12).record());
     assert_eq!(script.get_count(), 1, "the gap asks the cache");
     let call = script.calling(0, 0);
 
@@ -1141,7 +1169,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
     while !retracted(&script, part) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    call.call(&reply(1, 11));
+    call.call(&(reply(1, 11)).record());
     assert!(!script.get_over(0), "CONTROL: the call still holds the get");
     drop(call);
     tearing_down.join().expect("the teardown");
@@ -1178,10 +1206,10 @@ fn a_teardown_ends_its_own_subscribers_gets_and_no_others() {
     let (first, _, _) = recording(&script, options());
     let (second, _, _) = recording(&script, options());
     let (mut to_first, mut to_second) = (script.callback(0), script.callback(1));
-    to_first(&sample(0, 10));
-    to_first(&sample(2, 12));
-    to_second(&sample(0, 10));
-    to_second(&sample(2, 12));
+    to_first(&sample(0, 10).record());
+    to_first(&sample(2, 12).record());
+    to_second(&sample(0, 10).record());
+    to_second(&sample(2, 12).record());
     assert_eq!(
         script.get_count(),
         2,
@@ -1245,7 +1273,7 @@ fn undeclaring(
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload()[0];
+            let v = s.view().payload[0];
             d.lock().unwrap().push(v);
             if v != at {
                 return;
@@ -1272,8 +1300,8 @@ fn an_undeclare_inside_a_recovered_sample_returns_and_the_get_ends_after_it() {
     let script = Script::new(1);
     let (delivered, part) = undeclaring(&script, 11, drop);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the gap asks the cache");
 
     let on_reply = Arc::clone(&script);
@@ -1307,8 +1335,8 @@ fn an_undeclare_inside_a_sample_a_gets_end_flushes_returns() {
     let script = Script::new(1);
     let (delivered, part) = undeclaring(&script, 12, drop);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(2, 12));
+    live(&sample(0, 10).record());
+    live(&sample(2, 12).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 waits for the hole");
 
     let ender = Arc::clone(&script);
@@ -1349,7 +1377,7 @@ fn a_callback_that_puts_gets_and_undeclares_on_its_own_session_returns() {
     });
     let mut live = script.callback(0);
     assert!(
-        returns(move || live(&sample(0, 10))),
+        returns(move || live(&sample(0, 10).record())),
         "the delivery whose callback calls its own session returns"
     );
     assert_eq!(*delivered.lock().unwrap(), [10]);
@@ -1382,8 +1410,8 @@ fn a_reply_waiting_behind_a_teardown_made_inside_a_delivery_delivers_nothing() {
         to_pause.wait();
     });
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
 
     let on_reply = Arc::clone(&script);
     assert!(
@@ -1422,7 +1450,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
         "demo/data",
         AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new()),
         move |s: Delivery<'_>| {
-            let v = s.view().payload()[0];
+            let v = s.view().payload[0];
             d.lock().unwrap().push(v);
             if v == 11 {
                 // Inside the recovered sample's call until the test has seen the teardown wait.
@@ -1434,8 +1462,8 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
     .expect("the subscriber declares on the scripted engine");
     let part = subscriber.rows.subscriber.expect("its row");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(3, 13));
+    live(&sample(0, 10).record());
+    live(&sample(3, 13).record());
 
     let on_reply = Arc::clone(&script);
     let replying = std::thread::spawn(move || on_reply.reply(0, 0, &reply(1, 11)));
@@ -1464,6 +1492,7 @@ fn a_teardown_outside_a_delivery_waits_for_a_gets_call_on_another_thread() {
 }
 
 /// A heartbeat beacon ahead of what was delivered asks for the bounded range.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     let script = Script::new(1);
@@ -1481,8 +1510,8 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     );
 
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
 
     let mut beacon = Sample::new_put(
         format!("demo/data/@adv/pub/{}/7/_", publisher_hex()),
@@ -1490,7 +1519,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     );
     beacon.source_info = None;
     let mut heartbeat = script.callback(1);
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(script.get_count(), 1);
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=2..4;_anyke");
     script.reply(0, 0, &reply(2, 12));
@@ -1500,7 +1529,7 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
     assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13, 14]);
 
     // A beacon at or behind the stream asks for nothing.
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(script.get_count(), 1);
 }
 
@@ -1509,6 +1538,11 @@ fn a_heartbeat_beacon_ahead_of_the_stream_asks_for_the_bounded_range() {
 /// build without the sweep (`advanced-retention`) starts the re-ask alone and keeps the quiet
 /// source, so its next sample past a gap asks for what it missed. Turned red, in the build without
 /// the sweep, by a retention job started there.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     let script = Script::new(1);
@@ -1528,7 +1562,7 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     );
 
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     let (periodic, period) = {
         let tickers = script.tickers.lock().unwrap();
         let last = tickers.len() - 1;
@@ -1550,7 +1584,7 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
     if let Some(retention) = retention {
         assert!(script.tick(retention));
     }
-    live(&sample(7, 17));
+    live(&sample(7, 17).record());
     if sweeps() {
         assert_eq!(*delivered.lock().unwrap(), [10, 11, 17]);
     } else {
@@ -1575,6 +1609,10 @@ fn the_periodic_jobs_run_on_the_engine_and_stop_with_the_subscriber() {
 /// over the subscriber's part, their owner: no closure is made for them, a run moves nothing out of
 /// them, and each is the column's, so the engine holds the part for it. Turned red by a job made as
 /// a shared closure, or one no column owns (`Tick::raw`).
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
     let script = Script::new(1);
@@ -1612,6 +1650,10 @@ fn the_subscribers_jobs_are_plain_functions_their_column_owns() {
 
 /// An engine named by its own type hosts the same subscriber as the port's object does: the same
 /// entities and jobs declared, and the same retracted when it is dropped.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn an_engine_of_its_own_type_hosts_the_subscriber_as_the_port_object_does() {
     let options = || {
@@ -1642,6 +1684,10 @@ fn an_engine_of_its_own_type_hosts_the_subscriber_as_the_port_object_does() {
 
 /// A subscriber that wants a periodic job on an engine that runs none is refused, not left
 /// without the job.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn an_engine_without_periodic_jobs_refuses_a_periodic_subscriber() {
     let script = Script::new(1);
@@ -1683,12 +1729,12 @@ fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
         assert_eq!(script.events(), declared, "sweep {sweep}");
 
         let mut live = script.callback(0);
-        live(&sample(0, 10));
+        live(&sample(0, 10).record());
         script.now.store(10 * 60 * 1000, Ordering::SeqCst);
         if sweep {
             assert!(script.tick(0), "the sweep goes on");
         }
-        live(&sample(7, 17));
+        live(&sample(7, 17).record());
         if sweep {
             assert_eq!(
                 *delivered.lock().unwrap(),
@@ -1717,6 +1763,11 @@ fn a_subscriber_sweeps_its_sources_only_where_its_host_asks() {
 /// A subscriber given a period apart from any recovery runs its one job from the declaration and
 /// asks each period all the same, as zenoh-pico reads the period whether or not it recovers.
 /// Turned red by the host reading the period from the recovery alone.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_period_given_apart_from_the_recovery_asks_each_period() {
     let script = Script::new(1);
@@ -1728,7 +1779,7 @@ fn a_period_given_apart_from_the_recovery_asks_each_period() {
         ["declare subscriber demo/data", "start ticker 500"]
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert!(script.tick(0));
     assert_eq!(script.get_count(), 1);
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
@@ -1736,6 +1787,10 @@ fn a_period_given_apart_from_the_recovery_asks_each_period() {
 
 /// The options of a subscriber that runs one periodic job for each source, as both upstreams do,
 /// under `contract`'s rules for when a job starts and when a period asks.
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
     AdvancedSubscriberOptions::new()
         .with_periodic_queries(Duration::from_millis(500))
@@ -1744,6 +1799,11 @@ fn jobs_per_source(contract: AdvancedContract) -> AdvancedSubscriberOptions {
 }
 
 /// The publisher's zid as zenoh-pico writes it in an `@adv` key: 32 digits.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 fn wide_publisher_hex() -> String {
     String::from_utf8(wz_session_core::zid_hex::wide_hex(&[0x02]).to_vec()).expect("hex digits")
 }
@@ -1753,6 +1813,11 @@ fn wide_publisher_hex() -> String {
 /// followed the source's last sample, not while the source's get is out, and the teardown stops
 /// every one. Turned red by a job started at the declaration, a second job for a source met
 /// again, or a job the teardown leaves running.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meets() {
     let script = Script::new(1);
@@ -1764,8 +1829,8 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
         "no job at the declaration"
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
     {
         let tickers = script.tickers.lock().unwrap();
         assert_eq!(tickers.len(), 1, "one job for the one source, started once");
@@ -1787,7 +1852,7 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 
     let mut other = sample(0, 20);
     other.source_info = Some(SourceInfo::new(&[0x03], 9, 0));
-    live(&other);
+    live(&other.record());
     assert_eq!(
         script.tickers.lock().unwrap().len(),
         2,
@@ -1811,6 +1876,11 @@ fn a_subscriber_of_jobs_per_source_starts_one_for_each_source_a_live_sample_meet
 /// A source first met while the history get is out has no job until the history is in, and has
 /// one then, as zenoh-pico starts none while its history query is pending and starts each
 /// source's at its end. Turned red by a job started while the history is out, or none at its end.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
     let script = Script::new(1);
@@ -1818,7 +1888,7 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
         .with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert!(
         script.tickers.lock().unwrap().is_empty(),
         "no job while the history is out"
@@ -1840,6 +1910,11 @@ fn a_source_met_while_the_history_is_out_has_its_job_once_it_is_in() {
 /// its job at once, and every period of it asks for what followed its last delivered sample,
 /// whatever is out: the history get and the source's own gets. Turned red by a job held back for
 /// the history, or a period that waits for a get in flight.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
     let script = Script::new(1);
@@ -1847,7 +1922,7 @@ fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
         jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert_eq!(
         script.tickers.lock().unwrap().len(),
         1,
@@ -1871,6 +1946,11 @@ fn a_zenoh_source_job_starts_under_the_history_and_asks_every_period() {
 /// Under zenoh's contract the history get's end starts every sequenced source's job again, the
 /// one it had stopped, so the job's period counts from the end. Turned red by a history end that
 /// leaves a running job as it was, as zenoh-pico's does.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn the_history_end_starts_every_zenoh_source_job_again() {
     let script = Script::new(1);
@@ -1878,7 +1958,7 @@ fn the_history_end_starts_every_zenoh_source_job_again() {
         jobs_per_source(AdvancedContract::Zenoh).with_history(HistoryConfig::new().max_samples(8));
     let (_subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(script.tickers.lock().unwrap().len(), 1);
     script.end_leg(0, 0);
     assert_eq!(*delivered.lock().unwrap(), [10]);
@@ -1904,6 +1984,11 @@ fn the_history_end_starts_every_zenoh_source_job_again() {
 /// A source first met by its publisher's token has its job, and asks from no first number while
 /// nothing of it was delivered, as zenoh-pico's job asks before any delivery. Turned red by a
 /// token's source left without a job, or a first number asked of a source that has none.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
     let script = Script::new(1);
@@ -1939,6 +2024,11 @@ fn a_source_met_by_its_token_has_its_job_and_asks_from_no_number() {
 /// A subscriber of one job for each source on an engine that runs none stands, and its sources
 /// go unasked, as zenoh-pico ignores a refused spawn. Turned red by the declaration refused, or a
 /// sample left undelivered because its source's job was refused.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_refused_source_job_leaves_the_subscriber_standing() {
     let script = Script::new(1);
@@ -1946,8 +2036,8 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
     let (subscriber, delivered, _misses) =
         recording(&script, jobs_per_source(AdvancedContract::ZenohPico));
     let mut live = script.callback(0);
-    live(&sample(0, 10));
-    live(&sample(1, 11));
+    live(&sample(0, 10).record());
+    live(&sample(1, 11).record());
     assert_eq!(*delivered.lock().unwrap(), [10, 11]);
     assert!(script.tickers.lock().unwrap().is_empty());
     drop(subscriber);
@@ -1960,6 +2050,11 @@ fn a_refused_source_job_leaves_the_subscriber_standing() {
 /// A source's job whose row a source of the other kind took stops at its next run: the row names
 /// its source no more. Turned red by a job that goes on asking for a row that holds no sequenced
 /// source.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_job_whose_row_was_taken_stops_itself() {
     let script = Script::new(1);
@@ -1972,14 +2067,14 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
         let [.., high, low] = eid.to_be_bytes();
         let mut met = sample(0, 1);
         met.source_info = Some(SourceInfo::new(&[0x01, high, low], eid, 0));
-        live(&met);
+        live(&met.record());
     }
     assert_eq!(script.tickers.lock().unwrap().len(), rows);
     // A timestamped sample takes the row met longest ago, the first source's.
     let mut stamped = Sample::new_put("demo/data", vec![2]);
     stamped.timestamp =
         Some(wz_session_core::sample::TimestampHint::new(1, &[0x04]).expect("a 1-byte test zid"));
-    live(&stamped);
+    live(&stamped.record());
     assert!(script.tick(0), "the run itself goes on");
     assert_eq!(script.get_count(), 0, "and asks nothing");
     assert_eq!(
@@ -1996,6 +2091,11 @@ fn a_source_job_whose_row_was_taken_stops_itself() {
 /// A source the sweep lets go of has its job stopped with it. Turned red by the sweep leaving the
 /// job of a source it let go of running.
 #[cfg(feature = "advanced-retention")]
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
     let script = Script::new(1);
@@ -2007,7 +2107,7 @@ fn the_sweep_stops_the_job_of_a_source_it_lets_go_of() {
         ["declare subscriber demo/data", "start ticker 60000"]
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(script.tickers.lock().unwrap().len(), 2);
     script.now.store(10 * 60 * 1000, Ordering::SeqCst);
     assert!(script.tick(0), "the sweep");
@@ -2037,6 +2137,7 @@ fn a_build_without_the_sweep_starts_no_retention_job() {
 
 /// The startup get is issued after the live subscription, holds the live samples until it ends,
 /// and delivers the history first.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_startup_get_holds_live_samples_until_the_history_is_in() {
     let script = Script::new(1);
@@ -2053,7 +2154,7 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_max=8;_anyke");
 
     let mut live = script.callback(0);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert!(
         delivered.lock().unwrap().is_empty(),
         "held while the history is out"
@@ -2076,6 +2177,7 @@ fn the_startup_get_holds_live_samples_until_the_history_is_in() {
 
 /// A publisher that appears after the subscriber joined has its cache recovered, through the
 /// liveliness subscription that replays the tokens already alive.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_late_publisher_has_its_cache_recovered() {
     let script = Script::new(1);
@@ -2124,6 +2226,7 @@ fn a_late_publisher_has_its_cache_recovered() {
 /// neither the heartbeat arm nor the late-publisher arm asks anything for one; a numbered key asks
 /// in each. Turned red by an arm that reads the key apart from the reader and accepts what it
 /// refuses.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
     let script = Script::new(1);
@@ -2148,7 +2251,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         });
         let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
         beacon.source_info = None;
-        heartbeat(&beacon);
+        heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
     }
     // CONTROL: a key with a numbered id asks in each arm, each for a publisher of its own.
@@ -2157,7 +2260,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
         z_serialize::<u32>(&4),
     );
     beacon.source_info = None;
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(
         script.get_count(),
         asked + 1,
@@ -2177,6 +2280,7 @@ fn an_adv_key_without_a_numbered_id_asks_nothing_in_either_arm() {
 /// and the zid of zero bytes ask nothing in either arm, and zenoh-pico's text asks in each, the
 /// get's key spelling the zid in 32 digits. Turned red by an arm that reads with zenoh's reader
 /// under this contract, or a get key written in zenoh's text.
+#[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
 #[test]
 fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
     let script = Script::new(1);
@@ -2205,7 +2309,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
         });
         let mut beacon = Sample::new_put(keyexpr.clone(), z_serialize::<u32>(&4));
         beacon.source_info = None;
-        heartbeat(&beacon);
+        heartbeat(&beacon.record());
         assert_eq!(script.get_count(), asked, "{keyexpr} asks nothing");
     }
     let mut beacon = Sample::new_put(
@@ -2213,7 +2317,7 @@ fn a_zenoh_pico_subscriber_reads_and_asks_in_zenoh_picos_text_in_each_arm() {
         z_serialize::<u32>(&4),
     );
     beacon.source_info = None;
-    heartbeat(&beacon);
+    heartbeat(&beacon.record());
     assert_eq!(
         script.get_count(),
         asked + 1,
@@ -2269,6 +2373,7 @@ fn a_subscriber_holds_one_count_of_its_engine_for_every_entity() {
 
 /// The detection token is declared last, named with the subscriber's own identity, and the
 /// entities retract in the tokio runtime's order.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn the_detection_token_is_last_and_the_entities_retract_in_order() {
     let script = Script::new(1);
@@ -2395,6 +2500,7 @@ fn a_background_subscriber_retracts_nothing() {
 ///
 /// Declaring the heartbeat subscription in the subscriber's role, or the token on the literal path
 /// past the declarer, reds the list.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn each_entity_is_declared_in_its_own_role_by_the_declarer() {
     #[derive(Default)]
@@ -2672,7 +2778,7 @@ fn shared_on_key(
 ) -> &'static super::Shared<Arc<dyn SessionEngine>> {
     let d = Arc::clone(delivered);
     let on_sample = OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-        d.lock().unwrap().push(s.view().payload()[0])
+        d.lock().unwrap().push(s.view().payload[0])
     }));
     let handle = Arc::downgrade(&engine(script));
     let base_keyexpr = base;
@@ -2697,7 +2803,7 @@ fn shared_on_key(
                     1,
                     usize::MAX,
                     false,
-                    crate::advanced_contract::AdvancedContract::Zenoh,
+                    crate::advanced_contract::AdvancedContract::default(),
                 )
             },
             on_sample,
@@ -2705,7 +2811,7 @@ fn shared_on_key(
             base_keyexpr,
             Locality::SessionLocal,
             1_000,
-            crate::advanced_contract::AdvancedContract::Zenoh,
+            crate::advanced_contract::AdvancedContract::default(),
             super::PlaceBack::Boxed,
         );
     }
@@ -2765,7 +2871,7 @@ fn a_gets_callback_and_its_end_take_no_memory() {
             super::end_get::<Arc<dyn SessionEngine>>,
         )
     };
-    callback.call(&outside);
+    callback.call(&outside.record());
     drop(callback);
     let during = allocations() - before;
 
@@ -2830,7 +2936,7 @@ fn a_get_the_engine_refuses_ends_at_once() {
     let delivered = Arc::new(Mutex::new(Vec::new()));
     let shared = shared_on(&script, &delivered);
     script.gets_refused.store(true, Ordering::SeqCst);
-    shared.walk(Entry::Sample(&SampleRef::of(&sample(0, 10))));
+    shared.walk(Entry::Sample(&sample(0, 10).record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -2867,25 +2973,36 @@ fn fill_staging(subscriber: &EngineSubscriber) {
     unsafe { (*shared.state.get()).fill_kept() };
 }
 
-/// The uhlc token of the test's publisher.
+/// The uhlc token of the test's publisher, its zid in the text of the contract the image reads.
 fn timestamped_token() -> String {
-    format!("demo/data/@adv/pub/{}/uhlc/_", publisher_hex())
+    let mut token = String::new();
+    crate::advanced_ke::write_entity_adv_ke(
+        &mut token,
+        crate::advanced_contract::AdvancedContract::default(),
+        "demo/data",
+        crate::advanced_ke::KE_ADV_PUB,
+        &[0x02],
+        None,
+        None,
+    );
+    token
 }
 
 /// A recovery get the walk's staging can neither take nor keep does not go out, and its source's
 /// mark is taken back, so the source's next sample asks again. Turned red by a refused ask that
 /// leaves the mark standing (`stage_recovery`), which asks the source nothing again.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
     let script = Script::new(1);
     let options = AdvancedSubscriberOptions::new().with_recovery(RecoveryConfig::new());
     let (subscriber, delivered, _misses) = recording(&script, options);
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     fill_staging(&subscriber);
-    live(&sample(2, 12));
+    live(&sample(2, 12).record());
     assert_eq!(script.get_count(), 0, "the full staging sent no get");
-    live(&sample(3, 13));
+    live(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the next sample asks again");
     assert_eq!(script.gets.lock().unwrap()[0].parameters, "_sn=1..;_anyke");
     assert_eq!(*delivered.lock().unwrap(), [10], "the gap holds 12 and 13");
@@ -2894,6 +3011,7 @@ fn a_recovery_ask_the_staging_cannot_keep_is_asked_again_by_the_next_sample() {
 /// A late publisher's history get the walk's staging cannot keep does not go out, and its source's
 /// mark is taken back, so the publisher's next token asks again. Turned red by a refused ask that
 /// leaves the mark standing (`walk_late_publisher`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_late_publishers_ask_the_staging_cannot_keep_is_asked_again_by_its_next_token() {
     let script = Script::new(1);
@@ -2969,7 +3087,7 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
     });
     assert_eq!(script.get_count(), 1, "the startup get alone");
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "no history holds it");
 }
 
@@ -2977,6 +3095,11 @@ fn an_unidentified_publishers_ask_the_staging_cannot_keep_leaves_the_history_in(
 /// history end starts it, as each upstream's history end spawns the job of a source that has
 /// none (zenoh's spawns every source's). Turned red by a refused start that marks the source's
 /// job as running (`start_job`).
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(
+    feature = "periodic-jobs-per-source",
+    not(feature = "periodic-jobs-at-declare")
+))]
 #[test]
 fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
     let script = Script::new(1);
@@ -3021,6 +3144,7 @@ fn a_source_job_the_staging_cannot_keep_is_started_at_the_next_history_end() {
 /// The parameters of a history get are written where the caller keeps them and lent to the get's
 /// options with the reply-keyexpr-any flag, which the get writes after them: nothing is allocated,
 /// and the get sends the selector the owned spelling builds.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_gets_parameters_are_lent_and_take_no_memory() {
     let script = Script::new(1);
@@ -3066,6 +3190,7 @@ fn a_history_gets_parameters_are_lent_and_take_no_memory() {
 
 /// The keys of a history get and of a source's get are written where the issuer keeps them: no
 /// memory is taken, and each is the text the owned spelling builds.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_gets_key_is_written_in_place_and_takes_no_memory() {
     let before = allocations();
@@ -3098,6 +3223,7 @@ fn a_gets_key_is_written_in_place_and_takes_no_memory() {
 /// # Control
 ///
 /// An arm of `ask` that writes another arm's key, or that drops the parameters, reds the list.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn every_get_is_asked_on_the_key_its_data_names() {
     let script = Script::new(1);
@@ -3137,6 +3263,7 @@ fn every_get_is_asked_on_the_key_its_data_names() {
 
 /// A subscription whose history key is longer than any key a session stores asks no get: the
 /// get is over before it starts, which hands on what the history held back.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[test]
 fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let script = Script::new(1);
@@ -3145,7 +3272,7 @@ fn a_history_get_whose_key_does_not_fit_ends_at_once() {
     let shared = shared_on_key(&script, &delivered, &base);
     let mut live = sample(0, 10);
     live.keyexpr = base.clone();
-    shared.walk(Entry::Sample(&SampleRef::of(&live)));
+    shared.walk(Entry::Sample(&live.record()));
     assert_eq!(
         script.get_count(),
         0,
@@ -3206,7 +3333,7 @@ unsafe fn seen_sample(context: *mut core::ffi::c_void, sample: Delivery<'_>) {
     let seen = unsafe { &*context.cast_const().cast::<Seen>() };
     seen.samples.fetch_add(1, Ordering::SeqCst);
     seen.last
-        .store(u64::from(sample.view().payload()[0]), Ordering::SeqCst);
+        .store(u64::from(sample.view().payload[0]), Ordering::SeqCst);
 }
 
 /// # Safety
@@ -3256,8 +3383,8 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
         r.lock().unwrap().push(miss.nb());
     }));
     assert_ne!(second, 0, "the lent listener keeps its own id");
-    assert!(state.handle_live(&sample(0, 10), 1).is_none());
-    assert!(state.handle_live(&sample(2, 12), 2).is_none());
+    assert!(state.handle_live(&sample(0, 10).record(), 1).is_none());
+    assert!(state.handle_live(&sample(2, 12).record(), 2).is_none());
     assert_eq!(
         seen.samples.load(Ordering::SeqCst),
         2,
@@ -3281,7 +3408,7 @@ fn lent_callbacks_take_no_memory_and_are_let_go_once() {
         1,
         "retracting it let it go"
     );
-    assert!(state.handle_live(&sample(4, 14), 3).is_none());
+    assert!(state.handle_live(&sample(4, 14).record(), 3).is_none());
     assert_eq!(
         seen.missed.load(Ordering::SeqCst),
         1,
@@ -3383,7 +3510,7 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
         &Literal,
         Callbacks {
             on_sample: OnSample::boxed(Box::new(move |s: Delivery<'_>| {
-                d.lock().unwrap().push(s.view().payload()[0])
+                d.lock().unwrap().push(s.view().payload[0])
             })),
             scope: None,
         },
@@ -3399,9 +3526,9 @@ fn a_subscriber_holds_samples_back_in_the_bytes_its_host_lends() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 wait for sn 1");
     assert_eq!(script.get_count(), 1);
     script.reply(0, 0, &reply(1, 11));
@@ -3497,7 +3624,7 @@ fn lent_recording(
     let subscriber = declared_in_lent(
         script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     (subscriber, delivered, misses)
@@ -3531,11 +3658,11 @@ fn a_sample_that_evicts_from_a_full_lent_ring_goes_on_after_what_it_evicts() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(*delivered.lock().unwrap(), [10], "sn 2 and 3 fill the ring");
-    callback(&sample(4, 14));
+    callback(&sample(4, 14).record());
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 12, 13, 14],
@@ -3568,10 +3695,10 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
-    callback(&other_source(0, 20));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
+    callback(&other_source(0, 20).record());
     assert_eq!(
         *delivered.lock().unwrap(),
         [10, 20],
@@ -3605,9 +3732,9 @@ fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     );
 
     let mut callback = script.callback(0);
-    callback(&sample(0, 10));
-    callback(&sample(2, 12));
-    callback(&sample(3, 13));
+    callback(&sample(0, 10).record());
+    callback(&sample(2, 12).record());
+    callback(&sample(3, 13).record());
     assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
@@ -3653,7 +3780,7 @@ fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
     let subscriber = declared_in_lent(
         &script,
         lent,
-        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload()[0]),
+        move |s: Delivery<'_>| d.lock().unwrap().push(s.view().payload[0]),
         move |miss: Miss| m.lock().unwrap().push(miss.nb()),
     );
     let column = script.columns.lock().unwrap()[0].1.column;
@@ -3663,9 +3790,9 @@ fn a_walks_own_sample_kept_as_its_place_is_handed_lent_or_told_lost() {
         for live in &first {
             // SAFETY: the test's thread alone walks and hands on the column, which stands while
             // its row does.
-            unsafe { column.walk(Entry::Sample(&SampleRef::of(live)), 0) };
+            unsafe { column.walk(Entry::Sample(&live.record()), 0) };
         }
-        let last = SampleRef::of(last);
+        let last = last.record();
         // SAFETY: as above; what is lent is the sample of the walk just made.
         unsafe {
             column.walk(Entry::Sample(&last), 0);
@@ -3749,7 +3876,7 @@ fn send_once(column: Column, n: u8, sn: u16) {
     if n < RUN_SOURCES {
         live.source_info = Some(SourceInfo::new(&[0x80 + n], 7, u32::from(sn)));
     }
-    let lent = SampleRef::of(&live);
+    let lent = live.record();
     // SAFETY: the test's thread alone walks and hands on the column, which stands while its row
     // does; what is handed is what this walk kept, handed once.
     unsafe {
@@ -3790,7 +3917,7 @@ fn property_run(seed: u64, samples: usize, overflow: crate::advanced_cache::Over
         &script,
         lent,
         move |s: Delivery<'_>| {
-            let payload = s.view().payload();
+            let payload = s.view().payload;
             let sn = u16::from_le_bytes([payload[1], payload[2]]);
             d.lock().unwrap().push((payload[0], sn));
         },
@@ -3983,6 +4110,10 @@ fn a_value_lodged_in_a_lent_place_takes_no_memory_and_goes_back_once() {
 /// subscriber names its row in the engine's listener rows and holds nothing of the part. One
 /// refused before the part is made gives the place back at once, with nothing declared. Turned red
 /// by a listener that holds a count of the part (the place goes back only with the listener).
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder() {
     let options = || {
@@ -4069,6 +4200,10 @@ fn a_subscriber_lodged_in_a_lent_core_gives_it_back_once_after_its_last_holder()
 /// place, and one refused after its first declaration leaves the place as it found it. Turned red
 /// by a declaration that makes the subscriber elsewhere and moves it in, or a refusal that writes
 /// the place.
+#[cfg(any(
+    feature = "periodic-jobs-at-declare",
+    not(feature = "periodic-jobs-per-source")
+))]
 #[test]
 fn a_subscriber_is_declared_in_the_place_its_host_gives() {
     let given = AtomicU64::new(0);
@@ -4302,7 +4437,7 @@ fn a_background_subscriber_is_freed_once_with_its_engine() {
         "the part, its callback with it, stands past its handle"
     );
     let mut live = script.callback(0);
-    live(&sample(0, 10));
+    live(&sample(0, 10).record());
     drop(live);
     drop(script);
     assert_eq!(

@@ -153,6 +153,7 @@ carries-advanced-time-grammar = []
 carries-advanced-miss-self-retract = []
 carries-scout-group-socket = []
 carries-scout-rx-verdicts = []
+carries-scout-wildcard-ask = []
 carries-scouting-ext-read-past = []
 carries-tx-probe = []
 carries-tx-fragment-credit = []
@@ -259,10 +260,10 @@ shared-application-half = ["alloc", "link-sets"]
 link-sets = []
 
 # `link-peer`: the node at the far end of the link each message came over, as the link's handshake
-# named it, carried by the sample, query and reply views (`SampleView::link_peer`,
-# `QueryView::link_peer`, `ReplyView::link_peer`) for an engine that knows the face a message came
-# over to state it (`link_peer`, `SampleRef::with_link_peer`), and kept by a reply a consolidating
-# get holds. Without it no view carries one and neither a sample nor a held reply keeps room for it,
+# named it, carried by the sample, query and reply records (`SampleRef::link_peer`,
+# `QueryRef::link_peer`, `ReplyRef::link_peer`) for an engine that knows the face a message came
+# over to state it in the record's field, and kept by a reply a
+# consolidating get holds. Without it no message carries one and neither a sample nor a held reply keeps room for it,
 # as zenoh-pico's carry none. Off by default; named by the cooperative engine's `link-peer`, which
 # the pico ABI's capability of the same name selects.
 link-peer = []
@@ -313,6 +314,7 @@ alloc = [
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
     "zeroize/alloc",
+    "dep:wz-heap",
 ]
 
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
@@ -1698,6 +1700,8 @@ wz-link-cause = { path = "../wz-link-cause" }
 # or the critical section an image links. Without its default `std`: a host build's C ABI names it.
 wz-platform = { path = "../wz-platform", default-features = false, optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
+wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by
 # the `reassembly` feature. No feature is forced here: the std default

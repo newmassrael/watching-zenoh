@@ -630,7 +630,7 @@ mod enforcement {
         observer.with_parts(|app_half, face_half| {
             app_half
                 .liveliness_subscribers
-                .register(&*face_half.tokens, index as u64, &key, false, sink)
+                .register(face_half.tokens.shared(), index as u64, &key, false, sink)
                 .map(|_| ())
         })
     }
@@ -836,11 +836,11 @@ mod enforcement {
             .subscribers
             .interest_staging_refusals()
             .future_interests;
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
-                    &mut *face_half.subscribers,
+                    face_half.subscribers.reborrow(),
                     index as u64,
                     None,
                     false,
@@ -924,11 +924,11 @@ mod enforcement {
         current: bool,
         future: bool,
     ) -> usize {
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half
                 .subscribers
                 .respond_to_subscriber_interest_borrowed(
-                    &mut *face_half.subscribers,
+                    face_half.subscribers.reborrow(),
                     interest_id,
                     None,
                     false,
@@ -1101,11 +1101,11 @@ mod enforcement {
         {
             let mut observer = ApplicationLayerObserver::with_limits(&SessionLimits::defaults());
             for interest in 0..admitted as u64 {
-                observer.with_parts(|app_half, face_half| {
+                observer.with_parts(|app_half, mut face_half| {
                     app_half
                         .subscribers
                         .respond_to_subscriber_interest_borrowed(
-                            &mut *face_half.subscribers,
+                            face_half.subscribers.reborrow(),
                             interest,
                             None,
                             false,
@@ -1315,9 +1315,9 @@ mod enforcement {
         let declare = wz_session_core_test_support::declare_envelope_decl_kexpr(
             wz_session_core_test_support::decl_kexpr(id, &declared_key("alias", id)),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.subscribers.dispatch(
-                &mut *face_half.subscribers,
+                face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(declare)),
                 crate::sample::Reliability::Reliable,
             )
@@ -1329,9 +1329,9 @@ mod enforcement {
         let undeclare = wz_session_core_test_support::declare_envelope_undecl_kexpr(
             wz_session_core_test_support::undecl_kexpr(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.subscribers.dispatch(
-                &mut *face_half.subscribers,
+                face_half.subscribers.reborrow(),
                 &crate::network_message::NetworkMessage::Declare(std::boxed::Box::new(undeclare)),
                 crate::sample::Reliability::Reliable,
             )
@@ -1391,9 +1391,9 @@ mod enforcement {
                 Some(&declared_key("subscriber", id)),
             ),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                &mut *face_half.remote_subscribers,
+                face_half.remote_subscribers.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1405,9 +1405,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclSubscriber(
             wz_session_core_test_support::undecl_subscriber(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_subscribers.dispatch_declare(
-                &mut *face_half.remote_subscribers,
+                face_half.remote_subscribers.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1429,9 +1429,9 @@ mod enforcement {
                 Some(&declared_key("queryable", id)),
             ),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                &mut *face_half.remote_queryables,
+                face_half.remote_queryables.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1443,9 +1443,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclQueryable(
             wz_session_core_test_support::undecl_queryable(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.remote_queryables.dispatch_declare(
-                &mut *face_half.remote_queryables,
+                face_half.remote_queryables.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1463,9 +1463,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohDeclToken(
             wz_session_core_test_support::decl_token(id, 0, Some(&declared_key("token", id))),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                &mut *face_half.tokens,
+                face_half.tokens.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -1477,9 +1477,9 @@ mod enforcement {
         let body = crate::transport_profile::owned::DeclareOwnedVariant::CodecZenohUndeclToken(
             wz_session_core_test_support::undecl_token(id),
         );
-        observer.with_parts(|app_half, face_half| {
+        observer.with_parts(|app_half, mut face_half| {
             app_half.liveliness_subscribers.dispatch_declare(
-                &mut *face_half.tokens,
+                face_half.tokens.reborrow(),
                 &body,
                 &no_aliases(),
             )
@@ -2510,14 +2510,14 @@ mod enforcement {
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(&*face_half.tokens, 1, "abc", false, sink())
+                            .register(face_half.tokens.shared(), 1, "abc", false, sink())
                             .err()),
                         too_long
                     );
                     assert_eq!(
                         observer.with_parts(|app_half, face_half| app_half
                             .liveliness_subscribers
-                            .register(&*face_half.tokens, 2, "ab", false, sink())),
+                            .register(face_half.tokens.shared(), 2, "ab", false, sink())),
                         Ok(true)
                     );
                     assert_eq!(

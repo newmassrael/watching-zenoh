@@ -30,10 +30,9 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
 
-use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyView};
+use wz_runtime_tokio::reply_sink::{ReplyKind, ReplyRef};
 use wz_runtime_tokio::sample::SampleKind;
 use wz_runtime_tokio::session::QueryOptions;
-use wz_session_core::value_records::ReplyRef;
 
 use crate::abi::{
     z_closure_drop_callback_t, z_closure_reply_callback_t, z_loaned_bytes_t, z_loaned_encoding_t,
@@ -311,10 +310,9 @@ pub(crate) struct ReplyMarshal {
     /// R311y568 — the Err VALUE's own encoding, meaningful iff `!is_ok`.
     ///
     /// A separate field from the sample's, and that is a fidelity point rather
-    /// than bookkeeping: [`ReplyView`] exposes `err_encoding()` and
-    /// `put_encoding()` as two accessors because a reply carries at most one of
-    /// them, and `z_reply_err_encoding` must report the ERROR's. Reading it off
-    /// the sample half — which the sibling pico ABI does — would report the Put
+    /// than bookkeeping: a reply carries at most one encoding, the one of its arm
+    /// ([`ReplyRef::encoding`]), and `z_reply_err_encoding` must report the
+    /// ERROR's. Reading it off the sample half — which the sibling pico ABI does — would report the Put
     /// encoding of a reply that has no Put arm, i.e. always the default.
     err_encoding: crate::encoding::EncodingState,
     loaned_err_payload: z_loaned_bytes_t,
@@ -328,8 +326,8 @@ pub(crate) struct ReplyMarshal {
 
 impl ReplyMarshal {
     /// Build the marshal for one inbound reply, cached views still UNBOUND.
-    fn new(view: &dyn ReplyView) -> Self {
-        let reply = ReplyRef::of(view);
+    fn new(view: &ReplyRef<'_>) -> Self {
+        let reply = *view;
         let kind = reply.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
@@ -401,7 +399,7 @@ impl ReplyMarshal {
             loaned_err_encoding: crate::abi::z_loaned_encoding_t::null_value(),
             #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
             replier: view
-                .responder()
+                .responder
                 .map(|(zid, eid)| crate::entity::z_entity_global_id_t {
                     zid: crate::zid::z_id_t::from_wire(zid),
                     eid,
@@ -436,9 +434,9 @@ impl ReplyMarshal {
     }
 }
 
-/// R311y568 — a [`ReplyView`]'s wire encoding pair as an [`EncodingHint`].
+/// R311y568 — a [`ReplyRef`]'s wire encoding pair as an [`EncodingHint`].
 ///
-/// `ReplyView` reports `(id, schema)` because that is what the codec read;
+/// `ReplyRef` holds `(id, schema)` because that is what the codec read;
 /// [`SampleMeta`](crate::sample::SampleMeta) and [`crate::encoding`] both speak
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
@@ -495,7 +493,7 @@ pub(crate) struct ReplyGate {
 }
 
 /// Fire the C reply callback for one inbound reply on one face.
-pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &dyn ReplyView) {
+pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &ReplyRef<'_>) {
     let Some(call) = closure.callback() else {
         return;
     };
@@ -503,7 +501,7 @@ pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &dyn R
     // reply the query does not accept.
     if !crate::reply_keyexpr::reply_keyexpr_is_covered(
         &gate.query_keyexpr,
-        view.keyexpr(),
+        view.keyexpr,
         gate.anyke,
     ) {
         return;
@@ -697,7 +695,7 @@ unsafe fn reply_err_marshal<'a>(this_: *const z_loaned_reply_err_t) -> Option<&'
 
 /// The error VALUE's encoding (zenoh-c `z_reply_err_encoding`).
 ///
-/// Reads `ReplyMarshal::err_encoding`, which is the `ReplyView::err_encoding`
+/// Reads `ReplyMarshal::err_encoding`, which is an Err reply's `ReplyRef::encoding`
 /// pair — not the sample half's Put encoding. See that field for why the two are
 /// separate.
 ///
@@ -1124,7 +1122,7 @@ pub(crate) fn issue_get(
                 &keyexpr,
                 opts.clone(),
                 &value,
-                move |view: &dyn ReplyView| leg.fire(view),
+                move |view: &ReplyRef<'_>| leg.fire(view),
             )
             .ok()
             .map(|handle| handle.rid())
@@ -1149,7 +1147,7 @@ fn query_leg(
     keyexpr: &str,
     opts: QueryOptions,
     value: &crate::bytes::ValueChunk,
-    on_reply: impl FnMut(&dyn ReplyView) + Send + 'static,
+    on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
 ) -> Result<wz_runtime_tokio::reply::ReplyHandle, wz_runtime_tokio::session::QueryAliasError> {
     match value {
         None => leg.query(keyexpr, opts, on_reply),
@@ -1228,7 +1226,7 @@ pub(crate) struct LegReply {
 }
 
 impl LegReply {
-    pub(crate) fn fire(&self, view: &dyn ReplyView) {
+    pub(crate) fn fire(&self, view: &ReplyRef<'_>) {
         fire_reply(&self.closure, &self.gate, view);
     }
 }
@@ -1577,7 +1575,7 @@ pub(crate) fn issue_get_on_node(
         gate,
         _fan: fan.clone(),
     };
-    let on_reply = Box::new(move |view: &dyn ReplyView| leg.fire(view));
+    let on_reply = Box::new(move |view: &ReplyRef<'_>| leg.fire(view));
     // A value sent from shared memory goes as the buffer: its descriptor to a face that
     // negotiated shared memory, its bytes to any other, as a registry's get sends it
     // (`query_leg`).
@@ -2007,27 +2005,13 @@ mod tests {
     }
 
     #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    impl ReplyView for Answered {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/answered"
-        }
-        fn kind(&self) -> ReplyKind {
-            self.kind
-        }
-        fn payload(&self) -> &[u8] {
-            b"v"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn source_info(&self) -> Option<&wz_runtime_tokio::sample::SourceInfo> {
-            self.source.as_ref()
-        }
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            self.responder
+    impl Answered {
+        fn record(&self) -> ReplyRef<'_> {
+            ReplyRef {
+                responder: self.responder,
+                source_info: self.source.as_ref(),
+                ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
+            }
         }
     }
 
@@ -2070,7 +2054,7 @@ mod tests {
                 responder: Some((&[0x11, 0x22][..], 7)),
                 source: source(),
             };
-            let mut marshal = ReplyMarshal::new(&routed);
+            let mut marshal = ReplyMarshal::new(&routed.record());
             marshal.bind();
             assert_eq!(replier_answer(&marshal), (true, zid, 7), "{kind:?}");
             let mut kept = marshal.deep_copy();
@@ -2083,7 +2067,7 @@ mod tests {
             responder: None,
             source: source(),
         };
-        let mut marshal = ReplyMarshal::new(&anonymous);
+        let mut marshal = ReplyMarshal::new(&anonymous.record());
         marshal.bind();
         assert_eq!(
             replier_answer(&marshal),
@@ -2093,35 +2077,17 @@ mod tests {
     }
 
     /// A reply whose timestamp lies only as parts, carrying `encoding` on the arm its kind is.
-    struct PartsReply {
+    fn parts_reply(
         kind: ReplyKind,
         encoding: Option<(u32, Option<&'static [u8]>)>,
-    }
-
-    impl ReplyView for PartsReply {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/r"
-        }
-        fn kind(&self) -> ReplyKind {
-            self.kind
-        }
-        fn payload(&self) -> &[u8] {
-            b"body"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            self.encoding.filter(|_| self.kind == ReplyKind::Err)
-        }
-        fn put_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            self.encoding.filter(|_| self.kind == ReplyKind::Put)
-        }
-        fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
-            Some(wz_session_core::reply_stage::TimestampParts {
+    ) -> ReplyRef<'static> {
+        ReplyRef {
+            encoding,
+            timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],
-            })
+            }),
+            ..ReplyRef::new(1, "demo/r", kind, b"body")
         }
     }
 
@@ -2136,10 +2102,7 @@ mod tests {
     /// error arm reads the default encoding.
     #[test]
     fn a_put_replys_encoding_and_timestamp_ride_its_sample() {
-        let view = PartsReply {
-            kind: ReplyKind::Put,
-            encoding: Some((text_plain(), Some(&b"utf8"[..]))),
-        };
+        let view = parts_reply(ReplyKind::Put, Some((text_plain(), Some(&b"utf8"[..]))));
         let mut marshal = ReplyMarshal::new(&view);
         marshal.bind();
         let reply = &marshal as *const ReplyMarshal as *const z_loaned_reply_t;
@@ -2161,10 +2124,7 @@ mod tests {
     /// An Err reply's encoding is its error's, and its sample reads the default.
     #[test]
     fn an_err_replys_encoding_is_its_errors() {
-        let view = PartsReply {
-            kind: ReplyKind::Err,
-            encoding: Some((text_plain(), Some(&b"utf8"[..]))),
-        };
+        let view = parts_reply(ReplyKind::Err, Some((text_plain(), Some(&b"utf8"[..]))));
         let mut marshal = ReplyMarshal::new(&view);
         marshal.bind();
         assert_eq!(marshal.err_encoding.label, "text/plain;utf8");

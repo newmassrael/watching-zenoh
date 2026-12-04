@@ -756,10 +756,12 @@ impl StatePolicy for SensorMonitorPolicy {
         }
         match event {
             SensorMonitorEvent::TempUpdate => {
+                ::sce_rust_runtime::place::try_assign(payload, || {
                 let fields = ::sce_rust_runtime::event_payload::PayloadFields::decode(data)?;
-                *payload = SensorMonitorPayload::TempUpdate(SensorMonitorTempUpdatePayload {
+                ::core::result::Result::Ok::<_, ::sce_rust_runtime::event_payload::PayloadRefusal>(SensorMonitorPayload::TempUpdate(SensorMonitorTempUpdatePayload {
                     celsius_centi: fields.unsigned::<u16>("celsius_centi")?,
-                });
+                }))
+                })?;
             }
             _ => {}
         }
@@ -913,9 +915,10 @@ pub type SensorMonitorMachine = SensorMonitorCompiled;
 // guard and content, as one function of the policy that the effects below
 // call (docs/adr/0159). A block of content is one labelled block, as the
 // engine's hooks write it (rust/entry_exit_actions.rs.jinja2), and `block_flow`
-// is what the block knows of its own end. A machine that keeps time hands
-// each content function its run's clock and delayed-send queue as `engine`
-// (docs/adr/0168, stage 2).
+// is what the block knows of its own end. A machine that keeps time or
+// completes a macrostep hands each content function its run as `engine`,
+// which arms and cancels on its delayed-send queue and raises on its internal
+// queue (docs/adr/0168, stage 2).
 impl SensorMonitorPolicy {
     fn sce_guard_0(&mut self, sce_event_data: <Self as ::sce_rust_runtime::StatePolicy>::EventData<'_>) -> bool {
         matches!(sce_event_data, SensorMonitorEventData::TempUpdate(ev) if ev.celsius_centi > 3000)
@@ -945,7 +948,7 @@ impl SensorMonitorCompiled {
     /// the reactive turn (docs/adr/0148), which the runtime answers from the
     /// tables and the policy, so the generator's class and the runtime's
     /// cannot part in silence.
-    const REACTIVE: () = assert!(
+    const CLASS: () = assert!(
         <SensorMonitorPolicy as ::sce_rust_runtime::StatePolicy>::REACTIVE_TURN,
         "the document of a compiled machine takes the reactive turn (docs/adr/0148)"
     );
@@ -953,7 +956,7 @@ impl SensorMonitorCompiled {
     /// A machine over `policy` that has not started, as `Engine::new` builds
     /// one. A `const fn`, so a bare-metal program can place one in a `static`.
     pub const fn new(policy: SensorMonitorPolicy) -> Self {
-        let () = Self::REACTIVE;
+        let () = Self::CLASS;
         Self {
             policy,
             run: ::sce_rust_runtime::CompiledRun::new(SensorMonitorState::Idle),
@@ -1034,7 +1037,9 @@ impl SensorMonitorCompiled {
     /// The selection for `event`, whose data the guards read as
     /// `sce_event_data`: the first candidate of the state's cell for it whose
     /// guard holds, and its effect; when no transition takes it, the event is
-    /// counted as `untaken` says, the constant its caller states.
+    /// counted as `untaken` says, the constant its caller states. The null
+    /// event a host delivers selects the eventless transitions, as the engine
+    /// selects for it.
     fn sce_select(&mut self, event: SensorMonitorEvent, sce_event_data: <SensorMonitorPolicy as ::sce_rust_runtime::StatePolicy>::EventData<'_>, untaken: ::sce_rust_runtime::compiled::Untaken) {
         match self.run.get_current_state() {
             SensorMonitorState::Idle => match event {

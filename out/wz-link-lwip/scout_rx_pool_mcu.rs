@@ -951,7 +951,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl ScoutRxPoolMcu<Owned> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1147.
+    /// Spec §synth-5-E line 1144.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -972,7 +972,7 @@ impl ScoutRxPoolMcu<Owned> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1148.
+    /// Spec §synth-5-E line 1145.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -993,7 +993,7 @@ impl ScoutRxPoolMcu<Owned> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E line 1150.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1012,7 +1012,7 @@ impl ScoutRxPoolMcu<Owned> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1159.
+    /// Spec §synth-5-E line 1156.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by index — which is what the completion
@@ -1034,7 +1034,7 @@ impl ScoutRxPoolMcu<Owned> {
 
 impl Slot<DmaArmedRx, ()> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1152.
+    /// Spec §synth-5-E line 1149.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -1049,7 +1049,7 @@ impl Slot<DmaArmedRx, ()> {
 
 impl Slot<CpuRef, ()> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E line 1153.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.
@@ -1638,7 +1638,7 @@ impl Slot<DmaArmedRx, u32> {
 
 impl<St: SlotStore> ScoutRxPoolMcu<St> {
     /// `dma-armed-tx → dma-busy-tx` — DMA controller signal.
-    /// Spec §synth-5-E line 1147.
+    /// Spec §synth-5-E line 1144.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1662,7 +1662,7 @@ impl<St: SlotStore> ScoutRxPoolMcu<St> {
     }
 
     /// `dma-busy-tx → free` — TX-complete IRQ; pool_return(slot).
-    /// Spec §synth-5-E line 1148.
+    /// Spec §synth-5-E line 1145.
     ///
     /// Runtime-owned edge. `dma-busy-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1687,7 +1687,7 @@ impl<St: SlotStore> ScoutRxPoolMcu<St> {
     }
 
     /// `dma-busy-rx → cpu-ref` — RX-complete IRQ.
-    /// Spec §synth-5-E line 1153.
+    /// Spec §synth-5-E line 1150.
     ///
     /// Runtime-owned edge. `dma-busy-rx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1709,7 +1709,7 @@ impl<St: SlotStore> ScoutRxPoolMcu<St> {
     }
 
     /// `dma-armed-tx → cpu-mut` — un-arm before DMA start (error path).
-    /// Spec §synth-5-E line 1159.
+    /// Spec §synth-5-E line 1156.
     ///
     /// Runtime-owned edge. `dma-armed-tx` hands out no handle, so
     /// the slot is named by position — which is what the completion
@@ -1734,7 +1734,7 @@ impl<St: SlotStore> ScoutRxPoolMcu<St> {
 
 impl Slot<DmaArmedRx, u32> {
     /// `dma-armed-rx → dma-busy-rx` — peripheral start.
-    /// Spec §synth-5-E line 1152.
+    /// Spec §synth-5-E line 1149.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `dma-armed-rx` view cannot outlive the transition.
@@ -1749,7 +1749,7 @@ impl Slot<DmaArmedRx, u32> {
 
 impl Slot<CpuRef, u32> {
     /// `cpu-ref → cpu-mut` — in-place mutate.
-    /// Spec §synth-5-E line 1156.
+    /// Spec §synth-5-E line 1153.
     ///
     /// Runtime-owned edge. Consumes the handle, so the
     /// `cpu-ref` view cannot outlive the transition.

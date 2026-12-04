@@ -21,8 +21,6 @@ use wz_capi_port::{
 #[cfg(feature = "threads")]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
-#[cfg(feature = "listen")]
-use wz_runtime_coop::session_drive::Locator;
 #[cfg(feature = "threads")]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::session_drive::{
@@ -54,7 +52,7 @@ use wz_session_core::session_init_params::{
 };
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::sink::{BoxedSink, SampleView};
+use wz_session_core::sink::{BoxedSink, SampleRef};
 use wz_session_core::WhatAmI;
 use wz_session_mcu::app_layer::dispatch_to;
 
@@ -62,8 +60,10 @@ use crate::{CoopConfig, CoopEngine};
 
 /// The host's links as [`host_links`] makes them: counted as the engine's sessions count the parts
 /// of a link ([`crate::LinkCount`]), each held by one owner, its session's sink, as the engine's
-/// form holds a link.
-pub(crate) type HostLinks = wz_runtime_posix::links::PosixLinks<crate::LinkCount>;
+/// form holds a link, and read as the one type the engine composes of them
+/// (`ComposedLinks::Closed`).
+pub(crate) type HostLinks =
+    <wz_runtime_posix::links::PosixLinks<crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The host's links an engine opens over: [`HostLinks`], which [`host_links`] makes waited for
 /// by their owner (`waited_by_owner`).
@@ -72,7 +72,9 @@ pub(crate) type PosixLinks = HostLinks;
 /// The host's links bound on `local`, whose `tcp/` dial is `dial`, counted as the engine's
 /// sessions count a link's parts and held as its form holds them.
 pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial) -> HostLinks {
-    wz_runtime_posix::links::PosixLinks::new(local, dial).counted_by::<crate::LinkCount>()
+    wz_runtime_posix::links::PosixLinks::new(local, dial)
+        .counted_by::<crate::LinkCount>()
+        .closed()
 }
 
 /// The program's transport as the engine's links, counted as its sessions count a link's parts and
@@ -505,35 +507,17 @@ impl Router {
     /// A stand-in that announces itself as `whatami`: a peer is told what a router is not (the
     /// key form of the shared key ids, whose rule sends a router the declared form).
     fn start_announcing(port: u16, zid: u8, whatami: WhatAmI, catch_all: CatchAll) -> Self {
-        Self::start_at(StandInEnd::Accepts(port), port, (zid, whatami), catch_all)
+        Self::start_at(port, (zid, whatami), catch_all)
     }
 
-    /// A stand-in that announces itself as `whatami` and dials, over TCP, the session that
-    /// listens at `to`: what that session tells a face it took off its port is what it reports.
-    #[cfg(feature = "listen")]
-    fn dial_announcing(to: std::net::SocketAddr, whatami: WhatAmI) -> Self {
-        Self::start_at(
-            StandInEnd::Dials(to),
-            to.port(),
-            (ROUTER_ZID, whatami),
-            CatchAll::None,
-        )
-    }
-
-    /// A stand-in at `end` of its link, the node `zid` announcing itself as `whatami`, whose
-    /// port, the one it accepts on or the one it dials, is `port`.
-    fn start_at(
-        end: StandInEnd,
-        port: u16,
-        (zid, whatami): (u8, WhatAmI),
-        catch_all: CatchAll,
-    ) -> Self {
+    /// A stand-in that accepts on `port`, the node `zid` announcing itself as `whatami`.
+    fn start_at(port: u16, (zid, whatami): (u8, WhatAmI), catch_all: CatchAll) -> Self {
         let (commands, inbox) = channel();
         let (ready, bound) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let reported = seen.clone();
         let thread = std::thread::spawn(move || {
-            run_router(end, (zid, whatami), catch_all, inbox, reported, ready)
+            run_router(port, (zid, whatami), catch_all, inbox, reported, ready)
         });
         bound.recv().expect("the router bound its port");
         Self {
@@ -628,16 +612,6 @@ fn router_links(batch_size: u16) -> RouterLinks {
         .with_tx_buffers(ROUTER_TX_SLOTS, usize::from(batch_size))
 }
 
-/// Which end of its link the stand-in's session is.
-#[derive(Clone, Copy)]
-enum StandInEnd {
-    /// It accepts on this port, which the session under test dials.
-    Accepts(u16),
-    /// It dials the session under test, which listens at this address, over TCP.
-    #[cfg(feature = "listen")]
-    Dials(std::net::SocketAddr),
-}
-
 /// Answer each CURRENT Interest in tokens that `event` carries with the tokens `observer` holds:
 /// one `DeclToken` for each that matches, then the `DeclareFinal`, staged and drained as the
 /// session core does where it answers a peer's Interest (`interest-answer`), through the same
@@ -657,7 +631,7 @@ fn answer_token_interests<S>(
     use wz_session_core::declare::local_token::{DeclResponseItem, TokenAnswers};
     observer.read_parts(|app, face| {
         let mut answers: TokenAnswers = TokenAnswers::default();
-        let spaces = face.subscribers.mapping_spaces();
+        let spaces = face.subscribers().mapping_spaces();
         // A lent Interest is taken by its kind, as the session core's own planes take it.
         if let IterationEvent::InPlace(record) = event {
             answers.answer_record(app.local_tokens, &record, spaces);
@@ -686,7 +660,7 @@ fn answer_token_interests<S>(
 }
 
 fn run_router(
-    end: StandInEnd,
+    port: u16,
     (zid, whatami): (u8, WhatAmI),
     catch_all: CatchAll,
     inbox: Receiver<Command>,
@@ -694,26 +668,14 @@ fn run_router(
     ready: std::sync::mpsc::Sender<()>,
 ) {
     let links = router_links(params(whatami, zid).batch_size);
-    let (opened, role) = match end {
-        StandInEnd::Accepts(port) => (
-            links.open_acceptor(port).expect("bind the router's end"),
-            SessionRole::Acceptor,
-        ),
-        #[cfg(feature = "listen")]
-        StandInEnd::Dials(to) => (
-            links
-                .open_initiator(Locator::tcp(to))
-                .expect("dial the session that listens"),
-            SessionRole::Initiator,
-        ),
-    };
+    let opened = links.open_acceptor(port).expect("bind the router's end");
     let _ = ready.send(());
     let stand_in = StandInSession::start(
-        opened,
+        wz_runtime_coop::ip_link::opened_behind_tables(opened),
         StandInNode {
             zid,
             whatami,
-            role,
+            role: SessionRole::Acceptor,
             catch_all,
         },
         seen,
@@ -808,12 +770,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 .register_subscriber(
                     "**",
                     Locality::Any,
-                    BoxedSink::new(move |sample: &dyn SampleView| {
+                    BoxedSink::new(move |sample: &SampleRef<'_>| {
                         let mut record = samples.lock().unwrap();
                         record
                             .samples
-                            .push((sample.keyexpr().to_owned(), sample.payload().to_vec()));
-                        record.reliabilities.push(sample.reliability());
+                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                        record.reliabilities.push(sample.reliability);
                     }),
                 )
                 .expect("the router's catch-all");
@@ -917,8 +879,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             _ => {}
                         }
-                        if declare.interest_id
-                            == Some(wz_session_core::extbound::INITIAL_INTEREST_ID)
+                        if declare.interest_id.as_option()
+                            == Some(&wz_session_core::extbound::INITIAL_INTEREST_ID)
                             && matches!(
                                 &declare.body,
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)
@@ -928,7 +890,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             seen.initial_finals.push(at);
                         }
                         #[cfg(wz_initial_final)]
-                        if let Some(interest) = declare.interest_id {
+                        if let Some(interest) = declare.interest_id.as_option().copied() {
                             match &declare.body {
                                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclSubscriber(_) => {
                                     seen.subscriber_answers.push(interest);
@@ -946,7 +908,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 ) => {
                                     let info = wz_session_core::queryable_info::read_queryable_info_of(
                                         wz_session_core::ext_view::walked(
-                                            queryable.extensions.as_ref(),
+                                            queryable.extensions.as_option(),
                                         ),
                                     );
                                     seen.queryable_answers.push((interest, info.complete));
@@ -965,7 +927,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         ))]
                         if let Some(keyexpr) =
                             wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
-                                .and_then(|body| body.keyexpr.as_ref())
+                                .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
                                 wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
@@ -1202,8 +1164,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     wz_session_core::wire::parts::WireexprOwnedVariant::WireexprNonlocal(
                         wz_session_core::wire::parts::WireexprNonlocalOwned {
                             id,
-                            suffix_len: None,
-                            suffix: None,
+                            suffix_len: Default::default(),
+                            suffix: Default::default(),
                         },
                     );
                 let _ = self.actions.send_network_message(
@@ -1796,8 +1758,8 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        assert_eq!(sample.payload(), b"hello");
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        assert_eq!(sample.payload, b"hello");
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -1888,7 +1850,7 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");
@@ -1963,7 +1925,7 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");
@@ -2099,7 +2061,7 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber")
@@ -2206,6 +2168,7 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
 /// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
 /// staged now on the Router's epoch open, as one measured on another epoch would not be. The
 /// CONTROL is the chain, open when it is begun.
+#[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -2266,7 +2229,7 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
                 sink: {
                     let count = count.clone();
                     let free = free.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
                             free.lock().unwrap().push(engine.session_is_free());
                         }
@@ -2345,7 +2308,7 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -2403,7 +2366,7 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
                 sink: {
                     let count = count.clone();
                     let own_id = own_id.clone();
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
                             let id = own_id.lock().unwrap().take();
                             if let (Some(id), Some(engine)) = (id, session.upgrade()) {
@@ -2483,7 +2446,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
                 allowed_origin: Locality::Any,
                 sink: {
                     let seen = seen.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         if let Some(engine) = session.upgrade() {
                             seen.lock()
                                 .unwrap()
@@ -2528,8 +2491,8 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2571,8 +2534,8 @@ fn settled_links_are_moved_only_once_a_link_ends() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2634,8 +2597,8 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.payload().to_vec());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
                 }),
             },
         )
@@ -2692,11 +2655,8 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        handed
-                            .lock()
-                            .unwrap()
-                            .push((tag, sample.payload().to_vec()));
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        handed.lock().unwrap().push((tag, sample.payload.to_vec()));
                         if tag != 2 {
                             return;
                         }
@@ -2707,7 +2667,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                             let put = engine.publish_on_wire_all(
                                 "echo/two",
                                 &WireKey::literal(),
-                                sample.payload(),
+                                sample.payload,
                                 &PublishOptions::put().with_locality(Locality::Remote),
                             );
                             published.lock().unwrap().push(put.is_ok());
@@ -3411,7 +3371,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -3528,7 +3488,7 @@ fn a_stepped_session_keeps_its_lease() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let count = count.clone();
-                    SubscriberSink::shared(move |_: &dyn SampleView| {
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     })
                 },
@@ -3568,8 +3528,10 @@ struct WatchedUdp(PosixUdpSocket);
 impl DatagramSocket for WatchedUdp {
     type Error = PosixNetError;
 
-    fn bind(at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::bind(at).map(Self)
+    type Net = ();
+
+    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
+        PosixUdpSocket::bind(at).map(Self)
     }
 
     fn local(&self) -> std::net::SocketAddr {
@@ -3795,11 +3757,21 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
         }
     }
 
+    /// The host's links over the watched datagram socket, as the engine reads them.
+    type WatchedLinks = <IpLinks<
+        WatchedUdp,
+        PosixTcpDial,
+        wz_runtime_coop::stream_link::NoDial,
+        wz_runtime_coop::group_transport::NoGroups,
+        crate::LinkCount,
+    > as crate::ComposedLinks>::Closed;
+
     let router = Router::start(CatchAll::None);
-    let engine = CoopEngine::open(
+    let engine = CoopEngine::<WatchedLinks, _>::open(
         IpLinks::<WatchedUdp, PosixTcpDial>::new(LOOPBACK, PosixTcpDial)
             .counted_by::<crate::LinkCount>()
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         StoppedClock,
         PosixEntropy,
         CoopConfig {
@@ -3821,7 +3793,7 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     noted.lock().unwrap().get_or_insert(WATCHED.ends());
                 }),
             },
@@ -3886,7 +3858,7 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.send(());
                     let sent = put_seen
                         .lock()
@@ -4386,11 +4358,11 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
                 allowed_origin: Locality::Any,
                 sink: {
                     let record = record.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         record
                             .lock()
                             .unwrap()
-                            .push((sample.keyexpr().to_string(), sample.payload().to_vec()));
+                            .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
                     })
                 },
             },
@@ -4496,7 +4468,7 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the session declares the subscriber");
@@ -5446,9 +5418,12 @@ mod entity_tables;
 #[cfg(all(feature = "std", debug_assertions))]
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
-// role's.
-#[cfg(feature = "listen")]
+// role's, and a link's fragments rejoin in it.
+#[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
+#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+mod face_rejoin;
 #[cfg(all(
     feature = "listen",
     feature = "query",

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback, SessionDrive, WireKey};
 use wz_session_core::limit_binding::Quota;
-use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyView};
+use wz_session_core::reply_sink::{DeadlineTold, ReplyKind, ReplyRef};
 
 use super::get::settle;
 use super::sim::{each_seed, Sim};
@@ -61,11 +61,11 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     let leg = Arc::new(Mutex::new(Leg::default()));
     let seen = leg.clone();
     let ends = Ends(seen);
-    let callback = ReplyCallback::shared(move |view: &dyn ReplyView| {
+    let callback = ReplyCallback::shared(move |view: &ReplyRef<'_>| {
         ends.0.lock().unwrap().replies.push((
-            view.kind(),
-            view.keyexpr().to_owned(),
-            view.payload().to_vec(),
+            view.kind,
+            view.keyexpr.to_owned(),
+            view.payload.to_vec(),
         ));
     });
     let issued = engine.get(

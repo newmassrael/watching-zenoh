@@ -18,8 +18,7 @@
 
 use wz_capi_port::cancellation::CancellableFan;
 use wz_capi_port::{GetOutcome, ReplyCallback};
-use wz_session_core::reply_sink::ReplyView;
-use wz_session_core::timestamp_visibility::HiddenReplyTimestamp;
+use wz_session_core::reply_sink::ReplyRef;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -157,7 +156,7 @@ impl GetCall {
     /// deadline still hands it: the deliveries begin the calls of what the get held and of its
     /// timeout before they retire its row, and the callback is dropped only once the last of them
     /// ended.
-    pub(crate) fn hand(&self, reply: &dyn ReplyView) {
+    pub(crate) fn hand(&self, reply: &ReplyRef<'_>) {
         // SAFETY: the row lies where the call began until its last call ended, and this one has
         // not; nothing writes a get's callback or what it is shown after it is begun but its
         // cancellation, which is atomic.
@@ -168,7 +167,7 @@ impl GetCall {
         if row.shown.expose {
             row.sink.call(reply);
         } else {
-            row.sink.call(&HiddenReplyTimestamp(reply));
+            row.sink.call(&reply.without_timestamp());
         }
     }
 
@@ -198,7 +197,7 @@ mod tests {
     fn counting(handed: &Arc<AtomicUsize>) -> ReplyRow {
         let seen = handed.clone();
         let callback =
-            ReplyCallback::shared(move |_reply: &dyn wz_session_core::reply_sink::ReplyView| {
+            ReplyCallback::shared(move |_reply: &wz_session_core::reply_sink::ReplyRef<'_>| {
                 seen.fetch_add(1, Ordering::Relaxed);
             });
         ReplyRow::for_get(callback, GetShown::new(true))

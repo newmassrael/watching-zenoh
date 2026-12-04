@@ -42,6 +42,10 @@ pub mod result;
 #[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
 mod ffi;
 
+// The macro each block of imports from the core is written in, naming the core library the build
+// names (`build.rs`).
+include!(concat!(env!("OUT_DIR"), "/core_imports.rs"));
+
 pub mod core_view;
 #[cfg(any(
     feature = "e2e-supervision",

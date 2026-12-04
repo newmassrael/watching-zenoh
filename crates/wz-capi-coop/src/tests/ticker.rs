@@ -6,9 +6,11 @@
 //! its last run ended, never alongside itself, outside the session's lock, and ends when it says
 //! so or is stopped.
 //!
-//! Each test runs in the simulated world (`tests::sim`): the session's clock moves only when the
-//! test moves it, so a job comes due at the reading the script brings the clock to, and the step
-//! that runs it is a step the script makes.
+//! Each test but one runs in the simulated world (`tests::sim`): the session's clock moves only
+//! when the test moves it, so a job comes due at the reading the script brings the clock to, and
+//! the step that runs it is a step the script makes. The one that stops a job on another thread
+//! while a step runs it opens on the host, because the simulated world is bound to the thread that
+//! made it; its row in `docs/deterministic-tests/system-layer.tsv` says so.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

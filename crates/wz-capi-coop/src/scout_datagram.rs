@@ -86,14 +86,14 @@ impl<U: DatagramSocket, C: ClockSource> ScoutIo for SocketIo<'_, U, C> {
 ///
 /// `ask.zid` is the asker the Scout names, `None` for none; a configured zid that is not one is
 /// the ABI's to refuse before it scouts.
-pub fn run_scout<U: DatagramSocket, C: ClockSource>(
+pub fn run_scout<U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     table: &mut HelloTable,
     buffer: &mut [u8],
     on_hello: impl FnMut(TableHello<'_>),
 ) -> usize {
-    window::<U, C>(clock, ask, false, table, buffer);
+    scout_window::<U, C>(clock, ask, false, table, buffer);
     table.deliver_in_upstream_order(on_hello)
 }
 
@@ -101,13 +101,13 @@ pub fn run_scout<U: DatagramSocket, C: ClockSource>(
 /// `None` when none does in the window: zenoh-pico's open-time lookup, which `_z_open` runs when
 /// its config names no locator. `table` is where the window records it and `buffer` what it
 /// reads into, as [`run_scout`]'s.
-pub fn scout_first<'t, U: DatagramSocket, C: ClockSource>(
+pub fn scout_first<'t, U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     table: &'t mut HelloTable,
     buffer: &mut [u8],
 ) -> Option<TableHello<'t>> {
-    window::<U, C>(clock, ask, true, table, buffer);
+    scout_window::<U, C>(clock, ask, true, table, buffer);
     table.first()
 }
 
@@ -119,8 +119,11 @@ fn scout_bind(group: SocketAddr) -> SocketAddr {
 }
 
 /// One window over a socket of `U` bound for `ask`'s group, recording in `table`, which it
-/// clears. A socket that cannot be bound is a window nobody answers.
-fn window<U: DatagramSocket, C: ClockSource>(
+/// clears, ending at the first Hello when `exit_on_first`: the one body a scout and an open's
+/// lookup both run, as both of zenoh-pico's run `_z_scout_inner`. A socket that cannot be bound
+/// is a window nobody answers. The window opens its own socket by the host's calls, so `U` is a
+/// socket of a host whose network is no value (`()`).
+pub fn scout_window<U: DatagramSocket<Net = ()>, C: ClockSource>(
     clock: &C,
     ask: ScoutAsk,
     exit_on_first: bool,
@@ -129,7 +132,7 @@ fn window<U: DatagramSocket, C: ClockSource>(
 ) {
     table.clear();
     let group = SocketAddr::new(ask.group, ask.port);
-    let Ok(socket) = U::bind(scout_bind(group)) else {
+    let Ok(socket) = U::bind(&(), scout_bind(group)) else {
         return;
     };
     let params = ScoutParams {

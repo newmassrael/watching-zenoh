@@ -412,6 +412,14 @@ impl wz_capi_port::face_record::FaceFeed for RouterState {
     }
 }
 
+// Whether this thread is inside a callback of the node's session: the one mark its callbacks run
+// under.
+impl wz_capi_port::EngineDeliveries for RouterState {
+    fn delivers_here(&self) -> bool {
+        wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries)
+    }
+}
+
 impl SessionEngine for RouterState {
     fn is_closed(&self) -> bool {
         RouterState::is_closed(self)
@@ -666,10 +674,7 @@ impl SessionEngine for RouterState {
     // As the registry's: a column's let-go runs where its last holder lets it go.
     fn join_let_gos(&self) {
         #[cfg(feature = "advanced")]
-        crate::column::join_detached(
-            core::ptr::from_ref(self).cast(),
-            !wz_capi_port::EngineDeliveries::delivers_here(&self.engine.deliveries),
-        );
+        crate::column::join_detached(core::ptr::from_ref(self).cast(), self);
     }
 
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
@@ -688,7 +693,9 @@ impl SessionEngine for RouterState {
         sink: MatchingSink,
         count_local: bool,
     ) -> Result<MatchId, Refusal> {
-        let origin = if count_local {
+        // The node's own entities count only where its snapshot has its own put or get reach
+        // them, as a session's do.
+        let origin = if count_local && crate::faces::counts_own(self.session_policy(), plane) {
             Locality::Any
         } else {
             Locality::Remote
@@ -767,6 +774,7 @@ impl SessionEngine for RouterState {
         // A node holds no write back: the router forwards by what the faces declared, and asks
         // nothing, so the filter takes no entity id. It keeps the key, which its entity is lent,
         // what it counts, which its matching listeners read, and its entity's schema.
+        let count_local = count_local && crate::faces::counts_own(self.session_policy(), plane);
         Ok(self
             .engine
             .filter_declared(keyexpr, wire.mapping_id, plane, count_local, schema))
@@ -933,6 +941,7 @@ impl SessionEngine for RouterState {
         let attached = unsafe {
             crate::column::attach(
                 core::ptr::from_ref(self).cast(),
+                self.engine.deliveries,
                 row,
                 machine,
                 life,
@@ -965,7 +974,7 @@ impl SessionEngine for RouterState {
 
     // The fans the owner's gets were given ([`crate::fan_undo::owned_get`]), cancelled.
     fn cancel_gets_of(&self, owner: *const core::ffi::c_void, wait: bool) {
-        crate::fan_undo::cancel_owned(owner, wait);
+        crate::fan_undo::cancel_owned(owner, wait, self);
     }
 
     #[cfg(feature = "transport-shm")]
@@ -1141,15 +1150,12 @@ impl RouterState {
             let held = told.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(callback) = held.as_ref() {
                 deliveries.within(|| {
-                    callback.call(&wz_runtime_tokio::reply_sink::BorrowedReply {
-                        rid: 0,
-                        keyexpr: key,
-                        kind: wz_runtime_tokio::reply_sink::ReplyKind::Put,
-                        payload: &[],
-                        err_encoding: None,
-                        attachment: None,
-                        put_encoding: None,
-                    });
+                    callback.call(&wz_session_core::reply_sink::ReplyRef::new(
+                        0,
+                        key,
+                        wz_runtime_tokio::reply_sink::ReplyKind::Put,
+                        &[],
+                    ));
                 });
             }
         });
@@ -1212,7 +1218,7 @@ impl RouterState {
         let host = self.forwarder.host_subscriber_from(
             keyexpr,
             allowed_origin,
-            Box::new(move |sample: &dyn wz_session_core::sink::SampleView| {
+            Box::new(move |sample: &wz_session_core::sink::SampleRef<'_>| {
                 deliveries.within(|| sink.call(sample));
             }),
         );

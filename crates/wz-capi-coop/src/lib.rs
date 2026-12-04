@@ -119,6 +119,9 @@ pub mod arena;
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
+// The one block a session's open takes: its state, its engine's place and, where the build fixes
+// the session's shape, its arena, kept by a count of their holders.
+mod image;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
 #[cfg(not(wz_on_use))]
@@ -280,9 +283,6 @@ pub use wz_runtime_coop::either_links;
 /// The place of one of two sockets, nested for more: what a composer states the place of its
 /// links' sockets with (`ComposedLinks::PlacedIn`).
 pub use wz_runtime_coop::erased_socket::OneOf;
-/// The kinds of link a closed set adds beside the host's (`ComposedLinks::ClosedOver`), each
-/// `NoLink` where the build wraps the host's links in no stack that makes that kind.
-pub use wz_runtime_coop::ip_link::{Kinds, NoLink};
 /// The joiner of the groups over raw Ethernet (`raweth_group::RawethJoiner`), which an ABI wraps
 /// the host's groups in where its build joins `reth/` groups.
 #[cfg(feature = "raweth")]

@@ -31,7 +31,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
 use wz_session_core::publish_options::PublishOptions;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 #[cfg(not(feature = "threads"))]
@@ -46,10 +46,10 @@ use crate::{CoopConfig, CoopEngine};
 type Links =
     IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<PosixUdpSocket>, crate::LinkCount>;
 
-type Engine = CoopEngine<Links, PosixClock>;
-
-/// [`Links`] as a release build reads them: one closed type, the group's driver its added kind.
+/// [`Links`] as the engine reads them: one closed type, the group's driver its added kind.
 type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
+
+type Engine = CoopEngine<ClosedLinks, PosixClock>;
 
 /// The group a session joins over the host's sockets is the host's own transport, held by value:
 /// the links name it as their group (`SessionLinks::Group`), and so do the links closed over the
@@ -116,7 +116,8 @@ fn open_member_with(
     tune(&mut config);
     let links = host_links([0, 0, 0, 0], PosixTcpDial)
         .waited_by_owner()
-        .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy));
+        .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+        .closed();
     Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
         .expect("the member joins the group on the host's sockets")
 }
@@ -187,8 +188,8 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = Arc::clone(&into);
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     })
                 },
             },
@@ -257,8 +258,8 @@ fn two_members_of_one_thread_on_the_hosts_sockets_learn_each_other() {
                 None,
                 wz_capi_port::EntityOrder::Subscriber {
                     allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     }),
                 },
             )
@@ -339,7 +340,8 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
     let client = Engine::open_with_policy(
         host_links([0, 0, 0, 0], PosixTcpDial)
             .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy)),
+            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .closed(),
         PosixClock,
         PosixEntropy,
         CoopConfig {
@@ -365,7 +367,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
                 sink: {
-                    SubscriberSink::shared(move |_sample: &dyn SampleView| {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     })
                 },

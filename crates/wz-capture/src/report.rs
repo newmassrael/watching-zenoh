@@ -10111,13 +10111,14 @@ mod tests {
             version: 0x09,
             cbyte: (((zid.len() as u8) - 1) << 4) | 0x01,
             zid: owned_bytes(&zid).expect("zid"),
-            num_locators: Some(1),
+            num_locators: Some(1).into(),
             locators: Some(wz_session_core::held_list::one_entry(
                 wz_codecs::locator::LocatorOwned {
                     locator_len: hostile.len() as u64,
                     locator: owned_string(hostile).expect("locator"),
                 },
-            )),
+            ))
+            .into(),
         };
         let body = owned
             .try_as_borrowed()

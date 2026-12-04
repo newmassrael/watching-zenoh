@@ -370,9 +370,9 @@ pub mod replay_pacing;
 
 // Who sees a sample's timestamp: the `entity-timestamp-opt-in` policy's shared half, what an
 // entity that states nothing gets from its session ([`timestamp_visibility::exposed_by`]), the
-// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), the view that hides a
-// timestamp ([`timestamp_visibility::HiddenTimestamp`]), and the conversion of a time in
-// milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and no_alloc.
+// entity's own option ([`timestamp_visibility::ExposeTimestamp`]), and the conversion of a
+// time in milliseconds to the NTP64 word a publisher is given. Unconditional, no_std and
+// no_alloc.
 pub mod timestamp_visibility;
 
 // Fixed-memory step S9b — where hand-written text goes: the [`text_out::TextOut`]
@@ -426,7 +426,7 @@ pub mod transport_profile;
 // enums the R311hd..hg fan-out minted.
 pub mod registry_error;
 
-// R311gb — sample-delivery seam (`SampleView` accessor contract +
+// R311gb — sample-delivery seam (the `SampleRef` record +
 // `SampleSink` DIP trait + the `alloc`-only `BoxedSink` closure
 // adapter). Unconditional — the traits exist in every profile so
 // the subscriber registry dispatches through one backing-agnostic seam
@@ -441,9 +441,6 @@ pub mod sink;
 // The subscribers a peer's key reached, kept while the subscriptions stand: the receive path's
 // answer for a key it has matched before, read with no pattern matched.
 pub mod match_set;
-
-#[cfg(feature = "alloc")]
-mod once_built;
 
 // R311gh — the switchboard: a zenoh-keyexpr -> SCXML-domain-event inbound
 // adapter (`EventInjector` DIP port over the SCE engine's
@@ -477,22 +474,14 @@ pub mod switchboard;
 // `QueryEvent`/`ReplyEmitter` wrapper module).
 pub mod query_sink;
 
-// R311gb-3c — reply-delivery seam (`ReplyKind` discriminant + `ReplyView`
-// accessor contract + `ReplySink` DIP trait with `on_reply` / `on_final`
+// R311gb-3c — reply-delivery seam (`ReplyKind` discriminant + the
+// `ReplyRef` record + `ReplySink` DIP trait with `on_reply` / `on_final`
 // + the `alloc`-only `BoxedReplySink` closure adapter). The response-plane
 // sibling of `sink`: unconditional so the reply registry can route a
 // pending z_get's inbound replies through one backing-agnostic seam
 // (model B: AP stores `BoxedReplySink` heap closures, MCU stores a
 // consumer-supplied closed `enum`, §2.4 static-first dynamic-opt-in).
-// First step of the reply model-B migration; the registry
-// generic-over-`C: ReplySink` rewrite + `impl ReplyView for InboundReply`
-// land in the apply sub-round.
 pub mod reply_sink;
-
-// A reply and a query as one record each, read by field (docs/design/s11-value-records.md). Under
-// the session machinery, where the parts' types live, as `sink::SampleRef`.
-#[cfg(feature = "storage-profile")]
-pub mod value_records;
 
 // R311gb-3d — declare-event delivery seam (`DeclView` accessor contract
 // + `DeclSink` / `UndeclSink` DIP traits + the `alloc`-only
@@ -549,11 +538,6 @@ pub mod link_restriction;
 // Addressing a query to one node by its identity (policy `targeted-query`): the value's rules
 // and the refusal a build without the policy gives. no_std + no_alloc clean; unconditional.
 pub mod peer_target;
-
-// The node at the far end of the link a message came over, which the engine that read it states on
-// the query and reply views it hands on. no_std + no_alloc clean.
-#[cfg(feature = "link-peer")]
-pub mod link_peer;
 
 // Offering a publish again when no link had room (policy `publisher-admission-retry`): the
 // value a publish states and the refusal a build without the policy gives. no_std + no_alloc
@@ -628,8 +612,8 @@ pub mod interval_meter;
 pub mod sn;
 
 // R311gb-2 — `SampleKind` discriminant (Put/Del), hoisted out of the
-// `alloc`-gated `sample` module so the no-alloc `sink::SampleView`
-// accessor contract can name it on every profile. Pure `Copy` enum;
+// `alloc`-gated `sample` module so the no-alloc `sink::SampleRef`
+// record can name it on every profile. Pure `Copy` enum;
 // unconditional. `sample` re-exports it for path compatibility.
 pub mod sample_kind;
 
@@ -1710,7 +1694,7 @@ pub mod declare;
 // `PushOwned` / `NetworkMessage` / `Sample`, plus the
 // `peer_keyexpr_table` / `own_zid` wire-state fields) stays
 // `alloc`-gated per the Track 2 borrow boundary — the no-heap fire
-// path (borrowed `SampleView` dispatch) lands in a later sub-round.
+// path (borrowed `SampleRef` dispatch) lands in a later sub-round.
 pub mod pubsub;
 
 // R311ek — shared `source_info` extension-body encoder
@@ -2105,6 +2089,10 @@ pub mod reply_hold;
 #[cfg(feature = "storage-profile")]
 pub mod peer_tables;
 
+// A peer's table lent with its owner's one key handle: what a caller outside the crate reaches a
+// table's rows through, so none lends a table another owner's handle.
+pub mod table_view;
+
 // The storage plane is the server layer's, in the wz-storage crate (server-layer split,
 // steps 2 to 4 and 9): the config data model (`storage_config`), the backend seam, the
 // service gate, the volume, the history backend, the strip-prefix transforms, replication
@@ -2155,7 +2143,7 @@ pub mod group_view;
 // R311gb (Track 2 no-alloc gating) — un-gated from `alloc`: the control
 // plane (the `BoundedVec` pending table + `register_sink` / `unregister`
 // + rid correlation + the no-heap fire entries `dispatch_borrowed`
-// (on_reply via `ReplyView`) / `deliver_local_final` + the
+// (on_reply with a `ReplyRef`) / `deliver_local_final` + the
 // `fire_final_for` / `sweep_timed_out` remove-then-fire) compiles on the
 // MCU no-heap profile. The owned retention form (`InboundReply` /
 // `InboundReplyBody`, holding `String` / `Vec<u8>`) + the `From<QueryReply>`
@@ -2275,6 +2263,11 @@ pub mod chain_loss;
 
 #[cfg(feature = "reassembly")]
 pub mod reassembly_dispatch;
+
+// A face's fragments rejoined in zenoh-pico's shape, one buffer for each reliability, where an
+// engine names no reassembly Router. Gated with the drop reasons it reports, the driver loop's.
+#[cfg(all(feature = "reassembly", feature = "storage-profile"))]
+pub mod face_rejoin;
 
 /// SCE-generated active scouting state machine (R311ik). The emit comes
 /// from `sources/session/scouting.scxml`; R311y22b: COMMITTED at

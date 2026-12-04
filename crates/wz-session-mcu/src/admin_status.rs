@@ -487,8 +487,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 0,
-                    suffix_len: Some(key.len() as u64),
-                    suffix: Some(wz_codecs::Bounded::new(key).unwrap()),
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(wz_codecs::Text::try_from(key).unwrap()).into(),
                 }),
             },
             body: RequestVariant::CodecZenohQuery(Query::default()),
@@ -559,9 +559,9 @@ mod tests {
         // Whether any datagram the peer received carries `needle`.
         let wire_has = |needle: &[u8]| {
             let mut seen = false;
-            while let Some(frame) = peer.try_recv() {
-                seen |= frame.bytes.windows(needle.len()).any(|w| w == needle);
-            }
+            while peer.recv_with(&mut |bytes| {
+                seen |= bytes.windows(needle.len()).any(|w| w == needle);
+            }) {}
             seen
         };
 
@@ -739,9 +739,7 @@ mod tests {
                 on_event(event);
             });
             let mut seen = Vec::new();
-            while let Some(frame) = peer.try_recv() {
-                seen.extend_from_slice(&frame.bytes);
-            }
+            while peer.recv_with(&mut |bytes| seen.extend_from_slice(bytes)) {}
             let has = |needle: &[u8]| seen.windows(needle.len()).any(|w| w == needle);
             (
                 has(b"c3d4"),
@@ -797,9 +795,7 @@ mod tests {
                 on_event(event);
             });
             let mut seen = Vec::new();
-            while let Some(frame) = peer.try_recv() {
-                seen.extend_from_slice(&frame.bytes);
-            }
+            while peer.recv_with(&mut |bytes| seen.extend_from_slice(bytes)) {}
             seen
         };
         // A few endpoints: inside the stack buffer.
@@ -829,7 +825,7 @@ mod tests {
             crate::lend_frame(&get("@/b2a1/peer/status/connect", rid), |event| {
                 on_event(event);
             });
-            while peer.try_recv().is_some() {
+            while peer.recv_with(&mut |_| {}) {
                 answered += 1;
             }
         }

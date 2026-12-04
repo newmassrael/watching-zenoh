@@ -477,10 +477,11 @@ mod tests {
 
         let schema = owned
             .schema
-            .as_ref()
+            .as_option()
             .expect("the encoding carries a schema")
             .as_bytes()
-            .into_inner();
+            .into_inner()
+            .as_slice();
         assert_eq!(schema, b"abc");
         assert_eq!(
             subrange_of(frame.as_slice(), schema),

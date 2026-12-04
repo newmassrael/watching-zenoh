@@ -204,6 +204,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/transport.rs` | S7 | |
 | `crates/wz-capi-coop/src/form.rs` | S7 | |
 | `crates/wz-capi-coop/src/host_group.rs` | S7 | |
+| `crates/wz-capi-coop/src/image.rs` | S7 | |
 | `crates/wz-capi-coop/src/lib.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
 | `crates/wz-capi-coop/src/region.rs` | S7 | |
@@ -377,6 +378,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/matching.rs` | S7 | |
 | `crates/wz-capi-pico/src/message_catalog.rs` | S12 | |
 | `crates/wz-capi-pico/src/message_payload.rs` | S12 | |
+| `crates/wz-capi-pico/src/object.rs` | S7 | |
 | `crates/wz-capi-pico/src/object_pool.rs` | S12 | |
 | `crates/wz-capi-pico/src/object_slot.rs` | S7 | |
 | `crates/wz-capi-pico/src/open_declared.rs` | S7 | |
@@ -515,6 +517,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/sync.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/test_alloc.rs` | excluded: test | Allocation counter of the lib test binary, reached only by `#[cfg(all(test, feature = "advanced-recovery"))] mod test_alloc` (`lib.rs:65`). |
 | `crates/wz-ext-pubsub/src/time_range.rs` | S6, S10 | |
+| `crates/wz-heap/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/lib.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces.rs` | S9 | |
 | `crates/wz-host-net/src/link_interfaces/adapter_table_reading.rs` | excluded: test | Tests of the Windows adapter table reading, reached only by `#[cfg(test)] mod adapter_table_reading` (`link_interfaces.rs:1242`). |
@@ -1016,7 +1019,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |
 | `crates/wz-session-core/src/link_life.rs` | S1 | |
-| `crates/wz-session-core/src/link_peer.rs` | S2 | |
 | `crates/wz-session-core/src/link_restriction.rs` | S1 | |
 | `crates/wz-session-core/src/link_settings.rs` | S1 | |
 | `crates/wz-session-core/src/linkstate_oam.rs` | S10 | |
@@ -1049,7 +1051,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/observer.rs` | S3 | |
 | `crates/wz-session-core/src/oldest_instant.rs` | S10 | |
 | `crates/wz-session-core/src/on_use.rs` | S3 | |
-| `crates/wz-session-core/src/once_built.rs` | S3 | |
 | `crates/wz-session-core/src/owed_replies.rs` | S3 | |
 | `crates/wz-session-core/src/owned_row.rs` | S1 | |
 | `crates/wz-session-core/src/owned_send.rs` | S1 | |
@@ -1204,7 +1205,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/unicast_rx.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_transport.rs` | S1 | |
 | `crates/wz-session-core/src/unit_ext.rs` | S1 | |
-| `crates/wz-session-core/src/value_records.rs` | S2 | |
 | `crates/wz-session-core/src/vle.rs` | S3 | |
 | `crates/wz-session-core/src/wire.rs` | S1 | |
 | `crates/wz-session-core/src/wire_bincode.rs` | S1 | |

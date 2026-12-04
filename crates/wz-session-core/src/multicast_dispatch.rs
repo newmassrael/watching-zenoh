@@ -1609,17 +1609,18 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         if let Some(member) =
             departing.filter(crate::multicast_member_scope::MemberDeclarations::owes_retractions)
         {
-            let held = self.hold_departed(member);
+            let refused = self.hold_departed(member);
             debug_assert!(
-                held.is_ok(),
+                refused.is_none(),
                 "a member that left found every departed row taken"
             );
         }
     }
 
     /// Hold the declarations of a member that left in the first free row of the departed, or in
-    /// a row added past them where the table grows; `Err` hands them back when every row is
-    /// taken.
+    /// a row added past them where the table grows; the declarations are handed back, whole, when
+    /// every row is taken. Handed back as an `Option`, not as an `Err`: they are a member's rows
+    /// inline, as large as the argument, and the caller decides what a refused member becomes.
     #[cfg(all(
         feature = "alloc",
         feature = "codec-declare",
@@ -1628,13 +1629,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
         feature = "codec-close",
         feature = "storage-profile"
     ))]
+    #[must_use = "a member no row holds is handed back"]
     fn hold_departed(
         &mut self,
         member: crate::multicast_member_scope::MemberDeclarations,
-    ) -> Result<(), crate::multicast_member_scope::MemberDeclarations> {
+    ) -> Option<crate::multicast_member_scope::MemberDeclarations> {
         if let Some(row) = self.departed.iter_mut().find(|row| row.is_none()) {
             *row = Some(member);
-            return Ok(());
+            return None;
         }
         let mut member = Some(member);
         // SAFETY: the closure writes a whole row.
@@ -1643,7 +1645,7 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 row.write(member.take());
             })
         };
-        member.map_or(Ok(()), Err)
+        member
     }
 
     /// The declarations of the member at `src`, by which a lent Declare it sent is scoped (the
@@ -2766,16 +2768,13 @@ pub struct GroupFragment<'a> {
 ))]
 pub(crate) fn ingest_multicast_fragment_in_place<
     const MAX_PEERS: usize,
-    const SLOTS: usize,
-    const CAP: usize,
-    S,
+    M: MemberChains,
     F,
     Grow: TableGrowth,
     W: WordCell,
-    P,
 >(
     dispatcher: &mut TableRef<'_, MAX_PEERS, Grow, W>,
-    reasm: &mut ReassemblyDispatcher<SLOTS, CAP, S, P>,
+    reasm: &mut M,
     fragment: GroupFragment<'_>,
     now_ms: u64,
     lets_go: bool,
@@ -2786,8 +2785,6 @@ pub(crate) fn ingest_multicast_fragment_in_place<
     ),
 ) -> bool
 where
-    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
-    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
     F: crate::driver_loop::EventSink + ?Sized,
 {
     let GroupFragment {
@@ -2814,7 +2811,7 @@ where
             verdict: crate::sn::RxAdmit::Stale,
             ..
         } => {
-            reasm.abort_channel(&multicast_chain_key(peer_idx), priority, reliable);
+            reasm.clear_channel(peer_idx, priority, reliable);
             return false;
         }
         HeadIngest::Judged {
@@ -2822,8 +2819,7 @@ where
         } => (peer_idx, sn_mask),
         HeadIngest::UnknownPeer | HeadIngest::SessionNotRunning => return false,
     };
-    let key = multicast_chain_key(peer_idx);
-    reasm.set_fragmentation_markers(dispatcher.get().peer_honours_fragment_markers(peer_idx));
+    let honours_markers = dispatcher.get().peer_honours_fragment_markers(peer_idx);
     // The member the chain is from, copied out of the peer table before the ingest
     // takes the Router: it is named to the observer ahead of the records, as the
     // owned form names it ahead of its `Poll`.
@@ -2888,17 +2884,22 @@ where
     let mut gated = GatedSink::new(dispatcher.get().ingress_gate(), on_event);
     #[cfg(feature = "multicast-ingress-gate")]
     let on_event = &mut gated;
-    let fragment = ReassemblyFragment {
-        peer_key: &key,
-        reliable,
-        sn,
-        more: u8::from(more),
-        payload,
-        priority,
-        markers,
-    };
-    let plan = reasm.plan(&fragment);
-    crate::driver_loop::rejoin_fragment(reasm, fragment, plan, sn_mask, now_ms, face, on_event);
+    reasm.rejoin(
+        MemberFragment {
+            member: peer_idx,
+            honours_markers,
+            reliable,
+            sn,
+            more,
+            priority,
+            markers,
+            payload,
+            sn_mask,
+        },
+        now_ms,
+        face,
+        on_event,
+    );
     false
 }
 
@@ -2932,6 +2933,222 @@ pub fn abort_peer_chains<const SLOTS: usize, const CAP: usize, S, P>(
     {
         reasm.abort_channel(&key, crate::qos::Priority::DEFAULT, true);
         reasm.abort_channel(&key, crate::qos::Priority::DEFAULT, false);
+    }
+}
+
+/// One fragment a group member sent, as the members' chains read it once the member's gate
+/// admitted its head: the member's row, whether the member marks its chains, the fragment's head
+/// and payload, and the mask of the member's sequence-number ring.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MemberFragment<'a> {
+    pub(crate) member: usize,
+    pub(crate) honours_markers: bool,
+    pub(crate) reliable: bool,
+    pub(crate) sn: u64,
+    pub(crate) more: bool,
+    pub(crate) priority: crate::qos::Priority,
+    pub(crate) markers: crate::extfragment::FragmentMarkers,
+    pub(crate) payload: &'a [u8],
+    pub(crate) sn_mask: sn::Sn,
+}
+
+/// Where a group's members' fragments rejoin, keyed by each member's row of the member table: the
+/// face's reassembly Router (`ReassemblyDispatcher`), its chains keyed by
+/// [`multicast_chain_key`], or a member's own buffers, one for each reliability
+/// (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold theirs. A row's
+/// chains are let go of before the row is given to another member.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+pub(crate) trait MemberChains {
+    /// The gate of the member at `member` dropped a message of `priority` on the channel of
+    /// `reliable`: the partial message under way there is dropped.
+    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool);
+    /// The member at `member` leaves: every chain of its row is let go of.
+    fn let_go(&mut self, member: usize);
+    /// End the chains past their deadline at `now_ms`, each told `on_event`; nothing where a
+    /// chain has no deadline.
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    );
+    /// Stage `fragment` and, where it completes its member's message, walk the message's records
+    /// into `sink` with what `face` says, then tell `sink` the chain it ended besides its own,
+    /// a message that did not decode where `face` reports it, and its own drop, in that order.
+    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        fragment: MemberFragment<'_>,
+        now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    );
+}
+
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+impl<const SLOTS: usize, const CAP: usize, S, P> MemberChains
+    for ReassemblyDispatcher<SLOTS, CAP, S, P>
+where
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+    P: crate::reassembly_dispatch::ChainPeers<Peer = crate::reassembly_dispatch::PeerKey>,
+{
+    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
+        self.abort_channel(&multicast_chain_key(member), priority, reliable);
+    }
+
+    fn let_go(&mut self, member: usize) {
+        abort_peer_chains(self, member);
+    }
+
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        now_ms: u64,
+        on_event: &mut F,
+    ) {
+        crate::reassembly_dispatch::sweep_reporting(self, now_ms, on_event);
+    }
+
+    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        fragment: MemberFragment<'_>,
+        now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        let MemberFragment {
+            member,
+            honours_markers,
+            reliable,
+            sn,
+            more,
+            priority,
+            markers,
+            payload,
+            sn_mask,
+        } = fragment;
+        let key = multicast_chain_key(member);
+        self.set_fragmentation_markers(honours_markers);
+        let fragment = ReassemblyFragment {
+            peer_key: &key,
+            reliable,
+            sn,
+            more: u8::from(more),
+            payload,
+            priority,
+            markers,
+        };
+        let plan = self.plan(&fragment);
+        crate::driver_loop::rejoin_fragment(self, fragment, plan, sn_mask, now_ms, face, sink);
+    }
+}
+
+// No deadline: a member's partial message waits for its next fragment, or for its gate to clear
+// it, as zenoh-pico's does.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "storage-profile",
+    feature = "codec-frame",
+    feature = "codec-join",
+    feature = "codec-close"
+))]
+impl<const MEMBERS: usize, const SLOTS: usize, const CAP: usize, S> MemberChains
+    for crate::face_rejoin::MemberRejoin<MEMBERS, SLOTS, CAP, S>
+where
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    fn clear_channel(&mut self, member: usize, priority: crate::qos::Priority, reliable: bool) {
+        crate::face_rejoin::MemberRejoin::clear_channel(self, member, reliable, priority);
+    }
+
+    fn let_go(&mut self, member: usize) {
+        crate::face_rejoin::MemberRejoin::let_go(self, member);
+    }
+
+    fn sweep_deadlines<F: FnMut(crate::driver_loop::IterationEvent<'_, '_>)>(
+        &mut self,
+        _now_ms: u64,
+        _on_event: &mut F,
+    ) {
+    }
+
+    fn rejoin<F: crate::driver_loop::EventSink + ?Sized>(
+        &mut self,
+        fragment: MemberFragment<'_>,
+        _now_ms: u64,
+        face: crate::driver_loop::ChainFace<'_>,
+        sink: &mut F,
+    ) {
+        use crate::driver_loop::ReassemblyDropReason;
+        use crate::face_rejoin::{FaceFragment, Rejoin};
+        let MemberFragment {
+            member,
+            honours_markers,
+            reliable,
+            sn,
+            more,
+            priority,
+            markers,
+            payload,
+            sn_mask,
+        } = fragment;
+        let mut dropped_by_decode = None;
+        let rejoined = self.fragment(
+            member,
+            FaceFragment {
+                reliable,
+                sn,
+                more,
+                priority,
+                markers: honours_markers.then_some(markers),
+                payload,
+            },
+            sn::to_wire(sn_mask),
+            |chain| {
+                dropped_by_decode = crate::driver_loop::walk_rejoined(
+                    chain,
+                    (reliable, sn, priority),
+                    face,
+                    &mut *sink,
+                );
+            },
+        );
+        // A first fragment that finds no buffer drops its message, reported as the Router reports
+        // a chain refused for want of one; what it cleared is reported before it.
+        let (ended, dropped) = match rejoined.rejoin {
+            Rejoin::NoBuffer => (rejoined.dropped, Some(ReassemblyDropReason::PoolExhausted)),
+            Rejoin::Dropped => (None, rejoined.dropped),
+            Rejoin::Staged | Rejoin::Handed => (rejoined.dropped, None),
+        };
+        if let Some(ended) = ended {
+            sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(ended));
+        }
+        if let Some(parse_err) = dropped_by_decode {
+            sink.event(crate::driver_loop::IterationEvent::Poll(
+                &crate::driver_loop::DriverLoopOutcome::ParseError(parse_err),
+            ));
+        }
+        if let Some(dropped) = dropped {
+            sink.event(crate::driver_loop::IterationEvent::ReassemblyDropped(
+                dropped,
+            ));
+        }
     }
 }
 
@@ -5637,8 +5854,8 @@ mod tests {
         let key = |id, suffix: &'static str| Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id,
-                suffix_len: Some(suffix.len() as _),
-                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as _).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         let alias = Declare {
@@ -6165,7 +6382,7 @@ mod tests {
             "the subscriber is scoped under the member"
         );
         let tag = member.tag();
-        assert!(d.hold_departed(member).is_ok(), "a free row holds it");
+        assert!(d.hold_departed(member).is_none(), "a free row holds it");
         assert_eq!(
             lend(&mut d),
             [(RecordKind::Declare, tag)],
@@ -6189,14 +6406,15 @@ mod tests {
     fn a_fixed_table_holds_a_departure_per_row_and_refuses_one_past_them() {
         let mut d = MulticastDispatcher::<2>::new(MulticastConfig::new(5_000).scoping_members());
         let mut tags = crate::multicast_member_scope::MemberTags::new();
-        assert!(d.hold_departed(tags.admit()).is_ok());
-        assert!(d.hold_departed(tags.admit()).is_ok());
-        let past = d
-            .hold_departed(tags.admit())
-            .expect_err("both rows are held");
+        assert!(d.hold_departed(tags.admit()).is_none());
+        assert!(d.hold_departed(tags.admit()).is_none());
+        let past = d.hold_departed(tags.admit()).expect("both rows are held");
         assert_eq!(past.tag(), 3, "the refused member is handed back whole");
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
-        assert!(d.hold_departed(past).is_ok(), "the row taken is free again");
+        assert!(
+            d.hold_departed(past).is_none(),
+            "the row taken is free again"
+        );
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(3));
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(2));
         assert!(d.take_departed().is_none(), "each is taken once");
@@ -6217,7 +6435,7 @@ mod tests {
         let mut d = running_growing::<1>(MulticastConfig::new(5_000).scoping_members());
         let mut tags = crate::multicast_member_scope::MemberTags::new();
         for _ in 0..3 {
-            assert!(d.hold_departed(tags.admit()).is_ok(), "a row is added");
+            assert!(d.hold_departed(tags.admit()).is_none(), "a row is added");
         }
         assert_eq!(d.take_departed().map(|member| member.tag()), Some(1));
         d.renew(MulticastConfig::new(5_000).scoping_members());
@@ -6242,7 +6460,7 @@ mod tests {
     fn a_departed_member_keeps_its_place_until_its_undeclarations_are_handed() {
         let mut d = running_with::<1>(MulticastConfig::new(5_000).scoping_members());
         let member = crate::multicast_member_scope::MemberTags::new().admit();
-        assert!(d.hold_departed(member).is_ok());
+        assert!(d.hold_departed(member).is_none());
         assert_eq!(
             d.ingest_join(ZID_A, SRC_A, sn0(), 0),
             JoinOutcome::Refused(JoinRefuse::PeerTableFull),

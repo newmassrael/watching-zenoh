@@ -312,6 +312,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "icu_normalizer"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c56e5ee99d6e3d33bd91c5d85458b6005a22140021cc324cea84dd0e72cff3b4"
+dependencies = [
+ "icu_collections",
+ "icu_normalizer_data",
+ "icu_properties",
+ "icu_provider",
+ "smallvec",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_normalizer_data"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da3be0ae77ea334f4da67c12f149704f19f81d1adf7c51cf482943e84a2bad38"
+
+[[package]]
 name = "icu_properties"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -664,6 +684,7 @@ version = "0.1.0"
 dependencies = [
  "heapless",
  "loom",
+ "sce-json-text",
  "sce-portable-bytes",
 ]
 
@@ -683,6 +704,7 @@ dependencies = [
 name = "sce-rust-regexp"
 version = "0.1.0"
 dependencies = [
+ "icu_normalizer",
  "icu_properties",
 ]
 
@@ -1137,6 +1159,13 @@ name = "wz-codegen-build"
 version = "0.1.0"
 
 [[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -1162,6 +1191,7 @@ dependencies = [
  "sce-rust-runtime",
  "sha2",
  "wz-codecs",
+ "wz-heap",
  "wz-link-cause",
  "wz-runtime-core",
  "zeroize",

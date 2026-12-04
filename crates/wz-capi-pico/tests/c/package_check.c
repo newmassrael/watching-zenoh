@@ -65,12 +65,12 @@
  * DLL as that library would: a program has no need of it. */
 #include "zext_spi.h"
 
-#if (defined(WZ_FEATURE_E2E_SENDER) && WZ_FEATURE_E2E_SENDER == 1) ||               \
-    (defined(WZ_FEATURE_E2E_RECEIVER) && WZ_FEATURE_E2E_RECEIVER == 1) ||             \
-    (defined(WZ_FEATURE_E2E_SUPERVISION) && WZ_FEATURE_E2E_SUPERVISION == 1) ||       \
-    (defined(WZ_FEATURE_INSTANCE_KEY) && WZ_FEATURE_INSTANCE_KEY == 1) ||             \
-    (defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1) ||       \
-    (defined(WZ_FEATURE_REPLAY_CACHE) && WZ_FEATURE_REPLAY_CACHE == 1)
+#if (defined(ZEXT_FEATURE_E2E_SENDER) && ZEXT_FEATURE_E2E_SENDER == 1) ||               \
+    (defined(ZEXT_FEATURE_E2E_RECEIVER) && ZEXT_FEATURE_E2E_RECEIVER == 1) ||             \
+    (defined(ZEXT_FEATURE_E2E_SUPERVISION) && ZEXT_FEATURE_E2E_SUPERVISION == 1) ||       \
+    (defined(ZEXT_FEATURE_INSTANCE_KEY) && ZEXT_FEATURE_INSTANCE_KEY == 1) ||             \
+    (defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1) ||       \
+    (defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1)
 #define PACKAGE_CHECK_INTERFACE 1
 #endif
 
@@ -103,7 +103,7 @@ static int every = 0;
         printf("\n");                                                       \
     } while (0)
 
-#if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
+#if defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1
 /* The whole file as a NUL-terminated string, or NULL. */
 static char *read_text(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -144,7 +144,7 @@ static void check_defaults(void) {
 #endif
     CHECK(z_locality_default() == Z_LOCALITY_ANY, "the header's default locality is %d, zenoh-pico's is %d",
           (int)z_locality_default(), (int)Z_LOCALITY_ANY);
-#if defined(WZ_FEATURE_LOCALITY_CHECK) && WZ_FEATURE_LOCALITY_CHECK == 1
+#if defined(ZEXT_FEATURE_LOCALITY_CHECK) && ZEXT_FEATURE_LOCALITY_CHECK == 1
     CHECK(zext_locality_allows_local(z_locality_default()) && zext_locality_allows_remote(z_locality_default()),
           "the library reads the default locality as refusing the session's own or other sessions' traffic");
 #endif
@@ -446,7 +446,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-#if defined(WZ_FEATURE_CONFORMANCE_DIGEST) && WZ_FEATURE_CONFORMANCE_DIGEST == 1
+#if defined(ZEXT_FEATURE_CONFORMANCE_DIGEST) && ZEXT_FEATURE_CONFORMANCE_DIGEST == 1
     const char *digest = zext_conformance_digest();
     CHECK(digest != NULL && strcmp(digest, argv[1]) == 0,
           "the library is not the build its statement names: the library says %s, the statement %s",
@@ -455,7 +455,7 @@ int main(int argc, char **argv) {
     NOT_RUN("the build's digest: not run, the build states none (the statement: %s)", argv[1]);
 #endif
 
-#if defined(WZ_FEATURE_MESSAGE_CATALOG) && WZ_FEATURE_MESSAGE_CATALOG == 1
+#if defined(ZEXT_FEATURE_MESSAGE_CATALOG) && ZEXT_FEATURE_MESSAGE_CATALOG == 1
     char *text = read_text(argv[2]);
     CHECK(text != NULL, "the catalog %s could not be read", argv[2]);
     if (text != NULL) {
@@ -493,7 +493,7 @@ int main(int argc, char **argv) {
     NOT_RUN("the extension interface: not run, the build has no additional feature");
 #endif
 
-#if defined(WZ_FEATURE_SWITCH_DOORS) && WZ_FEATURE_SWITCH_DOORS == 1
+#if defined(ZEXT_FEATURE_SWITCH_DOORS) && ZEXT_FEATURE_SWITCH_DOORS == 1
     zext_link_set_t links = {0};
     const uint8_t named[] = {0, 32};
     CHECK(zext_link_set_from_slots(&links, named, sizeof named) == Z_OK &&
@@ -522,7 +522,7 @@ int main(int argc, char **argv) {
             "threads or tcp/, or room between its batch and the size it rejoins");
 #endif
 
-#if defined(WZ_FEATURE_CALLBACKS_REFUSED) && WZ_FEATURE_CALLBACKS_REFUSED == 1
+#if defined(ZEXT_FEATURE_CALLBACKS_REFUSED) && ZEXT_FEATURE_CALLBACKS_REFUSED == 1
     /* Read after the sessions above ran their callbacks, two threads at most inside one at once. */
     size_t refused = zext_callbacks_get_refused();
     CHECK(refused == 0, "the library left %u callback(s) unrun, its table of threads inside callbacks full",

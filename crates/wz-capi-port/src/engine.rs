@@ -203,7 +203,13 @@ pub enum GetOf<'a, 'o> {
 /// declared on it (a publisher, a subscriber, a declared key expression each hold it), and the
 /// C program may call in from any thread. Releases run outside the engine's locks, so a C
 /// `drop(context)` reached from one may re-enter the session.
-pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
+///
+/// Whether the calling thread is inside a callback of the session is the engine's to answer
+/// ([`crate::EngineDeliveries`]), for every wait a door makes on the session's own calls: a
+/// callback of another session is no delivery of this one, so a wait made inside it waits.
+pub trait SessionEngine:
+    KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync + 'static
+{
     /// Whether the session has been closed. Every operation after that answers as a closed
     /// session does: nothing is sent and nothing is declared.
     fn is_closed(&self) -> bool;
@@ -536,8 +542,8 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
 
     /// Admit a local declaration of an entity of `kind` on `keyexpr` by the session's key gate
     /// (`wz_session_core::key_gate`), asked before anything of the entity is declared or told:
-    /// [`Refusal::KeyNotDeclared`] for a key a closed gate does not admit in that role, counted by
-    /// the gate. Every engine answers it, so none declares past a closed key set; one that holds no
+    /// [`Refusal::KeyOutsideSet`] or [`Refusal::KeyRoleUndeclared`] for a key a closed gate does
+    /// not admit in that role, counted by the gate. Every engine answers it, so none declares past a closed key set; one that holds no
     /// gate, and every engine of a closed session, admits, its declaration refused by what follows.
     /// Asked only in a build with the closed key set compiled in
     /// (`wz_session_core::key_gate::CLOSED_BUILT`), where an open gate admits every key.

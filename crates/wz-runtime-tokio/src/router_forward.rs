@@ -436,7 +436,7 @@ use wz_session_core::encoded_push::{RelayPush, Rewrite};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::{region_of, RemoteFacts, SouthPartition};
 use wz_session_core::routed_push::RoutedPush;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 // R2393 — the host-subscriber dispatch's sample types, the same ones the peer
 // plane's `dispatch_local_subscribers` builds from.
 use wz_session_core::sample::Sample;
@@ -3047,20 +3047,21 @@ fn local_face_event(msg: NetworkMessage) -> Option<LocalFaceEvent> {
                     LocalFaceEvent::TokenUp {
                         id: token.id,
                         keyexpr,
-                        interest: declare.interest_id,
+                        interest: declare.interest_id.as_option().copied(),
                     }
                 })
             }
             DeclareOwnedVariant::CodecZenohUndeclToken(token) => Some(LocalFaceEvent::TokenDown {
                 id: token.id,
                 keyexpr: resolve_ext_keyexpr(
-                    token.extensions.as_deref(),
+                    wz_session_core::held_list::HeldList::entries(&token.extensions),
                     &hashbrown::HashMap::new(),
                 ),
             }),
             DeclareOwnedVariant::CodecZenohDeclFinal(_) => declare
                 .interest_id
-                .map(|interest| LocalFaceEvent::InterestFinal { interest }),
+                .as_option()
+                .map(|&interest| LocalFaceEvent::InterestFinal { interest }),
             _ => None,
         },
         _ => None,
@@ -3506,7 +3507,7 @@ struct LocalNamespace {
 pub(crate) type HostedQueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
 
 /// The handler of a subscriber a host registered on the router (see [`HostedQueryHandler`]).
-pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&dyn SampleView) + Send>;
+pub(crate) type HostedSubscriberHandler = Box<dyn FnMut(&SampleRef<'_>) + Send>;
 
 thread_local! {
     /// The handlers this thread is inside of now, by address: what tells a handler that is called
@@ -4801,8 +4802,9 @@ impl RouterForwarder {
                     if handler.is_retracted() {
                         continue;
                     }
-                    if handler.call(|h| h(&*sample as &dyn SampleView)).is_none() {
-                        OnTables::<TablesRead<'_>>::enqueue_self_echo(&handler, &*sample);
+                    let sample = sample.record();
+                    if handler.call(|h| h(&sample)).is_none() {
+                        OnTables::<TablesRead<'_>>::enqueue_self_echo(&handler, &sample);
                     }
                 }
                 local_publish::OwedDelivery::Query(job) => self.run_query_job(*job),
@@ -5093,16 +5095,35 @@ impl RouterForwarder {
     }
 
     /// The snapshot a forwarder made by [`new`](Self::new) or [`with_clock`](Self::with_clock),
-    /// which are handed none, resolves: the build defaults, until a run-time document is read
-    /// here. Such a forwarder runs under the build's runtime limits as well. A node whose creator
-    /// holds its own snapshots is made by [`Self::for_node`].
+    /// which are handed none, resolves: zenoh's own values, the forwarder standing in for zenoh's
+    /// router, until a run-time document is read here. Such a forwarder runs under the build's
+    /// runtime limits as well. A node whose creator holds its own snapshots is made by
+    /// [`Self::for_node`].
     fn resolve_policy() -> wz_session_core::policy::SessionPolicy {
-        wz_session_core::policy::SessionPolicy::defaults()
+        wz_session_core::policy::SessionPolicy::of_original(
+            wz_session_core::policy::Original::Zenoh,
+        )
     }
 
     /// The snapshot of this node's policies.
     pub fn policy(&self) -> &wz_session_core::policy::SessionPolicy {
         &self.policy
+    }
+
+    /// Whether the node's own session reaches its own entities of `plane`, and counts them where a
+    /// matching status of its own face is asked: its `local-subscriber` and `local-queryable`
+    /// policies, read by its publications, its queries and its matching alike so that what is
+    /// counted is what is delivered. zenoh's router hands a publication of its session to that
+    /// session's subscribers in the session itself, whenever the destination admits it
+    /// (`zenoh/src/api/session.rs` @
+    /// `state.subscriber_callbacks(true, SubscriberKind::Subscriber, &wire_expr, false);`), and
+    /// zenoh-c's session is zenoh's; zenoh-pico's default build reaches none of its own
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`).
+    pub(crate) fn counts_own(&self, plane: MatchPlane) -> bool {
+        match plane {
+            MatchPlane::Subscribers => self.policy.local_subscriber(),
+            MatchPlane::Queryables { .. } => self.policy.local_queryable(),
+        }
     }
 
     /// Hold the node's own machines to `limits`, the snapshot of session limits its creator
@@ -7786,7 +7807,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         inbound: FaceId,
         region: Region,
         declare: &DeclareOwned,
-        exts: Option<&Vec<wz_codecs::ext_entry::ExtEntryOwned>>,
+        exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned]>,
         plane: DeclKind,
         decl_id: u64,
         stored: impl FnOnce(&BrokerHat) -> Option<String>,
@@ -8074,7 +8095,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclSubscriber(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8159,9 +8183,12 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             return;
         };
         let (decl_id, info) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohDeclQueryable(dq) => {
-                (dq.id, read_queryable_info(dq.extensions.as_deref()))
-            }
+            DeclareOwnedVariant::CodecZenohDeclQueryable(dq) => (
+                dq.id,
+                read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                    &dq.extensions,
+                )),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_declared(inbound, region, declare, |t| {
@@ -8237,7 +8264,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclQueryable(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8470,7 +8500,10 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         T: std::ops::DerefMut,
     {
         let (decl_id, exts) = match &declare.body {
-            DeclareOwnedVariant::CodecZenohUndeclToken(u) => (u.id, u.extensions.as_deref()),
+            DeclareOwnedVariant::CodecZenohUndeclToken(u) => (
+                u.id,
+                wz_session_core::held_list::HeldList::entries(&u.extensions),
+            ),
             _ => return,
         };
         let Some(declared) = self.resolve_withdrawn(
@@ -8609,7 +8642,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if body.r() {
                 match body
                     .keyexpr
-                    .as_ref()
+                    .as_option()
                     .and_then(|w| resolve_wireexpr(&w.body, &s.keyexpr_table))
                 {
                     Some(ke) => Some(ke),
@@ -12368,8 +12401,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         // A publication of a face reaches the subscribers that admit a remote origin.
         self.deliver_to_hosted_subscribers(
             false,
-            &sample,
-            relative.as_ref().map(|view| view as &dyn SampleView),
+            &sample.record(),
+            relative.as_ref().map(Sample::record).as_ref(),
         );
     }
 
@@ -12448,15 +12481,15 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     fn deliver_to_hosted_subscribers(
         &self,
         from_local: bool,
-        full: &dyn SampleView,
-        relative: Option<&dyn SampleView>,
+        full: &SampleRef<'_>,
+        relative: Option<&SampleRef<'_>>,
     ) {
         if self.tables.local_subscribers.is_empty() {
             return;
         }
         let matched: Vec<(bool, Arc<Hosted<HostedSubscriberHandler>>)> = {
             let locals = &self.tables.local_subscribers;
-            let target = full.keyexpr();
+            let target = full.keyexpr;
             locals
                 .iter()
                 .filter(|sub| sub.takes(target, from_local))
@@ -12475,7 +12508,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             };
             // Inside a route that opened a span for them the deliveries are handed over when its
             // tables are released ([`local_publish::owe_delivery`]); anywhere else, here.
-            let owed = local_publish::owe_delivery(handler, || Sample::from_view(view));
+            let owed = local_publish::owe_delivery(handler, || Sample::from_record(view));
             // Every route that can reach a hosted subscriber opens a span, so a delivery made
             // here would run the program's callback under the routing tables, which it may
             // write: the deadlock the span exists to prevent. A debug build stops at it.
@@ -12501,13 +12534,13 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
     /// inside it already (it published into its own pattern), for redelivery once it is out. The
     /// peer plane's `enqueue_self_echo`, with the cap and the drop-oldest rule of zenoh's ring
     /// channel; the sample is copied, as the borrowed view ends with this delivery.
-    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &dyn SampleView) {
+    fn enqueue_self_echo(handler: &Arc<Hosted<HostedSubscriberHandler>>, view: &SampleRef<'_>) {
         HOSTED_ECHO.with(|queue| {
             let mut queue = queue.borrow_mut();
             if queue.len() >= SELF_ECHO_QUEUE_CAP {
                 queue.pop_front();
             }
-            queue.push_back((Arc::clone(handler), Sample::from_view(view)));
+            queue.push_back((Arc::clone(handler), Sample::from_record(view)));
         });
     }
 
@@ -12530,7 +12563,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             if handler.is_retracted() {
                 continue;
             }
-            let _ = handler.call(|h| h(&sample as &dyn SampleView));
+            let _ = handler.call(|h| h(&sample.record()));
         }
     }
 
@@ -12643,8 +12676,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             &push,
             &wire,
             options.allowed_destination,
-            &own,
-            own_relative.as_ref().unwrap_or(&own),
+            &own.record(),
+            &own_relative.as_ref().unwrap_or(&own).record(),
         );
         Ok(())
     }
@@ -12689,8 +12722,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             &push,
             &wire,
             options.allowed_destination,
-            &own,
-            own_relative.as_ref().unwrap_or(&own),
+            &own.record(),
+            &own_relative.as_ref().unwrap_or(&own).record(),
         );
         Ok(())
     }
@@ -12710,8 +12743,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         push: &PushOwned,
         keyexpr: &str,
         destination: wz_session_core::locality::Locality,
-        own: &dyn SampleView,
-        own_relative: &dyn SampleView,
+        own: &SampleRef<'_>,
+        own_relative: &SampleRef<'_>,
     ) {
         // The node's own session stamps what it publishes, a delete as well as a put, which is
         // what a relayed message is not given.
@@ -12737,7 +12770,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
                 false,
             );
         }
-        if destination.allows_local() {
+        if destination.allows_local() && self.counts_own(MatchPlane::Subscribers) {
             self.deliver_to_hosted_subscribers(true, own, Some(own_relative));
         }
         if destination.allows_remote() {
@@ -12884,16 +12917,25 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         calls: &local_publish::DeliveryScope<'_>,
     ) -> usize {
         let target = read_request_target(request);
+        let complete_required = matches!(target, Some(QueryTarget::AllComplete));
+        // The admin space the node hosts is one of its own queryables and follows the same rule:
+        // zenoh-pico's admin space is a queryable of its session like any other
+        // (`vendor/zenoh-pico/src/api/admin_space.c` @
+        // `ret = z_declare_queryable(zs, &admin_space_queryable, z_keyexpr_loan(&ke), z_closure_query_move(&callback), NULL);`),
+        // which a query of that session reaches only through the local delivery its default build
+        // leaves out (`vendor/zenoh-pico/src/session/loopback.c` @
+        // `#if Z_FEATURE_QUERYABLE == 1 && Z_FEATURE_LOCAL_QUERYABLE == 1`).
+        let asks_own = self.counts_own(MatchPlane::Queryables { complete_required });
         let matched: Vec<(bool, Arc<Hosted<HostedQueryHandler>>)> = {
             let locals = &self.tables.local_queryables;
             locals
                 .iter()
                 .filter(|lq| keyexpr_intersects(&lq.keyexpr, keyexpr))
-                .filter(|lq| !matches!(target, Some(QueryTarget::AllComplete)) || lq.complete)
+                .filter(|lq| !complete_required || lq.complete)
                 // The query is the node's own session's when it came from the `Local` face.
                 .filter(|lq| {
                     if inbound == LOCAL_FACE {
-                        lq.origin.allows_local()
+                        asks_own && lq.origin.allows_local()
                     } else {
                         lq.origin.allows_remote()
                     }
@@ -13124,7 +13166,7 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
         };
         self.tables.hats.iter().any(|(region, hat)| {
             let admitted = if region == Region::Local {
-                locality.allows_local()
+                locality.allows_local() && self.counts_own(plane)
             } else {
                 locality.allows_remote()
             };
@@ -14802,7 +14844,8 @@ impl<T: std::ops::Deref<Target = Tables>> OnTables<'_, T> {
             // interest's: a router asks no interest of its own, so no other final has an
             // interest of its to close.
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
-                if declare.interest_id == Some(INITIAL_INTEREST_ID) && !tier.bound().is_south() =>
+                if declare.interest_id.as_option() == Some(&INITIAL_INTEREST_ID)
+                    && !tier.bound().is_south() =>
             {
                 if let Some(face) = self.tables.face_mut(id) {
                     face.initial_final = true;
@@ -16845,7 +16888,7 @@ mod tests {
         const OPT_L: u8 = 0x04; // locators present (wz_routing_graph OPT_L)
         let mut e = entry(psid, sn, node, links);
         e.options |= OPT_L;
-        e.num_locators = Some(locators.len() as u64);
+        e.num_locators = Some(locators.len() as u64).into();
         e.locators = Some(
             wz_session_core::held_list::held(
                 locators
@@ -16857,7 +16900,8 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
             .expect("a fixture's locators are within the bound"),
-        );
+        )
+        .into();
         e
     }
 
@@ -16868,11 +16912,12 @@ mod tests {
             options: OPT_P | OPT_W,
             psid,
             sn,
-            zid_len: Some(4),
-            zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap()),
-            whatami: Some(2),
-            num_locators: None,
-            locators: None,
+            zid_len: Some(4).into(),
+            zid: Some(wz_session_core::codec_owned::owned_bytes(zid(node).as_slice()).unwrap())
+                .into(),
+            whatami: Some(2).into(),
+            num_locators: Default::default(),
+            locators: Default::default(),
             links_len: links.len() as u64,
             options_h: wz_codecs::linkstate::LinkstateOptionsH::NotH {
                 links: wz_session_core::held_list::held(
@@ -17988,7 +18033,7 @@ mod tests {
         let msgs = parse_frame_payload(&payload).expect("parse frame payload");
         match msgs.first() {
             Some(NetworkMessage::Oam(oam)) => match try_parse_linkstate_oam(oam) {
-                LinkstateOam::Decoded(list) => list.link_states.into_inner(),
+                LinkstateOam::Decoded(list) => list.link_states.into_inner().into_vec(),
                 other => panic!("OAM did not decode as a link-state list: {other:?}"),
             },
             other => panic!("expected a flooded OAM, got {other:?}"),
@@ -18927,9 +18972,9 @@ mod tests {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
-                Box::new(move |s: &dyn SampleView| {
+                Box::new(move |s: &SampleRef<'_>| {
                     hits.set(hits.get() + 1);
-                    *seen.guard() = s.payload().to_vec();
+                    *seen.guard() = s.payload.to_vec();
                 }),
             );
         }
@@ -18995,7 +19040,7 @@ mod tests {
     #[test]
     fn a_router_hosted_subscriber_sees_a_del_under_the_del_kind() {
         use wz_session_core::sample_kind::SampleKind;
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let fwd = RouterForwarder::new(zid(0x01));
         let (a, _sink_a) = face(zid(0xAA), WIRE_PEER);
@@ -19008,8 +19053,8 @@ mod tests {
             let seen = Arc::clone(&seen);
             fwd.register_local_subscriber(
                 "demo/host/**",
-                Box::new(move |s: &dyn SampleView| {
-                    seen.guard().push((s.kind(), s.payload().to_vec()));
+                Box::new(move |s: &SampleRef<'_>| {
+                    seen.guard().push((s.kind, s.payload.to_vec()));
                 }),
             );
         }
@@ -19057,7 +19102,7 @@ mod tests {
     /// predicate lost the contributor instead, which is the same bug mirrored.
     #[test]
     fn a_router_hosted_subscriber_is_re_advertised_to_a_late_joiner() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
 
         let fwd = RouterForwarder::new(zid(0x01));
         let ke = "@/aabb/router/config/**";
@@ -19072,7 +19117,7 @@ mod tests {
             );
         }
 
-        fwd.register_local_subscriber(ke, Box::new(move |_s: &dyn SampleView| {}));
+        fwd.register_local_subscriber(ke, Box::new(move |_s: &SampleRef<'_>| {}));
 
         // The set now carries it, in BOTH meshes — this is what a late joiner reads.
         for tier in [NORTH_REGION, PEERS_REGION] {
@@ -19863,7 +19908,11 @@ mod tests {
             done.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
         ));
-        assert_eq!(done.interest_id, Some(7), "under the client's own id");
+        assert_eq!(
+            done.interest_id,
+            Some(7).into(),
+            "under the client's own id"
+        );
     }
 
     /// A node with no gateway answers the client at once: there is nobody to ask.
@@ -19889,7 +19938,7 @@ mod tests {
         );
         assert_eq!(
             forwarded_declare(&sink_client.frame_bytes(0)).interest_id,
-            Some(5)
+            Some(5).into()
         );
     }
 
@@ -20090,7 +20139,7 @@ mod tests {
         assert_eq!(sink_client.frame_count(), 1, "the client is finalized");
         assert_eq!(
             forwarded_declare(&sink_client.frame_bytes(0)).interest_id,
-            Some(7)
+            Some(7).into()
         );
     }
 
@@ -23349,16 +23398,18 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(keyexpr.len() as u64),
+                            suffix_len: Some(keyexpr.len() as u64).into(),
                             suffix: Some(
                                 wz_session_core::codec_owned::owned_string(keyexpr)
                                     .expect("interest keyexpr fits the suffix's bound"),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })
     }
 
@@ -23499,8 +23550,8 @@ mod tests {
                     DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match d.keyexpr.body {
                         WireexprOwnedVariant::WireexprLocal(w) => w
                             .suffix
-                            .as_ref()
-                            .map(|s| s.as_text().into_inner().to_owned()),
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str().to_owned()),
                         _ => None,
                     },
                     _ => None,
@@ -23590,11 +23641,17 @@ mod tests {
         // demo/key — NOT the sub's demo/** (INVARIANT: pico matches an aggregate
         // interest's replies by keyexpr EQUALITY, so demo/** would silently fail).
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(7), "reply echoes the interest id");
+        assert_eq!(
+            reply.interest_id,
+            Some(7).into(),
+            "reply echoes the interest id"
+        );
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match &d.keyexpr.body {
                 WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/key"),
                     "aggregate reply is keyed on the interest keyexpr, not demo/**"
                 ),
@@ -23604,7 +23661,7 @@ mod tests {
         }
         // Reply 1: the terminating DeclareFinal, interest_id echoed.
         let fin = forwarded_declare(&sink_c.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(7));
+        assert_eq!(fin.interest_id, Some(7).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -23652,7 +23709,8 @@ mod tests {
         );
         let push = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
-            push.interest_id, None,
+            push.interest_id,
+            Default::default(),
             "an unsolicited FUTURE push carries no interest_id / no I flag"
         );
         match &push.body {
@@ -23663,7 +23721,9 @@ mod tests {
                 );
                 match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                        w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                        w.suffix
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str()),
                         Some("demo/key"),
                         "the aggregate push is keyed on the INTEREST ke, not demo/**"
                     ),
@@ -23729,7 +23789,8 @@ mod tests {
         );
         let push = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
-            push.interest_id, None,
+            push.interest_id,
+            Default::default(),
             "an unsolicited FUTURE push carries no interest_id / no I flag"
         );
         match &push.body {
@@ -23737,14 +23798,19 @@ mod tests {
                 assert_ne!(d.id, 0, "a future qabl push carries a non-zero decl id");
                 match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                        w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                        w.suffix
+                            .as_option()
+                            .map(|s| s.as_text().into_inner().as_str()),
                         Some("demo/key"),
                         "the aggregate push is keyed on the INTEREST ke, not demo/**"
                     ),
                     _ => panic!("push keyexpr must be literal"),
                 }
                 assert!(
-                    read_queryable_info(d.extensions.as_deref()).complete,
+                    read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the folded completeness (complete=true) rides the push"
                 );
             }
@@ -23777,7 +23843,10 @@ mod tests {
         let first_id = match &forwarded_declare(&sink_c.frame_bytes(0)).body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => {
                 assert!(
-                    !read_queryable_info(d.extensions.as_deref()).complete,
+                    !read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the first push carries complete=false"
                 );
                 d.id
@@ -23794,7 +23863,10 @@ mod tests {
                     "the re-push reuses the SAME decl id (pico updates the target in place)"
                 );
                 assert!(
-                    read_queryable_info(d.extensions.as_deref()).complete,
+                    read_queryable_info(wz_session_core::held_list::HeldList::entries(
+                        &d.extensions
+                    ))
+                    .complete,
                     "the re-push carries complete=true"
                 );
             }
@@ -24257,7 +24329,7 @@ mod tests {
         fwd.host_subscriber_from(
             "demo/pub",
             wz_session_core::locality::Locality::Any,
-            Box::new(move |_: &dyn SampleView| *counted.lock().unwrap() += 1),
+            Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
         );
 
         // The build's bound is none: a message of any length is routed.
@@ -24308,7 +24380,7 @@ mod tests {
             fwd.host_subscriber_from(
                 "demo/pub",
                 origin,
-                Box::new(move |_: &dyn SampleView| *counted.lock().unwrap() += 1),
+                Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
             );
             heard
         };
@@ -24468,8 +24540,8 @@ mod tests {
         let kept = heard.clone();
         fwd.host_subscriber(
             "zenoh/**",
-            Box::new(move |view: &dyn SampleView| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+            Box::new(move |view: &SampleRef<'_>| {
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
             }),
         );
         for key in ["ext/ns/zenoh/pub", "other/zenoh/pub"] {
@@ -24497,7 +24569,7 @@ mod tests {
             "zenoh/q",
             true,
             Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
                 let _ = out.send(AnswerParts::put(b"answer"));
             }),
         );
@@ -24552,7 +24624,7 @@ mod tests {
             "ext/ns/admin/**",
             true,
             Box::new(move |view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                kept.lock().unwrap().push(view.keyexpr().to_owned());
+                kept.lock().unwrap().push(view.keyexpr.to_owned());
             }),
         );
         forward_one(&fwd, FaceId(0), request_best(8, "ext/ns/admin/x"));
@@ -25085,7 +25157,7 @@ mod tests {
             "the later client-B sub is pushed to publisher A"
         );
         let push = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(push.interest_id, None);
+        assert_eq!(push.interest_id, Default::default());
         match &push.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_ne!(d.id, 0, "the push carries a non-zero decl id")
@@ -25130,7 +25202,7 @@ mod tests {
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
         assert_eq!(
             reply.interest_id,
-            Some(7),
+            Some(7).into(),
             "a current reply is interest-stamped"
         );
         match &reply.body {
@@ -25198,7 +25270,7 @@ mod tests {
             "no matching sub -> only the terminating DeclareFinal"
         );
         let fin = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(fin.interest_id, Some(3));
+        assert_eq!(fin.interest_id, Some(3).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -25254,7 +25326,9 @@ mod tests {
         match &forwarded_declare(&sink_c.frame_bytes(0)).body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => match &d.keyexpr.body {
                 WireexprOwnedVariant::WireexprLocal(w) => assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/**"),
                     "non-aggregate reply is keyed on the sub's own keyexpr"
                 ),
@@ -25289,7 +25363,7 @@ mod tests {
         );
         assert_eq!(
             forwarded_declare(&sink_c.frame_bytes(0)).interest_id,
-            Some(4)
+            Some(4).into()
         );
         // Decode the QueryableInfo off the ext chain and assert complete == true,
         // NOT merely `extensions.is_some()`: a Z_QUERY_TARGET_ALL_COMPLETE querier's
@@ -25372,7 +25446,7 @@ mod tests {
                 header: 0x19, // N_MID_INTEREST, no C/F
                 interest_id: 2,
                 header_c_or_f: None,
-                extensions: None,
+                extensions: Default::default(),
             }),
         );
         assert_eq!(
@@ -25554,7 +25628,7 @@ mod tests {
     /// resource, and the hosted pattern is its own advertisement.
     #[test]
     fn a_client_under_a_hosted_wildcard_withdraws_its_own_advertisement() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = RouterForwarder::new(zid(0x01));
         let (client, _) = face(zid(0xAA), WIRE_CLIENT);
         let (p, sink_p) = face(zid(0xBB), WIRE_PEER);
@@ -25562,7 +25636,7 @@ mod tests {
         fwd.register(FaceId(1), &p);
         advertise_link_back(&fwd, FaceId(1), 0x01, 0xBB, 5);
         fwd.tick();
-        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &dyn SampleView| {}));
+        fwd.register_local_subscriber("demo/host/**", Box::new(|_s: &SampleRef<'_>| {}));
         forward_one(&fwd, FaceId(0), declare_sub("demo/host/k"));
         sink_p.reset();
         forward_one(&fwd, FaceId(0), undeclare_sub("demo/host/k"));
@@ -25588,7 +25662,7 @@ mod tests {
     /// other clients, the group and the natives.
     #[test]
     fn a_hosted_and_a_client_subscriber_advertise_a_keyexpr_once() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         for host_first in [true, false] {
             let fwd = RouterForwarder::new(zid(0x01));
             let (client, _) = face(zid(0xAA), WIRE_CLIENT);
@@ -25599,7 +25673,7 @@ mod tests {
             fwd.tick();
             sink_p.reset();
             let host = |fwd: &RouterForwarder| {
-                fwd.register_local_subscriber("demo/k", Box::new(|_s: &dyn SampleView| {}));
+                fwd.register_local_subscriber("demo/k", Box::new(|_s: &SampleRef<'_>| {}));
             };
             if host_first {
                 host(&fwd);
@@ -26427,7 +26501,8 @@ mod tests {
         push.extensions = Some(
             wz_session_core::held_list::held(vec![z64(UNDECLARED, 1), z64(QOS, 5)])
                 .expect("two entries are within the bound"),
-        );
+        )
+        .into();
         wz_session_core::ext_nodeid::sync_header_z(&mut push.header, true);
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
         let declared = declared_identities(ExtCarrier::Network(NetworkEnvelope::Push))
@@ -26437,7 +26512,8 @@ mod tests {
             let forwarded = forwarded_push(&sink.frame_bytes(0));
             let eids: Vec<u8> = forwarded
                 .extensions
-                .as_deref()
+                .as_option()
+                .map(core::ops::Deref::deref)
                 .map(|chain| chain.iter().map(|entry| ext_eid(entry.header)).collect())
                 .unwrap_or_default();
             assert!(
@@ -27020,7 +27096,10 @@ mod tests {
         let echoed: Vec<LinkstateOwned> = received_link_states(&sink_a);
         assert!(
             echoed.iter().any(|e| {
-                e.zid.as_ref().map(|z| z.as_bytes().into_inner()) == Some(zid(0xDD).as_slice())
+                e.zid
+                    .as_option()
+                    .map(|z| z.as_bytes().into_inner().as_slice())
+                    == Some(zid(0xDD).as_slice())
             }),
             "the source face is told self's entry for the node it introduced"
         );
@@ -27433,15 +27512,15 @@ mod tests {
     /// tables are released.
     #[test]
     fn a_callback_of_the_nodes_own_subscriber_may_declare_while_its_session_publishes() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let done = std::sync::Mutex::new(done);
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
             "demo/outer/**",
-            Box::new(move |_sample: &dyn SampleView| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+            Box::new(move |_sample: &SampleRef<'_>| {
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -27460,7 +27539,7 @@ mod tests {
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_declare_while_its_session_asks() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         let done = std::sync::Mutex::new(done);
@@ -27469,7 +27548,7 @@ mod tests {
             "demo/q",
             false,
             Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -27499,7 +27578,7 @@ mod tests {
     #[test]
     fn a_callback_of_the_nodes_own_queryable_may_ask_and_declare_while_a_face_routes_to_it() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -27513,7 +27592,7 @@ mod tests {
             Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                 declaring.register_local_subscriber(
                     "demo/declared/**",
-                    Box::new(|_: &dyn SampleView| {}),
+                    Box::new(|_: &SampleRef<'_>| {}),
                 );
                 let _ = inner_called.lock().unwrap().send(());
             }),
@@ -27579,7 +27658,7 @@ mod tests {
     #[test]
     fn callbacks_of_the_nodes_own_queryables_on_two_threads_may_both_declare() {
         use wz_session_core::query_sink::{QueryRef, ReplyOut};
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (done, finished) = std::sync::mpsc::channel::<()>();
         for key in ["demo/a", "demo/b"] {
@@ -27591,7 +27670,7 @@ mod tests {
                 Box::new(move |_view: &QueryRef<'_>, _out: &mut dyn ReplyOut| {
                     inner.register_local_subscriber(
                         "demo/declared/**",
-                        Box::new(|_: &dyn SampleView| {}),
+                        Box::new(|_: &SampleRef<'_>| {}),
                     );
                     let _ = done.lock().unwrap().send(());
                 }),
@@ -27626,7 +27705,7 @@ mod tests {
     /// the guard the route of the message held is let go, and not inside it.
     #[test]
     fn a_callback_of_the_nodes_own_subscriber_may_declare_while_a_face_routes_to_it() {
-        use wz_session_core::sink::SampleView;
+        use wz_session_core::sink::SampleRef;
         let fwd = Arc::new(RouterForwarder::new(zid(0x01)));
         let (client, _sink) = face(zid(0xAA), WIRE_CLIENT);
         fwd.register(FaceId(0), &client);
@@ -27636,8 +27715,8 @@ mod tests {
         let inner = Arc::clone(&fwd);
         fwd.register_local_subscriber(
             "demo/outer/**",
-            Box::new(move |_sample: &dyn SampleView| {
-                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &dyn SampleView| {}));
+            Box::new(move |_sample: &SampleRef<'_>| {
+                inner.register_local_subscriber("demo/inner/**", Box::new(|_: &SampleRef<'_>| {}));
                 let _ = done.lock().unwrap().send(());
             }),
         );
@@ -28749,16 +28828,18 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(keyexpr.len() as u64),
+                            suffix_len: Some(keyexpr.len() as u64).into(),
                             suffix: Some(
                                 wz_session_core::codec_owned::owned_string(keyexpr)
                                     .expect("interest keyexpr fits the suffix's bound"),
-                            ),
+                            )
+                            .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         })
     }
 
@@ -28786,7 +28867,11 @@ mod tests {
             "one DeclareToken reply + one terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_c.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(7), "reply echoes the interest id");
+        assert_eq!(
+            reply.interest_id,
+            Some(7).into(),
+            "reply echoes the interest id"
+        );
         assert!(
             matches!(reply.body, DeclareOwnedVariant::CodecZenohDeclToken(_)),
             "the mesh token is replayed as a DeclareToken"
@@ -29192,8 +29277,8 @@ mod tests {
                 DeclareOwnedVariant::CodecZenohDeclToken(d) => match &d.keyexpr.body {
                     WireexprOwnedVariant::WireexprLocal(w) => w
                         .suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned())
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned())
                         .expect("a literal reply key"),
                     _ => panic!("reply keyexpr must be literal"),
                 },
@@ -29915,9 +30000,9 @@ mod tests {
         let msgs = parse_frame_payload(&payload).expect("parse frame payload");
         match msgs.first() {
             Some(NetworkMessage::Declare(d)) => match &d.body {
-                DeclareOwnedVariant::CodecZenohDeclQueryable(q) => {
-                    read_queryable_info(q.extensions.as_deref())
-                }
+                DeclareOwnedVariant::CodecZenohDeclQueryable(q) => read_queryable_info(
+                    wz_session_core::held_list::HeldList::entries(&q.extensions),
+                ),
                 _ => panic!("forwarded Declare is not a DeclareQueryable"),
             },
             other => panic!("expected a forwarded Declare, got {other:?}"),
@@ -30747,7 +30832,7 @@ mod tests {
                 true,
                 origin,
                 Box::new(move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                    kept.lock().unwrap().push(view.keyexpr().to_owned());
+                    kept.lock().unwrap().push(view.keyexpr.to_owned());
                     let _ = out.send(AnswerParts::put(b"answer"));
                 }),
             );
@@ -32738,13 +32823,13 @@ mod tests {
                 is_qos: false,
                 compression: false,
                 tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                    &wz_session_core::policy::SessionPolicy::defaults(),
+                    &wz_runtime_tokio_test_support::fixture_policy(),
                     &wz_session_core::limits::SessionLimits::BUILD,
                 ),
                 link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
                 join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
                 max_sessions: None,
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
+                policy: wz_runtime_tokio_test_support::fixture_policy(),
                 limits: wz_session_core::limits::SessionLimits::BUILD,
             },
         )
@@ -33636,14 +33721,14 @@ mod tests {
                 WireexprOwnedVariant::WireexprLocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
                 WireexprOwnedVariant::WireexprNonlocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
             })
             .collect()
@@ -33726,10 +33811,11 @@ mod tests {
             body.keyexpr = Some(WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: 77,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
-            });
+            })
+            .into();
         }
         sink_c.reset();
         forward_one(&fwd, FaceId(0), NetworkMessage::Interest(interest));
@@ -33739,7 +33825,7 @@ mod tests {
             replies[0].body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
         ));
-        assert_eq!(replies[0].interest_id, Some(5));
+        assert_eq!(replies[0].interest_id, Some(5).into());
     }
 
     /// Ported: a Put on a keyexpr ending in `/` is malformed and reaches no
@@ -33953,14 +34039,14 @@ mod tests {
                 WireexprOwnedVariant::WireexprLocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
                 WireexprOwnedVariant::WireexprNonlocal(a) => (
                     a.id,
                     a.suffix
-                        .as_ref()
-                        .map(|s| s.as_text().into_inner().to_owned()),
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str().to_owned()),
                 ),
             }
         };
@@ -34011,7 +34097,7 @@ mod tests {
             "one DeclareSubscriber reply and the terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(42));
+        assert_eq!(reply.interest_id, Some(42).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => {
                 assert_eq!(d.id, 0, "a CURRENT-only dump carries id 0");
@@ -34024,7 +34110,7 @@ mod tests {
             other => panic!("expected a DeclSubscriber reply, got {other:?}"),
         }
         let fin = forwarded_declare(&sink_a.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(42));
+        assert_eq!(fin.interest_id, Some(42).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34055,7 +34141,7 @@ mod tests {
             "one DeclareSubscriber reply for the group's subscription and the DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(42));
+        assert_eq!(reply.interest_id, Some(42).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclSubscriber(d) => assert_eq!(
                 wire_keyexpr!(&d.keyexpr),
@@ -34093,7 +34179,7 @@ mod tests {
             "one DeclareQueryable reply and the terminating DeclareFinal"
         );
         let reply = forwarded_declare(&sink_a.frame_bytes(0));
-        assert_eq!(reply.interest_id, Some(5));
+        assert_eq!(reply.interest_id, Some(5).into());
         match &reply.body {
             DeclareOwnedVariant::CodecZenohDeclQueryable(d) => assert_eq!(
                 wire_keyexpr!(&d.keyexpr),
@@ -34107,7 +34193,7 @@ mod tests {
             "the reply carries the queryable's completeness"
         );
         let fin = forwarded_declare(&sink_a.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(5));
+        assert_eq!(fin.interest_id, Some(5).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34572,7 +34658,11 @@ mod tests {
         );
         assert_eq!(sink_r.frame_count(), 1, "the token is pushed once");
         let pushed = forwarded_declare(&sink_r.frame_bytes(0));
-        assert_eq!(pushed.interest_id, None, "an unsolicited push");
+        assert_eq!(
+            pushed.interest_id,
+            Default::default(),
+            "an unsolicited push"
+        );
         let pushed_id = match &pushed.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_eq!(
@@ -34591,8 +34681,10 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
                 assert_eq!(u.id, pushed_id, "under the id the token was pushed with");
                 assert!(
-                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(u.extensions.as_deref())
-                        .is_none(),
+                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(
+                        wz_session_core::held_list::HeldList::entries(&u.extensions)
+                    )
+                    .is_none(),
                     "an id-only retraction carries no keyexpr"
                 );
             }
@@ -34658,7 +34750,7 @@ mod tests {
         );
         assert_eq!(sink_r.frame_count(), 2, "the token, then the Final");
         let dumped = forwarded_declare(&sink_r.frame_bytes(0));
-        assert_eq!(dumped.interest_id, Some(4));
+        assert_eq!(dumped.interest_id, Some(4).into());
         match &dumped.body {
             DeclareOwnedVariant::CodecZenohDeclToken(d) => {
                 assert_ne!(d.id, 0, "a non-zero id, so the token can be retracted");
@@ -34671,7 +34763,7 @@ mod tests {
             other => panic!("expected a DeclToken, got {other:?}"),
         }
         let fin = forwarded_declare(&sink_r.frame_bytes(1));
-        assert_eq!(fin.interest_id, Some(4));
+        assert_eq!(fin.interest_id, Some(4).into());
         assert!(matches!(
             fin.body,
             DeclareOwnedVariant::CodecZenohDeclFinal(_)
@@ -34735,8 +34827,10 @@ mod tests {
             DeclareOwnedVariant::CodecZenohUndeclToken(u) => {
                 assert_eq!(u.id, 0, "a one-shot id");
                 assert_eq!(
-                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(u.extensions.as_deref())
-                        .map(|k| k.to_string()),
+                    wz_session_core::declare_ext_keyexpr::read_ext_keyexpr(
+                        wz_session_core::held_list::HeldList::entries(&u.extensions)
+                    )
+                    .map(|k| k.to_string()),
                     Some("group/member/a".to_owned()),
                     "the keyexpr rides in the extension"
                 );
@@ -34863,7 +34957,7 @@ mod tests {
         fn stack_of_push(frame: &[u8]) -> Option<TsStack> {
             let push = forwarded_push(frame);
             push.extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -34871,7 +34965,7 @@ mod tests {
             let request = forwarded_request(frame);
             request
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -34879,7 +34973,7 @@ mod tests {
             let response = forwarded_response(frame);
             response
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
         }
 
@@ -35095,7 +35189,7 @@ mod tests {
             let (received, _) = group_push(&mut rx).expect("the Put reached the group");
             let stack = received
                 .extensions
-                .as_ref()
+                .as_option()
                 .and_then(|chain| read_ts_stack(chain.iter()))
                 .expect("a stack");
             assert_eq!(points(&stack), [point::SEND, point::ROUTE]);

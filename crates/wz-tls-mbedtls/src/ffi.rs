@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The calls of `csrc/wz_tls.h`, declared by hand: every argument is a scalar, a pointer or
-//! the one plain struct [`Io`], so no Mbed TLS layout crosses into Rust.
+//! one of the plain structs [`Io`] and [`ServerName`], so no Mbed TLS layout crosses into Rust.
 
 use core::ffi::{c_char, c_int, c_void};
 use core::marker::{PhantomData, PhantomPinned};
@@ -54,6 +54,15 @@ pub struct Io {
     pub ctx: *mut c_void,
     pub send: unsafe extern "C" fn(ctx: *mut c_void, buf: *const u8, len: usize) -> c_int,
     pub recv: unsafe extern "C" fn(ctx: *mut c_void, buf: *mut u8, len: usize) -> c_int,
+}
+
+/// `struct wz_tls_server_name`.
+#[repr(C)]
+pub struct ServerName {
+    pub host: *const c_char,
+    pub address: *const u8,
+    pub address_len: usize,
+    pub check: c_int,
 }
 
 /// Every call into the C side is made through [`crate::lock::locked`]: the library keeps one
@@ -121,7 +130,7 @@ locked_calls! {
         role: c_int,
         own: *const Identity,
         trust: *const Trust,
-        server_name: *const c_char,
+        name: *const ServerName,
         io: *const Io,
     ) -> c_int;
 

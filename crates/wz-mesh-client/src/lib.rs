@@ -65,7 +65,7 @@ use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::{TxQueueConf, WAIT_BEFORE_CLOSE_US};
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::signing_key::SigningKey;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 /// What every call after the session ended says.
 const SESSION_ENDED: &str = "the session to the router has ended";
@@ -295,9 +295,10 @@ fn run(
 
 /// The snapshot a client's sessions are made with. The client opens its sessions from a
 /// configuration of its own, so it is their creator, and this is where it resolves the snapshot:
-/// the build defaults until it reads a run-time document.
+/// zenoh's own values, the client being a zenoh client on this runtime's zenoh API, until it reads
+/// a run-time document.
 fn resolve_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+    SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh)
 }
 
 /// The parameters a client opens a session with: the shape the watching-zenoh demo opens its client
@@ -472,10 +473,10 @@ fn handle(
             let declared = session.declare_subscriber(
                 filter,
                 SubscribeOptions::default(),
-                move |sample: &dyn SampleView| {
+                move |sample: &SampleRef<'_>| {
                     // The binding's inbox carries puts: a delete under it is not an envelope.
-                    if sample.kind() == SampleKind::Put {
-                        on_sample(sample.keyexpr(), sample.payload());
+                    if sample.kind == SampleKind::Put {
+                        on_sample(sample.keyexpr, sample.payload);
                     }
                 },
             );
@@ -637,7 +638,7 @@ mod tests {
 
     #[test]
     fn each_session_draws_an_identity_of_its_own() {
-        let policy = SessionPolicy::defaults();
+        let policy = SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh);
         let first = session_params(&policy).expect("params");
         let second = session_params(&policy).expect("params");
         assert_ne!(first.zid, second.zid);
@@ -652,7 +653,7 @@ mod tests {
         use wz_session_core::policy::TxExpiryKeepsSession;
         let mut built = 0;
         for keeps in [false, true] {
-            let mut policy = SessionPolicy::defaults();
+            let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh);
             if policy
                 .select_tx_expiry_keeps_session(TxExpiryKeepsSession::from(keeps))
                 .is_err()

@@ -810,8 +810,8 @@ evidence.
   waits for D5.2, so the doors stay over the port's traits until both land.
 - **D3-10 waits on D1.6.** D1 is at D1.5 (the one reader), and D1.6 has no code yet.
 - **D3-7, placed by the coordinator.** `os`, `sync`, `tls_material` and the image's stand-ins
-  go to a new L0 crate, `wz-platform`, which depends on no workspace member but `wz-host-sync`
-  (`layer_direction_gate.py` rule 9). The program's time base goes to `wz-node-time`'s `time_base`
+  go to a new L0 crate, `wz-platform`. `wz-platform` depends on `wz-host-sync` and on no other
+  workspace member (`layer_direction_gate.py` rule 9). The program's time base goes to `wz-node-time`'s `time_base`
   under its `time-base` feature. The process's runtime limits go to
   `wz-session-core::process_limits` under `process-runtime`, over `wz-platform`'s lock (L3 over L0).
   The port keeps no re-export: callers name the owners, and the port's features forward.
@@ -826,7 +826,7 @@ that waits on another lane, read again against that tree:
 | D3-2 | the entity relation's insert (`d9-entity-relation.md`) | not on main: the note and its code stay on their branch | no code, as ruled |
 | D3-3 | D5 laying out L3's rows | not on main: the region is still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked |
 | D3-4 | U6-3b (the query row) | landed: one row table per session (`crates/wz-session-core/src/query_rows.rs` @ `pub struct FinalHold {`), `FinalStage` deleted (`aed019d8b6`), a kept query answered under its caller's keep (`b718fc21f7`) | unblocked; its scope is open (below) |
-| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the observer's two drains (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`), `Onward` and `keep_reply_copy` stand | blocked |
+| D3-5 | U2 G1, U6-2 | neither: no `GetFacts` in the tree; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) and its get place stand. The observer's drains are the answering side's, not the get's, and the cooperative engine reaches none of them (`receive-one-reader.md` 8.8) | blocked |
 | D3-6 | D5.2 | not on main (as D3-3) | blocked |
 | D3-7 | the coordinator's placement | landed as placed (`cb6120cc85`, `97a99d0066`): `wz-platform` holds `os`, `sync`, `tls_material` and the stand-ins, `time_base` is `wz-node-time`'s, `process_limits` is the session core's, and the port re-exports none of them | done |
 | D3-8 | D3-2 to D3-6 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
@@ -865,7 +865,7 @@ them (section 6.2). Every step left waits on a lane that is still not on main:
 |---|---|---|
 | D3-2 | no entity relation in the tree (no note under `docs/design`, no code) | no code, as ruled |
 | D3-3, D3-6 | the region still placed by a walk (`crates/wz-session-core/src/key_arena.rs` @ `pub unsafe fn place_region<`, `crates/wz-capi-coop/src/engine/registry/placed.rs` @ `pub(crate) const REGISTRY_REGION_LINES: usize = APP_LINES;`) | blocked on D5 |
-| D3-5 | no `GetFacts`; the observer's drain (`crates/wz-session-core/src/slot_observer.rs` @ `pub(crate) fn drain_query_replies<`) and the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stand | blocked on U2 G1, U6-2 |
+| D3-5 | no `GetFacts`; the door's reply copy (`crates/wz-capi-pico/src/get.rs` @ `fn keep_reply_copy(`) stands | blocked on U2 G1, U6-2 |
 | D3-8 | D3-2, D3-3, D3-5, D3-6 not in | blocked |
 | D3-9 | P5's preconditions not met | blocked |
 | D3-10 | the door's wait stands (`crates/wz-capi-pico/src/ffi.rs` @ `pub(crate) fn wait_none(&self) {`); the table went with D1.6b (`0cab4c23a0`) | blocked on D1.6a |

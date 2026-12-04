@@ -254,9 +254,7 @@ impl Side {
         let pump = self.link.pump();
         pump.service();
         let mut out = Vec::new();
-        while let Some(frame) = pump.try_recv() {
-            out.push(frame.bytes.as_slice().to_vec());
-        }
+        while pump.recv_with(&mut |bytes| out.push(bytes.to_vec())) {}
         out
     }
 
@@ -428,6 +426,7 @@ fn every_handshake_message_is_encoded_without_the_heap() {
             is_ack: true, body, ..
         } => body
             .cookie
+            .as_option()
             .expect("the acceptor minted a cookie")
             .as_slice()
             .to_vec(),

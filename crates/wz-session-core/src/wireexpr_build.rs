@@ -12,7 +12,7 @@
 //! `alloc`, so the Request forward path (`set_request_keyexpr_literal`) can
 //! reuse the SAME constructor without pulling in the Push codec.
 
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::{CodecError, Maybe, Text};
 use wz_codecs::wireexpr::{WireexprFrom, WireexprOwned, WireexprOwnedVariant};
 use wz_codecs::wireexpr_local::{WireexprLocalOwned, WireexprLocalSuffixField};
 
@@ -29,12 +29,12 @@ use wz_codecs::wireexpr_local::{WireexprLocalOwned, WireexprLocalSuffixField};
 pub fn literal_wireexpr<S: for<'x> WireexprFrom<'x>>(
     suffix: &str,
 ) -> Result<WireexprOwned<S>, CodecError> {
-    let text = Bounded::new(suffix).ok_or(CodecError::LengthOutOfRange)?;
+    let text = Text::try_from(suffix)?;
     Ok(WireexprOwned {
         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id: 0,
-            suffix_len: Some(suffix.len() as u64),
-            suffix: Some(text.store::<S, WireexprLocalSuffixField>()?),
+            suffix_len: Maybe::some(suffix.len() as u64),
+            suffix: Maybe::some(text.store::<S, WireexprLocalSuffixField>()?),
         }),
     })
 }
@@ -48,28 +48,28 @@ pub fn aliased_wireexpr<S: for<'x> WireexprFrom<'x>>(
     suffix: Option<&str>,
     sender_mapping: bool,
 ) -> Result<WireexprOwned<S>, CodecError> {
-    let text = suffix
-        .map(|s| Bounded::new(s).ok_or(CodecError::LengthOutOfRange))
-        .transpose()?;
+    let text = suffix.map(Text::try_from).transpose()?;
     let suffix_len = suffix.map(|s| s.len() as u64);
     let body = if sender_mapping {
         WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id,
-            suffix_len,
+            suffix_len: suffix_len.into(),
             suffix: text
                 .map(|t| t.store::<S, WireexprLocalSuffixField>())
-                .transpose()?,
+                .transpose()?
+                .into(),
         })
     } else {
         WireexprOwnedVariant::WireexprNonlocal(
             wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned {
                 id,
-                suffix_len,
+                suffix_len: suffix_len.into(),
                 suffix: text
                     .map(|t| {
                         t.store::<S, wz_codecs::wireexpr_nonlocal::WireexprNonlocalSuffixField>()
                     })
-                    .transpose()?,
+                    .transpose()?
+                    .into(),
             },
         )
     };
@@ -84,16 +84,15 @@ pub fn key_wireexpr<S: for<'x> WireexprFrom<'x>>(
     key: crate::wire_key::WireKey<'_>,
 ) -> Result<WireexprOwned<S>, CodecError> {
     let suffix = key.suffix();
-    let text = suffix
-        .map(|s| Bounded::new(s).ok_or(CodecError::LengthOutOfRange))
-        .transpose()?;
+    let text = suffix.map(Text::try_from).transpose()?;
     Ok(WireexprOwned {
         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id: key.id(),
-            suffix_len: suffix.map(|s| s.len() as u64),
+            suffix_len: suffix.map(|s| s.len() as u64).into(),
             suffix: text
                 .map(|t| t.store::<S, WireexprLocalSuffixField>())
-                .transpose()?,
+                .transpose()?
+                .into(),
         }),
     })
 }

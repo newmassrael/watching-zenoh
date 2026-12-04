@@ -24,7 +24,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
 #[cfg(feature = "interest-answer")]
 use wz_session_core::session_actions::InterestAsk;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
 
@@ -96,8 +96,8 @@ fn a_client_dials_the_listener(
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    if sample.keyexpr() == FILTER_KEY {
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if sample.keyexpr == FILTER_KEY {
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
@@ -378,7 +378,7 @@ fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
             },
         )
         .expect("the listener declares the subscriber")

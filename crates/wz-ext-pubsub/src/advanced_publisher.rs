@@ -616,12 +616,17 @@ pub struct SampleStamps<'a> {
 }
 
 /// When a numbered sample takes its number, against its time.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// A door hands its value; which values an image can hand is set by the door crates it links,
+/// each turning on the feature of each order it may hand (`number-after-time`,
+/// `number-before-time`). The put body reads the value through [`Self::linked`], so an image
+/// that links one order alone keeps that order's arm and no other, as an
+/// [`AdvancedContract`](crate::advanced_contract::AdvancedContract) is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberOrder {
     /// After its time: a sample refused for want of a time takes no number, so no subscriber is
     /// told of a miss for a sample that was never sent. zenoh's time is never refused, so its
     /// hosts read no difference.
-    #[default]
     AfterTime,
     /// Before its time, as zenoh-pico's publisher takes it
     /// (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -629,6 +634,46 @@ pub enum NumberOrder {
     /// before its `z_timestamp_new`): a sample refused for want of a time spends a number, which
     /// a subscriber reads as a miss.
     BeforeTime,
+}
+
+/// The one order the image links, when its door crates turn on one order's feature alone;
+/// `None` with both on or neither, where the put body reads the value its door handed.
+const LINKED_ORDER: Option<NumberOrder> = match (
+    cfg!(feature = "number-after-time"),
+    cfg!(feature = "number-before-time"),
+) {
+    (true, false) => Some(NumberOrder::AfterTime),
+    (false, true) => Some(NumberOrder::BeforeTime),
+    _ => None,
+};
+
+impl Default for NumberOrder {
+    /// The order the image links, after the time where it links both or neither.
+    fn default() -> Self {
+        match LINKED_ORDER {
+            Some(only) => only,
+            None => Self::AfterTime,
+        }
+    }
+}
+
+impl NumberOrder {
+    /// The order the put body takes a number in: the one the image links where it links one
+    /// alone, a constant the other order's arm folds away behind, and otherwise this value. A
+    /// value no door of the image hands is unreachable, refused by a debug build.
+    #[inline(always)]
+    pub fn linked(self) -> Self {
+        match LINKED_ORDER {
+            Some(only) => {
+                debug_assert!(
+                    self == only,
+                    "no door of this image hands this order of a number and its time"
+                );
+                only
+            }
+            None => self,
+        }
+    }
 }
 
 /// Where a publisher's samples are kept, as the one put body asks it: whether a sample fits,
@@ -723,13 +768,14 @@ pub fn publish_sample<'a, K: SampleKeep + ?Sized>(
             .counter
             .map(|counter| counter.fetch_add(1, Ordering::Relaxed))
     };
-    let early = match stamps.order {
+    let order = stamps.order.linked();
+    let early = match order {
         NumberOrder::BeforeTime => number(),
         NumberOrder::AfterTime => None,
     };
     // A session's zid is at most sixteen bytes, which is all a timestamp refuses.
     let timestamp = TimestampHint::new(time()?, stamps.zid).ok_or(PublishError::ExceedsCapacity)?;
-    let sn = match stamps.order {
+    let sn = match order {
         NumberOrder::BeforeTime => early,
         NumberOrder::AfterTime => number(),
     };
@@ -1047,7 +1093,7 @@ pub fn heartbeat_due(
     if !should_emit_heartbeat(sporadic, next, last_sent) {
         return None;
     }
-    match contract {
+    match contract.linked() {
         crate::advanced_contract::AdvancedContract::Zenoh => heartbeat_payload(next),
         crate::advanced_contract::AdvancedContract::ZenohPico => {
             Some(next.wrapping_sub(1).to_le_bytes())

@@ -41,8 +41,8 @@ fn zenoh_pico_encode_del_no_flags() -> Vec<u8> {
 fn layer3_msg_del_no_flags_single_byte() {
     let wz = MsgDel {
         header: MID_Z_DEL,
-        timestamp: None,
-        extensions: None,
+        timestamp: Default::default(),
+        extensions: Default::default(),
     }
     .encode_to_vec();
     let pico = zenoh_pico_encode_del_no_flags();

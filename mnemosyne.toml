@@ -68,7 +68,7 @@ entry_id_prefix = "Round "
 # new root arrived as `6 unscanned` and a rc=1 validate.
 # `third-party` joins `scan_exclusions` by the rule that put `vendor` there, and it is the opposite
 # of the two roots above: it holds crates.io packages (socket2 and tokio, 553 `.rs` files) copied
-# whole with one arm changed (`THIRD_PARTY.md`, and a `WZ-PATCH.md` in each), so it is NOT
+# whole with one arm changed (`THIRD_PARTY.md`, and a `PATCH-NOTE.md` in each), so it is NOT
 # author-written and cannot carry a wz citation. Declaring it is the declared-scope path this
 # table exists for and not a silencing: the ledger round that lands the copies says so, the rows
 # of `THIRD_PARTY.md` name each, and the files stay tracked and under the license gate.
@@ -105,7 +105,7 @@ scan_exclusions = ["vendor", "out", "third-party"]
 # TOML parse before it can explain itself, and MNEMOSYNE_PIN_SKIP=1 does NOT
 # rescue that — the env var is read only AFTER the config has parsed.
 [tool]
-pin = "74e392e3b7deac8bb7fc1bc3b11acd9995a4651f"
+pin = "a0811bc15353a2622fa357e4194578f2ce08fbc9"
 
 [style]
 locale = "en"

@@ -170,7 +170,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 declarations_synced: wz_capi_port::LinkFacts::synced(
                     face.replay.finished(),
                     facts.peer_hat,
-                    row.peer.remote_subscribers.initial_declarations_final(),
+                    row.peer.remote_subscribers().initial_declarations_final(),
                 ),
                 // Read through what the face's wire keeps of its session, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.

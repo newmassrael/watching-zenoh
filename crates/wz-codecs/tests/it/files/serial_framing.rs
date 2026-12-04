@@ -35,7 +35,6 @@ use wz_codecs::cobs_decode::cobs_decode as cobs_decode_into;
 use wz_codecs::cobs_encode::cobs_encode as cobs_encode_into;
 use wz_codecs::crc32::crc32;
 use wz_codecs::serial_envelope::SerialEnvelope;
-use wz_codecs::Bounded;
 
 /// The generated stuffer writes into a destination its caller holds; the
 /// tests keep the value-returning shape they were written in.
@@ -122,7 +121,8 @@ fn serial_envelope_matches_pico_pre_cobs_frame() {
         let env = SerialEnvelope {
             header,
             payload_len: payload.len() as u16,
-            payload: Bounded::new(payload).expect("a case payload fits the serial frame"),
+            payload: wz_codecs::Bytes::try_from(payload)
+                .expect("a case payload fits the serial frame"),
             crc32: crc32(payload),
         };
         let wire = env.encode_to_vec();
@@ -212,7 +212,7 @@ fn serial_frame_full_pipeline_round_trip() {
     let env = SerialEnvelope {
         header: 0x00,
         payload_len: payload.len() as u16,
-        payload: Bounded::new(payload).expect("the payload fits the serial frame"),
+        payload: wz_codecs::Bytes::try_from(payload).expect("the payload fits the serial frame"),
         crc32: crc32(payload),
     };
     let frame = env.encode_to_vec();

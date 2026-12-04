@@ -816,6 +816,12 @@ pub struct PosixUdpSocket {
 }
 
 impl PosixUdpSocket {
+    /// A socket of `at`'s family bound to `at`, opened by the host's own calls: what every stack
+    /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
+    pub fn bind(at: SocketAddr) -> Result<Self, PosixNetError> {
+        Self::open(at, false)
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` and `SO_REUSEPORT` first, which is
     /// what lets a group's receiver bind the port another member on this host already holds.
     fn open(at: SocketAddr, shared: bool) -> Result<Self, PosixNetError> {
@@ -898,8 +904,10 @@ impl DatagramSocket for PosixUdpSocket {
         resolve(name, found)
     }
 
-    fn bind(at: SocketAddr) -> Result<Self, PosixNetError> {
-        Self::open(at, false)
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, PosixNetError> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {

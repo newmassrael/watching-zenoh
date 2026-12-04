@@ -6828,8 +6828,8 @@ mod tests {
                 body: wz_codecs::lent::WireexprVariant::WireexprLocal(
                     wz_codecs::lent::WireexprLocal {
                         id: 0,
-                        suffix_len: Some(key.len() as u64),
-                        suffix: Some(wz_codecs::Bounded::new(key).unwrap()),
+                        suffix_len: Some(key.len() as u64).into(),
+                        suffix: Some(wz_codecs::Text::try_from(key).unwrap()).into(),
                     },
                 ),
             },
@@ -6837,13 +6837,14 @@ mod tests {
                 header: wz_codecs::lent::MsgPut::default().header | 0x40,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: encoding_id << 1,
-                    schema_len: None,
-                    schema: None,
-                }),
-                payload_len: Some(payload.len() as u64),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -7536,16 +7537,16 @@ mod tests {
                     body: wz_codecs::lent::WireexprVariant::WireexprLocal(
                         wz_codecs::lent::WireexprLocal {
                             id: 0,
-                            suffix_len: Some(key.len() as u64),
-                            suffix: Some(wz_codecs::Bounded::new(key).unwrap()),
+                            suffix_len: Some(key.len() as u64).into(),
+                            suffix: Some(wz_codecs::Text::try_from(key).unwrap()).into(),
                         },
                     ),
                 },
                 body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(payload.len() as u64),
+                    payload_len: Some(payload.len() as u64).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(payload).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -8314,7 +8315,7 @@ mod tests {
                             | wz_session_core::wire_const::FLAG_D_N,
                         id: u64::from(id),
                         keyexpr: multilink_sender_space(0, Some(suffix)),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
                 ..Default::default()
@@ -8561,8 +8562,8 @@ mod tests {
         wz_codecs::lent::Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
             }),
         }
     }
@@ -8584,13 +8585,14 @@ mod tests {
                 header: wz_codecs::lent::MsgPut::default().header | 0x40,
                 encoding: Some(wz_codecs::lent::Encoding {
                     packed_id: 0,
-                    schema_len: None,
-                    schema: None,
-                }),
-                payload_len: Some(payload.len() as u64),
+                    schema_len: Default::default(),
+                    schema: Default::default(),
+                })
+                .into(),
+                payload_len: Some(payload.len() as u64).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(payload).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -10228,7 +10230,7 @@ mod quic_pass_tests {
                             | wz_session_core::wire_const::FLAG_D_N,
                         id: u64::from(id),
                         keyexpr: multilink_sender_space(0, Some(suffix)),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
                 ..Default::default()

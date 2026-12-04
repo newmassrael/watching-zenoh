@@ -41,6 +41,19 @@
   whether a session dials again, whether an admission passes are numbers the host holds, so after a
   deadline or a loss the machine asks (`give_up_dial`, `release_link`) and the host answers with
   the one event that names the outcome.
+
+  Every host effect is an operation of one of the two seams beside this document, and each
+  `<sce:action>` is named as its operation: `transport_seam.scxml`, the frames and the life of the
+  link, stacked on SCE's standard `link_tx`, and `session_seam.scxml`, what the session keeps of the
+  row. The document imports neither yet: SCE's model translates no seam call before SCE ADR 0170
+  order step 8, and a statechart that imports a seam calls every host effect through one, each send
+  as an `sce:seam` invocation whose `dropped` the state that invokes it handles (the transport
+  seam's header says where). The close reason is the machine's own data, written by each
+  transition into Closing and passed to the Close.
+
+  The timers are delayed sends to the session's own external queue, where a caller could send the
+  same event and skip the wait. They move to `#_internal` once SCE's model translates a delayed
+  send to the internal queue, which it refuses at SCE b0b41618233.
 -->
 <scxml xmlns="http://www.w3.org/2005/07/scxml"
        xmlns:sce="http://sce.dev/ext"
@@ -53,6 +66,7 @@
        version="1.0"
        initial="Idle">
 
+  <sce:session-role kind="accept-side"/>
   <sce:import kind="feature-model" src="../../features/wz-session-core.scxml" as="features"/>
 
   <datamodel>
@@ -75,6 +89,9 @@
     <data id="lease_ms" sce:type="uint64" expr="10000"/>
     <data id="keepalive_ms" sce:type="uint64" expr="2500"/>
     <data id="join_interval_ms" sce:type="uint64" expr="2500"/>
+    <!-- The reason the Close carries, a CloseReason wire value of wz-session-core (0 generic,
+         2 invalid, 5 expired), written by the transition that leads to Closing. -->
+    <data id="close_reason" sce:type="uint8" expr="0"/>
   </datamodel>
 
   <!-- A row not started: its first event says its kind. -->
@@ -133,7 +150,7 @@
       </onexit>
       <transition event="init_ack.received" target="GotInitAck"/>
       <transition event="init_ack.timeout" target="Closing">
-        <sce:action name="set_close_reason_generic" effect="duty"/>
+        <assign location="close_reason" expr="0"/>
       </transition>
     </state>
     <state id="GotInitAck">
@@ -146,17 +163,17 @@
       </onexit>
       <transition event="open_ack.received" target="Established"/>
       <transition event="open_ack.timeout" target="Closing">
-        <sce:action name="set_close_reason_generic" effect="duty"/>
+        <assign location="close_reason" expr="0"/>
       </transition>
     </state>
     <transition event="open.timeout" target="Closing">
-      <sce:action name="set_close_reason_generic" effect="duty"/>
+      <assign location="close_reason" expr="0"/>
     </transition>
     <transition event="framing.error" target="Closing">
-      <sce:action name="set_close_reason_invalid" effect="duty"/>
+      <assign location="close_reason" expr="2"/>
     </transition>
     <transition event="establishment.ext_rejected" target="Closing">
-      <sce:action name="set_close_reason_generic" effect="duty"/>
+      <assign location="close_reason" expr="0"/>
     </transition>
     <transition event="handshake.held" target="Held">
       <sce:action name="release_link" effect="duty"/>
@@ -171,6 +188,7 @@
   <!-- Link, taken role: the accepting handshake, dropped silently at its bound or a step's. -->
   <state id="Accepting" initial="AwaitingInitSyn" sce:requires="session-unicast-accept">
     <onentry>
+      <sce:action name="take_link" effect="duty"/>
       <send event="accepting.inactivity_timeout" id="accept_bound" delayexpr="accept_bound_ms + 'ms'"/>
     </onentry>
     <onexit>
@@ -199,10 +217,10 @@
     </state>
     <transition event="accepting.inactivity_timeout" target="Released"/>
     <transition event="framing.error" target="Closing">
-      <sce:action name="set_close_reason_invalid" effect="duty"/>
+      <assign location="close_reason" expr="2"/>
     </transition>
     <transition event="establishment.ext_rejected" target="Closing">
-      <sce:action name="set_close_reason_generic" effect="duty"/>
+      <assign location="close_reason" expr="0"/>
     </transition>
     <transition event="peer.close" target="Released"/>
     <transition event="link.lost" target="Released"/>
@@ -225,6 +243,7 @@
       <send event="keepalive.tick" id="keepalive" delayexpr="keepalive_ms + 'ms'" sce:requires="transport-keepalive"/>
     </onentry>
     <onexit>
+      <sce:action name="leave_established" effect="duty"/>
       <cancel sendid="lease"/>
       <cancel sendid="keepalive" sce:requires="transport-keepalive"/>
     </onexit>
@@ -234,7 +253,7 @@
       <assign location="armed_heard_ms" expr="heard_ms"/>
     </transition>
     <transition event="lease.check" target="Closing">
-      <sce:action name="set_close_reason_expired" effect="duty"/>
+      <assign location="close_reason" expr="5"/>
     </transition>
     <!-- The line spoke since the tick began: the tick ends that long after. -->
     <transition event="keepalive.tick" cond="sent_ms !== armed_sent_ms" type="internal" sce:requires="transport-keepalive">
@@ -247,10 +266,10 @@
       <send event="keepalive.tick" id="keepalive" delayexpr="keepalive_ms + 'ms'"/>
     </transition>
     <transition event="session.close" target="Closing">
-      <sce:action name="set_close_reason_generic" effect="duty"/>
+      <assign location="close_reason" expr="0"/>
     </transition>
     <transition event="framing.error" target="Closing">
-      <sce:action name="set_close_reason_invalid" effect="duty"/>
+      <assign location="close_reason" expr="2"/>
     </transition>
     <transition event="tx.congestion.exhaust" target="Released"/>
     <transition event="peer.close" target="Released"/>
@@ -261,13 +280,15 @@
       <sce:action name="lose_link" effect="duty"/>
     </transition>
     <transition event="link.close" target="Closing">
-      <sce:action name="set_close_reason_generic" effect="duty"/>
+      <assign location="close_reason" expr="0"/>
     </transition>
   </state>
 
   <state id="Closing">
     <onentry>
-      <sce:action name="send_close_frame_with_reason" effect="duty"/>
+      <sce:action name="send_close_frame_with_reason" effect="duty">
+        <sce:arg name="reason" expr="close_reason"/>
+      </sce:action>
       <send event="closing.timeout" id="closing" delayexpr="closing_ms + 'ms'"/>
     </onentry>
     <onexit>

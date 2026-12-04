@@ -551,7 +551,7 @@ mod tests {
     use super::*;
     use alloc::rc::Rc;
     use core::cell::Cell;
-    use wz_session_core::link::{LinkSendOutcome, LostCause, RxFrame};
+    use wz_session_core::link::{LinkSendOutcome, LostCause};
     use wz_session_core::reliability::Reliability;
 
     use crate::link_cells::{CellRc, OneTask};
@@ -587,14 +587,11 @@ mod tests {
         fn uses_wake_budget(&self) -> bool {
             false
         }
-        fn try_recv(&self) -> Option<RxFrame> {
-            None
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
         fn lost(&self) -> Option<LostCause> {
             None
-        }
-        fn take_rx_dropped(&self) -> usize {
-            0
         }
     }
 
@@ -829,7 +826,7 @@ mod tests {
         // SAFETY: the pump is read while the sink, kept to the test's end, lives.
         let (sink, pump) = unsafe { opened.into_parts() };
         assert!(
-            pump.try_recv().is_none(),
+            !pump.recv_with(&mut |_| {}),
             "the pump reads the link behind its table"
         );
         assert!(matches!(
@@ -837,6 +834,42 @@ mod tests {
             LinkSendOutcome::Sent
         ));
         assert_eq!(drops.get(), 0, "the link stands while its sink does");
+        drop(sink);
+        assert_eq!(drops.get(), 1, "the sink lets the link go, once");
+    }
+
+    /// A link a stack handed on as its own type is read behind its tables in the same cell, by the
+    /// same owner (`ip_link::opened_behind_tables`): the pump reads it behind the session link's
+    /// table and the sink sends through it and lets it go, once. Turned red by a hand-over that
+    /// lets the link go, or keeps a second owner that lets it go again.
+    #[test]
+    fn a_link_of_its_own_type_is_read_behind_its_tables_by_the_same_owner() {
+        let drops = Rc::new(Cell::new(0));
+        let whole =
+            CellRc::<Dropping, OneTask>::try_on_heap(Dropping(drops.clone())).expect("room");
+        let Ok(opened) = crate::ip_link::owned_link(whole) else {
+            panic!("the one handle on its cell is its owner's");
+        };
+        let at = core::ptr::from_ref::<Dropping>(&**opened.sink()).cast::<u8>();
+        let opened = crate::ip_link::opened_behind_tables(opened);
+        assert_eq!(drops.get(), 0, "the hand-over lets nothing go");
+        assert!(
+            core::ptr::eq(
+                core::ptr::from_ref::<dyn BoxedLinkDriver>(&**opened.sink()).cast::<u8>(),
+                at
+            ),
+            "the link stays where it lies"
+        );
+        // SAFETY: the pump is read while the sink, kept to the test's end, lives.
+        let (sink, pump) = unsafe { opened.into_parts() };
+        assert!(
+            !pump.recv_with(&mut |_| {}),
+            "the pump reads the link behind its table"
+        );
+        assert!(matches!(
+            sink.send_blocking(&[], Reliability::Reliable),
+            LinkSendOutcome::Sent
+        ));
         drop(sink);
         assert_eq!(drops.get(), 1, "the sink lets the link go, once");
     }
@@ -1021,7 +1054,7 @@ mod tests {
         let typed: TypedHold<Dropping, dyn BoxedLinkDriver, crate::sync::Shared> =
             TypedHold { typed, _hold: hold };
         assert!(
-            typed.try_recv().is_none(),
+            !typed.recv_with(&mut |_| {}),
             "the typed hold reads the link as its own type"
         );
         assert!(place.resolve().is_some(), "and the place reaches it");
@@ -1063,7 +1096,10 @@ mod tests {
             place_held::<Dropping, dyn BoxedLinkDriver, crate::sync::Shared>(held, &gates)
         }
         .expect("the heap has room");
-        assert!(typed.try_recv().is_none(), "the typed hold reads the link");
+        assert!(
+            !typed.recv_with(&mut |_| {}),
+            "the typed hold reads the link"
+        );
         assert!(place.resolve().is_some(), "and the place reaches it");
         drop(typed);
         assert_eq!(drops.get(), 1, "the hold let the link go, once");

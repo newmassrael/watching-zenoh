@@ -131,6 +131,12 @@ pub trait GroupChains<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> {
     ) -> u64;
     /// The first deadline of a chain, `u64::MAX` for none.
     fn due_ms(&self) -> u64;
+    /// Let go of every member's chains: a session of the group ended, or one begins over the rows
+    /// of the member table a session before it left.
+    fn let_go_every(&mut self);
+    /// Bound each message a member's chain rejoins at `max_bytes`, the group's
+    /// `transport/link/rx/max_message_size`.
+    fn bound_messages(&mut self, max_bytes: usize);
 }
 
 /// One datagram a group's step walks: its bytes, its source and when it came, where an earlier walk
@@ -204,6 +210,10 @@ impl<const MAX_PEERS: usize, G: TableGrowth, W: WordCell> GroupChains<MAX_PEERS,
     fn due_ms(&self) -> u64 {
         u64::MAX
     }
+
+    fn let_go_every(&mut self) {}
+
+    fn bound_messages(&mut self, _max_bytes: usize) {}
 }
 
 /// The members' fragment chains in a Router of a build that reassembles, keyed by each member's
@@ -259,6 +269,77 @@ where
 
     fn due_ms(&self) -> u64 {
         crate::reassembly_dispatch::ReassemblyDispatcher::due_ms(self)
+    }
+
+    fn let_go_every(&mut self) {
+        self.abort_every();
+    }
+
+    fn bound_messages(&mut self, max_bytes: usize) {
+        self.set_max_message_bytes(max_bytes);
+    }
+}
+
+/// The members' fragments rejoined in each member's own buffers, one for each reliability, keyed by
+/// the member's row (`crate::face_rejoin::MemberRejoin`), as zenoh-pico's member entries hold
+/// theirs: a datagram the socket keeps is walked from where it stopped, and no chain has a
+/// deadline.
+#[cfg(feature = "reassembly")]
+impl<const MAX_PEERS: usize, G, W, const SLOTS: usize, const CAP: usize, S>
+    GroupChains<MAX_PEERS, G, W> for crate::face_rejoin::MemberRejoin<MAX_PEERS, SLOTS, CAP, S>
+where
+    G: TableGrowth,
+    W: WordCell,
+    S: crate::chain_staging::ChainStaging<SLOTS, CAP>,
+{
+    type Resume = crate::multicast_rx::GroupResume;
+
+    fn walk<R: MulticastStatsRecorder + ?Sized>(
+        &mut self,
+        table: &mut TableRef<'_, MAX_PEERS, G, W>,
+        params: &MulticastParams,
+        read: GroupRead<'_, Self::Resume>,
+        events: &mut dyn EventSink,
+        stats: &R,
+    ) -> Option<Self::Resume> {
+        crate::multicast_rx::walk_group_kept(
+            table,
+            self,
+            params,
+            read.datagram,
+            crate::multicast_rx::GroupWalk {
+                resume: read.resume,
+                may_stop: read.may_stop,
+            },
+            events,
+            stats,
+        )
+    }
+
+    fn sweep(
+        &mut self,
+        table: &mut TableRef<'_, MAX_PEERS, G, W>,
+        now_ms: u64,
+        events: &mut dyn EventSink,
+    ) -> u64 {
+        crate::multicast_rx::sweep_group_kept(table, self, now_ms, &mut |event: IterationEvent<
+            '_,
+            '_,
+        >| {
+            events.event(event)
+        })
+    }
+
+    fn due_ms(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn let_go_every(&mut self) {
+        crate::face_rejoin::MemberRejoin::let_go_every(self);
+    }
+
+    fn bound_messages(&mut self, max_bytes: usize) {
+        crate::face_rejoin::MemberRejoin::bound_messages(self, max_bytes);
     }
 }
 

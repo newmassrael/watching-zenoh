@@ -219,8 +219,8 @@ mod tests {
         WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: sfx(suffix),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: sfx(suffix).into(),
             }),
         }
     }
@@ -229,8 +229,8 @@ mod tests {
         WireexprOwned {
             body: WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
                 id,
-                suffix_len: suffix.map(|s| s.len() as u64),
-                suffix: sfx(suffix),
+                suffix_len: suffix.map(|s| s.len() as u64).into(),
+                suffix: sfx(suffix).into(),
             }),
         }
     }
@@ -238,8 +238,8 @@ mod tests {
     fn declaring(body: DeclareOwnedVariant) -> DeclareOwned {
         DeclareOwned {
             header: 0,
-            interest_id: None,
-            extensions: None,
+            interest_id: Default::default(),
+            extensions: Default::default(),
             body,
         }
     }
@@ -250,7 +250,7 @@ mod tests {
                 header: 0,
                 id,
                 keyexpr: expr,
-                extensions: None,
+                extensions: Default::default(),
             },
         ))
     }
@@ -360,7 +360,7 @@ mod tests {
             wz_codecs::undecl_kexpr::UndeclKexprOwned {
                 header: 0,
                 id: 5,
-                extensions: None,
+                extensions: Default::default(),
             },
         ));
         t.observe_declare(Direction::A, &undecl);

@@ -148,6 +148,7 @@ default = [
     "accept-cookie",
     "face-send-places",
     "concurrent-reads",
+    "reassembly-router",
     "scout-group-socket",
     "scout-rx-verdicts",
     "session-step",
@@ -402,6 +403,14 @@ advanced = [
     "dep:wz-node-time",
     "wz-ext-pubsub/advanced-publisher",
     "wz-ext-pubsub/engine-host",
+    # The contract this door hands, the one an image of this door alone links.
+    "wz-ext-pubsub/contract-zenoh-pico",
+    # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
+    # source; that capability links the declaration's one job beside them.
+    "wz-ext-pubsub/periodic-jobs-per-source",
+    # The order of a sample's number and its time this door hands without
+    # `advanced-number-after-time`, the number first; that capability links the other beside it.
+    "wz-ext-pubsub/number-before-time",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
     "wz-ext-pubsub/pubsub-qos",
     "wz-ext-pubsub/pubsub-encoding",
@@ -946,7 +955,8 @@ handshake-regions = [
 # a body's fields leave over refused. On in a build that names nothing and off in the zenoh-pico
 # preset. Off, a chain is read as zenoh-pico's reader reads it and those messages are admitted.
 # The session core's feature of the same name, through the cooperative engine's; the tokio
-# engine's runtime takes the session core with its defaults, so it applies them whatever is named.
+# engine's runtime takes the session core with its defaults, and its sessions and scouting windows
+# judge by them under the session's policy of that name.
 ext-body-rules = [
     "wz-capi-core?/ext-body-rules",
     "wz-capi-coop?/ext-body-rules",
@@ -959,7 +969,7 @@ ext-body-rules = [
 # off, a scouting window does not take the Hello. The session core's feature of the same name,
 # through the cooperative engine's, whose window reads past only under the session's policy of
 # that name, off by default as zenoh-pico's scout; the tokio engine's runtime takes the session
-# core with its defaults, so it reads past whatever is named or stated.
+# core with its defaults, and its window reads past under the same policy.
 scouting-ext-read-past = [
     "wz-capi-core?/scouting-ext-read-past",
     "wz-capi-coop?/scouting-ext-read-past",
@@ -1097,7 +1107,10 @@ advanced-miss-self-retract = [
 # On in a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico
 # preset, whose publisher then spends a number on a refused time. The door hands the order to the
 # one put body as data (`wz-ext-pubsub`'s `NumberOrder`), on either engine.
-advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
+advanced-number-after-time = [
+    "wz-capi-core?/advanced-number-after-time",
+    "wz-ext-pubsub?/number-after-time",
+]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from
 # its declaration, which asks every source it has met each period, a source met by a recovered
 # sample or a beacon included. zenoh-pico's runs one job for each sequenced source, started when a
@@ -1107,14 +1120,17 @@ advanced-number-after-time = ["wz-capi-core?/advanced-number-after-time"]
 # otherwise is not asked. On in a build that names nothing, which has had it with `advanced`, and
 # off in the zenoh-pico preset. The door hands the choice to the one host as data
 # (`wz-ext-pubsub`'s `PeriodicJobs`), on either engine.
-advanced-periodic-at-declare = ["wz-capi-core?/advanced-periodic-at-declare"]
+advanced-periodic-at-declare = [
+    "wz-capi-core?/advanced-periodic-at-declare",
+    "wz-ext-pubsub?/periodic-jobs-at-declare",
+]
 # `scout-group-socket`: a scouting window's socket joined to the scouting group beside its ask
 # sockets, which zenoh-pico's scout does not open (it reads on a link per interface alone): it hears
 # a Hello sent to the group rather than to the asker, and asks itself when no interface could be
 # asked on. On in a build that names nothing and off in the zenoh-pico preset, where a window has
 # its ask sockets alone and a host that lists no interface finds nobody, as zenoh-pico's scout
 # fails with no link. A behaviour of the window's sockets (`wz-capi-coop`'s feature of the same
-# name, over `wz-runtime-posix`'s); the tokio engine scouts on the group whatever is named. A
+# name, over `wz-runtime-posix`'s); the tokio engine's window joins it under the same policy. A
 # build without `scout` has no window, so the forwards are weak.
 scout-group-socket = [
     "wz-capi-core?/scout-group-socket",
@@ -1126,8 +1142,8 @@ scout-group-socket = [
 # that do not decode), counted by verdict and logged at the verdict's severity, which zenoh-pico's
 # scout does not name (one error code, one line). On in a build that names nothing and off in the
 # zenoh-pico preset, where a window counts them in one count and classifies none. A behaviour of
-# the window (`wz-session-core`'s feature, through `wz-capi-coop`'s); the tokio engine
-# classifies whatever is named.
+# the window (`wz-session-core`'s feature, through `wz-capi-coop`'s); the tokio engine's window
+# classifies under the session's policy of that name.
 scout-rx-verdicts = [
     "wz-capi-core?/scout-rx-verdicts",
     "wz-capi-coop?/scout-rx-verdicts",
@@ -1218,6 +1234,16 @@ face-send-places = ["peer", "wz-capi-core?/face-send-places", "wz-capi-coop?/fac
 # implies `multi-thread`. The tokio engine's runtime reads its links on tasks of its own whatever
 # is named, so it selects neither engine.
 concurrent-reads = ["multi-thread", "wz-capi-core?/concurrent-reads", "wz-capi-coop?/concurrent-reads"]
+# `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
+# (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
+# chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
+# free. Off, as zenoh-pico rejoins a peer's messages in a buffer for each reliability
+# (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+# `static z_result_t _z_unicast_handle_fragment_inner(`), a link rejoins them in two buffers of its
+# own claimed of the session's chain buffers, with no quota and no deadline, and a first fragment
+# that finds no buffer free closes the session. The tokio engine's runtime keeps its Router
+# whatever is named, so it selects neither engine.
+reassembly-router = ["wz-capi-core?/reassembly-router", "wz-capi-coop?/reassembly-router"]
 # `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
 # the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
 # config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
@@ -1497,6 +1523,7 @@ pinning-lock = [
     "accept-cookie",
     "face-send-places",
     "concurrent-reads",
+    "reassembly-router",
     "config-document",
     "connectivity",
     "link-event-cause",

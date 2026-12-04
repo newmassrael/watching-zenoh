@@ -2,45 +2,36 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The links a heap profile's IP stack opens ([`crate::ip_stack::IpLinks`]) as one closed type,
-//! [`IpLink`]: one [`LinkBody`] under one tag, the stack's own link whatever its protocol or the
-//! kind a set adds, each link placed in its cell as one of its variants. Where nothing adds a link
-//! to the stack's set, the session reads the link as this type and calls a link's methods with a
-//! tag test and the variant's body, not through a table
-//! ([`ClosedSet`]), and its actions send through it so too; where a stack wrapping this one adds
-//! links of its own, the session reads each link behind its variant's table and sends through it
-//! behind the whole link's, as one of an open set ([`OwnedOpenSet`]). Either way each link is held
-//! by one owner, the session's sink, and what a face keeps to wait on the link reads it behind a
-//! table.
+//! [`IpLink`]: one [`LinkBody`] under one tag, the stack's own link whatever its protocol, each
+//! link placed in its cell as one of its variants. The session reads a link as this type and calls
+//! its methods with a tag test and the variant's body, not through a table, and its actions send
+//! through it so too. Each link is held by one owner, the session's sink, and what a face keeps
+//! to wait on the link reads it behind a table.
 //!
-//! A closed set may add links the stack does not open (`ClosedSet<X, K>`, the variant
-//! [`LinkBody::Added`], an [`AddedLink`]): the one kind its composer makes and places itself
-//! ([`HoldsLink`]), and the kinds the stacks wrapping it make (`ws/`, `serial/`, `unixpipe/`,
-//! [`PlacesLink`]), whose sends then go through the stack's one type as the stack's links' do, so a
-//! build holds one instance of the walk a session sends with. A set that adds none names [`NoLink`]
-//! and [`NoKinds`], which no link can be, and the variant costs such a build nothing.
+//! The links the stacks wrapping it make (`ws/`, `unixpipe/`, `serial/`) are the stack's own
+//! body's stream variant, placed in its cells ([`PlacesStream`]). The one kind of link the stack's
+//! composer makes and places itself ([`HeldKind`]) is the variant [`LinkBody::Added`]
+//! ([`HoldsLink`]), whose sends then go through the stack's one type as the stack's links' do, so
+//! a build holds one instance of the walk a session sends with. A stack whose composer holds none
+//! names [`NoLink`], which no link can be, and the variant costs such a build nothing.
+//!
+//! A stack whose links are of more than one type (a test's stand-in, a program's transport) hands
+//! each to its session behind its tables instead ([`owned_behind_tables`]).
 
-use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-use wz_session_core::byte_cells::CellFlag;
-use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, LinkSubject, LostCause, RoomAnswer, RoomWait,
-    RxFrame, TxSlot, TxSlotGrant,
-};
-use wz_session_core::qos::Priority;
-use wz_session_core::reliability::Reliability;
+use wz_session_core::link::{BoxedLinkDriver, LostCause};
 
 use crate::ip_stack::{heap_link, LinkCell};
 pub use crate::link_body::NoLink;
 use crate::link_body::{write_tagged, LinkBody, ADDED};
 use crate::link_cells::{CellOwner, CellRc, CellRef, CountKind, HeapCells};
 use crate::session_drive::{
-    DynLink, HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks,
-    SharedPump, WaitOn,
+    HeldLink, HoldsLink, LinkOpenError, OpenedLink, SessionDatagramLink, SessionLinks, SharedPump,
+    WaitOn,
 };
+use crate::stream_link::StreamFlow;
 
 /// A link the stack opens, of [`IpLink`]: a `udp/` link (a dial's, an acceptor's, or, in a build
 /// that listens on `udp/`, a port's peer's over its share of the port), a `tcp/` link over a plain
@@ -50,30 +41,31 @@ pub type BodyOf<N, P> = LinkBody<P, <N as CountKind>::Flag>;
 
 /// A link of an IP stack over its datagram sockets and its streams, counted as `N` counts a
 /// session's handles: the body of a link the stack opened, whatever the protocol its dial or its
-/// port named, or the one kind of link `X` the set it is read through adds beside the stack's
+/// port named, or the one kind of link `X` its composer holds beside the stack's
 /// ([`LinkBody::Added`]). One value in one cell, under one tag, so a stack's links are one type
 /// and one table of each trait where they are read behind one. Its socket is held in the place `P`
 /// the stack's composer states ([`crate::erased_socket`]).
 pub type IpLink<N, P, X = NoLink> = LinkBody<P, <N as CountKind>::Flag, X>;
 
+/// The one kind of link a stack's composer holds beside the stack's own ([`LinkBody::Added`],
+/// [`HoldsLink`]): any link the session reads and sends through, [`NoLink`] where it holds none.
+pub trait HeldKind: SessionDatagramLink + BoxedLinkDriver + 'static {}
+
+impl<X: SessionDatagramLink + BoxedLinkDriver + 'static> HeldKind for X {}
+
 /// The link `make` writes in `cell`, the cell `crate::ip_stack::heap_link` had for it, as the
-/// set `F` hands it to the session. The cell is had before `make` is built, so what `make`
+/// stack hands it to the session. The cell is had before `make` is built, so what `make`
 /// captures is gathered after the claim and written into the cell from where it lies: a maker
 /// built first holds it across the claim, and it is copied once more on the way, every word of
 /// it for a socket held in its words. A link refused is never made, and what `make` would have
 /// made it of is let go of where it lies.
 #[inline]
-pub(crate) fn open_link<N, P, F>(
-    cell: LinkCell<IpLink<N, P, F::Added>, N>,
-    make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, F::Added>>) -> &mut IpLink<N, P, F::Added>,
-) -> crate::ip_stack::SetOpened<N, P, F>
-where
-    N: CountKind,
-    P: 'static,
-    F: LinkSet<N>,
-{
+pub(crate) fn open_link<N: CountKind, P: 'static, X: HeldKind>(
+    cell: LinkCell<IpLink<N, P, X>, N>,
+    make: impl FnOnce(&mut MaybeUninit<IpLink<N, P, X>>) -> &mut IpLink<N, P, X>,
+) -> crate::ip_stack::IpOpened<N, P, X> {
     let whole = cell.made(make)?;
-    Ok(F::opened(whole, DynLink::ref_into_dyn))
+    Ok(owned_opened(whole))
 }
 
 /// Where the field of a variant of the `repr(u8)` enum `whole` points at lies, a `V`
@@ -95,49 +87,10 @@ unsafe fn field_of<E, V>(whole: NonNull<E>) -> NonNull<V> {
     }
 }
 
-/// A link of the kind its composer adds is held as the added variant's held kind, in a cell of the
-/// heap, written where it lies as a stack's link is in its cell, and handed back as the whole link
-/// the session sends through and as a handle on the held link, which the composer reads it by.
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-impl<N, P, X, K> HoldsLink<X, N> for LinkBody<P, N::Flag, AddedLink<X, K>>
-where
-    N: CountKind,
-    P: 'static,
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    unsafe fn hold(link: X) -> Option<HeldLink<Self, X, N>> {
-        X::kept_by(link, |link| {
-            let whole = CellRc::<Self, N>::claim_of(&HeapCells)?
-                // SAFETY: `ADDED` is the discriminant of the variant whose field is an
-                // `AddedLink`, `HELD` that of its variant whose field is an `X`, and the maker
-                // leaves a whole `X` at the place it is handed.
-                .made(|place| unsafe {
-                    write_tagged(place, ADDED, |added: &mut MaybeUninit<AddedLink<X, K>>| {
-                        write_tagged(added, HELD, |field| field.write(link))
-                    })
-                })?;
-            // SAFETY: the cell was made just now, and `whole` is its one handle.
-            let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-            // SAFETY: the cell holds the variant `ADDED`, whose field is an `AddedLink` holding
-            // the variant `HELD`, whose field is an `X`; the caller reads the reference only
-            // while the owner lives (this function's contract).
-            let held = unsafe {
-                owner
-                    .reference()
-                    .part(|whole| field_of::<Self, AddedLink<X, K>>(whole))
-                    .part(|added| field_of::<AddedLink<X, K>, X>(added))
-            };
-            Some((owner, held))
-        })
-    }
-}
-
-/// A link of the kind its composer adds is held as the added variant itself where the build has no
-/// wrapping stack's kind ([`ClosedSet`]), in a cell of the heap, written where it lies as a
-/// stack's link is in its cell, and handed back as the whole link the session sends through and as
-/// a handle on the variant's field, which the composer reads it by.
-#[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
+/// A link of the kind its composer adds is held as the added variant itself ([`HeldKind`]), in a
+/// cell of the heap, written where it lies as a stack's link is in its cell, and handed back as
+/// the whole link the session sends through and as a handle on the variant's field, which the
+/// composer reads it by.
 impl<N, P, X> HoldsLink<X, N> for LinkBody<P, N::Flag, X>
 where
     N: CountKind,
@@ -160,340 +113,70 @@ where
     }
 }
 
-/// The discriminant of [`AddedLink::Held`].
-const HELD: u8 = 0;
-/// The discriminant of [`AddedLink::Ws`].
-#[cfg(feature = "ws")]
-pub(crate) const WS: u8 = 1;
-/// The discriminant of [`AddedLink::Serial`].
-#[cfg(feature = "serial")]
-pub(crate) const SERIAL: u8 = 2;
-/// The discriminant of [`AddedLink::Pipe`].
-#[cfg(feature = "unixpipe")]
-pub(crate) const PIPE: u8 = 3;
-/// The discriminant of [`AddedLink::Unmade`].
-const UNMADE: u8 = 4;
+/// A stack that places a stream link a stack wrapping it makes (a `ws/` link, a `unixpipe/` one),
+/// in a cell of the session's table, as one of its own links: its body's stream variant
+/// ([`LinkBody::Stream`]), read as the stack's set reads every link of the stack, so such a link
+/// is no kind of its own. The wrapping stack makes the link where the cell holds it and hands it
+/// to the session as [`Self::opened`] hands it.
+pub trait PlacesStream<N: CountKind>: SessionLinks<N> {
+    /// The place the stack holds every link's socket in ([`crate::erased_socket`]), the wrapping
+    /// stack's streams too: a stream that does not fit it does not compile where it is held.
+    type Place: 'static;
 
-/// The kinds of link that the stacks wrapping an IP stack add beside its own, each the build's
-/// one type of its kind: a `ws/` link, a serial line's, a named FIFO pair's. A kind the build has
-/// no feature for is no type at all, and a closed set over [`NoKinds`] adds none.
-pub trait AddedKinds: 'static {
-    /// The `ws/` link the build's WebSocket links make (`crate::ws_link`).
-    #[cfg(feature = "ws")]
-    type Ws: SessionDatagramLink + BoxedLinkDriver + 'static;
-    /// The `serial/` link the build's serial links make (`crate::serial_link`).
-    #[cfg(feature = "serial")]
-    type Serial: SessionDatagramLink + BoxedLinkDriver + 'static;
-    /// The `unixpipe/` link the build's unixpipe links make (`crate::unixpipe_link`).
-    #[cfg(feature = "unixpipe")]
-    type Pipe: SessionDatagramLink + BoxedLinkDriver + 'static;
-}
-
-/// What a set of kinds names its three kinds by, holding none of them: a function that would make
-/// them, so the set is `Send`, `Sync` and covariant whatever the kinds are.
-type NamesKinds<Ws, Serial, Pipe> = PhantomData<fn() -> (Ws, Serial, Pipe)>;
-
-/// The kinds a closed set adds: `Ws`, `Serial` and `Pipe`, each [`NoLink`] where the build's
-/// wrapping stacks add no link of that kind.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Kinds<Ws = NoLink, Serial = NoLink, Pipe = NoLink>(NamesKinds<Ws, Serial, Pipe>);
-
-impl<Ws, Serial, Pipe> AddedKinds for Kinds<Ws, Serial, Pipe>
-where
-    Ws: SessionDatagramLink + BoxedLinkDriver + 'static,
-    Serial: SessionDatagramLink + BoxedLinkDriver + 'static,
-    Pipe: SessionDatagramLink + BoxedLinkDriver + 'static,
-{
-    #[cfg(feature = "ws")]
-    type Ws = Ws;
-    #[cfg(feature = "serial")]
-    type Serial = Serial;
-    #[cfg(feature = "unixpipe")]
-    type Pipe = Pipe;
-}
-
-/// The kinds a closed set adds where no stack wraps the IP stack's.
-pub type NoKinds = Kinds;
-
-/// A link of a closed set that its stack does not open ([`LinkBody::Added`]): the one kind its
-/// composer makes and places itself (`Held`, a group's driver, [`HoldsLink`]), or a link one of the
-/// stacks wrapping it makes (`Ws`, `Serial`, `Pipe`, [`PlacesLink`]). Laid out as [`IpLink`] is,
-/// so it is written where its cell holds it. Over [`NoLink`] and [`NoKinds`] it is no link at all.
-#[repr(u8)]
-pub enum AddedLink<X, K: AddedKinds> {
-    /// The kind the set's composer holds.
-    Held(X) = HELD,
-    /// A `ws/` link.
-    #[cfg(feature = "ws")]
-    Ws(K::Ws) = WS,
-    /// A `serial/` link.
-    #[cfg(feature = "serial")]
-    Serial(K::Serial) = SERIAL,
-    /// A `unixpipe/` link.
-    #[cfg(feature = "unixpipe")]
-    Pipe(K::Pipe) = PIPE,
-    /// No link: what names the kinds where the build makes none of them, which no value is.
-    Unmade(core::convert::Infallible, PhantomData<fn() -> K>) = UNMADE,
-}
-
-/// Every method of an added link, answered by the kind it is.
-macro_rules! on_added {
-    ($self:ident, $link:ident => $body:expr) => {
-        match $self {
-            AddedLink::Held($link) => $body,
-            #[cfg(feature = "ws")]
-            AddedLink::Ws($link) => $body,
-            #[cfg(feature = "serial")]
-            AddedLink::Serial($link) => $body,
-            #[cfg(feature = "unixpipe")]
-            AddedLink::Pipe($link) => $body,
-            AddedLink::Unmade(never, _) => match *never {},
-        }
-    };
-}
-
-impl<X, K> SessionDatagramLink for AddedLink<X, K>
-where
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    fn service(&self) {
-        on_added!(self, link => link.service())
-    }
-
-    fn service_within(&self, max_wait_ms: u64) {
-        on_added!(self, link => link.service_within(max_wait_ms))
-    }
-
-    fn uses_wake_budget(&self) -> bool {
-        on_added!(self, link => link.uses_wake_budget())
-    }
-
-    fn try_recv(&self) -> Option<RxFrame> {
-        on_added!(self, link => link.try_recv())
-    }
-
-    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        on_added!(self, link => link.recv_with(f))
-    }
-
-    fn lost(&self) -> Option<LostCause> {
-        on_added!(self, link => link.lost())
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        on_added!(self, link => link.take_rx_dropped())
-    }
-
-    fn holds_input(&self) -> bool {
-        on_added!(self, link => link.holds_input())
-    }
-
-    fn holds_whole_unit(&self) -> bool {
-        on_added!(self, link => link.holds_whole_unit())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn waits_for_buffer(&self) -> bool {
-        on_added!(self, link => link.waits_for_buffer())
-    }
-
-    fn owes_write(&self) -> bool {
-        on_added!(self, link => link.owes_write())
-    }
-
-    fn owes_write_if_free(&self) -> Option<bool> {
-        on_added!(self, link => link.owes_write_if_free())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn write_owed_now(&self) {
-        on_added!(self, link => link.write_owed_now())
-    }
-
-    fn keeps_input(&self) -> bool {
-        on_added!(self, link => link.keeps_input())
-    }
-
-    fn keep(&self) {
-        on_added!(self, link => link.keep())
-    }
-
-    fn lends_until_next_receive(&self) -> bool {
-        on_added!(self, link => link.lends_until_next_receive())
-    }
-
-    fn input_wait(&self) -> Option<WaitOn> {
-        on_added!(self, link => link.input_wait())
-    }
-
-    fn room_wait(&self) -> Option<WaitOn> {
-        on_added!(self, link => link.room_wait())
-    }
-}
-
-impl<X, K> BoxedLinkDriver for AddedLink<X, K>
-where
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        on_added!(self, link => link.send_blocking(bytes, reliability))
-    }
-
-    fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        on_added!(self, link => link.wait_for_room(priority, wait))
-    }
-
-    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
-        on_added!(self, link => link.tx_slot_acquire(want, priority))
-    }
-
-    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-        on_added!(self, link => link.tx_slot_storage(slot))
-    }
-
-    fn tx_slot_send(
-        &self,
-        slot: TxSlot,
-        start: usize,
-        len: usize,
-        reliability: Reliability,
-        priority: Priority,
-    ) -> LinkSendOutcome {
-        on_added!(self, link => link.tx_slot_send(slot, start, len, reliability, priority))
-    }
-
-    fn tx_slot_abort(&self, slot: TxSlot) {
-        on_added!(self, link => link.tx_slot_abort(slot))
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_spare(&self) -> bool {
-        on_added!(self, link => link.tx_slot_spare())
-    }
-
-    #[cfg(feature = "session-unicast-accept")]
-    fn tx_slot_claimable(&self) -> bool {
-        on_added!(self, link => link.tx_slot_claimable())
-    }
-
-    fn open_blocking(&self) {
-        on_added!(self, link => link.open_blocking())
-    }
-
-    fn close_blocking(&self) {
-        on_added!(self, link => link.close_blocking())
-    }
-
-    fn link_ends(&self) -> Option<LinkEnds<'_>> {
-        on_added!(self, link => link.link_ends())
-    }
-
-    fn link_subject(&self) -> Option<&LinkSubject> {
-        on_added!(self, link => link.link_subject())
-    }
-
-    fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-        on_added!(self, link => link.peer_credential_zid())
-    }
-
-    fn batch_length_prefixed(&self) -> bool {
-        on_added!(self, link => link.batch_length_prefixed())
-    }
-
-    fn link_mtu(&self) -> usize {
-        on_added!(self, link => link.link_mtu())
-    }
-
-    fn link_rx_capacity(&self) -> usize {
-        on_added!(self, link => link.link_rx_capacity())
-    }
-}
-
-/// A kind of link a wrapping stack makes beside an IP stack's own ([`PlacesLink`]): the type of
-/// its driver, named by a marker of the kind so the kinds of one set are told apart by type.
-pub trait AddedKind {
-    /// The kind's driver.
-    type Driver: SessionDatagramLink + BoxedLinkDriver + 'static;
-}
-
-/// The `ws/` kind, its driver `V`.
-#[cfg(feature = "ws")]
-pub struct WsKind<V>(PhantomData<fn() -> V>);
-
-#[cfg(feature = "ws")]
-impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for WsKind<V> {
-    type Driver = V;
-}
-
-/// The `serial/` kind, its driver `V`.
-#[cfg(feature = "serial")]
-pub struct SerialKind<V>(PhantomData<fn() -> V>);
-
-#[cfg(feature = "serial")]
-impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for SerialKind<V> {
-    type Driver = V;
-}
-
-/// The `unixpipe/` kind, its driver `V`.
-#[cfg(feature = "unixpipe")]
-pub struct PipeKind<V>(PhantomData<fn() -> V>);
-
-#[cfg(feature = "unixpipe")]
-impl<V: SessionDatagramLink + BoxedLinkDriver + 'static> AddedKind for PipeKind<V> {
-    type Driver = V;
-}
-
-/// A stack that places a link of the kind `K` that a stack wrapping it makes, in a cell of the
-/// session's table, as one of its own links: as its closed type's added variant where its set is
-/// closed over the kind, behind the link's tables where its set is open. The wrapping stack makes
-/// the link where the cell holds it, steps it there through [`Self::driver`] (a handshake before
-/// the link is the session's) and hands it to the session as [`Self::opened`] hands it.
-pub trait PlacesLink<K: AddedKind, N: CountKind>: SessionLinks<N> {
     /// The link as the wrapping stack holds it until it is the session's: a handle on its cell.
     type Placed;
 
-    /// The link `make` writes in a cell of `cells`: refused [`LinkOpenError::Unsupported`] when
-    /// `fits` says the rows of the build do not name both its ends, [`LinkOpenError::Exhausted`]
-    /// past the cells.
+    /// The stream link `make` writes in a cell of `cells`: refused [`LinkOpenError::Unsupported`]
+    /// when `fits` says the rows of the build do not name both its ends,
+    /// [`LinkOpenError::Exhausted`] past the cells.
     fn place(
         cells: &N::Cells,
         fits: bool,
-        make: impl FnOnce(&mut MaybeUninit<K::Driver>) -> &mut K::Driver,
+        make: impl FnOnce(
+            &mut MaybeUninit<StreamFlow<Self::Place, N::Flag>>,
+        ) -> &mut StreamFlow<Self::Place, N::Flag>,
     ) -> Result<Self::Placed, LinkOpenError>;
-
-    /// The placed link's driver; `None` for a cell that holds no link of the kind, which a placed
-    /// link never is.
-    fn driver(placed: &Self::Placed) -> Option<&K::Driver>;
 
     /// The placed link, as the session holds it.
     fn opened(placed: Self::Placed) -> OpenedLink<Self::Pump, N>;
 }
 
-/// A stack of the tests whose links are read behind their tables places a wrapping stack's link
-/// so too, held by its sink, as an owned open set does: `places_behind_tables!(Stack)` for a stack
-/// of `OneTask`'s sessions. Only the wrapping stacks' tests name it.
+/// A stack of the tests whose links are read behind their tables places a wrapping stack's stream
+/// link ([`PlacesStream`]) so too, in a cell of the body every link is ([`LinkBody`]), held by
+/// its sink, as an owned open set does: `places_behind_tables!(Stack, Place)` for a stack of `OneTask`'s sessions whose
+/// links hold their sockets in `Place`. Only the wrapping stacks' tests name it.
 #[cfg(all(test, any(feature = "serial", feature = "ws", feature = "unixpipe")))]
 macro_rules! places_behind_tables {
-    ($stack:ty) => {
-        impl<K: $crate::ip_link::AddedKind>
-            $crate::ip_link::PlacesLink<K, $crate::link_cells::OneTask> for $stack
-        {
-            type Placed = $crate::link_cells::CellRc<K::Driver>;
+    ($stack:ty, $place:ty) => {
+        impl $crate::ip_link::PlacesStream<$crate::link_cells::OneTask> for $stack {
+            type Place = $place;
+            type Placed = $crate::link_cells::CellRc<
+                $crate::link_body::LinkBody<
+                    $place,
+                    <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                >,
+            >;
 
             fn place(
                 cells: &<$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Cells,
                 fits: bool,
-                make: impl FnOnce(&mut core::mem::MaybeUninit<K::Driver>) -> &mut K::Driver,
+                make: impl FnOnce(
+                    &mut core::mem::MaybeUninit<
+                        $crate::stream_link::StreamFlow<
+                            $place,
+                            <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                        >,
+                    >,
+                ) -> &mut $crate::stream_link::StreamFlow<
+                    $place,
+                    <$crate::link_cells::OneTask as $crate::link_cells::CountKind>::Flag,
+                >,
             ) -> Result<Self::Placed, $crate::session_drive::LinkOpenError> {
-                $crate::ip_link::placed_behind_tables::<K::Driver, $crate::link_cells::OneTask>(
-                    cells, fits, make,
+                $crate::ip_link::placed_behind_tables::<_, $crate::link_cells::OneTask>(
+                    cells,
+                    fits,
+                    |place| $crate::link_body::LinkBody::stream_in(place, make),
                 )
-            }
-
-            fn driver(placed: &Self::Placed) -> Option<&K::Driver> {
-                Some(placed)
             }
 
             fn opened(
@@ -512,7 +195,7 @@ macro_rules! places_behind_tables {
 pub(crate) use places_behind_tables;
 
 /// A link of the driver `V` that `make` writes in a cell of `cells`, of the driver's own type:
-/// what a stack whose set is open places a wrapping stack's link as ([`PlacesLink::place`]),
+/// what a stack whose set is open places a wrapping stack's link as ([`PlacesStream::place`]),
 /// to be read behind its tables.
 pub fn placed_behind_tables<V, N>(
     cells: &N::Cells,
@@ -524,187 +207,6 @@ where
     N: CountKind,
 {
     heap_link::<V, N>(cells, fits)?.made(make)
-}
-
-/// The cell of a link of the closed set that adds the kinds `X` and `K` ([`place_added`]).
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-pub(crate) type AddedCell<N, P, X, K> = CellRc<IpLink<N, P, AddedLink<X, K>>, N>;
-
-/// The added link of the kind `kind` names, a `V`, that `make` writes in a claimed cell of
-/// `cells`, as the whole link of the stack's one type.
-///
-/// # Safety
-/// `kind` is the discriminant of the variant of [`AddedLink`] whose field is a `V`, and `make`
-/// leaves a whole `V` at the place it is handed.
-#[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-pub(crate) unsafe fn place_added<N, P, X, K, V>(
-    cells: &N::Cells,
-    fits: bool,
-    kind: u8,
-    make: impl FnOnce(&mut MaybeUninit<V>) -> &mut V,
-) -> Result<AddedCell<N, P, X, K>, LinkOpenError>
-where
-    N: CountKind,
-    P: 'static,
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-{
-    heap_link::<IpLink<N, P, AddedLink<X, K>>, N>(cells, fits)?
-        // SAFETY: `ADDED` names the variant whose field is an `AddedLink`, and the caller's
-        // contract names the variant of that link whose field is a `V`, which `make` leaves
-        // whole.
-        .made(|place| unsafe {
-            write_tagged(place, ADDED, |added: &mut MaybeUninit<AddedLink<X, K>>| {
-                write_tagged(added, kind, make)
-            })
-        })
-}
-
-/// The added link's `ws/` kind, when the link is one.
-#[cfg(feature = "ws")]
-pub(crate) fn ws_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Ws>
-where
-    C: CellFlag,
-    K: AddedKinds,
-{
-    match link {
-        LinkBody::Added(AddedLink::Ws(ws)) => Some(ws),
-        _ => None,
-    }
-}
-
-/// The added link's `serial/` kind, when the link is one.
-#[cfg(feature = "serial")]
-pub(crate) fn serial_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Serial>
-where
-    C: CellFlag,
-    K: AddedKinds,
-{
-    match link {
-        LinkBody::Added(AddedLink::Serial(serial)) => Some(serial),
-        _ => None,
-    }
-}
-
-/// The added link's `unixpipe/` kind, when the link is one.
-#[cfg(feature = "unixpipe")]
-pub(crate) fn pipe_of<P, C, X, K>(link: &LinkBody<P, C, AddedLink<X, K>>) -> Option<&K::Pipe>
-where
-    C: CellFlag,
-    K: AddedKinds,
-{
-    match link {
-        LinkBody::Added(AddedLink::Pipe(pipe)) => Some(pipe),
-        _ => None,
-    }
-}
-
-/// How the links of a stack reach the session that reads and sends through them
-/// (`SessionLinks::Pump`, `SharedPump::Sink`): the set the build closes or leaves open, and the one
-/// kind of link it adds to the stack's own.
-pub trait LinkSet<N: CountKind>: 'static {
-    /// The kind of link the set holds beside the stack's own, as [`LinkBody::Added`]: made and
-    /// placed by the set's composer ([`HoldsLink`]), never opened by the stack. [`NoLink`] where
-    /// the set adds none.
-    type Added: SessionDatagramLink + BoxedLinkDriver + 'static;
-
-    /// The handle a link `E` of the stack is pumped through, which names the type its sink is.
-    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static>: SharedPump<N>;
-
-    /// The two handles the session holds `whole`, a link of the stack in its cell, by, as the set
-    /// hands it on: the sink, the link's one owner, and the pump; `variant` reads the same link
-    /// behind its variant's table. `whole` is the one handle on the link, made just now.
-    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        whole: CellRc<E, N>,
-        variant: impl FnOnce(CellRef<E, N>) -> CellRef<dyn SessionDatagramLink, N>,
-    ) -> OpenedLink<Self::Pump<E>, N>;
-}
-
-/// The links of a stack that another stack wraps and adds links of its own to, each held by one
-/// owner, its session's sink, which sends through it behind the driver's table, and read by its
-/// pump through a reference that counts nothing ([`CellRef`]) behind the table of its
-/// variant, as every link of the wrapping stack is read. It adds no kind to the stack's: what the
-/// wrapping stack adds are links of its own.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct OwnedOpenSet;
-
-impl<N: CountKind> LinkSet<N> for OwnedOpenSet {
-    type Added = NoLink;
-    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> =
-        OwnedLink<dyn SessionDatagramLink, N>;
-
-    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        whole: CellRc<E, N>,
-        variant: impl FnOnce(CellRef<E, N>) -> CellRef<dyn SessionDatagramLink, N>,
-    ) -> OpenedLink<Self::Pump<E>, N> {
-        // SAFETY: `whole` is the one handle on the link the stack made just now (the caller's).
-        let owner = unsafe { CellOwner::of_only_unchecked(whole) };
-        // SAFETY: the reference goes to the pump alone, kept beside its sink in one `OpenedLink`.
-        let pump = OwnedLink(variant(unsafe { owner.reference() }));
-        // SAFETY: the closure is the unsizing coercion of the pointer it is handed; the owner of
-        // the trait object drops the value that was placed.
-        let sink = unsafe { owner.unsize(|value| -> NonNull<dyn BoxedLinkDriver> { value }) };
-        // SAFETY: the pump reads only what `sink` owns.
-        unsafe { OpenedLink::new(sink, pump) }
-    }
-}
-
-/// The links of a stack nothing adds to but the one kind `X` its composer makes: read and sent
-/// through as the stack's own type, so each read of a link is the tag test and its variant's body
-/// where it is made, each send a direct call of the link's entry, whose tag test calls its
-/// variant's body, and no table is reached. A link of `X` is that type's added link
-/// ([`AddedLink::Held`], [`HoldsLink`]), so what is sent through it is sent through the same type;
-/// [`NoLink`], the default, where the composer adds none. The links the stacks wrapping this one
-/// make are of the kinds `K` names ([`AddedKinds`], [`PlacesLink`]), each an added link too;
-/// [`NoKinds`], the default, where no stack wraps it. Each link is held by one owner, the
-/// session's sink, and read through references that count nothing ([`CellRef`]), so a
-/// session keeps it in a face's row and lets it go in one known order.
-pub struct ClosedSet<X = NoLink, K = NoKinds>(SetOf<X, K>);
-
-/// What a [`ClosedSet`] names of its kinds: the types alone, no value of any.
-type SetOf<X, K> = PhantomData<fn() -> (X, K)>;
-
-// Not derived: a derive would ask of `X` and `K` what the set never holds a value of.
-impl<X, K> Clone for ClosedSet<X, K> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<X, K> Copy for ClosedSet<X, K> {}
-
-impl<X, K> Default for ClosedSet<X, K> {
-    fn default() -> Self {
-        Self(PhantomData)
-    }
-}
-
-impl<X, K> core::fmt::Debug for ClosedSet<X, K> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("ClosedSet")
-    }
-}
-
-impl<X, K, N> LinkSet<N> for ClosedSet<X, K>
-where
-    X: SessionDatagramLink + BoxedLinkDriver + 'static,
-    K: AddedKinds,
-    N: CountKind,
-{
-    // The held kind alone where the build has no wrapping stack's kind, so the added variant
-    // carries no tag of its own to write and test.
-    #[cfg(any(feature = "ws", feature = "serial", feature = "unixpipe"))]
-    type Added = AddedLink<X, K>;
-    #[cfg(not(any(feature = "ws", feature = "serial", feature = "unixpipe")))]
-    type Added = X;
-    type Pump<E: SessionDatagramLink + BoxedLinkDriver + 'static> = OwnedLink<E, N>;
-
-    fn opened<E: SessionDatagramLink + BoxedLinkDriver + 'static>(
-        whole: CellRc<E, N>,
-        _variant: impl FnOnce(CellRef<E, N>) -> CellRef<dyn SessionDatagramLink, N>,
-    ) -> OpenedLink<Self::Pump<E>, N> {
-        owned_opened(whole)
-    }
 }
 
 /// The two handles a session holds a link by whose sink owns it, the pump a reference that counts
@@ -739,8 +241,27 @@ where
     CellOwner::of_only(whole).map(owner_behind_tables)
 }
 
+/// A link a stack handed its session as its own type, its pump a reference on it
+/// ([`OwnedLink`]), read and sent through behind its tables instead: what a holder of the links
+/// of more than one stack, read as one session's, keeps each in. The link stays where it lies,
+/// held by the same owner.
+pub fn opened_behind_tables<E, N>(opened: OpenedLink<OwnedLink<E, N>, N>) -> OwnedOpenLink<N>
+where
+    E: SessionDatagramLink + BoxedLinkDriver + 'static,
+    N: CountKind,
+{
+    // SAFETY: the pump, a reference on what the sink owns, is let go of here, before the sink is
+    // handed on; nothing reads it.
+    let (owner, _) = unsafe { opened.into_parts() };
+    owner_behind_tables(owner)
+}
+
 /// [`owned_behind_tables`] of `whole`, the one handle on a link the stack made just now
-/// ([`LinkSet::opened`], [`PlacesLink::opened`]), with the count not asked.
+/// ([`PlacesStream::opened`]), with the count not asked.
+#[cfg(any(
+    feature = "app-link",
+    all(test, any(feature = "serial", feature = "ws", feature = "unixpipe"))
+))]
 pub(crate) fn owned_open_opened<E, N>(whole: CellRc<E, N>) -> OwnedOpenLink<N>
 where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
@@ -770,15 +291,15 @@ where
     unsafe { OpenedLink::new(sink, OwnedLink(pump)) }
 }
 
-/// The two handles a session holds a link of a closed set by whose links are owned, `whole` the one
-/// handle on it in its cell: the sink, which owns the link, and the pump, a reference that counts
+/// The two handles a session holds a link of a stack's one type by, `whole` the one handle on it
+/// in its cell, made just now: the sink, which owns the link, and the pump, a reference that counts
 /// nothing ([`CellRef`]).
 pub(crate) fn owned_opened<E, N>(whole: CellRc<E, N>) -> OpenedLink<OwnedLink<E, N>, N>
 where
     E: SessionDatagramLink + BoxedLinkDriver + 'static,
     N: CountKind,
 {
-    // SAFETY: `whole` is the one handle on the link the stack made just now (`LinkSet::opened`).
+    // SAFETY: `whole` is the one handle on the link the stack made just now (the caller's).
     let owner = unsafe { CellOwner::of_only_unchecked(whole) };
     // SAFETY: the reference goes to the pump alone, kept beside its sink in one `OpenedLink`.
     let pump = OwnedLink(unsafe { owner.reference() });
@@ -786,9 +307,9 @@ where
     unsafe { OpenedLink::new(owner, pump) }
 }
 
-/// A link of a closed set whose links are owned, as the stack hands it to the session's pump
-/// ([`ClosedSet`]), or behind its variant's table as an open set's ([`OwnedOpenSet`]): a
-/// reference that counts nothing on the link its sink owns.
+/// A link whose sink owns it, as a stack hands it to the session's pump: of the stack's one type
+/// ([`IpLink`]), or behind its table where the stack's links are of more than one type
+/// ([`owned_behind_tables`]); a reference that counts nothing on the link its sink owns.
 pub struct OwnedLink<E: ?Sized + 'static, N: CountKind>(CellRef<E, N>);
 
 impl<E: ?Sized + 'static, N: CountKind> OwnedLink<E, N> {
@@ -850,20 +371,12 @@ impl<E: ?Sized + SessionDatagramLink + 'static, N: CountKind> SessionDatagramLin
         self.0.uses_wake_budget()
     }
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.try_recv()
-    }
-
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         self.0.recv_with(f)
     }
 
     fn lost(&self) -> Option<LostCause> {
         self.0.lost()
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.0.take_rx_dropped()
     }
 
     fn holds_input(&self) -> bool {

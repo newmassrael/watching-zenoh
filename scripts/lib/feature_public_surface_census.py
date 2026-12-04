@@ -437,8 +437,8 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "selects as its engine, with no path a C program names; its features that gate a "
         "public items, `scout`, `scout-datagram`, `listen` and `tls-mbedtls`, are the blocking "
         "scouting window, the window over one datagram socket of the stack the engine runs on "
-        "(`scout_datagram::run_scout` and `scout_first`, which the pico ABI's `scout-mcu` asks "
-        "through), the listening role's `CoopEngine::listening` and the host's `tls/` link "
+        "(`scout_datagram::scout_window`, which the pico ABI's `scout-mcu` asks through, and "
+        "`run_scout` and `scout_first` over it), the listening role's `CoopEngine::listening` and the host's `tls/` link "
         "(`tls::HostTls`), and all four are run by this crate's own tests: the second by "
         "`scout_datagram`'s unit tests, the others over loopback sockets "
         "(`tests/tls_provider.rs` for the last, and again through the pico ABI's "
@@ -483,7 +483,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
-        "`tests::link_peer` asserts",
+        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, `CoopEngine::node_clock` and "
+        "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
+        "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
+        "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
         frozenset(
             {
                 "advanced-cache",
@@ -493,6 +497,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "key-set-closed",
                 "link-peer",
                 "listen",
+                "node-clock",
                 "query",
                 "queryable",
                 "raweth",
@@ -1317,22 +1322,16 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 # names a commander (`host-slot-node --features verbs`), never added to by a
                 # library caller.
                 "client-verbs",
-                # The meter a group session spaces each message it receives on
-                # (`MulticastPump::attach_meter`, `MulticastSessionSeed::with_meter`): methods
-                # of the group drive's types, selected by the cooperative C engine's
-                # `resource-snapshot`, which no MCU image selects.
-                "resource-snapshot",
                 "session-slot",
                 "test-support",
                 "transport-multicast",
                 # The counters a group session counts what it sends and receives into
-                # (`MulticastPump::attach_stats`, `MulticastSessionSeed::with_stats`,
-                # `GroupTxStage::attach_stats`): methods of
+                # (`GroupTxCore::stats`, `MulticastPump::stats`): methods of
                 # the group drive's types, selected by the cooperative C engine's
                 # `transport-stats`, which no MCU image selects.
                 "transport-stats",
-                # The group's batch window (`GroupTxStage::batch_start`, `batch_flush`,
-                # `batch_stop`): methods of the group drive's transmission stage, selected by
+                # The group's batch window (`GroupTxCore::batch_start`, `batch_flush`,
+                # `batch_stop`): methods of the group drive's transmit state, selected by
                 # the cooperative C engine, whose every build compiles the window.
                 "transport-batching",
             }
@@ -1877,16 +1876,12 @@ AXIS_REACHABLE: dict[str, frozenset[str]] = {
             "lifecycle-verbs",
             "liveliness-token",
             "query-get",
-            # `resource-snapshot` joins with its OFF_AXIS row: its two sites are methods of the
-            # group drive (`MulticastPump::attach_meter`, `MulticastSessionSeed::with_meter`),
-            # which the second clause reads off the sites.
-            "resource-snapshot",
             "session-slot",
             "test-support",
             "transport-multicast",
             "transport-stats",
             # `transport-batching` joins with its OFF_AXIS row: its sites are methods of the group
-            # drive's transmission stage, which the second clause reads off the sites.
+            # drive's transmit state, which the second clause reads off the sites.
             "transport-batching",
         }
     ),

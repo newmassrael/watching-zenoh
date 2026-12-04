@@ -73,20 +73,22 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> Default for LivelinessRegistry<D, U
     }
 }
 
-/// The lines a region's description holds for one [`LivelinessRegistry`] of the region policy: its
+/// The lines a description holds for one [`LivelinessRegistry`] of the lent policy: its
 /// watchers'.
 pub const LIVELINESS_REGISTRY_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the watchers are a `DeclObserverPair` of the
-// region policy (`ZeroEmpty`); the count of tokens not announced zero. Nothing drops a value, every list holding none.
-unsafe impl<D: DeclSink, U: UndeclSink> crate::bounded::ZeroEmpty
-    for LivelinessRegistry<D, U, crate::bounded::Region>
+// SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): the watchers are a
+// `DeclObserverPair` of it (`ZeroEmpty`); the count of tokens not announced zero. Nothing drops a
+// value, every list holding none.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty
+    for LivelinessRegistry<D, U, P>
 {
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> LivelinessRegistry<D, U, P> {
-    /// The description of a table at `at` and, in a region, its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) at `rows`: its pair's lines.
+    /// The description of a table at `at` and its watchers'
+    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
+    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(
         at: usize,
         rows: usize,
@@ -101,15 +103,26 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut> LivelinessRegistry<
     }
 }
 
+impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, crate::bounded::Region> {
+    /// Lend the registry its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
+    ///
+    /// # Safety
+    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
+    pub unsafe fn lend_rows(
+        &mut self,
+        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.observers.lend_rows(rows) }
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink> LivelinessRegistry<D, U, crate::bounded::OnUse> {
-    /// A registry with no observer whose two observer lists hold at most `rows` rows each, taken
-    /// at each list's first observer ([`DeclObserverPair::counted`]).
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            observers: DeclObserverPair::counted(rows),
-            oversize: 0,
-        }
+    /// Hold a registry with no observer to at most `rows` rows in each observer list, taken at
+    /// each list's first observer ([`DeclObserverPair::count_to`]).
+    pub fn count_to(&mut self, rows: usize) {
+        self.observers.count_to(rows);
     }
 }
 
@@ -316,7 +329,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         for message in messages {
             if let NetworkMessage::Declare(decl) = message {
-                if decl.interest_id.is_some_and(claimed) {
+                if decl.interest_id.as_option().copied().is_some_and(claimed) {
                     continue;
                 }
                 self.dispatch_declare(&decl.body, peer_keyexpr_table);
@@ -338,7 +351,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         claimed: &dyn Fn(u64) -> bool,
     ) {
         if let Some(declare) = record.declare() {
-            if !declare.interest_id.is_some_and(claimed) {
+            if !declare
+                .interest_id
+                .as_option()
+                .copied()
+                .is_some_and(claimed)
+            {
                 self.dispatch_declare_view(
                     &declare.body,
                     MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),

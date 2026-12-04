@@ -44,13 +44,17 @@ mod tests {
             is_qos: false,
             compression: false,
             tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::policy::SessionPolicy::of_original(
+                    wz_session_core::policy::Original::Zenoh,
+                ),
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
             join_rule: wz_session_core::multicast_params::GroupJoinRule::Pico,
             max_sessions: None,
-            policy: wz_session_core::policy::SessionPolicy::defaults(),
+            policy: wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             limits: wz_session_core::limits::SessionLimits::BUILD,
         };
         let (producer, tap) = MulticastTxTap::attach(&params);
@@ -124,8 +128,8 @@ mod tests {
         let sub = {
             let fired = fired.clone();
             session.declare_subscriber("demo/mc", SubscribeOptions::new(), move |sample| {
-                assert_eq!(sample.keyexpr(), "demo/mc");
-                assert_eq!(sample.payload(), b"loop-me");
+                assert_eq!(sample.keyexpr, "demo/mc");
+                assert_eq!(sample.payload, b"loop-me");
                 fired.fetch_add(1, Ordering::SeqCst);
             })
         };
@@ -182,7 +186,9 @@ mod tests {
                 ApplicationLayerObserver::new(),
             )),
             Arc::new(TokioTime::new()),
-            wz_session_core::policy::SessionPolicy::defaults(),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             wz_runtime_tokio::multicast_glue::MulticastTxProducer::new(),
         );
 
@@ -190,8 +196,8 @@ mod tests {
         let sub = {
             let fired = fired.clone();
             session.declare_subscriber("demo/mc", SubscribeOptions::new(), move |sample| {
-                assert_eq!(sample.keyexpr(), "demo/mc");
-                assert_eq!(sample.payload(), b"wire-rx");
+                assert_eq!(sample.keyexpr, "demo/mc");
+                assert_eq!(sample.payload, b"wire-rx");
                 fired.fetch_add(1, Ordering::SeqCst);
             })
         };

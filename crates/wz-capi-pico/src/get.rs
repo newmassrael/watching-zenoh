@@ -138,8 +138,7 @@ use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
 use wz_session_core::query_options::QueryOptionsOf;
-use wz_session_core::reply_sink::{ReplyKind, ReplyView};
-use wz_session_core::value_records::ReplyRef;
+use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
 
 use crate::abi::{z_loaned_bytes_t, z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
@@ -225,7 +224,7 @@ pub struct z_loaned_reply_err_t {
 
 /// The owned marshal behind a borrowed `z_loaned_reply_t` during one callback.
 ///
-/// Its sample reads the reply's parts where the wz [`ReplyView`] holds them, and a kept reply
+/// Its sample reads the reply's parts where the wz [`ReplyRef`] lends them, and a kept reply
 /// copies them ([`Self::deep_copy_into`]). The Ok arm reuses [`SampleMarshal`] because `z_reply_ok` must hand back a
 /// `z_loaned_sample_t` — so the sample accessors serve this plane unchanged.
 ///
@@ -343,8 +342,8 @@ impl ReplyMarshal {
     ///
     /// # Safety
     /// The marshal is dropped before the borrow of `view` ends.
-    unsafe fn new(view: &dyn ReplyView) -> Self {
-        let view = ReplyRef::of(view);
+    unsafe fn new(view: &ReplyRef<'_>) -> Self {
+        let view = *view;
         let kind = view.kind;
         let is_ok = !matches!(kind, ReplyKind::Err);
         // A Del reply carries no payload bytes; an Err's payload is the error
@@ -672,7 +671,7 @@ pub(crate) fn reply_callback(
     /// # Safety
     /// `call` is a reply callback `erase_reply_call` erased, and the port's contract for a call
     /// of the get's callback holds.
-    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &dyn ReplyView) {
+    unsafe fn marshal(call: wz_capi_port::CCall, context: *mut c_void, view: &ReplyRef<'_>) {
         // SAFETY: the caller's: `call` was erased from this type, and is called only as it.
         let call = unsafe {
             core::mem::transmute::<
@@ -706,13 +705,13 @@ fn erase_reply_call(
 /// Hand one reply to the C reply function `call` with `context`: the row judges each reply by
 /// the reading of the session's dialect, zenoh-pico's for this ABI, so this judges none again.
 ///
-/// Marshals the wz [`ReplyView`] into a borrowed `z_loaned_reply_t` and invokes
+/// Marshals the wz [`ReplyRef`] into a borrowed `z_loaned_reply_t` and invokes
 /// `call`. The marshal is valid only for that call — pico's contract, which is
 /// why the C side must copy anything it keeps.
 fn hand_reply(
     call: unsafe extern "C" fn(*mut z_loaned_reply_t, *mut c_void),
     context: *mut c_void,
-    view: &dyn ReplyView,
+    view: &ReplyRef<'_>,
 ) {
     // SAFETY: the marshal is dropped at the end of this call, inside the borrow of `view`.
     let mut marshal = unsafe { ReplyMarshal::new(view) };
@@ -2012,7 +2011,7 @@ pub(crate) struct GetPlace {
 unsafe fn get_callback(place: *mut GetRecord) -> ReplyCallback {
     /// # Safety
     /// `context` is a place the callback holds.
-    unsafe fn call(context: *mut c_void, view: &dyn ReplyView) {
+    unsafe fn call(context: *mut c_void, view: &ReplyRef<'_>) {
         // SAFETY: the caller's: the place stands while the callback holds it.
         let get = unsafe { &(*context.cast::<GetRecord>()).program };
         get.callback.call(view);
@@ -2479,30 +2478,12 @@ mod tests {
     use super::*;
 
     /// A Put reply of `"demo/stamped"` whose timestamp, when it has one, is held as parts, as every
-    /// view states it.
-    struct Stamped {
-        time: Option<u64>,
-    }
-
-    impl ReplyView for Stamped {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/stamped"
-        }
-        fn kind(&self) -> ReplyKind {
-            ReplyKind::Put
-        }
-        fn payload(&self) -> &[u8] {
-            b"v"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn timestamp_parts(&self) -> Option<wz_session_core::reply_stage::TimestampParts<'_>> {
-            self.time
-                .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] })
+    /// record states it.
+    fn stamped(time: Option<u64>) -> ReplyRef<'static> {
+        ReplyRef {
+            timestamp: time
+                .map(|time| wz_session_core::reply_stage::TimestampParts { time, zid: &[7, 8] }),
+            ..ReplyRef::new(1, "demo/stamped", ReplyKind::Put, b"v")
         }
     }
 
@@ -2528,10 +2509,10 @@ mod tests {
         } else {
             ((ZEXT_ERR_UNSUPPORTED, [0; 16]), ZEXT_ERR_UNSUPPORTED)
         };
-        let view = Stamped { time: Some(42) };
-        let linked = wz_session_core::link_peer::LinkedReply {
-            inner: &view,
+        let view = stamped(Some(42));
+        let linked = ReplyRef {
             link_peer: wz_session_core::session_zid::SessionZid::new(&[0xc1; 4]).ok(),
+            ..view
         };
         // SAFETY: the marshal is dropped before `linked` and `view`.
         let mut marshal = unsafe { ReplyMarshal::new(&linked) };
@@ -2551,7 +2532,7 @@ mod tests {
     /// and a reply kept past it holds a copy of its own.
     #[test]
     fn a_reply_reads_its_payload_in_place_and_a_kept_one_copies_it() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         let read = |marshal: &ReplyMarshal| {
             // SAFETY: the marshal is bound and alive while it is read.
             unsafe {
@@ -2566,7 +2547,7 @@ mod tests {
         marshal.bind();
         assert_eq!(
             read(&marshal),
-            view.payload().as_ptr(),
+            view.payload.as_ptr(),
             "read where the view holds it"
         );
         let mut kept = marshal.deep_copy().expect("room for the copy");
@@ -2574,7 +2555,7 @@ mod tests {
         kept.bind();
         assert_ne!(
             read(&kept),
-            view.payload().as_ptr(),
+            view.payload.as_ptr(),
             "the kept reply owns its bytes"
         );
     }
@@ -2589,7 +2570,7 @@ mod tests {
     /// stale handle in place and reds the last assertion.
     #[test]
     fn both_reply_clones_keep_a_copy_through_one_body() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { ReplyMarshal::new(&view) };
         marshal.bind();
@@ -2632,7 +2613,7 @@ mod tests {
     /// the place back while an owner still holds it.
     #[test]
     fn a_kept_reply_cloned_is_one_object_given_back_at_its_last_owners_drop() {
-        let view = Stamped { time: Some(42) };
+        let view = stamped(Some(42));
         // SAFETY: the marshal is dropped before `view`.
         let mut lent = unsafe { ReplyMarshal::new(&view) };
         lent.bind();
@@ -2663,7 +2644,7 @@ mod tests {
             .expect("a payload");
             assert_eq!(
                 payload.as_slice(),
-                view.payload(),
+                view.payload,
                 "read after the other owners let go"
             );
             assert!(let_go_of_reply(again), "the last owner gives it back");
@@ -2675,7 +2656,7 @@ mod tests {
     /// good).
     #[test]
     fn a_kept_reply_of_one_owner_is_given_back_at_its_drop() {
-        let view = Stamped { time: None };
+        let view = stamped(None);
         // SAFETY: the marshal is dropped before `view`.
         let mut lent = unsafe { ReplyMarshal::new(&view) };
         lent.bind();
@@ -2702,27 +2683,13 @@ mod tests {
     }
 
     #[cfg(feature = "unstable-api")]
-    impl ReplyView for Answered {
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn keyexpr(&self) -> &str {
-            "demo/answered"
-        }
-        fn kind(&self) -> ReplyKind {
-            self.kind
-        }
-        fn payload(&self) -> &[u8] {
-            b"v"
-        }
-        fn err_encoding(&self) -> Option<(u32, Option<&[u8]>)> {
-            None
-        }
-        fn source_info(&self) -> Option<&wz_session_core::sample::SourceInfo> {
-            self.source.as_ref()
-        }
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            self.responder
+    impl Answered {
+        fn record(&self) -> ReplyRef<'_> {
+            ReplyRef {
+                responder: self.responder,
+                source_info: self.source.as_ref(),
+                ..ReplyRef::new(1, "demo/answered", self.kind, b"v")
+            }
         }
     }
 
@@ -2742,9 +2709,10 @@ mod tests {
 
     /// The replier of a reply as its marshal is built for the callback.
     #[cfg(feature = "unstable-api")]
-    fn replier_of_view(view: &Answered) -> (bool, [u8; 16], u32) {
-        // SAFETY: the marshal is dropped before `view`.
-        let mut marshal = unsafe { ReplyMarshal::new(view) };
+    fn replier_of_record(view: &Answered) -> (bool, [u8; 16], u32) {
+        let record = view.record();
+        // SAFETY: the marshal is dropped before `record`.
+        let mut marshal = unsafe { ReplyMarshal::new(&record) };
         marshal.bind();
         replier_answer(&marshal)
     }
@@ -2776,7 +2744,7 @@ mod tests {
             )),
         };
         assert_eq!(
-            replier_of_view(&routed),
+            replier_of_record(&routed),
             (true, padded(&[0x11, 0x22]), 7),
             "the responder, zero-padded, not the source"
         );
@@ -2785,7 +2753,7 @@ mod tests {
             ..routed
         };
         assert_eq!(
-            replier_of_view(&err),
+            replier_of_record(&err),
             (true, padded(&[0x11, 0x22]), 7),
             "an Err reply names its replier too"
         );
@@ -2795,8 +2763,9 @@ mod tests {
             responder: Some((&[0x33; 16][..], u32::MAX)),
             source: None,
         };
-        // SAFETY: the marshal is dropped before `full`; the copy owns what it holds.
-        let mut marshal = unsafe { ReplyMarshal::new(&full) };
+        let record = full.record();
+        // SAFETY: the marshal is dropped before `record`; the copy owns what it holds.
+        let mut marshal = unsafe { ReplyMarshal::new(&record) };
         marshal.bind();
         let mut kept = marshal.deep_copy().expect("room for the copy");
         drop(marshal);
@@ -2822,7 +2791,7 @@ mod tests {
             source: Some(wz_session_core::sample::SourceInfo::new(&[0x99], 3, 1)),
         };
         assert_eq!(
-            replier_of_view(&anonymous),
+            replier_of_record(&anonymous),
             (false, [0xa5; 16], 0xa5a5),
             "no replier, and the id left as it was"
         );
@@ -2831,20 +2800,20 @@ mod tests {
             responder: Some((&[0x00][..], 0)),
             source: None,
         };
-        assert_eq!(replier_of_view(&zero), (false, [0xa5; 16], 0xa5a5));
+        assert_eq!(replier_of_record(&zero), (false, [0xa5; 16], 0xa5a5));
         let entity_only = Answered {
             kind: ReplyKind::Del,
             responder: Some((&[0x00][..], 5)),
             source: None,
         };
-        assert_eq!(replier_of_view(&entity_only), (true, [0u8; 16], 5));
+        assert_eq!(replier_of_record(&entity_only), (true, [0u8; 16], 5));
         // SAFETY: a null reply is refused before anything is read.
         let named = unsafe { z_reply_replier_id(core::ptr::null(), core::ptr::null_mut()) };
         assert!(!named);
     }
 
     /// The time word the reply's sample answers `z_sample_timestamp` with.
-    fn sample_time(view: &Stamped) -> Option<u64> {
+    fn sample_time(view: &ReplyRef<'_>) -> Option<u64> {
         // SAFETY: the marshal is dropped before `view`.
         let mut marshal = unsafe { ReplyMarshal::new(view) };
         marshal.bind();
@@ -2858,12 +2827,8 @@ mod tests {
     /// none has none.
     #[test]
     fn a_reply_timestamp_is_read_from_its_parts() {
-        assert_eq!(
-            sample_time(&Stamped { time: Some(42) }),
-            Some(42),
-            "from the parts"
-        );
-        assert_eq!(sample_time(&Stamped { time: None }), None, "none stated");
+        assert_eq!(sample_time(&stamped(Some(42))), Some(42), "from the parts");
+        assert_eq!(sample_time(&stamped(None)), None, "none stated");
     }
 
     /// A pico get asks its deadline told silently, as zenoh-pico's get ends at its deadline with

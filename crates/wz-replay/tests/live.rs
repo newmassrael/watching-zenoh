@@ -553,12 +553,18 @@ fn keyexpr_and_payload(message: &NetworkMessage) -> Option<(String, Vec<u8>)> {
     // distinct types even though their fields read alike, which is the same
     // distinction `KeyexprSpaces::resolve` turns into a choice of TABLE.
     let (id, suffix) = match &push.keyexpr.body {
-        WireexprOwnedVariant::WireexprLocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
-        WireexprOwnedVariant::WireexprNonlocal(a) => {
-            (a.id, a.suffix.as_ref().map(|s| s.as_text().into_inner()))
-        }
+        WireexprOwnedVariant::WireexprLocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
+        WireexprOwnedVariant::WireexprNonlocal(a) => (
+            a.id,
+            a.suffix
+                .as_option()
+                .map(|s| s.as_text().into_inner().as_str()),
+        ),
     };
     assert_eq!(id, 0, "a replay must publish literal keyexprs");
     // The payload is read through the layout SSOT: a replay emits inline Puts,
@@ -584,11 +590,11 @@ fn peer_init_params() -> SessionInitParams {
         initial_sn: 0,
         cookie: Vec::new(),
         tx_queue: wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz::runtime_tokio::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32 bytes").into(),
         region: None,

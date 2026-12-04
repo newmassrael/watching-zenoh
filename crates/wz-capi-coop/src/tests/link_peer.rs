@@ -11,9 +11,9 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_options::QueryOptions;
 use wz_session_core::query_sink::AnswerParts;
-use wz_session_core::reply_sink::ReplyView;
+use wz_session_core::reply_sink::ReplyRef;
 use wz_session_core::session_zid::SessionZid;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 
 use super::listen::{world_client, world_listening};
 use super::sim::{each_seed, HandedSession, Sim};
@@ -40,8 +40,8 @@ fn subscribing(session: &dyn SessionEngine) -> Seen {
             None,
             wz_capi_port::EntityOrder::Subscriber {
                 allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &dyn SampleView| {
-                    into.lock().unwrap().push(sample.link_peer());
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.link_peer);
                 }),
             },
         )
@@ -94,9 +94,9 @@ fn asking(sim: &Sim, session: &dyn SessionEngine, opts: &QueryOptions) -> Vec<Op
                 of: wz_capi_port::GetOf::Query(opts),
             },
             None,
-            ReplyCallback::shared(move |view: &dyn ReplyView| {
+            ReplyCallback::shared(move |view: &ReplyRef<'_>| {
                 let _held = &end;
-                into.lock().unwrap().push(view.link_peer());
+                into.lock().unwrap().push(view.link_peer);
             }),
         )
         .expect("the engine asks a get");

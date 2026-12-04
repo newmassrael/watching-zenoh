@@ -546,7 +546,7 @@ impl Run {
                 }),
             ) => {
                 self.peer_initack_seen = true;
-                if let Some(cookie) = body.cookie {
+                if let Some(cookie) = body.cookie.into_option() {
                     self.peer_cookie_len = cookie.len();
                     send(wires::opensyn(&cookie, LEASE_MS).as_slice());
                     self.peer_opensyn_sent = true;
@@ -929,11 +929,8 @@ mod tests {
     #[cfg(all(feature = "heap", not(feature = "fixed-memory")))]
     impl SessionDatagramLink for Unopened {
         fn service(&self) {}
-        fn try_recv(&self) -> Option<wz_session_core::link::RxFrame> {
-            None
-        }
-        fn take_rx_dropped(&self) -> usize {
-            0
+        fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
+            false
         }
     }
 

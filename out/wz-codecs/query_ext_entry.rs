@@ -27,6 +27,7 @@ use super::query_ext_body::QueryExtBodyView;
 /// docs/adr/0100 §1.1), so no tag of it sets one of them.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
 pub struct QueryExtEntryUnknownTag(u8);
 
 #[allow(dead_code)]
@@ -92,7 +93,7 @@ impl<B> QueryExtEntryDefaultArm<B> {
 }
 
 #[allow(dead_code)]
-impl<B: super::query_ext_body::QueryExtBodySource> QueryExtEntryDefaultArm<B> {
+impl<B: super::query_ext_body::QueryExtBodyForm> QueryExtEntryDefaultArm<B> {
     /// `tag` and `body` as the default arm's value, or `None` where the arm
     /// `body` holds is not the one the bits of `tag` name.
     pub fn new(tag: QueryExtEntryUnknownTag, body: B) -> Option<Self> {
@@ -126,16 +127,73 @@ impl<D: ::core::fmt::Debug + Clone + PartialEq + super::query_value_zbuf::QueryV
 
 /// What a decode of a frame of the lifetime `'f` asks of a storage profile
 /// beside QueryExtEntryStorage: how it stores each field of that frame.
+/// Where the build reads the value by its table, the profile also states
+/// itself (QueryExtEntryStated, docs/adr/0180, D2).
 #[allow(dead_code)]
-pub trait QueryExtEntryFrom<'f>: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufFrom<'f> + super::query_ext_body::QueryExtBodyFrom<'f> {}
+pub trait QueryExtEntryFrom<'f>: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufFrom<'f> + super::query_ext_body::QueryExtBodyFrom<'f> {
+    /// Read a `QueryExtEntryIn` through `cursor` in the form the build
+    /// gives it: by its table, or by its printed body.
+    #[doc(hidden)]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, after_shm: u8) -> QueryExtEntryIn<Self>
+    where
+        Self: Sized;
 
-impl<'f, S: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufFrom<'f> + super::query_ext_body::QueryExtBodyFrom<'f>> QueryExtEntryFrom<'f> for S {}
+    /// [`Self::read_by_form`] into `out`, which the read writes over.
+    #[doc(hidden)]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut QueryExtEntryIn<Self>, after_shm: u8)
+    where
+        Self: Sized;
+}
 
+impl<'f, S: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufFrom<'f> + super::query_ext_body::QueryExtBodyFrom<'f>> QueryExtEntryFrom<'f> for S {
+    #[inline]
+    fn read_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, after_shm: u8) -> QueryExtEntryIn<S> {
+        QueryExtEntryIn::<S>::read(cursor, after_shm)
+    }
+
+    #[inline]
+    fn read_into_by_form(cursor: &mut ::sce_forge_runtime::codec::SceReader<'f>, out: &mut QueryExtEntryIn<S>, after_shm: u8) {
+        QueryExtEntryIn::<S>::read_into(cursor, out, after_shm);
+    }
+}
+
+/// What a table of `QueryExtEntryIn`, or of a codec it holds, asks of a
+/// storage profile beside QueryExtEntryStorage: that the profile and the
+/// container of each field state their layouts (docs/adr/0180, D2). The impls
+/// that read and write a value by its table ask it, and no public signature
+/// does; the profile holds every codec its build keeps printed without it.
+#[allow(dead_code)]
+pub trait QueryExtEntryStated: QueryExtEntryStorage + ::sce_forge_runtime::table::StatedProfile + super::query_value_zbuf::QueryValueZbufStated + super::query_ext_body::QueryExtBodyStated {}
+
+impl<S: QueryExtEntryStorage + ::sce_forge_runtime::table::StatedProfile + super::query_value_zbuf::QueryValueZbufStated + super::query_ext_body::QueryExtBodyStated> QueryExtEntryStated for S {}
+
+/// What an encode of `QueryExtEntryIn` asks of a storage profile beside
+/// QueryExtEntryStorage: that each codec it holds is written at the profile
+/// too, and where the build writes the value by its table, that the profile
+/// states itself (QueryExtEntryStated, docs/adr/0180, D2).
+#[allow(dead_code)]
+pub trait QueryExtEntryWrite: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufWrite + super::query_ext_body::QueryExtBodyWrite {
+    /// Write `value` into `w` in the form the build gives it: by its table,
+    /// or by its printed body, with the flags a parent sets where the codec
+    /// has any (docs/adr/0180, D5).
+    #[doc(hidden)]
+    fn write_by_form<K: SceSink>(value: &QueryExtEntryIn<Self>, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error>
+    where
+        Self: Sized;
+}
+
+impl<S: QueryExtEntryStorage + super::query_value_zbuf::QueryValueZbufWrite + super::query_ext_body::QueryExtBodyWrite> QueryExtEntryWrite for S {
+    #[inline]
+    fn write_by_form<K: SceSink>(value: &QueryExtEntryIn<S>, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+        QueryExtEntryWire::write_printed_in(value, w, over)
+    }
+}
 // `QueryExtEntryIn<S>` is the one value this codec has, at the storage
 // profile `S` (docs/adr/0077 §7). `QueryExtEntry<'a>` is it on `Lent`, which
 // borrows bytes and text from the frame, and `QueryExtEntryOwned<S>` names it
 // at a profile that holds them.
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct QueryExtEntryIn<S: QueryExtEntryStorage> {
     pub header: u8,
@@ -195,6 +253,9 @@ impl<S: QueryExtEntryStorage> Default for QueryExtEntryVariantIn<S> {
     }
 }
 
+// `QueryExtEntry` is not a table of its value's layout (docs/adr/0180, D1):
+// its caller hands it flag inputs, which no table reads, so every build reads and writes it by its printed body.
+
 #[allow(dead_code)]
 impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
     /// Construct an instance with every field at its own type's
@@ -222,7 +283,7 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
     /// and the errors of [`Self::decode`], with each bounded list and embedded
     /// body built in the field where it will live.
     ///
-    /// `decode` returns its value, and a `heapless::Vec` moves by copying its
+    /// `decode` returns its value, and an inline list moves by copying its
     /// whole declared capacity, so every hop a decoded list takes on the way
     /// up (the struct literal, `Ok(..)`, a variant wrapper, the caller's own
     /// binding) copies the declared maximum however few entries the wire held.
@@ -351,8 +412,8 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
     /// `CodecError::BufferOverflow` from a bounded sink when the destination
     /// has insufficient remaining capacity, and none from a sink that cannot
     /// refuse (`VecSink`, `CountSink`).
-    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
-        QueryExtEntryWire::encode_source(self, w)
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> where S: QueryExtEntryWrite {
+        QueryExtEntryWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade. It reserves nothing, since the
@@ -368,7 +429,7 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
     /// `no_std` builds without `alloc` only see the sink-based
     /// primary `encode`.
     #[cfg(feature = "alloc")]
-    pub fn encode_to_vec(&self) -> Vec<u8> {
+    pub fn encode_to_vec(&self) -> Vec<u8> where S: QueryExtEntryWrite {
         let mut _sce_v: Vec<u8> = Vec::new();
         let Ok(()) = self.encode(&mut VecSink::new(&mut _sce_v));
         _sce_v
@@ -382,12 +443,12 @@ impl<S: QueryExtEntryStorage> QueryExtEntryIn<S> {
 // A default arm's tag is read by the codec that embeds this one and
 // derives its own carrier bits from the arm, which not every build uses.
 #[allow(dead_code)]
-pub enum QueryExtEntryVariantSource<'s, A0: ?Sized, D: ?Sized> {
+pub enum QueryExtEntryVariantForm<'s, A0: ?Sized, D: ?Sized> {
     CodecZenohQueryValueZbuf(&'s A0),
     Default(QueryExtEntryDefaultArm<&'s D>),
 }
 
-impl<'s, A0: ?Sized, D: ?Sized> QueryExtEntryVariantSource<'s, A0, D> {
+impl<'s, A0: ?Sized, D: ?Sized> QueryExtEntryVariantForm<'s, A0, D> {
     /// The tag of the arm this is: the value the document gives a known
     /// arm, and the tag a default arm holds. It is the tag the encode
     /// writes, or the one a caller hands the decode for a variant whose
@@ -419,53 +480,100 @@ impl QueryExtEntryOverrides {
     }
 }
 
-// ── Source (ADR 0058) ────────────────────────────────────────────────
-/// What a value of `QueryExtEntry` says beside the arm of its variant: its
-/// presented fields. A length, a count or the flag a gated field is
-/// announced by is not among them; the encode computes those from what
-/// is. The entry of an arm (`QueryExtEntryWire::encode_{arm}`) reads them here
-/// and the arm's body apart (docs/adr/0171).
-pub trait QueryExtEntryEnvelopeSource {
+// ── Form (docs/adr/0180, D5) ─────────────────────────────────────────
+/// What a form of `QueryExtEntry` says beside the arm of its variant: its presented
+/// fields, which the entry of an arm (`QueryExtEntryWire::encode_{arm}`) reads
+/// apart from the arm's body (docs/adr/0171).
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`QueryExtEntrySource`], by filling the
+/// parts ([`QueryExtEntryParts::of`]).
+#[doc(hidden)]
+pub trait QueryExtEntryEnvelopeForm: ::sce_forge_runtime::__private::Form {
     /// The `header` field.
     fn header(&self) -> u8;
 }
 
-/// What a value of `QueryExtEntry` says: its presented fields
-/// ([`QueryExtEntryEnvelopeSource`]) and the arm of its variant it holds. A length, a
-/// count or the flag a gated field is announced by is not among them;
-/// the encode computes those from what is
-/// ([`QueryExtEntryWire::encode_source`]).
-pub trait QueryExtEntrySource: QueryExtEntryEnvelopeSource {
+/// The forms of `QueryExtEntry` its printed body writes: their fields
+/// ([`QueryExtEntryEnvelopeForm`]) and the arm of the variant each holds, written by the
+/// form the build gives the codec.
+/// Sealed: the codec's own unit alone implements it, for its value, its view
+/// and its parts, so no writer is generic over a consumer's type; a
+/// consumer's value reaches the encode through [`QueryExtEntrySource`], by filling the
+/// parts ([`QueryExtEntryParts::of`]).
+#[doc(hidden)]
+pub trait QueryExtEntryForm: QueryExtEntryEnvelopeForm {
     /// The arm of the variant this value holds.
-    fn body(&self) -> QueryExtEntryVariantSource<'_, impl super::query_value_zbuf::QueryValueZbufSource, impl super::query_ext_body::QueryExtBodySource>;
+    fn body(&self) -> QueryExtEntryVariantForm<'_, impl super::query_value_zbuf::QueryValueZbufForm, impl super::query_ext_body::QueryExtBodyForm>;
+
+    /// [`Self::write_form`] with the flags a parent sets in place of the
+    /// ones the value holds.
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error>;
+
+    /// Write the value into `w` by the form the build gives the codec: its
+    /// printed body, or its table. A parent writes a value it holds
+    /// through this, whatever form the value is in.
+    #[inline]
+    fn write_form<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        self.write_form_in(w, &QueryExtEntryOverrides::default())
+    }
 }
 
-impl<T: QueryExtEntryEnvelopeSource + ?Sized> QueryExtEntryEnvelopeSource for &T {
+impl<T: QueryExtEntryEnvelopeForm + ?Sized> QueryExtEntryEnvelopeForm for &T {
     fn header(&self) -> u8 {
         (**self).header()
     }
 }
 
-impl<T: QueryExtEntrySource + ?Sized> QueryExtEntrySource for &T {
-    fn body(&self) -> QueryExtEntryVariantSource<'_, impl super::query_value_zbuf::QueryValueZbufSource, impl super::query_ext_body::QueryExtBodySource> {
+impl<T: QueryExtEntryForm + ?Sized> QueryExtEntryForm for &T {
+    fn body(&self) -> QueryExtEntryVariantForm<'_, impl super::query_value_zbuf::QueryValueZbufForm, impl super::query_ext_body::QueryExtBodyForm> {
         (**self).body()
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+        (**self).write_form_in(w, over)
     }
 }
 
-/// The arm of `QueryExtEntry`'s variant that QueryExtEntryParts holds.
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
-pub enum QueryExtEntryPartsBody<'a> {
-    CodecZenohQueryValueZbuf(&'a super::query_value_zbuf::QueryValueZbufParts<'a>),
-    /// The tag the grammar could not name, and the body it holds.
-    Default(QueryExtEntryDefaultArm<&'a super::query_ext_body::QueryExtBodyParts<'a>>),
+// ── Source (ADR 0058) ────────────────────────────────────────────────
+/// What a value of `QueryExtEntry` says beside the arm of its variant: its presented
+/// fields, each in the type its parts hold it in.
+/// A consumer's type implements it, and its value reaches the encode through
+/// the parts it fills ([`QueryExtEntryParts::of`]), the one way in. A length, a count or
+/// the flag a gated field is announced by is not among them; the encode
+/// computes those from what is.
+pub trait QueryExtEntryEnvelopeSource {
+    /// The `header` field.
+    fn header(&self) -> u8;
 }
 
-/// A value of `QueryExtEntry` held in the types a caller already has: a source
-/// ([`QueryExtEntrySource`]) whose lists are slices within their bounds and whose
-/// bodies are references.
+/// What a value of `QueryExtEntry` says: its presented fields ([`QueryExtEntryEnvelopeSource`]) and
+/// the arm of its variant it holds, as its parts hold it.
+pub trait QueryExtEntrySource: QueryExtEntryEnvelopeSource {
+    /// The arm of the variant this value holds.
+    fn body(&self) -> QueryExtEntryPartsBody<'_>;
+}
+
+/// The arm of `QueryExtEntry`'s variant that [`QueryExtEntryParts`] holds, its body in place.
+// The arms hold bodies of different sizes in place, as the value's enum
+// does, which a table reads by its layout.
+#[allow(dead_code, clippy::large_enum_variant)]
+#[repr(C, u8)]
+#[derive(Debug, Clone)]
+pub enum QueryExtEntryPartsBody<'a> {
+    CodecZenohQueryValueZbuf(super::query_value_zbuf::QueryValueZbufParts<'a>) = 0,
+    /// The tag the grammar could not name, and the body it holds.
+    Default(QueryExtEntryDefaultArm<super::query_ext_body::QueryExtBodyParts<'a>>) = 1,
+}
+
+/// A value of `QueryExtEntry` held in the types a caller already has, which the
+/// encode alone reads (docs/adr/0180, D5): each list a slice of its
+/// entries' parts within its bound, each body its own parts in place and
+/// each byte string a run of slices. A consumer's value is read into it
+/// by [`Self::of`], the one way it reaches the encode.
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct QueryExtEntryParts<'a> {
     /// The `header` field.
     pub header: u8,
@@ -474,107 +582,160 @@ pub struct QueryExtEntryParts<'a> {
 }
 
 /// The fields of [`QueryExtEntryParts`] beside the arm of the variant, in the same
-/// types: a source of what a value of `QueryExtEntry` says beside its arm
-/// ([`QueryExtEntryEnvelopeSource`]), which the entry of an arm is handed with that
-/// arm's body (docs/adr/0171).
+/// types: what the entry of an arm is handed with that arm's body
+/// (docs/adr/0171).
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+#[derive(Debug, Clone)]
 pub struct QueryExtEntryEnvelopeParts {
     /// The `header` field.
     pub header: u8,
 }
 
-impl<'a> QueryExtEntryEnvelopeSource for QueryExtEntryParts<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for QueryExtEntryParts<'a> {}
+
+impl ::sce_forge_runtime::__private::Form for QueryExtEntryEnvelopeParts {}
+
+impl<'a> QueryExtEntryEnvelopeForm for QueryExtEntryParts<'a> {
     fn header(&self) -> u8 {
         self.header
     }
 }
 
-impl<'a> QueryExtEntrySource for QueryExtEntryParts<'a> {
-    fn body(&self) -> QueryExtEntryVariantSource<'_, impl super::query_value_zbuf::QueryValueZbufSource, impl super::query_ext_body::QueryExtBodySource> {
+impl<'a> QueryExtEntryForm for QueryExtEntryParts<'a> {
+    fn body(&self) -> QueryExtEntryVariantForm<'_, impl super::query_value_zbuf::QueryValueZbufForm, impl super::query_ext_body::QueryExtBodyForm> {
         match &self.body {
-            QueryExtEntryPartsBody::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(*_b),
-            QueryExtEntryPartsBody::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantSource::Default(QueryExtEntryDefaultArm { tag: *tag, body: *body }),
+            QueryExtEntryPartsBody::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b),
+            QueryExtEntryPartsBody::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantForm::Default(QueryExtEntryDefaultArm { tag: *tag, body }),
+        }
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+        QueryExtEntryWire::write_printed_in(self, w, over)
+    }
+}
+
+impl QueryExtEntryEnvelopeForm for QueryExtEntryEnvelopeParts {
+    fn header(&self) -> u8 {
+        self.header
+    }
+}
+
+#[allow(dead_code)]
+impl<'a> QueryExtEntryParts<'a> {
+    /// The parts of what `src` says, each accessor of [`QueryExtEntrySource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: QueryExtEntrySource + ?Sized>(src: &'a S) -> Self {
+        Self {
+            header: src.header(),
+            body: src.body(),
+        }
+    }
+
+    /// Encode the parts into the caller-owned sink: the bytes the codec's
+    /// `encode` writes for the value they hold, by the form the build gives
+    /// the codec.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        QueryExtEntryWire::encode_form(self, w)
+    }
+}
+
+#[allow(dead_code)]
+impl QueryExtEntryEnvelopeParts {
+    /// The parts of what `src` says, each accessor of [`QueryExtEntryEnvelopeSource`] read
+    /// once: the one way a consumer's value reaches the encode
+    /// (docs/adr/0180, D5).
+    pub fn of<S: QueryExtEntryEnvelopeSource + ?Sized>(src: &S) -> Self {
+        Self {
+            header: src.header(),
         }
     }
 }
 
-impl QueryExtEntryEnvelopeSource for QueryExtEntryEnvelopeParts {
+impl<S: QueryExtEntryWrite> ::sce_forge_runtime::__private::Form for QueryExtEntryOwned<S> {}
+
+impl<S: QueryExtEntryWrite> QueryExtEntryEnvelopeForm for QueryExtEntryOwned<S> {
     fn header(&self) -> u8 {
         self.header
     }
 }
 
-impl<S: QueryExtEntryStorage> QueryExtEntryEnvelopeSource for QueryExtEntryOwned<S> {
-    fn header(&self) -> u8 {
-        self.header
-    }
-}
-
-impl<S: QueryExtEntryStorage> QueryExtEntrySource for QueryExtEntryOwned<S> {
-    fn body(&self) -> QueryExtEntryVariantSource<'_, impl super::query_value_zbuf::QueryValueZbufSource, impl super::query_ext_body::QueryExtBodySource> {
+impl<S: QueryExtEntryWrite> QueryExtEntryForm for QueryExtEntryOwned<S> {
+    fn body(&self) -> QueryExtEntryVariantForm<'_, impl super::query_value_zbuf::QueryValueZbufForm, impl super::query_ext_body::QueryExtBodyForm> {
         match &self.body {
-            QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(_b),
-            QueryExtEntryOwnedVariant::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantSource::Default(QueryExtEntryDefaultArm { tag: *tag, body }),
+            QueryExtEntryOwnedVariant::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b),
+            QueryExtEntryOwnedVariant::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantForm::Default(QueryExtEntryDefaultArm { tag: *tag, body }),
         }
     }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+        QueryExtEntryWire::write_printed_in(self, w, over)
+    }
 }
 
-impl<'a> QueryExtEntryEnvelopeSource for QueryExtEntryView<'a> {
+impl<'a> ::sce_forge_runtime::__private::Form for QueryExtEntryView<'a> {}
+
+impl<'a> QueryExtEntryEnvelopeForm for QueryExtEntryView<'a> {
     fn header(&self) -> u8 {
         self.header
     }
 }
 
-impl<'a> QueryExtEntrySource for QueryExtEntryView<'a> {
-    fn body(&self) -> QueryExtEntryVariantSource<'_, impl super::query_value_zbuf::QueryValueZbufSource, impl super::query_ext_body::QueryExtBodySource> {
+impl<'a> QueryExtEntryForm for QueryExtEntryView<'a> {
+    fn body(&self) -> QueryExtEntryVariantForm<'_, impl super::query_value_zbuf::QueryValueZbufForm, impl super::query_ext_body::QueryExtBodyForm> {
         match &self.body {
-            QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(_b),
-            QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantSource::Default(QueryExtEntryDefaultArm { tag: *tag, body }),
+            QueryExtEntryViewVariant::CodecZenohQueryValueZbuf(_b) => QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b),
+            QueryExtEntryViewVariant::Default(QueryExtEntryDefaultArm { tag, body }) => QueryExtEntryVariantForm::Default(QueryExtEntryDefaultArm { tag: *tag, body }),
         }
+    }
+    #[inline]
+    fn write_form_in<K: SceSink>(&self, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+        QueryExtEntryWire::write_printed_in(self, w, over)
     }
 }
 
-/// The codec `QueryExtEntry` itself: what writes a value read through
-/// [`QueryExtEntrySource`], holding no value and naming no storage profile. Every
-/// form of the value, a parent and a view write through it, so a profile
-/// that cannot hold some field is never asked for here (docs/adr/0077 §7).
+/// The codec `QueryExtEntry` itself: what writes a form of its value (its value,
+/// its view or its parts, [`QueryExtEntryParts`]), holding no value and naming no
+/// storage profile. A parent and every form write through it, so a
+/// profile that cannot hold some field is never asked for here
+/// (docs/adr/0077 §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct QueryExtEntryWire;
 
 #[allow(dead_code)]
 impl QueryExtEntryWire {
-    /// Encode what `src` says into the caller-owned sink: the bytes
-    /// `QueryExtEntry::encode` writes for the value it holds, read through
-    /// [`QueryExtEntrySource`]. A length, a count or a gate flag is computed from what
-    /// `src` presents. Every value `src` can present has a frame, so the
+    /// Encode the value `src` holds into the caller-owned sink: the bytes
+    /// `QueryExtEntry::encode` writes for it. A length, a count or a gate flag is
+    /// computed from what
+    /// `src` holds. Every value `src` can hold has a frame, so the
     /// only error is the sink's (docs/adr/0065).
-    pub fn encode_source<S: QueryExtEntrySource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source(src, w)
+    pub fn encode_form<S: QueryExtEntryForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed(src, w)
     }
 
     /// The flag-input `after_shm` that `src` says: the input the arm it holds says, and `None` from an arm that does not read it.
     /// A parent hands the decode this bit and derives it from here for the
     /// encode.
-    pub fn input_after_shm<S: QueryExtEntrySource + ?Sized>(src: &S) -> Option<bool> {
-        match QueryExtEntrySource::body(src) { QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(_b) => Some(super::query_value_zbuf::QueryValueZbufWire::input_after_shm(_b)), _ => None, }
+    pub fn input_after_shm<S: QueryExtEntryForm + ?Sized>(src: &S) -> Option<bool> {
+        match QueryExtEntryForm::body(src) { QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b) => Some(super::query_value_zbuf::QueryValueZbufWire::input_after_shm(_b)), _ => None, }
     }
 
-    /// The tag of the arm `src` holds ([`QueryExtEntryVariantSource::tag`]).
-    pub fn tag_of<S: QueryExtEntrySource + ?Sized>(src: &S) -> u8 {
+    /// The tag of the arm `src` holds ([`QueryExtEntryVariantForm::tag`]).
+    pub fn tag_of<S: QueryExtEntryForm + ?Sized>(src: &S) -> u8 {
         src.body().tag()
     }
 
-    /// [`Self::encode_source`] without the guard a parent has already made.
+    /// [`Self::encode_form`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_source<S: QueryExtEntrySource + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
-        Self::write_source_in(src, w, &QueryExtEntryOverrides::default())
+    pub fn write_printed<S: QueryExtEntryForm + ?Sized, K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> {
+        Self::write_printed_in(src, w, &QueryExtEntryOverrides::default())
     }
 
-    /// [`Self::write_source`] with the flags a parent sets in place of the
-    /// ones `src` presents.
+    /// [`Self::write_printed`] with the flags a parent sets in place of the
+    /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_source_in<S: QueryExtEntrySource + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_printed_in<S: QueryExtEntryForm + ?Sized, K: SceSink>(src: &S, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header: u8 = src.body().tag();
         let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
         if let Some(_o) = over.header_z {
@@ -582,78 +743,78 @@ impl QueryExtEntryWire {
         }
         ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
         match src.body() {
-            QueryExtEntryVariantSource::CodecZenohQueryValueZbuf(_b) => super::query_value_zbuf::QueryValueZbufWire::write_source(_b, w)?,
-            QueryExtEntryVariantSource::Default(QueryExtEntryDefaultArm { body: _b, .. }) => super::query_ext_body::QueryExtBodyWire::write_source(_b, w)?,
+            QueryExtEntryVariantForm::CodecZenohQueryValueZbuf(_b) => super::query_value_zbuf::QueryValueZbufForm::write_form(_b, w)?,
+            QueryExtEntryVariantForm::Default(QueryExtEntryDefaultArm { body: _b, .. }) => super::query_ext_body::QueryExtBodyForm::write_form(_b, w)?,
         }
         Ok(())
     }
 
-    /// The bytes [`Self::write_source`] writes for `src`, counted with
+    /// The bytes [`Self::write_printed`] writes for `src`, counted with
     /// nothing written.
     #[doc(hidden)]
-    pub fn count_source<S: QueryExtEntrySource + ?Sized>(src: &S) -> usize {
+    pub fn count_printed<S: QueryExtEntryForm + ?Sized>(src: &S) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
-        let Ok(()) = Self::write_source(src, &mut _c);
+        let Ok(()) = Self::write_printed(src, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
-    /// the arm `QueryExtEntryVariantSource::CodecZenohQueryValueZbuf`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
+    /// the arm `QueryExtEntryPartsBody::CodecZenohQueryValueZbuf`, into the caller-owned sink: the bytes
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_codec_zenoh_query_value_zbuf<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_value_zbuf::QueryValueZbufSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_codec_zenoh_query_value_zbuf<K: SceSink>(src: &QueryExtEntryEnvelopeParts, body: &super::query_value_zbuf::QueryValueZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_query_value_zbuf(src, body, w)
     }
 
     /// [`Self::encode_codec_zenoh_query_value_zbuf`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_query_value_zbuf<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_value_zbuf::QueryValueZbufSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_query_value_zbuf<K: SceSink>(src: &QueryExtEntryEnvelopeParts, body: &super::query_value_zbuf::QueryValueZbufParts<'_>, w: &mut K) -> Result<(), K::Error> {
         Self::write_codec_zenoh_query_value_zbuf_in(src, body, w, &QueryExtEntryOverrides::default())
     }
 
     /// [`Self::write_codec_zenoh_query_value_zbuf`] with the flags a parent sets in place of the
-    /// ones `src` presents.
+    /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_codec_zenoh_query_value_zbuf_in<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_value_zbuf::QueryValueZbufSource + ?Sized, K: SceSink>(src: &S, body: &B, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_codec_zenoh_query_value_zbuf_in<K: SceSink>(src: &QueryExtEntryEnvelopeParts, body: &super::query_value_zbuf::QueryValueZbufParts<'_>, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
         let _d_header: u8 = 67;
         let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
         if let Some(_o) = over.header_z {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
         ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
-        super::query_value_zbuf::QueryValueZbufWire::write_source(body, w)?;
+        super::query_value_zbuf::QueryValueZbufForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_codec_zenoh_query_value_zbuf`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_codec_zenoh_query_value_zbuf<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_value_zbuf::QueryValueZbufSource + ?Sized>(src: &S, body: &B) -> usize {
+    pub fn count_codec_zenoh_query_value_zbuf(src: &QueryExtEntryEnvelopeParts, body: &super::query_value_zbuf::QueryValueZbufParts<'_>) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_codec_zenoh_query_value_zbuf(src, body, &mut _c);
         _c.len()
     }
 
-    /// Encode what `src` says beside the arm and `body`, the body of
+    /// Encode the fields `src` holds beside the arm and `body`, the body of
     /// the default arm, whose tag and body are the pair `default`, into the caller-owned sink: the bytes
-    /// [`Self::encode_source`] writes for a value that holds that arm,
+    /// [`Self::encode_form`] writes for a value that holds that arm,
     /// written by this arm's entry, which reaches no other arm's codec
     /// (docs/adr/0171).
-    pub fn encode_default<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_ext_body::QueryExtBodySource + ?Sized, K: SceSink>(src: &S, default: QueryExtEntryDefaultArm<&B>, w: &mut K) -> Result<(), K::Error> {
+    pub fn encode_default<K: SceSink>(src: &QueryExtEntryEnvelopeParts, default: QueryExtEntryDefaultArm<&super::query_ext_body::QueryExtBodyParts<'_>>, w: &mut K) -> Result<(), K::Error> {
         Self::write_default(src, default, w)
     }
 
     /// [`Self::encode_default`] without the guard a parent has already made.
     #[doc(hidden)]
-    pub fn write_default<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_ext_body::QueryExtBodySource + ?Sized, K: SceSink>(src: &S, default: QueryExtEntryDefaultArm<&B>, w: &mut K) -> Result<(), K::Error> {
+    pub fn write_default<K: SceSink>(src: &QueryExtEntryEnvelopeParts, default: QueryExtEntryDefaultArm<&super::query_ext_body::QueryExtBodyParts<'_>>, w: &mut K) -> Result<(), K::Error> {
         Self::write_default_in(src, default, w, &QueryExtEntryOverrides::default())
     }
 
     /// [`Self::write_default`] with the flags a parent sets in place of the
-    /// ones `src` presents.
+    /// ones `src` holds.
     #[doc(hidden)]
-    pub fn write_default_in<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_ext_body::QueryExtBodySource + ?Sized, K: SceSink>(src: &S, default: QueryExtEntryDefaultArm<&B>, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
+    pub fn write_default_in<K: SceSink>(src: &QueryExtEntryEnvelopeParts, default: QueryExtEntryDefaultArm<&super::query_ext_body::QueryExtBodyParts<'_>>, w: &mut K, over: &QueryExtEntryOverrides) -> Result<(), K::Error> {
         let (tag, body) = (default.tag(), *default.body());
         let _d_header: u8 = tag.get();
         let mut _c_header: u8 = (src.header() & !0x7F) | _d_header;
@@ -661,35 +822,35 @@ impl QueryExtEntryWire {
             _c_header = (_c_header & !0x80) | (u8::from(_o) << 7);
         }
         ::sce_forge_runtime::cold::put_u8(w, _c_header)?;
-        super::query_ext_body::QueryExtBodyWire::write_source(body, w)?;
+        super::query_ext_body::QueryExtBodyForm::write_form(body, w)?;
         Ok(())
     }
 
     /// The bytes [`Self::write_default`] writes for `src` and `body`,
     /// counted with nothing written.
     #[doc(hidden)]
-    pub fn count_default<S: QueryExtEntryEnvelopeSource + ?Sized, B: super::query_ext_body::QueryExtBodySource + ?Sized>(src: &S, default: QueryExtEntryDefaultArm<&B>) -> usize {
+    pub fn count_default(src: &QueryExtEntryEnvelopeParts, default: QueryExtEntryDefaultArm<&super::query_ext_body::QueryExtBodyParts<'_>>) -> usize {
         let mut _c = ::sce_forge_runtime::codec::CountSink::new();
         let Ok(()) = Self::write_default(src, default, &mut _c);
         _c.len()
     }
 }
 
-impl<S: QueryExtEntrySource + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for QueryExtEntryWire {
+impl<S: QueryExtEntryForm + ?Sized> ::sce_forge_runtime::codec::SourceWrite<S> for QueryExtEntryWire {
     type Error<E> = E;
 
     fn write<K: SceSink>(src: &S, w: &mut K) -> Result<(), K::Error> where CodecError: From<K::Error> {
-        Self::write_source(src, w)
+        <S as QueryExtEntryForm>::write_form(src, w)
     }
 }
 
 #[allow(dead_code)]
 impl QueryExtEntryWire {
-    /// The size of the frame [`Self::encode_source`] writes for `src`, found
+    /// The size of the frame [`Self::encode_form`] writes for `src`, found
     /// with nothing written: the encode refuses no value, so neither does
     /// this. The result writes the frame into a window of exactly that size
     /// and cannot fail.
-    pub fn measure<S: QueryExtEntrySource + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
+    pub fn measure<S: QueryExtEntryForm + ?Sized>(src: &S) -> ::sce_forge_runtime::codec::Measured<'_, Self, S> {
         let Ok(measured) = ::sce_forge_runtime::codec::measure(src);
         measured
     }
@@ -697,9 +858,9 @@ impl QueryExtEntryWire {
     /// Write `src` into `window` in one pass and return the bytes it is, for a
     /// window as large as the caller can spare. On an error the window holds a
     /// prefix to discard; see [`::sce_forge_runtime::codec::write_window`].
-    pub fn write_window<S: QueryExtEntrySource + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
+    pub fn write_window<S: QueryExtEntryForm + ?Sized>(src: &S, window: &mut [u8]) -> Result<usize, CodecError> {
         let mut sink = ::sce_forge_runtime::codec::SliceSink::new(window);
-        Self::write_source(src, &mut sink)?;
+        <S as QueryExtEntryForm>::write_form(src, &mut sink)?;
         Ok(sink.position())
     }
 }
@@ -709,11 +870,67 @@ impl QueryExtEntryWire {
 /// What a read of `QueryExtEntryView` asks of the hook it shows each chain entry to
 /// (docs/adr/0171): a `ChainHook` of the entry of every chain the read reaches, this
 /// codec's and those of every codec it reads. Every type that is all of them is one,
-/// `()` among them.
+/// `()` among them. The view's table shows each entry it reads to the `ChainHook` of
+/// the entry's type, which the trait answers (docs/adr/0180, D4).
 #[allow(dead_code)]
-pub trait QueryExtEntryHook<'f>: super::query_value_zbuf::QueryValueZbufHook<'f> + super::query_ext_body::QueryExtBodyHook<'f> {}
+pub trait QueryExtEntryHook<'f>: super::query_value_zbuf::QueryValueZbufHook<'f> + super::query_ext_body::QueryExtBodyHook<'f> {
+    /// Whether the `ChainHook` of the type of `entry`, an entry the view's table
+    /// reads, judges the entries of a chain by what it admits; `None` for an entry
+    /// of a type no chain the read reaches holds.
+    #[doc(hidden)]
+    fn table_admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> Option<bool> {
+        if let Some(admits) = <Self as super::query_value_zbuf::QueryValueZbufHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        if let Some(admits) = <Self as super::query_ext_body::QueryExtBodyHook<'f>>::table_admits(self, entry) {
+            return Some(admits);
+        }
+        None
+    }
+
+    /// Show `entry`, an entry of the chain `site` the view's table read, to the
+    /// `ChainHook` of its type; `None` for an entry of a type no chain the read
+    /// reaches holds.
+    #[doc(hidden)]
+    fn show_table_entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Option<Result<(), ::sce_forge_runtime::codec::EntryRefused>> {
+        if let Some(shown) = <Self as super::query_value_zbuf::QueryValueZbufHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        if let Some(shown) = <Self as super::query_ext_body::QueryExtBodyHook<'f>>::show_table_entry(self, site, bytes, entry) {
+            return Some(shown);
+        }
+        None
+    }
+}
 
 impl<'f, H: ?Sized> QueryExtEntryHook<'f> for H where H: super::query_value_zbuf::QueryValueZbufHook<'f> + super::query_ext_body::QueryExtBodyHook<'f> {}
+
+/// A `QueryExtEntryHook` as the hook the table of `QueryExtEntryView` shows each chain entry to
+/// (docs/adr/0180, D4): each entry is shown to the `ChainHook` of its type, as the
+/// printed read shows it, and judged by what its chain admits where that hook reads
+/// as a participant.
+#[allow(dead_code)]
+pub struct QueryExtEntryTableHook<'h, H: ?Sized>(pub &'h mut H);
+
+impl<'f, H: ?Sized + QueryExtEntryHook<'f>> ::sce_forge_runtime::table::TableHook<'f> for QueryExtEntryTableHook<'_, H> {
+    fn admits(&self, entry: &'static ::sce_forge_runtime::table::TableKey) -> bool {
+        <H as QueryExtEntryHook<'f>>::table_admits(self.0, entry).unwrap_or(true)
+    }
+
+    fn entry(
+        &mut self,
+        site: ::sce_forge_runtime::codec::ChainSite,
+        bytes: &'f [u8],
+        entry: ::sce_forge_runtime::table::ShownEntry<'_, 'f>,
+    ) -> Result<(), ::sce_forge_runtime::codec::EntryRefused> {
+        <H as QueryExtEntryHook<'f>>::show_table_entry(self.0, site, bytes, entry).unwrap_or(Ok(()))
+    }
+}
 
 /// How a list of `QueryExtEntry` reads its entries when it carries nothing from one
 /// entry to the next: one walk for every such list of every codec.
@@ -773,6 +990,7 @@ impl<'a> Default for QueryExtEntryViewVariant<'a> {
 }
 
 #[allow(dead_code)]
+#[repr(C)]
 #[derive(Default, Debug, Clone, PartialEq)]
 pub struct QueryExtEntryView<'a> {
     pub header: u8,
@@ -901,7 +1119,7 @@ impl<'a> QueryExtEntryView<'a> {
     /// from, so a frame `decode` accepted in a form that is not canonical is
     /// not passed on as it came.
     pub fn encode<S: SceSink>(&self, w: &mut S) -> Result<(), S::Error> {
-        QueryExtEntryWire::encode_source(self, w)
+        QueryExtEntryWire::encode_form(self, w)
     }
 
     /// Heap-backed convenience facade over [`Self::encode`], which refuses no

@@ -9282,7 +9282,7 @@ pub(crate) mod tests {
                         | wz_session_core::wire_const::FLAG_D_N,
                     id: u64::from(ID),
                     keyexpr: crate::datagram_tests::sender_space(0, Some("demo/temp")),
-                    extensions: None,
+                    extensions: Default::default(),
                 },
             ),
             ..Default::default()
@@ -17383,10 +17383,10 @@ pub(crate) mod tests {
             .encode_to_vec()
         };
         let empty_put = || wz_codecs::lent::MsgPut {
-            payload_len: Some(0),
+            payload_len: Some(0).into(),
             extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+                payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
             },
             ..Default::default()
         };
@@ -17431,7 +17431,7 @@ pub(crate) mod tests {
                             | wz_session_core::wire_const::FLAG_D_N,
                         id: 7,
                         keyexpr: literal("demo/kexpr"),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 )),
             ),
@@ -17544,7 +17544,7 @@ pub(crate) mod tests {
                 Some("err"),
                 response(ResponseVariant::CodecZenohErr(wz_codecs::lent::Err {
                     payload_len: 2,
-                    payload: wz_codecs::Bounded::new(b"no" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"no" as &[u8]).unwrap(),
                     ..Default::default()
                 })),
             ),
@@ -17705,8 +17705,8 @@ pub(crate) mod tests {
             Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id,
-                    suffix_len: suffix.map(|s| s.len() as u64),
-                    suffix: suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                    suffix_len: suffix.map(|s| s.len() as u64).into(),
+                    suffix: suffix.map(|s| wz_codecs::Text::try_from(s).unwrap()).into(),
                 }),
             }
         }
@@ -17725,7 +17725,7 @@ pub(crate) mod tests {
                             | wz_session_core::wire_const::FLAG_D_N,
                         id,
                         keyexpr: sender_space(scope, Some(suffix)),
-                        extensions: None,
+                        extensions: Default::default(),
                     },
                 ),
                 ..Default::default()

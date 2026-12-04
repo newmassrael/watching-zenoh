@@ -26,8 +26,6 @@ use alloc::vec::Vec;
 use wz_session_core::byte_cells::{ByteBuf, CellFlag, CountedBuf, CountedByteCells, LentByteCells};
 use wz_session_core::link::{TxSlot, TxSlotGrant, SESSION_TX_SLOTS};
 
-use crate::link_storage::{RxStore, TxStore};
-
 /// The most slots a link lends: what a session needs of it (`SESSION_TX_SLOTS`), and never fewer
 /// than eight.
 pub(crate) const LENT_SLOTS: usize = if SESSION_TX_SLOTS > u8::BITS as usize {
@@ -234,8 +232,9 @@ enum RegionBytes<F: CellFlag> {
     },
 }
 
-/// A link's outbound memory: `count` slots of `stride` bytes, and the book of which are out. One
-/// form for every holder of the bytes ([`RegionBytes`]): the heap ([`Self::heap`]), a buffer of a
+/// A link's outbound memory: `count` slots of `stride` bytes, and the book of which are out with
+/// the session, between a slot's grant and its send or abort ([`SlotBook`]). One form for every
+/// holder of the bytes ([`RegionBytes`]): the heap ([`Self::heap`]), a buffer of a
 /// table cut into slots ([`Self::slotted`], [`Self::whole`]), a pool the session's links share
 /// (`LinkTables::claim`) or the link's own slot under the session's count.
 pub struct TxRegion<F: CellFlag = Cell<bool>> {
@@ -244,6 +243,7 @@ pub struct TxRegion<F: CellFlag = Cell<bool>> {
     stride: usize,
     /// How many slots the bytes hold.
     count: usize,
+    book: SlotBook,
 }
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -255,6 +255,7 @@ impl<F: CellFlag> TxRegion<F> {
             bytes: RegionBytes::Heap((0..len).map(|_| UnsafeCell::new(0)).collect()),
             stride: slot_len,
             count: if slot_len == 0 { 0 } else { slots },
+            book: SlotBook::new(),
         }
     }
 
@@ -264,6 +265,7 @@ impl<F: CellFlag> TxRegion<F> {
             bytes: RegionBytes::Heap(heap_cells(slots.saturating_mul(slot_len))?),
             stride: slot_len,
             count: if slot_len == 0 { 0 } else { slots },
+            book: SlotBook::new(),
         })
     }
 
@@ -296,6 +298,7 @@ impl<F: CellFlag> TxRegion<F> {
             },
             stride: slot_len,
             count: usize::from(slot_len != 0),
+            book: SlotBook::new(),
         })
     }
 }
@@ -309,6 +312,7 @@ impl<F: CellFlag> TxRegion<F> {
             bytes: RegionBytes::Table(buf),
             stride: slot_len,
             count,
+            book: SlotBook::new(),
         }
     }
 
@@ -331,6 +335,7 @@ impl<F: CellFlag> TxRegion<F> {
             },
             stride,
             count: 1,
+            book: SlotBook::new(),
         }
     }
 
@@ -350,15 +355,9 @@ impl<F: CellFlag> TxRegion<F> {
     }
 }
 
-impl<F: CellFlag> TxStore for TxRegion<F> {
-    fn slots(&self) -> usize {
-        self.count
-    }
-
-    fn slot_len(&self) -> usize {
-        self.stride
-    }
-
+impl<F: CellFlag> TxRegion<F> {
+    /// The first byte of slot `slot`: of a pool, the slot the region holds now, null before a
+    /// claim.
     fn slot_base(&self, slot: usize) -> *mut u8 {
         let base = match &self.bytes {
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -376,22 +375,141 @@ impl<F: CellFlag> TxStore for TxRegion<F> {
         base.wrapping_add(slot.saturating_mul(self.stride))
     }
 
-    fn claim(&self, _slot: usize) -> bool {
+    /// Take the memory of a slot for a grant: always there but in a pool the session's links
+    /// share, where `false` is a pool with none free.
+    fn claim(&self) -> bool {
         self.claim_of().is_none_or(PoolClaim::claim)
     }
 
-    fn give_back(&self, _slot: usize) {
+    /// The memory of a slot is not the link's any more: a pooled slot goes back to its pool.
+    fn give_back(&self) {
         if let Some(claim) = self.claim_of() {
             claim.give_back();
         }
     }
 
-    fn claimable(&self) -> bool {
+    /// Whether there is storage to lend.
+    pub fn lends(&self) -> bool {
+        self.count != 0 && self.stride != 0
+    }
+
+    /// The length of every slot, the headroom included.
+    pub fn slot_len(&self) -> usize {
+        self.stride
+    }
+
+    /// How many slots the link lends.
+    pub fn slots(&self) -> usize {
+        self.count.min(LENT_SLOTS)
+    }
+
+    /// Lend a free slot, with `headroom` bytes in front of the frame left to the link; `None` when
+    /// there is no storage, the slot could not hold a byte of frame past the headroom, every slot
+    /// is out (which the lend-only profile counts rather than answering from the heap), or the
+    /// region is a pool's with none free.
+    pub fn acquire(&self, headroom: usize) -> Option<TxSlotGrant> {
+        let free = self.book.free(self.count, self.stride, headroom)?;
+        if !self.claim() {
+            return None;
+        }
+        Some(self.book.lend(free, headroom))
+    }
+
+    /// The first byte of `slot` and its whole length (the headroom is the first part of it).
+    pub fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+        let at = usize::try_from(slot.0).unwrap_or(usize::MAX);
+        (self.slot_base(at), self.stride)
+    }
+
+    /// Take `slot` back without sending it, or once what was sent of it is written: a slot of a
+    /// pool goes back to the pool.
+    pub fn release(&self, slot: TxSlot) {
+        self.book.give_back(slot);
+        self.give_back();
+    }
+
+    /// Whether the slot the link holds may stay held past the call that holds it by the session's
+    /// choice (a batch frame left open for the messages after it): memory of the link's own
+    /// always may; a slot of a pool may while the pool keeps another free for the session's other
+    /// links. A frame the stream took in part keeps its slot whatever this says: what it owes is
+    /// written by the link's steps as the stream takes it, and a link that finds no slot free
+    /// meanwhile is congested ([`Self::claimable`]).
+    pub fn spare(&self) -> bool {
+        self.claim_of().is_none_or(PoolClaim::spare)
+    }
+
+    /// Whether a grant would find a slot's memory now: memory of the link's own always may be
+    /// asked (the book says whether one is out); a pool may, while the link holds its slot or the
+    /// pool has one free.
+    pub fn claimable(&self) -> bool {
         self.claim_of().is_none_or(PoolClaim::claimable)
     }
 
-    fn spare(&self) -> bool {
-        self.claim_of().is_none_or(PoolClaim::spare)
+    /// Take `slot` back for its send, and the bytes `start .. start + len` of it, which the session
+    /// encoded and the link writes. `None` when that range is not inside the slot (the frame is
+    /// dropped as oversize); the slot is back either way.
+    ///
+    /// The bytes are the link's alone until the next grant of this slot, or for a slot of a pool
+    /// until any link of the pool is next granted one: the session's grant of it ended here, and a
+    /// link writes them before it, or any link of its pool, lends anything again.
+    pub fn take(&self, slot: TxSlot, start: usize, len: usize) -> Option<&[u8]> {
+        self.take_prefixed(slot, start, len, &[])
+    }
+
+    /// Seal the frame `start .. start + len` of `slot` for the wire in the slot: `seal` is
+    /// handed the whole slot, the frame's start and its end, writes what goes in front of the
+    /// frame into the headroom or the unit that carries it over the slot, may change the frame's
+    /// bytes, and answers where the bytes to write lie
+    /// ([`crate::stream_link::StreamFraming::seal`]). The answer is where the bytes to write
+    /// are, head included, as a range of the slot; the slot stays out of the pool, held by the
+    /// link until it has written them ([`Self::held`] reads them, [`Self::release`] ends the
+    /// hold). `None` when the frame is not inside the slot or `seal` refuses it, the slot still
+    /// out.
+    pub fn seal(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        seal: impl FnOnce(&mut [u8], usize, usize) -> Option<(usize, usize)>,
+    ) -> Option<(usize, usize)> {
+        let (base, capacity) = self.storage(slot);
+        let end = start.checked_add(len).filter(|&end| end <= capacity)?;
+        // SAFETY: `base` is the first byte of a slot of the region, `capacity` bytes long. The
+        // session handed the slot over, so nothing else reads or writes it while it is sealed,
+        // and the borrow ends with `seal`.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(base, capacity) };
+        seal(bytes, start, end).filter(|&(from, to)| from <= to && to <= capacity)
+    }
+
+    /// The bytes `from .. end` of `slot`, cut to the slot.
+    ///
+    /// # Safety
+    ///
+    /// The slot is held by the link ([`Self::seal`]) and not
+    /// with the session: nothing writes it while the bytes are borrowed.
+    pub unsafe fn held(&self, slot: TxSlot, from: usize, end: usize) -> &[u8] {
+        let (base, capacity) = self.storage(slot);
+        // SAFETY: the caller holds the slot (see above).
+        unsafe { held_bytes(base, capacity, from, end) }
+    }
+
+    /// [`Self::take`], with `prefix` written into the headroom just in front of the frame, and the
+    /// bytes returned starting at it: a stream link's length in front of its batch, so prefix and
+    /// batch leave in one write. `None` too when the headroom is shorter than `prefix`.
+    pub fn take_prefixed(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        prefix: &[u8],
+    ) -> Option<&[u8]> {
+        let (base, capacity) = self.storage(slot);
+        self.release(slot);
+        // SAFETY: `base` is the first byte of a slot of the region, `capacity` bytes long. The
+        // slot was granted to the session alone and has just been taken back by this call, so
+        // nothing else reads or writes the bytes while the link uses them; the prefix is written
+        // into the headroom, which the session left untouched.
+        unsafe { prefixed_bytes(base, capacity, start, len, prefix) }
     }
 }
 
@@ -421,6 +539,9 @@ pub(crate) fn link_shape(slots: usize, slot_len: usize, rx_len: usize) -> (usize
 
 /// Where a region's receive bytes lie and who gives them back.
 enum RxBytes<F: CellFlag> {
+    /// No bytes: the link's socket lends each datagram where it queued it
+    /// (`DatagramSocket::LENT_CAPACITY`), so the link reads none into memory of its own.
+    Absent,
     /// Bytes the link allocated when it opened, freed once, with the region.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     Heap(Vec<u8>),
@@ -469,6 +590,13 @@ impl<F: CellFlag> RxRegion<F> {
 }
 
 impl<F: CellFlag> RxRegion<F> {
+    /// No receive memory, for a link whose socket lends each datagram where it queued it.
+    pub const fn absent() -> Self {
+        Self {
+            bytes: RxBytes::Absent,
+        }
+    }
+
     /// `buf`, a buffer of an image's table, for the link's life.
     pub fn table(buf: ByteBuf<F>) -> Self {
         Self {
@@ -499,6 +627,7 @@ impl<F: CellFlag> RxRegion<F> {
     pub fn holds(&self) -> bool {
         match &self.bytes {
             RxBytes::Pool { held, .. } => held.is_some(),
+            RxBytes::Absent => false,
             _ => true,
         }
     }
@@ -507,6 +636,7 @@ impl<F: CellFlag> RxRegion<F> {
     /// claimed from the pool first when the region holds none.
     fn watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
         match &mut self.bytes {
+            RxBytes::Absent => None,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             RxBytes::Heap(bytes) => Some((bytes.as_mut_slice(), None)),
             RxBytes::Table(buf) => Some((buf.as_mut_slice(), None)),
@@ -529,11 +659,14 @@ impl<F: CellFlag> RxRegion<F> {
     }
 }
 
-impl<F: CellFlag> RxStore for RxRegion<F> {
-    type Count = F::Count;
-
-    fn capacity(&mut self) -> usize {
+/// Where a link receives into, read by the link's receive: its own buffer, which it holds for its
+/// life, or a buffer of its session's pool ([`RxRegion::pooled`]), which it holds only while the
+/// buffer holds something of the link's own.
+impl<F: CellFlag> RxRegion<F> {
+    /// The length of the buffer the link receives into: the largest batch it takes whole.
+    pub fn capacity(&mut self) -> usize {
         match &mut self.bytes {
+            RxBytes::Absent => 0,
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             RxBytes::Heap(bytes) => bytes.len(),
             RxBytes::Table(buf) => buf.raw().1,
@@ -542,28 +675,43 @@ impl<F: CellFlag> RxStore for RxRegion<F> {
         }
     }
 
-    fn bytes(&mut self) -> Option<&mut [u8]> {
+    /// The buffer's bytes, claimed from the pool first when the link holds none; `None` when it
+    /// holds none and the pool has none free, and the link then reads nothing.
+    pub fn bytes(&mut self) -> Option<&mut [u8]> {
         self.watched().map(|(bytes, _)| bytes)
     }
 
-    fn idle(&mut self) {
+    /// The link holds nothing of its own in the buffer any more (no part of a batch, nothing it
+    /// was asked to keep): a pooled buffer goes back to its pool, for any link to read into. What
+    /// the last receive lent may be read until any link of the pool is next asked to receive or be
+    /// serviced, which the session's step holds back while a sample lies in it.
+    pub fn idle(&mut self) {
         if let RxBytes::Pool { held, .. } = &mut self.bytes {
             *held = None;
         }
     }
 
-    fn starved(&self) -> bool {
+    /// Whether the last ask for the bytes found the pool dry and it is dry still: the link has
+    /// input it cannot read until another link's buffer goes back.
+    pub fn starved(&self) -> bool {
         match &self.bytes {
             RxBytes::Pool { pool, starved, .. } => *starved && pool.in_use() >= pool.capacity(),
             _ => false,
         }
     }
 
-    fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
+    /// [`Self::bytes`], with the count of the buffer's holders beside them, read where the link
+    /// writes the bytes: above 1, a payload keeps bytes of the buffer, and the link leaves it
+    /// before it writes below where it has read to ([`Self::leave`]). `None` beside the bytes of
+    /// a buffer no payload can share, the link's own.
+    pub fn bytes_watched(&mut self) -> Option<(&mut [u8], Option<&F::Count>)> {
         self.watched()
     }
 
-    fn leave(&mut self, from: usize, to: usize) -> bool {
+    /// Leave a shared buffer for another of the pool, the bytes `from..to` carried to its front,
+    /// the shared one left to its other holders: `false`, nothing changed, when the pool has no
+    /// other buffer free or the buffer is no pool's, and the link then reads nothing until one is.
+    pub fn leave(&mut self, from: usize, to: usize) -> bool {
         let RxBytes::Pool {
             pool,
             held,
@@ -586,7 +734,9 @@ impl<F: CellFlag> RxStore for RxRegion<F> {
         true
     }
 
-    fn pooled(&self) -> bool {
+    /// Whether the buffer is a pool's, given back when idle: what a link reads to leave out the
+    /// bookkeeping of giving it back for a buffer of its own.
+    pub fn is_pooled(&self) -> bool {
         matches!(self.bytes, RxBytes::Pool { .. })
     }
 }
@@ -673,7 +823,7 @@ mod tests {
             8,
             "the slots are end to end"
         );
-        assert!(region.claim(0) && region.claimable() && region.spare());
+        assert!(region.claim() && region.claimable() && region.spare());
         assert_eq!(lent.in_use(), 1);
         drop(region);
         assert_eq!(lent.in_use(), 0, "the buffer is back with its table");
@@ -716,14 +866,14 @@ mod tests {
         assert_eq!((region.slots(), region.slot_len()), (1, 8));
         assert!(region.slot_base(0).is_null(), "no slot before a claim");
         assert!(region.claimable());
-        assert!(region.claim(0));
+        assert!(region.claim());
         assert!(!region.slot_base(0).is_null());
         assert_eq!(pool.in_use(), 1);
         assert!(
             !region.spare(),
             "the pool has no other slot for the second link"
         );
-        region.give_back(0);
+        region.give_back();
         assert_eq!(pool.in_use(), 0);
         drop(region);
         assert_eq!(places.in_use(), 0, "the place is back with the region");
@@ -737,7 +887,7 @@ mod tests {
         let pool = counted_pool(1);
         let mut first = RxRegion::pooled(pool);
         let mut second = RxRegion::pooled(pool);
-        assert!(first.pooled() && !first.holds());
+        assert!(first.is_pooled() && !first.holds());
         assert_eq!(first.capacity(), 16);
         assert_eq!(pool.in_use(), 0, "a place takes no buffer before a read");
         assert_eq!(first.bytes().map(|bytes| bytes.len()), Some(16));
@@ -757,7 +907,7 @@ mod tests {
         let lent = table(8, 1);
         let mut own = RxRegion::table(lent.claim().expect("a buffer"));
         own.idle();
-        assert!(!own.pooled() && own.holds() && !own.starved());
+        assert!(!own.is_pooled() && own.holds() && !own.starved());
         assert_eq!(own.bytes().map(|bytes| bytes.len()), Some(8));
         assert_eq!(
             lent.in_use(),
@@ -808,7 +958,7 @@ mod tests {
     fn a_heap_regions_buffer_is_its_own() {
         let mut region = RxRegion::<Cell<bool>>::try_heap(12).expect("allocated");
         assert_eq!(region.capacity(), 12);
-        assert!(!region.pooled() && region.holds());
+        assert!(!region.is_pooled() && region.holds());
         assert_eq!(
             region.bytes().map(|bytes| bytes.to_vec()),
             Some(std::vec![0u8; 12])

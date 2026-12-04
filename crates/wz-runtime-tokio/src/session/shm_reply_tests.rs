@@ -146,10 +146,10 @@ fn a_reply_that_is_a_chunk_reaches_a_requester_of_the_same_session_as_the_chunk(
         .query(
             KEY,
             QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-            move |reply: &dyn ReplyView| {
+            move |reply: &ReplyRef<'_>| {
                 seen.lock().unwrap().push(
                     reply
-                        .payload_shared()
+                        .payload_shared
                         .is_some_and(|bytes| bytes.is_shared_memory()),
                 );
             },

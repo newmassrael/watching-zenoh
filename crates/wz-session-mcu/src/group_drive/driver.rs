@@ -32,19 +32,16 @@
 //! the group's holder placed beside the transmit state (`GroupSender`, the heap profile's, whose
 //! senders write from any task), or the transport its holder lends it for the length of a call
 //! ([`LentPort`], every profile's, whose one holder steps the group and sends from inside its
-//! step). Its slots are a store of the heap (`TxRegion`) or of fixed size ([`FixedTx`]).
+//! step). Its slots are its own ([`GroupSlots`]), on the heap or by value in the driver.
 
 use core::cell::{Cell, UnsafeCell};
 use core::ptr::NonNull;
 
 use wz_runtime_coop::group_transport::{GroupSend, GroupTransport};
-#[cfg(all(
-    feature = "alloc",
-    not(feature = "session-slot"),
-    feature = "codec-push"
-))]
-use wz_runtime_coop::link_storage::TxRegion;
-use wz_runtime_coop::link_storage::{copied_send, TxLender, TxStore};
+#[cfg(feature = "multicast-send-hold")]
+use wz_runtime_coop::link_region::held_bytes;
+use wz_runtime_coop::link_region::{prefixed_bytes, SlotBook};
+use wz_runtime_coop::link_storage::copied_send;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::owned_session::TypedHold;
 #[cfg(not(feature = "session-slot"))]
@@ -52,10 +49,10 @@ use wz_runtime_coop::session_drive::DynSink;
 use wz_runtime_coop::session_drive::SessionDatagramLink;
 #[cfg(not(feature = "session-slot"))]
 use wz_runtime_coop::sync::LockKind;
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::byte_cells::zeroed_bytes;
 #[cfg(feature = "multicast-send-hold")]
 use wz_session_core::inbound::{frame_lane, FrameLane};
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant, SESSION_TX_SLOTS,
 };
@@ -73,8 +70,8 @@ use wz_session_core::session_slot::SlotSink;
 use super::GroupSender;
 use super::GroupTxPace;
 
-/// The slots a store of the heap lends: what a session needs of its link, and with the hold one
-/// more, which the frame the socket refused keeps out.
+/// The slots a group's driver holds on the heap: what a session needs of its link, and with the
+/// hold one more, which the frame the socket refused keeps out.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(super) const HEAP_SLOTS: usize = if cfg!(feature = "multicast-send-hold") {
     SESSION_TX_SLOTS.saturating_add(1)
@@ -106,43 +103,132 @@ const FIXED_SLOTS: usize = (if cfg!(feature = "transport-batching") {
     0
 });
 
-/// The bytes a store of fixed size holds.
+/// The bytes a group's slots of fixed size lie in.
 pub const FIXED_TX_BYTES: usize = FIXED_DATAGRAM_BYTES * FIXED_SLOTS;
 
-/// A group's outbound storage of fixed size: the datagrams of [`FIXED_TX_BYTES`], cut into slots
-/// of the group's batch, held to [`FIXED_DATAGRAM_BYTES`]. What a driver encodes its frames into
-/// where no heap is asked for them, by value in the driver and so wherever the driver is placed.
-pub struct FixedTx {
-    bytes: UnsafeCell<[u8; FIXED_TX_BYTES]>,
+/// Bytes a group's slots lie in on the heap, allocated once with its driver.
+#[cfg(feature = "alloc")]
+pub type HeapBytes = alloc::boxed::Box<[UnsafeCell<u8>]>;
+
+/// Bytes of [`FIXED_TX_BYTES`] a group's slots lie in, by value in the driver and so wherever the
+/// driver is placed: what a driver encodes its frames into where no heap is asked for them.
+pub type FixedBytes = [UnsafeCell<u8>; FIXED_TX_BYTES];
+
+/// A group's outbound storage: slots of the group's batch in the bytes `B` holds, on the heap
+/// ([`HeapBytes`]) or by value ([`FixedBytes`]), and the book of which are out with the session.
+/// The group's own, as a link's slots are its link's: the book and a slot's bytes are the bodies
+/// every link lends by (`wz_runtime_coop::link_region`), and the group adds where its bytes lie.
+pub struct GroupSlots<B> {
+    bytes: B,
+    /// The length of every slot.
     slot_len: usize,
+    book: SlotBook,
 }
 
-impl FixedTx {
-    /// The store of slots of `batch` bytes, held to [`FIXED_DATAGRAM_BYTES`].
-    pub fn new(batch: usize) -> Self {
+impl GroupSlots<FixedBytes> {
+    /// The slots of `batch` bytes, held to [`FIXED_DATAGRAM_BYTES`].
+    pub fn fixed(batch: usize) -> Self {
         Self {
-            bytes: UnsafeCell::new([0; FIXED_TX_BYTES]),
+            bytes: [const { UnsafeCell::new(0) }; FIXED_TX_BYTES],
             slot_len: batch.min(FIXED_DATAGRAM_BYTES),
+            book: SlotBook::new(),
         }
     }
 }
 
-impl TxStore for FixedTx {
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl GroupSlots<HeapBytes> {
+    /// `slots` slots of `slot_len` bytes on the heap, or `None` when the heap has no room for
+    /// them.
+    pub fn try_heap(slots: usize, slot_len: usize) -> Option<Self> {
+        let bytes = zeroed_bytes(slots.saturating_mul(slot_len))?.into_boxed_slice();
+        // SAFETY: `UnsafeCell<u8>` has the layout of `u8`, so the allocation is one of as many
+        // cells, which the box drops as it was allocated.
+        let bytes = unsafe { HeapBytes::from_raw(alloc::boxed::Box::into_raw(bytes) as *mut _) };
+        Some(Self {
+            bytes,
+            slot_len,
+            book: SlotBook::new(),
+        })
+    }
+
+    /// [`Self::try_heap`], ending the program as the allocator does when the heap has no room.
+    #[cfg(feature = "codec-push")]
+    pub fn heap(slots: usize, slot_len: usize) -> Self {
+        Self {
+            bytes: (0..slots.saturating_mul(slot_len))
+                .map(|_| UnsafeCell::new(0))
+                .collect(),
+            slot_len,
+            book: SlotBook::new(),
+        }
+    }
+}
+
+impl<B: AsRef<[UnsafeCell<u8>]>> GroupSlots<B> {
+    /// How many whole slots the bytes hold.
     fn slots(&self) -> usize {
-        FIXED_TX_BYTES.checked_div(self.slot_len).unwrap_or(0)
-    }
-
-    fn slot_len(&self) -> usize {
-        self.slot_len
-    }
-
-    fn slot_base(&self, slot: usize) -> *mut u8 {
-        // A pointer into the cell may be written through; the lender hands each slot to one
-        // holder at a time.
         self.bytes
-            .get()
+            .as_ref()
+            .len()
+            .checked_div(self.slot_len)
+            .unwrap_or(0)
+    }
+
+    /// The first byte of slot `slot`.
+    fn slot_base(&self, slot: usize) -> *mut u8 {
+        // A pointer to a cell may be written through; the book hands each slot to one holder at a
+        // time.
+        self.bytes
+            .as_ref()
+            .as_ptr()
             .cast::<u8>()
+            .cast_mut()
             .wrapping_add(slot.saturating_mul(self.slot_len))
+    }
+
+    /// Lend a free slot, the frame at its front: the socket writes the datagram's headers itself.
+    /// `None` when every slot is out or there is none.
+    fn acquire(&self) -> Option<TxSlotGrant> {
+        let free = self.book.free(self.slots(), self.slot_len, 0)?;
+        Some(self.book.lend(free, 0))
+    }
+
+    /// The first byte of `slot` and its length.
+    fn storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+        let at = usize::try_from(slot.0).unwrap_or(usize::MAX);
+        (self.slot_base(at), self.slot_len)
+    }
+
+    /// Take `slot` back, unsent or once its frame is written.
+    fn release(&self, slot: TxSlot) {
+        self.book.give_back(slot);
+    }
+
+    /// Take `slot` back for its send, and the frame `start .. start + len` of it: `None` when
+    /// that is not inside the slot, the slot back either way. The bytes are the driver's until
+    /// the slot is next lent, which no send does while it writes them.
+    fn take(&self, slot: TxSlot, start: usize, len: usize) -> Option<&[u8]> {
+        let (base, capacity) = self.storage(slot);
+        self.release(slot);
+        // SAFETY: `base` is the first byte of a slot `capacity` bytes long, which the session
+        // handed over and this call took back, so nothing else writes it while the frame is read.
+        unsafe { prefixed_bytes(base, capacity, start, len, &[]) }
+    }
+
+    /// The frame `start .. start + len` of `slot`, which stays out: `None` when that is not
+    /// inside the slot.
+    ///
+    /// # Safety
+    ///
+    /// The driver holds the slot, handed over by the session and not released: nothing writes it
+    /// while the bytes are borrowed.
+    #[cfg(feature = "multicast-send-hold")]
+    unsafe fn held(&self, slot: TxSlot, start: usize, len: usize) -> Option<&[u8]> {
+        let (base, capacity) = self.storage(slot);
+        let end = start.checked_add(len).filter(|&end| end <= capacity)?;
+        // SAFETY: the caller holds the slot (see above), and `start .. end` is inside it.
+        Some(unsafe { held_bytes(base, capacity, start, end) })
     }
 }
 
@@ -256,13 +342,16 @@ struct Held {
 /// What a group's step and its JOIN read of the driver its sends leave by, past the walk: the
 /// frames a full socket has not taken, which the step offers again before anything else of the
 /// group and whose numbers the JOIN advertises in place of the next, and the frames a send the
-/// stack failed lost. Without `multicast-send-hold` nothing is held, and the answers say so.
+/// stack failed lost. Without `multicast-send-hold` the driver has no hold, so the trait asks
+/// nothing of one: a full socket is waited on, as zenoh-pico's group send blocks on its socket.
 pub trait HeldFrame {
     /// Whether a frame the socket refused is held.
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool;
 
     /// Offer the held frames to the socket again, the first first, without waiting: whether one is
     /// still refused. A frame the socket took, or lost, is let go.
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool;
 
     /// How many frames a send the stack failed lost since the driver was made.
@@ -281,12 +370,12 @@ pub trait HeldFrame {
 }
 
 /// A group's socket as a link driver: the port it reaches the socket by (`L`), the host's wait
-/// for the socket's room (`P`), and the slots of `S` its frames are encoded into, each a batch of
-/// the group.
-pub struct GroupLinkDriver<L, P, S: TxStore> {
+/// for the socket's room (`P`), and the slots in the bytes `B` holds its frames are encoded into,
+/// each a batch of the group.
+pub struct GroupLinkDriver<L, P, B> {
     port: L,
     pace: P,
-    tx: TxLender<S>,
+    tx: GroupSlots<B>,
     /// How many frames a send the stack failed lost.
     lost: Cell<u32>,
     /// Whether the frame handed over next may wait for the socket: what the last ask for room
@@ -301,14 +390,14 @@ pub struct GroupLinkDriver<L, P, S: TxStore> {
     held: core::cell::RefCell<heapless::Deque<Held, HELD_MOST>>,
 }
 
-/// The driver of a group whose face shares its transport, on the heap: what the group's stage
-/// sends through (`super::GroupTxStage::joined`).
+/// The driver of a group whose face shares its transport, on the heap: what the group's transmit
+/// state sends through (`super::GroupTxCore::hold_driver`).
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
     feature = "codec-push"
 ))]
-pub type GroupDriver<T, P> = GroupLinkDriver<GroupSender<T>, P, TxRegion>;
+pub type GroupDriver<T, P> = GroupLinkDriver<GroupSender<T>, P, HeapBytes>;
 
 #[cfg(all(
     feature = "alloc",
@@ -319,18 +408,18 @@ impl<T: GroupTransport, P: GroupTxPace> GroupDriver<T, P> {
     /// The driver that sends through `link`, whose frames are at most `batch` bytes, waiting on
     /// the socket's room with `pace`.
     pub fn new(link: GroupSender<T>, pace: P, batch: usize) -> Self {
-        Self::over(link, pace, TxRegion::heap(HEAP_SLOTS, batch))
+        Self::over(link, pace, GroupSlots::heap(HEAP_SLOTS, batch))
     }
 }
 
-impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
+impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> GroupLinkDriver<L, P, B> {
     /// The driver that reaches the socket by `port`, waits on its room with `pace` and encodes
-    /// its frames into the slots of `store`.
-    pub fn over(port: L, pace: P, store: S) -> Self {
+    /// its frames into `slots`.
+    pub fn over(port: L, pace: P, slots: GroupSlots<B>) -> Self {
         Self {
             port,
             pace,
-            tx: TxLender::new(store),
+            tx: slots,
             lost: Cell::new(0),
             may_wait: Cell::new(true),
             #[cfg(feature = "multicast-send-hold")]
@@ -387,11 +476,9 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
     /// The bytes of the held frame `held`, where they were written.
     #[cfg(feature = "multicast-send-hold")]
     fn held_bytes(&self, held: Held) -> &[u8] {
-        let (base, _) = self.tx.storage(held.slot);
         // SAFETY: a held slot was handed over by the session and is the driver's until it is
-        // released when its frame leaves; `start .. start + len` was found inside it when it was
-        // held.
-        unsafe { core::slice::from_raw_parts(base.wrapping_add(held.start), held.len) }
+        // released when its frame leaves.
+        unsafe { self.tx.held(held.slot, held.start, held.len) }.unwrap_or_default()
     }
 
     /// Keep `held` behind the frames held before it: the frame is the link's, answered sent. One
@@ -458,24 +545,19 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
     #[cfg(feature = "multicast-send-hold")]
     fn send_holding(&self, slot: TxSlot, start: usize, len: usize) -> LinkSendOutcome {
         let behind = self.offer_again();
-        let Some((start, end)) = self.tx.seal(slot, start, len, |_, start| Some(start)) else {
+        // SAFETY: the session handed the slot over, so the driver alone holds it until it is
+        // released.
+        let Some(frame) = (unsafe { self.tx.held(slot, start, len) }) else {
             self.tx.release(slot);
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         };
-        let held = Held {
-            slot,
-            start,
-            len: end.saturating_sub(start),
-        };
+        let held = Held { slot, start, len };
         // A frame handed over while others are held is one the walk asked no room for (a cut
         // chain's drop marker, a window's flush): it follows them in its slot, in the order it
         // came, since dropping the marker would leave a member waiting on a chain that never ends.
         if behind {
             return self.hold(held);
         }
-        // SAFETY: the session handed the slot over, so the driver alone holds it until it is
-        // released, and `seal` found `start .. end` inside it.
-        let frame = unsafe { self.tx.held(slot, start, end) };
         match self.offer(frame) {
             Some(GroupSend::Full) => self.hold(held),
             sent => {
@@ -511,27 +593,17 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> GroupLinkDriver<L, P, S> {
     }
 }
 
-impl<L: GroupPort, P: GroupTxPace, S: TxStore> HeldFrame for GroupLinkDriver<L, P, S> {
+impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> HeldFrame
+    for GroupLinkDriver<L, P, B>
+{
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        {
-            !self.held.borrow().is_empty()
-        }
-        #[cfg(not(feature = "multicast-send-hold"))]
-        {
-            false
-        }
+        !self.held.borrow().is_empty()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        {
-            self.offer_again()
-        }
-        #[cfg(not(feature = "multicast-send-hold"))]
-        {
-            false
-        }
+        self.offer_again()
     }
 
     fn lost(&self) -> u32 {
@@ -561,10 +633,12 @@ where
     D: ?Sized + DynSink,
     K: LockKind,
 {
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
         (**self).holds()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
         (**self).offer_held()
     }
@@ -587,10 +661,12 @@ where
 // out (`wz_session_core::session_slot::DriverSlot`).
 #[cfg(feature = "session-slot")]
 impl<X: HeldFrame + BoxedLinkDriver + ?Sized + 'static> HeldFrame for SlotSink<X> {
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
         self.driver().holds()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
         self.driver().offer_held()
     }
@@ -609,16 +685,17 @@ impl<X: HeldFrame + BoxedLinkDriver + ?Sized + 'static> HeldFrame for SlotSink<X
     }
 }
 
-impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriver<L, P, S> {
+impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> BoxedLinkDriver
+    for GroupLinkDriver<L, P, B>
+{
     // Bytes built apart (a transport message, a frame of a build that lends no slot) are copied
     // into a slot and sent as one, so the socket has one sender.
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         copied_send(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The socket writes the datagram's headers itself, so a frame starts at its slot's front.
     fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-        self.tx.acquire(0)
+        self.tx.acquire()
     }
 
     fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
@@ -664,15 +741,10 @@ impl<L: GroupPort, P: GroupTxPace, S: TxStore> BoxedLinkDriver for GroupLinkDriv
 // The driver is the send half of a group's link alone: what the group receives its pump reads from
 // the transport, never through the driver, so as a link of the session's set it holds no input and
 // its service does nothing.
-impl<L: GroupPort, P: GroupTxPace, S: TxStore> SessionDatagramLink for GroupLinkDriver<L, P, S> {
+impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> SessionDatagramLink
+    for GroupLinkDriver<L, P, B>
+{
     fn service(&self) {}
-
-    // The copying receive is the heap profile's; a build with no allocator answers the lending
-    // receive alone.
-    #[cfg(feature = "alloc")]
-    fn try_recv(&self) -> Option<RxFrame> {
-        None
-    }
 
     fn recv_with(&self, _f: &mut dyn FnMut(&[u8])) -> bool {
         false
@@ -831,7 +903,6 @@ mod tests {
 
         let (driver, wire) = driver(1, true);
         driver.service();
-        assert!(driver.try_recv().is_none());
         assert!(!driver.recv_with(&mut |_| panic!("the driver lent a datagram")));
         assert!(!driver.holds_input());
         assert!(wire.borrow().seen.is_empty(), "a service sends nothing");
@@ -879,6 +950,7 @@ mod tests {
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
         );
         assert_eq!(driver.lost(), 1);
+        #[cfg(feature = "multicast-send-hold")]
         assert!(!driver.holds(), "a lost frame is not held");
         wire.borrow_mut().fail = false;
         assert_eq!(
@@ -1153,13 +1225,13 @@ mod lent_tests {
     use core::net::SocketAddr;
 
     use wz_runtime_coop::group_transport::GroupTransport;
-    use wz_runtime_coop::link_storage::TxStore;
-    use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+    use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot};
     use wz_session_core::reliability::Reliability;
 
     use super::super::GroupTxPace;
     use super::{
-        FixedTx, GroupLinkDriver, LentPort, FIXED_DATAGRAM_BYTES, FIXED_SLOTS, FIXED_TX_BYTES,
+        FixedBytes, GroupLinkDriver, GroupSlots, LentPort, FIXED_DATAGRAM_BYTES, FIXED_SLOTS,
+        FIXED_TX_BYTES,
     };
 
     /// What the socket took, in order.
@@ -1210,8 +1282,8 @@ mod lent_tests {
     }
 
     /// A driver whose port is lent, over a store of fixed size: no heap is asked for it.
-    fn driver() -> GroupLinkDriver<LentPort, Still, FixedTx> {
-        GroupLinkDriver::over(LentPort::new(), Still, FixedTx::new(64))
+    fn driver() -> GroupLinkDriver<LentPort, Still, FixedBytes> {
+        GroupLinkDriver::over(LentPort::new(), Still, GroupSlots::fixed(64))
     }
 
     /// A frame handed over while the transport is lent leaves on it as it was written; one handed
@@ -1268,14 +1340,52 @@ mod lent_tests {
     /// by a slot longer than a datagram, or slots that overrun the store.
     #[test]
     fn a_fixed_store_cuts_slots_of_the_batch_held_to_a_datagram() {
-        let small = FixedTx::new(64);
-        assert_eq!((small.slot_len(), small.slots()), (64, FIXED_TX_BYTES / 64));
-        let large = FixedTx::new(9_000);
+        let small = GroupSlots::fixed(64);
+        assert_eq!((small.slot_len, small.slots()), (64, FIXED_TX_BYTES / 64));
+        let large = GroupSlots::fixed(9_000);
         assert_eq!(
-            (large.slot_len(), large.slots()),
+            (large.slot_len, large.slots()),
             (FIXED_DATAGRAM_BYTES, FIXED_SLOTS)
         );
         let last = large.slot_base(large.slots() - 1) as usize;
-        assert!(last + large.slot_len() <= large.slot_base(0) as usize + FIXED_TX_BYTES);
+        assert!(last + large.slot_len <= large.slot_base(0) as usize + FIXED_TX_BYTES);
+    }
+
+    /// A group lends each of its slots once until it is back, the one given back lent again
+    /// first, each slot a batch past the one before; a batch of no bytes lends none. Turned red
+    /// by a book that lends a slot twice, slots counted past the bytes (`GroupSlots::slots`), or
+    /// slots that overlap.
+    #[test]
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn a_group_lends_each_slot_once_until_it_is_back() {
+        let slots = GroupSlots::try_heap(3, 32).unwrap();
+        let lent: Vec<TxSlot> = (0..3).map(|_| slots.acquire().unwrap().slot).collect();
+        assert_eq!(lent, [TxSlot(0), TxSlot(1), TxSlot(2)]);
+        assert!(slots.acquire().is_none(), "every slot is out");
+        slots.release(TxSlot(1));
+        let again = slots.acquire().unwrap();
+        assert_eq!((again.slot, again.headroom), (TxSlot(1), 0));
+        let (first, len) = slots.storage(TxSlot(0));
+        let (second, _) = slots.storage(TxSlot(1));
+        assert_eq!((second as usize - first as usize, len), (32, 32));
+        assert!(GroupSlots::try_heap(3, 0).unwrap().acquire().is_none());
+        assert!(GroupSlots::fixed(0).acquire().is_none());
+    }
+
+    /// A frame taken for its send is the slot's bytes when it lies inside the slot and `None`
+    /// past it, the slot back either way. Turned red by a take that keeps the slot out when it
+    /// refuses the frame, or one that reads past the slot.
+    #[test]
+    fn a_take_past_the_slot_is_refused_and_gives_the_slot_back() {
+        let slots = GroupSlots::fixed(8);
+        let grant = slots.acquire().unwrap();
+        let (base, len) = slots.storage(grant.slot);
+        // SAFETY: the slot is lent here and `len` bytes long.
+        unsafe { base.write_bytes(7, len) };
+        assert!(slots.take(grant.slot, 4, 8).is_none());
+        let grant = slots.acquire().unwrap();
+        assert_eq!(grant.slot, TxSlot(0), "the refused take gave its slot back");
+        assert_eq!(slots.take(grant.slot, 2, 6), Some(&[7u8; 6][..]));
+        assert_eq!(slots.acquire().unwrap().slot, TxSlot(0));
     }
 }

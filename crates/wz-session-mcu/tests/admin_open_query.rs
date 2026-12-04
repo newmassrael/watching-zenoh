@@ -205,11 +205,12 @@ fn ask<O: InBand>(opener: &'static O, key: &str) -> (Vec<(String, String)>, usiz
     let mut asking = QueryPeer::default();
     asking.set_requester(Some(COMMANDER));
     let (_, allocations) = allocations_during(|| {
+        let peers = peers.views_mut();
         asking.dispatch_messages(
             &mut registry,
             &messages,
-            peers.subscribers.mapping_spaces(),
-            &mut peers.replies,
+            peers.subscribers.shared().mapping_spaces(),
+            peers.replies,
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });

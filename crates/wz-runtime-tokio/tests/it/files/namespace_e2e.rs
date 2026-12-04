@@ -124,12 +124,11 @@ async fn run_pubsub(
         observer
             .subscribe(sub_ke, move |sample| {
                 assert_eq!(
-                    sample.keyexpr(),
-                    sub_ke,
+                    sample.keyexpr, sub_ke,
                     "delivery carries the RELATIVE (namespace-stripped) keyexpr"
                 );
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "payload survives the round-trip"
                 );

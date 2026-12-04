@@ -90,7 +90,8 @@ pub fn publisher_adv_ke(
 /// [`KE_ADV_SUB`], and `eid` the `<eid>` chunk, `None` for [`KE_ADV_UHLC`] in its place. The zid and
 /// the id are written into the key itself, with no text made for either, as zenoh-pico appends
 /// each chunk to the key it builds (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
-/// `snprintf(buffer, sizeof(buffer), "%u", eid);`); one body for both declarations.
+/// `snprintf(buffer, sizeof(buffer), "%u", eid);`); one body for both declarations. The zid is in
+/// zenoh's text: this is the key of the hosts that hand zenoh's contract.
 pub fn entity_adv_ke(
     base: &str,
     kind: &str,
@@ -283,14 +284,16 @@ pub fn adv_ke_is_outbound_safe(ke: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use wz_session_core::text_out::FixedText;
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     use wz_session_core::zid_hex::zid_to_zenoh_hex;
 
     use super::{
-        adv_ke_is_outbound_safe, entity_adv_ke, history_get_ke, publisher_adv_ke,
-        publisher_detection_ke, recovery_get_ke, subscriber_adv_ke, write_entity_adv_ke,
-        write_history_get_ke, write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
-        KE_ADV_SUB, KE_ADV_UHLC,
+        adv_ke_is_outbound_safe, history_get_ke, publisher_adv_ke, publisher_detection_ke,
+        recovery_get_ke, subscriber_adv_ke, write_entity_adv_ke, write_history_get_ke,
+        write_publisher_detection_ke, write_recovery_get_ke, KE_ADV_PUB,
     };
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+    use super::{entity_adv_ke, KE_ADV_SUB, KE_ADV_UHLC};
     use crate::advanced_contract::AdvancedContract;
 
     /// An entity's key written from its zid's bytes and its id is the text the hex spellings
@@ -298,6 +301,7 @@ mod tests {
     /// metadata, for a zid whose hex drops a leading zero and one that keeps every digit. Turned
     /// red by a chunk written in another order, an id written other than in decimal, or a zid
     /// written other than as zenoh's hex.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     #[test]
     fn an_entitys_key_written_from_its_bytes_is_the_hex_spellings() {
         for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
@@ -353,14 +357,6 @@ mod tests {
     /// text cut short.
     #[test]
     fn the_written_get_keys_are_the_owned_ones() {
-        for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
-            let mut written: FixedText<128> = FixedText::new();
-            write_recovery_get_ke(&mut written, AdvancedContract::Zenoh, "demo/data", zid, 7);
-            assert_eq!(
-                written.finish(),
-                Ok(recovery_get_ke("demo/data", &zid_to_zenoh_hex(zid), 7).as_str())
-            );
-        }
         let mut written: FixedText<128> = FixedText::new();
         write_history_get_ke(&mut written, "demo/**");
         assert_eq!(written.finish(), Ok(history_get_ke("demo/**").as_str()));
@@ -389,38 +385,65 @@ mod tests {
         assert!(short.finish().is_err(), "a key past the buffer is refused");
     }
 
-    /// Under zenoh-pico's contract every key a door writes spells the zid as zenoh-pico does, 32
-    /// digits with the leading zeros, and under zenoh's as zenoh does. Turned red by a writer that
-    /// takes zenoh's text whatever the contract.
+    /// A recovery get's key under zenoh's contract is the owned one, its zid in zenoh's text,
+    /// for a zid whose hex drops a leading zero and for one that keeps every digit. Turned red
+    /// by the written key differing from the owned one.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
     #[test]
-    fn each_contract_writes_the_zid_in_its_own_text() {
-        let zid = [0x02];
-        let wide = "00000000000000000000000000000002";
-        for (contract, text) in [
-            (AdvancedContract::Zenoh, "2"),
-            (AdvancedContract::ZenohPico, wide),
-        ] {
+    fn a_written_recovery_key_under_zenohs_contract_is_the_owned_one() {
+        for zid in [&[0x02][..], &[0xAB, 0xCD, 0xEF, 0x01][..]] {
             let mut written: FixedText<128> = FixedText::new();
-            write_entity_adv_ke(
-                &mut written,
-                contract,
-                "demo",
-                KE_ADV_PUB,
-                &zid,
-                Some(7),
-                None,
-            );
+            write_recovery_get_ke(&mut written, AdvancedContract::Zenoh, "demo/data", zid, 7);
             assert_eq!(
                 written.finish(),
-                Ok(publisher_adv_ke("demo", text, "7", None).as_str())
-            );
-            let mut written: FixedText<128> = FixedText::new();
-            write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
-            assert_eq!(
-                written.finish(),
-                Ok(recovery_get_ke("demo", text, 7).as_str())
+                Ok(recovery_get_ke("demo/data", &zid_to_zenoh_hex(zid), 7).as_str())
             );
         }
+    }
+
+    /// Every key a door of `contract` writes for the zid `[0x02]` spells it `text`.
+    fn keys_spell_the_zid(contract: AdvancedContract, text: &str) {
+        let zid = [0x02];
+        let mut written: FixedText<128> = FixedText::new();
+        write_entity_adv_ke(
+            &mut written,
+            contract,
+            "demo",
+            KE_ADV_PUB,
+            &zid,
+            Some(7),
+            None,
+        );
+        assert_eq!(
+            written.finish(),
+            Ok(publisher_adv_ke("demo", text, "7", None).as_str())
+        );
+        let mut written: FixedText<128> = FixedText::new();
+        write_recovery_get_ke(&mut written, contract, "demo", &zid, 7);
+        assert_eq!(
+            written.finish(),
+            Ok(recovery_get_ke("demo", text, 7).as_str())
+        );
+    }
+
+    /// Under zenoh's contract every key a door writes spells the zid as zenoh does, its leading
+    /// zeros left out. Turned red by a writer that takes zenoh-pico's text for zenoh's contract.
+    #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+    #[test]
+    fn zenohs_keys_spell_the_zid_in_zenohs_text() {
+        keys_spell_the_zid(AdvancedContract::Zenoh, "2");
+    }
+
+    /// Under zenoh-pico's contract every key a door writes spells the zid as zenoh-pico does, 32
+    /// digits with the leading zeros. Turned red by a writer that takes zenoh's text whatever the
+    /// contract.
+    #[cfg(any(feature = "contract-zenoh-pico", not(feature = "contract-zenoh")))]
+    #[test]
+    fn zenoh_picos_keys_spell_the_zid_in_32_digits() {
+        keys_spell_the_zid(
+            AdvancedContract::ZenohPico,
+            "00000000000000000000000000000002",
+        );
     }
 
     /// R311y544 — this test used to assert the OPPOSITE, and pinned the

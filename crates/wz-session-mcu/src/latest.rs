@@ -36,7 +36,7 @@ use core::cell::{Cell, UnsafeCell};
 
 use wz_session_core::caps;
 use wz_session_core::sample_kind::SampleKind;
-use wz_session_core::sink::{SampleSink, SampleView};
+use wz_session_core::sink::{SampleRef, SampleSink};
 
 /// The bytes a cell keeps a key in, `MAX_KEYEXPR_BYTES` of them as the build sizes it. A key is
 /// refused by what this storage holds: the cell is the node's, not a table of a session.
@@ -248,13 +248,13 @@ impl LatestSink {
 }
 
 impl SampleSink for LatestSink {
-    fn deliver(&mut self, sample: &dyn SampleView) {
+    fn deliver(&mut self, sample: &SampleRef<'_>) {
         self.slots.put(
             self.index,
             self.capacity,
-            sample.keyexpr(),
-            sample.payload(),
-            sample.kind(),
+            sample.keyexpr,
+            sample.payload,
+            sample.kind,
         );
     }
 }
@@ -335,15 +335,9 @@ mod tests {
     use alloc::{format, vec};
     use wz_session_core::caps::MAX_KEYEXPR_BYTES;
     use wz_session_core::reliability::Reliability;
-    use wz_session_core::sink::BorrowedSample;
 
-    fn sample<'a>(key: &'a str, payload: &'a [u8], kind: SampleKind) -> BorrowedSample<'a> {
-        BorrowedSample {
-            keyexpr: key,
-            payload,
-            kind,
-            reliability: Reliability::Reliable,
-        }
+    fn sample<'a>(key: &'a str, payload: &'a [u8], kind: SampleKind) -> SampleRef<'a> {
+        SampleRef::new(key, payload, kind, Reliability::Reliable)
     }
 
     fn slots() -> &'static LatestCells<2, 8> {

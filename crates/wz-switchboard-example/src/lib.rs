@@ -418,7 +418,7 @@ mod ap_dynamic_tests {
     use sce_rust_runtime::Engine;
     use wz_session_core::reliability::Reliability;
     use wz_session_core::sample_kind::SampleKind;
-    use wz_session_core::sink::BorrowedSample;
+    use wz_session_core::sink::SampleRef;
     use wz_session_core::switchboard::SwitchboardRegistry;
 
     // Encode a temp_payload frame the way a real publisher would (celsius u16 +
@@ -459,13 +459,8 @@ mod ap_dynamic_tests {
         board
     }
 
-    fn put_sample<'a>(keyexpr: &'a str, payload: &'a [u8]) -> BorrowedSample<'a> {
-        BorrowedSample {
-            keyexpr,
-            payload,
-            kind: SampleKind::Put,
-            reliability: Reliability::Reliable,
-        }
+    fn put_sample<'a>(keyexpr: &'a str, payload: &'a [u8]) -> SampleRef<'a> {
+        SampleRef::new(keyexpr, payload, SampleKind::Put, Reliability::Reliable)
     }
 
     #[test]

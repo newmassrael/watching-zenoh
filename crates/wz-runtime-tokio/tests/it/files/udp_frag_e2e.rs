@@ -154,9 +154,9 @@ async fn wz_to_wz_over_udp_fragments_and_reassembles_oversize_put() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the reassembled udp payload matches the oversize Put byte-for-byte"
                 );

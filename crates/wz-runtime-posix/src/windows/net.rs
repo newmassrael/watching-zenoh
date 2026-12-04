@@ -79,6 +79,12 @@ fn ignore_unreachable_reports(socket: ws::SOCKET) -> Result<(), i32> {
 }
 
 impl WindowsUdpSocket {
+    /// A socket of `at`'s family bound to `at`, opened by Winsock's own calls: what every stack
+    /// of these sockets binds through ([`DatagramSocket::bind`]), whose network is the host's.
+    pub fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::open(at, false)
+    }
+
     /// A socket bound to `at`; `shared` sets `SO_REUSEADDR` first, which is what lets a group's
     /// receiver bind the port another member on this host already holds. Windows has no
     /// `SO_REUSEPORT`: its `SO_REUSEADDR` is both, as zenoh-pico's Windows group listener sets it
@@ -322,6 +328,13 @@ impl WindowsUdpSocket {
         unsafe { ws::WSAPoll(set.as_mut_ptr(), set.len() as u32, timeout_ms) };
     }
 
+    /// Leave `entry` out of every wait of its set: `WSAPoll` passes over an entry whose socket
+    /// reads as a negative value, as `INVALID_SOCKET` does, and reports nothing for it.
+    #[cfg(feature = "host-multicast")]
+    pub(crate) fn ignore_entry(entry: &mut ws::WSAPOLLFD) {
+        entry.fd = ws::INVALID_SOCKET;
+    }
+
     /// The port the system bound this socket to.
     fn chosen_port(&self) -> Result<u16, WindowsNetError> {
         match name_of(self.socket, ws::getsockname)
@@ -412,8 +425,10 @@ impl DatagramSocket for WindowsUdpSocket {
         super::resolve(name, found)
     }
 
-    fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
-        Self::open(at, false)
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, WindowsNetError> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {

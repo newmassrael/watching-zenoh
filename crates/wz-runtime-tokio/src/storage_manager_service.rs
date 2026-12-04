@@ -2134,7 +2134,7 @@ mod tests {
     // exactly as production does. Nothing about the assertions changed.
     #[tokio::test]
     async fn manager_hosts_two_strip_configured_storages_each_isolated() {
-        use crate::reply_sink::ReplyView;
+        use crate::reply_sink::ReplyRef;
         use crate::session::{PublishOptions, QueryOptions};
         use std::sync::Mutex;
         use wz_session_core::locality::Locality;
@@ -2150,10 +2150,10 @@ mod tests {
                 .query(
                     keyexpr,
                     QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-                    move |reply: &dyn ReplyView| {
+                    move |reply: &ReplyRef<'_>| {
                         rec.lock()
                             .expect("reply recorder poisoned")
-                            .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                            .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                     },
                     |_rid| {},
                 )
@@ -2226,7 +2226,7 @@ mod tests {
     // payload) reply. The closure is `Send + 'static`, hence the Arc<Mutex<..>>.
     #[cfg(feature = "storage-backend-filesystem")]
     fn loopback_get(session: &TokioSession, keyexpr: &str) -> Vec<(String, Vec<u8>)> {
-        use crate::reply_sink::ReplyView;
+        use crate::reply_sink::ReplyRef;
         use crate::session::QueryOptions;
         use std::sync::Mutex;
         use wz_session_core::locality::Locality;
@@ -2237,10 +2237,10 @@ mod tests {
             .query(
                 keyexpr,
                 QueryOptions::get().with_allowed_destination(Locality::SessionLocal),
-                move |reply: &dyn ReplyView| {
+                move |reply: &ReplyRef<'_>| {
                     rec.lock()
                         .expect("reply recorder poisoned")
-                        .push((reply.keyexpr().to_string(), reply.payload().to_vec()));
+                        .push((reply.keyexpr.to_string(), reply.payload.to_vec()));
                 },
                 |_rid| {},
             )

@@ -79,10 +79,10 @@ fn layer3_response_default_byte_equivalent() {
     let mut response = Response::default();
     if let wz_codecs::lent::ResponseVariant::CodecZenohReply(reply) = &mut response.body {
         if let wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(put) = &mut reply.body {
-            put.payload_len = Some(0);
+            put.payload_len = Some(0).into();
             put.extensions_has_0x12 = wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                 extensions: None,
-                payload: wz_codecs::Bounded::new(&[] as &[u8]).unwrap(),
+                payload: wz_codecs::Bytes::try_from(&[] as &[u8]).unwrap(),
             };
         }
     }

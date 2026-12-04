@@ -346,7 +346,7 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
                     replies
                         .lock()
                         .expect("not poisoned")
-                        .push(format!("reply {}", reply.keyexpr()));
+                        .push(format!("reply {}", reply.keyexpr));
                 },
                 move |id| {
                     finals
@@ -536,7 +536,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
             .register_sink(
                 "i/**",
                 Locality::Any,
-                BoxedSink::new(|_sample: &dyn crate::sink::SampleView| {}),
+                BoxedSink::new(|_sample: &crate::sink::SampleRef<'_>| {}),
             )
             .expect("register a subscriber the interest can name");
     }

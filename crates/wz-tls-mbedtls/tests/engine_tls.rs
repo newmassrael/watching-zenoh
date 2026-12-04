@@ -34,20 +34,21 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, SessionZid, TxQueueConf};
 use wz_session_core::session_timeouts::SessionTimeouts;
-use wz_session_core::sink::SampleView;
+use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 use wz_tls_mbedtls::channel::{Identity, Trust};
 use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, TlsDial};
 
 const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 
-type Links = IpLinks<
+/// The host's links over the secure channel, read as the one type the engine composes of them.
+type Links = <IpLinks<
     PosixUdpSocket,
     PosixTcpDial,
     TlsDial<PosixTcpDial>,
     wz_runtime_coop::group_transport::NoGroups,
     wz_capi_coop::LinkCount,
->;
+> as wz_capi_coop::ComposedLinks>::Closed;
 type Engine = CoopEngine<Links, PosixClock>;
 
 fn clock_ms() -> u64 {
@@ -101,7 +102,8 @@ fn open(dial: TlsDial<PosixTcpDial>, config: CoopConfig) -> Result<EngineHold<En
         IpLinks::new(LOOPBACK, PosixTcpDial)
             .counted_by::<wz_capi_coop::LinkCount>()
             .with_tls(dial)
-            .waited_by_owner(),
+            .waited_by_owner()
+            .closed(),
         PosixClock,
         PosixEntropy,
         config,
@@ -228,8 +230,8 @@ fn hearing(session: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
                 allowed_origin: Locality::Any,
                 sink: {
                     let into = into.clone();
-                    SubscriberSink::shared(move |sample: &dyn SampleView| {
-                        into.lock().unwrap().push(sample.payload().to_vec());
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().unwrap().push(sample.payload.to_vec());
                     })
                 },
             },
