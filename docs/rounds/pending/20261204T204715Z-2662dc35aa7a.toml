@@ -1,12 +1,12 @@
 impact = ["watching-zenoh/what-it-does", "watching-zenoh/local-ci-gates"]
 decision = '''
-Block lane: every form of the cooperative engine waits for a link's room through one wait, until_room, unheld, and the stream-owed and probe shapes are retired (ABI revision 17 removes their four macros). A link reading over the shared receive pool reads only to the end of the unit it holds part of: a length-prefixed batch, a WebSocket frame, or a serial frame by its COBS blocks, as zenoh-pico reads the rest of a batch into a buffer of that length; reading past it let two links monopolise the pool's two buffers while peers kept sending, so a third dialler's blocking puts starved to the five-second expiry and returned TX_FAILED. A peer's get passes over a face whose link went between its decision and its write instead of reporting the link's refusal, as zenoh-pico's send to a peer list does. The tx-expiry row keeps a session open past an expired send in the zenoh-pico preset. Layer S counts its four stability tests.
+Block lane: every form of the cooperative engine waits for a link's room through one wait, until_room, unheld, and the stream-owed and probe shapes are retired (ABI revision 18 removes their four macros). A link reading over the shared receive pool reads only to the end of the unit it holds part of: a length-prefixed batch, a WebSocket frame, or a serial frame by its COBS blocks, as zenoh-pico reads the rest of a batch into a buffer of that length; reading past it let two links monopolise the pool's two buffers while peers kept sending, so a third dialler's blocking puts starved to the five-second expiry and returned TX_FAILED. A peer's get passes over a face whose link went between its decision and its write instead of reporting the link's refusal, as zenoh-pico's send to a peer list does. The tx-expiry row keeps a session open past an expired send in the zenoh-pico preset. Layer S counts its four stability tests.
 '''
 changes = '''
 - wz-capi-coop: until_room for every form, reserved slot row in the arena, reader seat by deliveries, entries_from without arithmetic, get legs off a link told as passed over
 - wz-runtime-coop: room_end and StreamFraming::rest for length prefix, WS and serial; link_region and link_storage reserved slots; stream-owed and probe removed
 - wz-session-core: transport_tx and face_send shaped around the one wait; tx_lease, tx_deadline, query_rows; policy rows regenerated
-- wz-capi-pico and zext headers: revision 17, four tx-stream-owed and tx-probe macros removed; ABI baselines recorded at 17
+- wz-capi-pico and zext headers: revision 18, four tx-stream-owed and tx-probe macros removed; ABI baselines recorded at 18
 - tests: reader_room, coop_sends_overlap without consolidation, pool read tests per framing, listen_host get pass-over; run-ci Layer S count 4
 '''
 verification = '''

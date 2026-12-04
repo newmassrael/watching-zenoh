@@ -13787,6 +13787,80 @@
         "Layer S: a listening get refused with -103 that the stability run cannot explain, three tests red on main",
         "Layer C1p32: wz-runtime-tokio lib tests no longer compile on i686 (QueryView, QueryRef::keyexpr), transfer_doors.rs:203 opens without a program permit, drive_mode dial refusal test reads 0"
       ]
+    },
+    "Round 4959": {
+      "decision_summary": "Repay the two static reds the second wave of gate ports left on main. prose_feature_gate and prose_named_identifier_gate read every tracked file, and the ports' test fixtures in tools/wz-verify spell cargo commands with made-up features and an upstream name in code position; the first read them as written-down commands naming features no package has, the second as this tree carrying a name it pins as uncarried. The verifier reads the tree and is not a subject of either gate, as each gate's own pinned data is not, so both the scripts and their ports skip tools/wz-verify/ rather than every fixture being assembled by hand, which each new port would have to remember.",
+      "changes_bullets": [
+        "scripts/lib/prose_feature_gate.py, prose_named_identifier_gate.py and their ports: skip tools/wz-verify/"
+      ],
+      "verification_bullets": [
+        "Both scripts' --check and --selftest pass on the tree; the ports' named tests (13) and clippy -D warnings pass; wz-verify parity of both gates is equal."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4960": {
+      "decision_summary": "- Two hosted layers stayed red on main after the earlier repayments, and both reproduce through bx. Layer C1f failed because its build without wildcards asked the subscriber walk on **, which matched no key. Layer C1am failed in two places: a guard counted 2 json5_lex tests where 67083221c3 made it 4, and two of its legs did not compile. Those legs call QueryRef::keyexpr(), a storage-profile method, from wz-ap-demo, and a router policy test handed the removed QueryView trait. Each is repaired at its cause.",
+      "changes_bullets": [
+        "crates/wz-session-core/src/session_tables/tests.rs: a_kind_at_its_bound_is_refused_while_another_kind_admits asks subscribers_for on every row's own key and expects 2.",
+        "scripts/run-ci.sh: the C1am json5_lex no-alloc guard expects 4, with the commit that added the two tests.",
+        "crates/wz-ap-demo/src/runner.rs: seven reads of a QueryRef's key use the keyexpr field, which every build has.",
+        "crates/wz-runtime-tokio/src/router_forward/policy_tests.rs: the hosted queryable's handler takes &QueryRef<'_>, the type of HostedQueryHandler."
+      ],
+      "verification_bullets": [
+        "bash scripts/run-ci.sh --layer C1f through bx: failed before with left 0, right 2; Layer C1f pass after.",
+        "bash scripts/run-ci.sh --layer C1am through bx: failed before on the json5_lex count, then on QueryView and QueryRef::keyexpr; Layer C1am pass after, 22 of 22 guarded legs.",
+        "Control: with subscribers_for reading every kind, the session_tables test fails in C1f's build without default features (left 5, right 2), and it passes once that is reverted.",
+        "cargo test -p wz-runtime-tokio --features routing-router-hat --lib router_forward::policy_tests::: 4 passed.",
+        "cargo clippy -D warnings --all-targets: wz-session-core, wz-runtime-tokio with routing-router-hat, and wz-ap-demo are clean. cargo fmt --check passes."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Reds of hosted run 47300885672 still to be read on a run of the current head: Qz stack chains, C1cs, Layer E, Layer F, C1cc and C1bzr."
+      ]
+    },
+    "Round 4961": {
+      "decision_summary": "Make the Close a session sends when its peer's lease expires a preset capability, lease-expiry-close, because the upstream capture lane measured the two upstreams apart: the pinned zenohd ends such a link with nothing on the wire (`io/zenoh-transport/src/unicast/universal/link.rs` @ `expired after`), while zenoh-pico sends Close(EXPIRED) from its lease task. The running session machine sent Close(5) under every preset, so the zenoh and zenoh-c presets differed from their upstream on the wire. Now the capability is on for the pico preset and off for zenoh and zenoh-c; off, the expiry leaves Established as a lost link does. The proposed transport chart takes the same axis and gains the accept side's admission refusals the capture recorded (a dial to itself Close(7), the session cap Close(2), the link cap Close(4), an authentication refusal Close(0)), each cited against the pinned checkout. The chart is modelled once per setting of the axis and both models are judged.",
+      "changes_bullets": [
+        "wz-session-core: feature lease-expiry-close gates session_fsm_unicast's lease.expired; LEASE_EXPIRY_CLOSES for tests",
+        "deploy/wz-config.toml capability row; ABI crates' features; Kconfig, defconfigs, feature model and out/ regenerated",
+        "sources/session/proposed: chart's lease axis and admission refusals; properties split per setting; docs/formal/transport models per setting"
+      ],
+      "verification_bullets": [
+        "Through bx: cargo check of the seven touched crates and clippy -D warnings of five; wz-session-core's lease_expiry test ran 1 with the feature and 1 without, both pass; wz-runtime-coop's session machine test ran 1 in each setting, pass; wz-runtime-tokio's it target files::session_fsm_lease_deadline, session_fsm_coverage and session_glue_dispatch ran 26 in each setting, pass. sce_feature_model and wz_config --check pass. TLC at SCE 47a3e50b32b: the silent chart holds over 89200 states (depth 25), the closing chart over 108990 (depth 27), each model's four violating runs violate, both seams hold."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-1-transport"
+      ],
+      "carry_forward_bullets": [
+        "The properties documents are not judged: SCE's properties module does not parse at 47a3e50b32b (an unsubstituted {DOCUMENT_PREFIX}), fixed on SCE's formal-stack, waiting to land; the symbolic runs wait on SCE's Apalache type annotation. The capability's C ABI revision and capability id (wz-capi-pico capability.rs, zext version.h) and wz-fuzz's pico-ext forward are not moved yet. capability_cost_gate was not judged locally."
+      ]
+    },
+    "Round 4962": {
+      "decision_summary": "W04: a Windows package's build statement is read from its build-statement.json, the file the packager writes it to, and checked against the manifest's statement_digest; the size plan, the size judge, the package test, the release findings and the perf matrix's Windows plan all read it through that one reader. The size plan had read a statement key the manifest never carries and refused every package. The packager copies wz's headers and examples byte for byte, their line ends kept, so a package built from a checkout with CRLF ends ships the checkout's bytes. Two gate reds of main are repaid: a pin a peer's reader change made true again, and a feature with no row in the gate diagnostic.",
+      "changes_bullets": [
+        "pico_windows_package.py: package_statement reads build-statement.json and checks statement_digest; read_package, size_facts, package_facts, test and release findings use it",
+        "pico_windows_package.py: source_text keeps a header's bytes and line ends; selftest fixtures are written and compared as bytes, with a CRLF control",
+        "perf_matrix.py: the Windows plan reads a package's statement through package_statement",
+        "prose_named_identifier_gate.py pins Z_CONGESTION_CONTROL_DEFAULT again; feature_gate_diagnostic.py lists lease-expiry-close as gating no public path"
+      ],
+      "verification_bullets": [
+        "pico_windows_package --selftest OK; perf_matrix --selftest 233/233",
+        "Gates rc 0: abi baseline, shipped names, wz_config check/presets/selftest, prose-name, feature census, nondefault legs, drop-in header, feature-gate diagnostic, run-ci leg ledger, release proof, citations, no-heap ratchet selftest, fmt, bash -n"
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The size plan and the selftest have not yet run on the Windows host; the next x64 and x86 size round reads them there"
+      ]
     }
   },
   "inventory_entries": {

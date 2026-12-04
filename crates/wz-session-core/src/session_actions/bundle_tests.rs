@@ -307,14 +307,20 @@ struct CountingLink {
     writer_only: AtomicUsize,
     /// Whether the link drops each write as past what one write holds, writing nothing.
     oversize: AtomicBool,
+    /// The bytes of each write the link took, in order.
+    frames: std::sync::Mutex<alloc::vec::Vec<alloc::vec::Vec<u8>>>,
 }
 
 impl BoxedLinkDriver for CountingLink {
-    fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+    fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         if self.oversize.load(Ordering::SeqCst) {
             return LinkSendOutcome::Dropped(LinkDropCause::Oversize);
         }
         self.written.fetch_add(1, Ordering::SeqCst);
+        self.frames
+            .lock()
+            .expect("no write panicked")
+            .push(bytes.to_vec());
         LinkSendOutcome::Sent
     }
 
@@ -7421,6 +7427,171 @@ mod room_ask {
             link.sent().len(),
             1,
             "the declaration left once there was room"
+        );
+    }
+}
+
+/// A lease that expires on an established session, run through the session's own timers. Where the
+/// preset tells the peer (`lease-expiry-close`, as zenoh-pico's lease task does) the machine leaves
+/// for Closing and hands the link one Close carrying the lease's reason; elsewhere (as zenoh's
+/// receive task does) it ends the session as a lost link does and hands the link nothing. Both leave
+/// Established through the same exit, the lease and the keep-alive stopped.
+#[cfg(all(
+    feature = "codec-close",
+    feature = "action-trace",
+    not(feature = "tx-lend-only")
+))]
+mod lease_expiry {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::Ordering;
+
+    use super::{bundle, CountingLink, NoEntropy, PlainRuntime, StillClock};
+    use crate::drive::{step_session, SessionEngine};
+    use crate::driver_loop::IterationEvent;
+    use crate::lease::LeaseCheckOutcome;
+    use crate::session_fsm_unicast::{SessionFsmUnicastEvent as E, SessionFsmUnicastState as S};
+    use crate::session_timeouts::SessionTimeouts;
+    use crate::transport_timers::TransportTimers;
+
+    type Actions = super::SessionLinkActions<PlainRuntime, StillClock>;
+    type Machine = SessionEngine<PlainRuntime, StillClock>;
+
+    /// A dialled session taken through its handshake to Established over a counting link.
+    fn established() -> (Arc<Actions>, Arc<CountingLink>, Machine) {
+        let (actions, link) = bundle();
+        let mut engine =
+            crate::drive::new_session_engine::<PlainRuntime, StillClock>(&actions, NoEntropy);
+        engine.initialize().unwrap_or_else(|never| match never {});
+        for event in [
+            E::OutboundStart,
+            E::LinkOpened,
+            E::InitAckReceived,
+            E::OpenAckReceived,
+        ] {
+            step_session(&mut engine, event);
+        }
+        assert!(
+            engine.get_current_state() == S::Established,
+            "CONTROL: the handshake established the session"
+        );
+        assert!(
+            actions.link.lease_armed(),
+            "CONTROL: Established armed the lease"
+        );
+        (actions, link, engine)
+    }
+
+    /// Run the session's timers at the lease's expiry, and answer the frames the link was handed
+    /// from then on.
+    fn expire(actions: &Actions, link: &CountingLink, engine: &mut Machine) -> Vec<Vec<u8>> {
+        let before = link.frames.lock().expect("no write panicked").len();
+        let established_at = actions
+            .link
+            .fact_established_at(|slot| *slot)
+            .expect("CONTROL: Established stamped its instant");
+        let expiry = established_at + 1 + actions.adopted_lease_ms();
+        let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
+        let mut outcomes = Vec::new();
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::Lease(outcome) = event {
+                outcomes.push(outcome);
+            }
+        };
+        timers.fire_due(engine, actions, expiry, &mut sink);
+        assert_eq!(
+            outcomes,
+            [LeaseCheckOutcome::Expired],
+            "CONTROL: the timers judged the lease expired"
+        );
+        let frames = link.frames.lock().expect("no write panicked");
+        frames[before..].to_vec()
+    }
+
+    /// Established's exit ran once: the lease was stopped, and the keep-alive in a build that has
+    /// one.
+    fn left_established(actions: &Actions) {
+        let trace = actions.trace_snapshot();
+        assert_eq!(
+            trace.stop_lease_monitor, 1,
+            "Established's exit stopped the lease"
+        );
+        assert!(!actions.link.lease_armed(), "the lease is no longer armed");
+        #[cfg(feature = "transport-keepalive")]
+        {
+            assert_eq!(trace.stop_keepalive_worker, 1, "and the keep-alive");
+            assert!(!actions.link.keepalive_armed());
+        }
+    }
+
+    /// With `lease-expiry-close` the expiry is told to the peer: the session is in Closing, the
+    /// link was handed one Close carrying the lease's reason, and the link is let go only when the
+    /// closing session ends. Turned red by the gated `lease.expired` transition of
+    /// `sources/session/session_fsm_unicast.scxml` taken out (nothing on the wire, the session
+    /// ended at once), or by `set_close_reason_expired` staging another reason.
+    #[cfg(feature = "lease-expiry-close")]
+    #[test]
+    fn an_expired_lease_is_told_to_the_peer_with_a_close() {
+        use crate::close_reason::CloseReason;
+        use wz_codecs::wire_const::T_MID_CLOSE;
+
+        let (actions, link, mut engine) = established();
+        let frames = expire(&actions, &link, &mut engine);
+        assert!(
+            engine.get_current_state() == S::Closing,
+            "the expiry closes the session"
+        );
+        assert_eq!(frames.len(), 1, "one frame for the expiry: {frames:?}");
+        assert_eq!(
+            frames[0].first().map(|header| header & 0x1f),
+            Some(T_MID_CLOSE),
+            "the frame is a Close: {frames:?}"
+        );
+        assert_eq!(
+            frames[0].get(1..),
+            Some(&[CloseReason::Expired as u8][..]),
+            "carrying the lease's reason and nothing more: {frames:?}"
+        );
+        assert_eq!(actions.close_reason(), Some(CloseReason::Expired));
+        left_established(&actions);
+        assert_eq!(
+            link.closed.load(Ordering::SeqCst),
+            0,
+            "the link is held while the Close leaves"
+        );
+        step_session(&mut engine, E::LinkLost);
+        assert!(
+            engine.is_in_final_state(),
+            "the link's end ends the closing session"
+        );
+        assert_eq!(
+            link.closed.load(Ordering::SeqCst),
+            1,
+            "and lets the link go"
+        );
+    }
+
+    /// Without `lease-expiry-close` the expiry ends the session as a lost link does: no frame is
+    /// handed to the link, no reason is staged, and the link is let go at once. Turned red by an
+    /// ungated `lease.expired` transition into Closing in
+    /// `sources/session/session_fsm_unicast.scxml` (a Close on the wire, the session held in
+    /// Closing).
+    #[cfg(not(feature = "lease-expiry-close"))]
+    #[test]
+    fn an_expired_lease_ends_the_session_with_nothing_on_the_wire() {
+        let (actions, link, mut engine) = established();
+        let frames = expire(&actions, &link, &mut engine);
+        assert!(
+            engine.is_in_final_state(),
+            "the expiry ends the session as a lost link does"
+        );
+        assert!(frames.is_empty(), "nothing on the wire: {frames:?}");
+        assert_eq!(actions.close_reason(), None, "no reason was staged");
+        left_established(&actions);
+        assert_eq!(
+            link.closed.load(Ordering::SeqCst),
+            1,
+            "the link is let go at once"
         );
     }
 }

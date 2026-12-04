@@ -18125,6 +18125,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
         self.stage_close_reason(CloseReason::Invalid);
     }
 
+    // The machine stages the lease's reason only where the preset tells the peer of the expiry
+    // (`lease-expiry-close`), so the generated trait has the method in that build alone.
+    #[cfg(feature = "lease-expiry-close")]
     #[inline(never)]
     fn set_close_reason_expired(&mut self) {
         self.stage_close_reason(CloseReason::Expired);

@@ -105,6 +105,11 @@ Eight states, plus `Closed` as the terminal.
 | `Closing` | Graceful close in progress | Send `Close` with appropriate reason; stop keepalive | `close.acked` / `close.timeout` |
 | `Closed` | Terminal | Release link, release pool slots | — |
 
+`lease.expired` leads to `Closing`, which sends a Close carrying EXPIRED, only in a build
+with `lease-expiry-close` (the zenoh-pico presets, as zenoh-pico's lease task does); without
+it (the zenoh presets) the session ends as on `link.lost`, with nothing on the wire, as
+zenoh's reader ends an expired link.
+
 **Rationale.** Splitting `Opening` and `Accepting` makes the handshake
 direction explicit on the state chart. Upstream conflates them
 behind an `OpenLink` / `AcceptLink` struct choice; we lift that to

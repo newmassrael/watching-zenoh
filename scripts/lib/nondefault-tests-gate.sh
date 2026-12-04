@@ -3236,6 +3236,13 @@ declared_keyexprs::"
     # dev-dependency on itself, so this row is the one that names it; `session-unicast` is the
     # bundle's. The filter is the module path.
     "wz-session-core|hook|session-unicast,action-trace|session_actions::bundle_tests::action_trace::"
+    # `lease-expiry-close`, the Close a session sends its peer when the peer's lease expires: the
+    # bundle drives an established session to the expiry through its timers and reads what its link
+    # was handed, a Close carrying EXPIRED with the switch and nothing without it, so the module runs
+    # in both builds. `codec-close` is the Close's codec, `session-unicast` the bundle's. The filter
+    # is the module path.
+    "wz-session-core|hook|session-unicast,codec-close,lease-expiry-close|session_actions::bundle_tests::lease_expiry::"
+    "wz-session-core|hook|session-unicast,codec-close|session_actions::bundle_tests::lease_expiry::"
     # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
     # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
     # other tests build, so the filter is EMPTY. `declare-subscriber` is what the pooled interest and

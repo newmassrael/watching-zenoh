@@ -91,6 +91,7 @@
   <sce:feature name="keyexpr-prefix"/>
   <sce:feature name="keyexpr-wildcard-double"/>
   <sce:feature name="keyexpr-wildcard-single"/>
+  <sce:feature name="lease-expiry-close"/>
   <sce:feature name="lifecycle-contract"/>
   <sce:feature name="limits-lent-at-open"/>
   <sce:feature name="link-admission" requires="alloc"/>

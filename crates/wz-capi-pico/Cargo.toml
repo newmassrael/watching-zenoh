@@ -125,6 +125,7 @@ default = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "lease-expiry-close",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",
@@ -923,6 +924,17 @@ handshake-regions = [
     "wz-capi-coop?/handshake-regions",
     "wz-session-core/carries-handshake-regions",
 ]
+# `lease-expiry-close`: a session whose peer's lease expired sends it a Close(EXPIRED) before it
+# lets the link go, as zenoh-pico's lease task does
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`),
+# on as upstream's is. Off, the expiry ends the link with nothing on the wire, as zenoh's receive
+# task ends it. The session core's feature of the same name, which this crate turns on itself so
+# either engine's session machine has it; the tokio engine's crate only carries the name.
+lease-expiry-close = [
+    "wz-capi-core?/lease-expiry-close",
+    "wz-capi-coop?/lease-expiry-close",
+    "wz-session-core/lease-expiry-close",
+]
 # `ext-body-rules`: the rules of an extension chain's admission zenoh-pico's reader does not have
 # (contract switch C33): an entry of the reserved encoding refused, a timestamp stack read, a zid
 # held to an id, an undeclaration's suffix to UTF-8, a Query's schema to 255 bytes, and the bytes
@@ -1456,6 +1468,7 @@ pinning-lock = [
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
+    "lease-expiry-close",
     "ext-body-rules",
     "scouting-ext-read-past",
     "outbound-key-canon",

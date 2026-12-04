@@ -183,14 +183,22 @@ pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 /// door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
 /// been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
 ///
-/// It moved to 17 when two capabilities every build came to have were retired: `tx-probe` (79),
+/// It moved to 17 when what a session puts on the wire as its peer's lease expires took a
+/// capability of its own (`lease-expiry-close`: a Close carrying EXPIRED before the link is let
+/// go, as zenoh-pico's lease task sends): the stamp names `ZEXT_FEATURE_LEASE_EXPIRY_CLOSE` and
+/// `zext/version.h` names `ZEXT_CAP_LEASE_EXPIRY_CLOSE` (108), both additions, so a program built
+/// against 16 keeps working and one built against 17 may ask whether its library tells the peer.
+/// Every pico arm carries it by default, so a library built as before behaves as before; a build
+/// without it ends an expired link with nothing on the wire, as zenoh does.
+///
+/// It moved to 18 when two capabilities every build came to have were retired: `tx-probe` (79),
 /// a blocking send that probes its links and waits for room with nothing of the session held, and
 /// `tx-stream-owed` (83), a stream link that keeps what its stream did not take. Neither is a
 /// switch any more: their `ZEXT_CAP_*` constants and `ZEXT_FEATURE_*` macros are gone, their ids
 /// are never given again (`zext/version.h` lists them retired), and `zext_capability_present`
 /// answers false for them. A program whose `#if` tests either sees it absent and is rebuilt; no
 /// library of major 1 has been released, so the major stays.
-pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 17;
+pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 18;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
 /// switches that change the size of a struct a pico program allocates. The bit of the switch at

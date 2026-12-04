@@ -4650,14 +4650,15 @@ mod wake_budget_tests {
     /// The session machine the pump makes takes every event a path of the receive, the timers or
     /// the loop tells it through the runtime's one body of the machine (`Engine::process_event`):
     /// the handshake's answers establish a dialled session, an event its state does not take leaves
-    /// it where it is, a lease that expired closes it with that reason staged, and a machine that
-    /// has ended takes nothing more. Turned red by `engine.initialize()` left out of
-    /// `LinkSession::init_in`, whose machine is not running and refuses every event, and by
-    /// `set_close_reason_expired` staging another reason.
+    /// it where it is, a lease that expired closes it with that reason staged where the session
+    /// core tells the peer of the expiry (`LEASE_EXPIRY_CLOSES`) and ends it as a lost link does
+    /// elsewhere, and a machine that has ended takes nothing more. Turned red by
+    /// `engine.initialize()` left out of `LinkSession::init_in`, whose machine is not running and
+    /// refuses every event, and by `set_close_reason_expired` staging another reason.
     #[cfg(feature = "session-unicast-open")]
     #[test]
     fn the_session_machine_takes_its_events_through_the_one_body() {
-        use wz_session_core::close_reason::CloseReason;
+        use wz_session_core::close_reason::{CloseReason, LEASE_EXPIRY_CLOSES};
         use wz_session_core::session_fsm_unicast::{
             SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
         };
@@ -4686,21 +4687,34 @@ mod wake_budget_tests {
             "an event the state does not take leaves the machine where it is"
         );
         engine.process_event(E::LeaseExpired);
-        assert!(
-            engine.get_current_state() == S::Closing,
-            "an expired lease closes the session"
-        );
-        assert_eq!(
-            pump.session.actions.close_reason(),
-            Some(CloseReason::Expired),
-            "the transition's content ran: the close carries the lease's reason"
-        );
+        if LEASE_EXPIRY_CLOSES {
+            assert!(
+                engine.get_current_state() == S::Closing,
+                "an expired lease closes the session"
+            );
+            assert_eq!(
+                pump.session.actions.close_reason(),
+                Some(CloseReason::Expired),
+                "the transition's content ran: the close carries the lease's reason"
+            );
+            let engine = &mut pump.session.engine;
+            engine.process_event(E::LinkLost);
+            assert!(
+                engine.is_in_final_state(),
+                "a lost link ends the closing session"
+            );
+        } else {
+            assert!(
+                engine.is_in_final_state(),
+                "an expired lease ends the session as a lost link does"
+            );
+            assert_eq!(
+                pump.session.actions.close_reason(),
+                None,
+                "with no reason staged"
+            );
+        }
         let engine = &mut pump.session.engine;
-        engine.process_event(E::LinkLost);
-        assert!(
-            engine.is_in_final_state(),
-            "a lost link ends the closing session"
-        );
         engine.process_event(E::SessionClose);
         assert!(
             engine.is_in_final_state(),

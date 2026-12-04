@@ -2633,6 +2633,27 @@ implies = []
 help = "The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced."
 
 [[capability]]
+id = "lease-expiry-close"
+kconfig = "WZ_CAP_LEASE_EXPIRY_CLOSE"
+# On in the zenoh-pico preset, which is the pico ABI's default build: zenoh-pico's lease task
+# closes a transport whose peer's lease expired with a Close carrying EXPIRED
+# (`vendor/zenoh-pico/src/transport/unicast/lease.c` @ `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`),
+# while zenoh's receive task returns an error at the expiry and deletes the link with nothing sent
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());`), so it is off in the
+# zenoh and zenoh-c presets and in the C ABI's build that names nothing. A behaviour of the session
+# core (its feature of the same name, read by the session machine), which each ABI crate turns on
+# itself, so a pico build has it on either engine; the core crate carries only the name, as the
+# zenoh facade over it names its default features. Not a door.
+os_needs = []
+upstream_on = ["zenoh-pico"]
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["c"]
+implies = []
+help = "A session whose peer's lease expired tells the peer with a Close carrying EXPIRED before it lets the link go, as zenoh-pico's lease task does. Off, as zenoh's transport ends such a link, the expiry ends the link with nothing on the wire, as a lost link ends."
+
+[[capability]]
 id = "ext-body-rules"
 kconfig = "WZ_CAP_EXT_BODY_RULES"
 # On in a build that names nothing and off in the zenoh-pico preset (contract switch C33): zenoh-pico

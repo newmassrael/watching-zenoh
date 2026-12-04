@@ -50,7 +50,7 @@ extern "C" {
  * answered by zext_version_info, below, whose description gives the check a
  * program makes at start-up. */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 17
+#define ZEXT_ABI_REVISION 18
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
  * program allocates makes the library one arm of the header among several,
@@ -124,8 +124,8 @@ typedef uint32_t zext_engine_t;
  * constant is gone, its id is never given again, and zext_capability_present
  * answers false for it, as for any id it does not know. The retired ids, each
  * with the revision that retired it:
- *   79  tx-probe, revision 17
- *   83  tx-stream-owed, revision 17 */
+ *   79  tx-probe, revision 18
+ *   83  tx-stream-owed, revision 18 */
 typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_LINK_UDP ((zext_capability_t)1)
 #define ZEXT_CAP_SCOUT ((zext_capability_t)2)
@@ -232,6 +232,7 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_TRANSFER_SENDER ((zext_capability_t)105)
 #define ZEXT_CAP_TRANSFER_RECEIVER ((zext_capability_t)106)
 #define ZEXT_CAP_CONCURRENT_READS ((zext_capability_t)107)
+#define ZEXT_CAP_LEASE_EXPIRY_CLOSE ((zext_capability_t)108)
 
 /* ================================================ types */
 
