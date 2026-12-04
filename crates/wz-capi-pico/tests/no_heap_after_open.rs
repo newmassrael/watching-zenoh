@@ -391,11 +391,12 @@ enum Round {
     LinkSettings,
     TxExpiryRun,
     LinkTls,
+    LeaseExpiryClose,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 72] = [
+    const ALL: [Round; 73] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -468,6 +469,7 @@ impl Round {
         Round::LinkSettings,
         Round::TxExpiryRun,
         Round::LinkTls,
+        Round::LeaseExpiryClose,
     ];
 
     /// The stage whose pair the round calls through.
@@ -514,6 +516,7 @@ impl Round {
             Round::LinkSettings => Stage::LinkSettings,
             Round::TxExpiryRun => Stage::TxExpiry,
             Round::LinkTls => Stage::Tls,
+            Round::LeaseExpiryClose => Stage::LeaseExpiry,
             _ => Stage::Pipe,
         }
     }
@@ -596,6 +599,11 @@ impl Round {
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
             Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
+            Round::LeaseExpiryClose => cfg!(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            )),
             Round::InstanceKey => {
                 cfg!(all(
                     feature = "instance-key",
@@ -633,7 +641,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 76] = [
+const FAMILIES: [(&str, Round, Part); 77] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -741,6 +749,8 @@ const FAMILIES: [(&str, Round, Part); 76] = [
     ("link-settings", Round::LinkSettings, Part::All),
     ("tx-expiry-run", Round::TxExpiryRun, Part::All),
     ("link-tls", Round::LinkTls, Part::All),
+    // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
+    ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -3891,11 +3901,14 @@ enum Stage {
     TxExpiry,
     /// Two sessions over TLS on the loopback.
     Tls,
+    /// Two sessions over the program's pipe on a time base the program supplies, whose link each
+    /// round lets expire and the dialler dials again.
+    LeaseExpiry,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 14] = [
+    const ALL: [Stage; 15] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -3910,6 +3923,7 @@ impl Stage {
         Stage::LinkSettings,
         Stage::TxExpiry,
         Stage::Tls,
+        Stage::LeaseExpiry,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4061,6 +4075,24 @@ impl Stage {
                     None
                 }
             }
+            Stage::LeaseExpiry => {
+                #[cfg(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open()))
+                }
+                #[cfg(not(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts"
+                )))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4106,6 +4138,12 @@ enum Open {
     TxExpiry(Pair),
     #[cfg(feature = "tls-mbedtls")]
     Tls(SocketPair),
+    #[cfg(all(
+        feature = "lease-expiry-close",
+        feature = "time-base",
+        feature = "link-facts"
+    ))]
+    LeaseExpiry(TimeBasePair),
 }
 
 impl Open {
@@ -4148,6 +4186,12 @@ impl Open {
             Open::TxExpiry(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "tls-mbedtls")]
             Open::Tls(pair) => pair.put_and_hear(),
+            #[cfg(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LeaseExpiry(pair) => pair.expire_and_redial(),
         }
     }
 
@@ -4206,6 +4250,12 @@ impl Open {
             Open::TxExpiry(pair) => pair.close(),
             #[cfg(feature = "tls-mbedtls")]
             Open::Tls(pair) => pair.close(),
+            #[cfg(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts"
+            ))]
+            Open::LeaseExpiry(pair) => pair.close(),
         }
     }
 }
@@ -4527,8 +4577,8 @@ unsafe fn open_driven() -> SocketPair {
     SocketPair::open(&loopback("tcp"), &nothing_given, &driven, true)
 }
 
-/// The program's time the time base pair's sessions run on, in nanoseconds: it moves only when a
-/// round of the `time-base-advanced` family moves it.
+/// The program's time the time base pairs' sessions run on, in nanoseconds: it moves only when a
+/// round moves it.
 #[cfg(feature = "time-base")]
 static PROGRAM_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -4600,8 +4650,13 @@ impl TimeBasePair {
 
     /// One round: the program's time moves on and the program says so.
     unsafe fn advance(&self) {
+        self.advance_by(PROGRAM_STEP_NS);
+    }
+
+    /// The program's time moves on by `ns` and the program says so.
+    unsafe fn advance_by(&self, ns: u64) {
         use wz_capi_pico::time_base::{zext_time_base_advanced, zext_time_base_loan};
-        PROGRAM_NS.fetch_add(PROGRAM_STEP_NS, Ordering::SeqCst);
+        PROGRAM_NS.fetch_add(ns, Ordering::SeqCst);
         assert_eq!(
             zext_time_base_advanced(zext_time_base_loan(&*self.time_base)),
             Z_OK,
@@ -4620,6 +4675,100 @@ impl TimeBasePair {
         zext_time_base_drop(zext_time_base_move(&mut *time_base));
         closed
     }
+}
+
+/// How far a round of the `lease-expiry-close` family moves the program's time: an hour, past the
+/// lease the measured profile states (`PICO_LEASE_MS`, ten seconds by default), so each session
+/// finds its peer's lease expired once the word wakes it.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const LEASE_PASSED_NS: u64 = 3_600_000_000_000;
+
+/// How far the program's time moves for the dialler to dial its lost link again: past the 1000 ms
+/// after which a session whose dial found no answer dials again, as zenoh-pico's client reopens
+/// its session.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const REDIAL_PASSED_NS: u64 = 1_001_000_000;
+
+/// How long a round of the `lease-expiry-close` family waits once neither session holds a link,
+/// so that what the end of the link left to either read task is counted in the round.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+const EXPIRY_TAIL: Duration = Duration::from_millis(10);
+
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+impl TimeBasePair {
+    /// One round of the `lease-expiry-close` family: the program's time moves past the lease, so
+    /// each session finds its peer's lease expired, tells the peer with a Close and lets the link
+    /// go; the round ends once neither session holds a link. The dial the dialler makes at once is
+    /// refused, so the round holds the end of the link alone. Standing the link up again for the
+    /// next round is not counted: the pipe answers dials again, the time moves on to the redial,
+    /// and a put and a get cross the new link.
+    unsafe fn expire_and_redial(&self) {
+        let pipe = &self.pair.pipe;
+        pipe.refuse_dials(true);
+        self.advance_by(LEASE_PASSED_NS);
+        assert!(
+            wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0)),
+            "the expired link did not end within {WAIT_BOUND:?}"
+        );
+        std::thread::sleep(EXPIRY_TAIL);
+        uncounted(|| {
+            pipe.refuse_dials(false);
+            self.advance_by(REDIAL_PASSED_NS);
+            self.pair.converge();
+        });
+    }
+
+    /// The links up: those the dialler dialled, and those the listener accepted.
+    unsafe fn links_up(&self) -> (usize, usize) {
+        use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
+        let read = |session: &wz_capi_pico::z_owned_session_t| {
+            let mut links = zext_session_links_t {
+                struct_size: std::mem::size_of::<zext_session_links_t>(),
+                ..Default::default()
+            };
+            assert_eq!(
+                zext_session_get_links(z_session_loan(session), &mut links),
+                Z_OK,
+                "a session's links are read"
+            );
+            links
+        };
+        (
+            read(self.pair.dialler()).dialled,
+            read(self.pair.listener()).accepted,
+        )
+    }
+}
+
+/// Run `f` with the window's count paused and no site recorded: what a round does to stand its
+/// pair up again for the next round, which is no part of the operation the round measures.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+fn uncounted(f: impl FnOnce()) {
+    let round = SITE_ROUND.swap(NO_ROUND, Ordering::SeqCst);
+    let open = pipe_pair::pause_window();
+    f();
+    pipe_pair::resume_window(open);
+    SITE_ROUND.store(round, Ordering::SeqCst);
 }
 
 // ---------------------------------------------------------------------------------------------
