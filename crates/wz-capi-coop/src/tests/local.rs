@@ -778,6 +778,101 @@ fn an_undeclare_returns_after_its_call_on_another_thread_and_the_drop() {
     );
 }
 
+/// A column's let-go deferred behind a delivery in flight on another thread is joined by the
+/// engine's join of its let-goes (`SessionEngine::join_let_gos`), made on a third thread as a
+/// teardown makes it after its retractions: it returns once the delivery returned and the let-go
+/// ran where it did. The CONTROL is the undeclaration of the column's row, which returns with the
+/// let-go deferred. Turned red by a join that counts no deferred let-go (`Deliveries::defer`
+/// owing nothing), or by `join_let_gos` left to the port's answer.
+#[cfg(all(feature = "threads", feature = "advanced"))]
+#[test]
+fn the_join_of_the_let_goes_waits_for_one_deferred_behind_a_delivery_on_another_thread() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    use std::time::Duration;
+
+    let router = Router::start(CatchAll::Held);
+    let engine = open_delivering(&router);
+    let (entered, inside) = channel::<()>();
+    let (release, released) = channel::<()>();
+    let (entered, released) = (Mutex::new(entered), Mutex::new(released));
+    engine
+        .declare_entity_on_wire(
+            "demo/deferred/held/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |_: &dyn SampleView| {
+                    let _ = entered.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5));
+                }),
+            },
+        )
+        .expect("declared");
+    let row = engine
+        .declare_entity_on_wire(
+            "demo/deferred/column",
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("declared")
+        .id;
+    let (life, runs) = super::column::counted_life();
+    // SAFETY: the machine and the life are leaked.
+    unsafe { engine.attach_column(row, super::column::leaked_column(), life) }
+        .expect("a subscriber of the session holds a column");
+    let putting = {
+        let engine = engine.clone();
+        std::thread::spawn(move || put_own(&engine, "demo/deferred/held/a", b"v"))
+    };
+    inside
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the put calls the callback");
+    engine.undeclare_entity(row);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the let-go waits behind the delivery in flight"
+    );
+    let (returned, joined) = channel::<usize>();
+    let joining = {
+        let engine = engine.clone();
+        std::thread::spawn(move || {
+            engine.join_let_gos();
+            let _ = returned.send(runs.load(Ordering::SeqCst));
+        })
+    };
+    assert_eq!(
+        joined.recv_timeout(Duration::from_millis(200)),
+        Err(RecvTimeoutError::Timeout),
+        "the join waits while the delivery runs"
+    );
+    release
+        .send(())
+        .expect("the callback waits for its release");
+    assert_eq!(
+        joined
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the delivery's return woke the join"),
+        1,
+        "the let-go ran before the join returned"
+    );
+    joining.join().expect("the join returns");
+    assert_eq!(
+        putting.join().expect("the put returns"),
+        Ok(1),
+        "the put reached the held subscriber once"
+    );
+    wz_capi_port::SessionDrive::close(&*engine);
+}
+
 /// An undeclaration made from inside its own subscriber's call, in either form, returns inside
 /// that call with the callback standing, and the callback is dropped once the call has returned,
 /// by its end on the call's own thread, before the put that made it returns. The CONTROL is the

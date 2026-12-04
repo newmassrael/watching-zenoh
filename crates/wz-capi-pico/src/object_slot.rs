@@ -734,27 +734,11 @@ impl<T, K> Slot<Answering<T, K>> {
     }
 }
 
-/// The count of the closures the entity whose object is at `object` answers for, which its owner
-/// waits on before letting go of it ([`retire_entity`]).
-///
-/// # Safety
-/// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`].
-#[cfg(any(
-    feature = "query",
-    feature = "advanced",
-    feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
-))]
-pub(crate) unsafe fn closures_of<'a, T, K>(object: *const T) -> &'a crate::ffi::OpenClosures {
-    // SAFETY: the caller's: the count stands while the place does.
-    unsafe { &(*object.cast::<Answering<T, K>>()).open }
-}
-
 /// Where the entity whose object is at `object` keeps what its closures read past the object.
 ///
 /// # Safety
-/// As [`closures_of`]; what is kept there is read and taken out only as the entity's closures
-/// say. Read by the kinds that keep something there: the advanced entities, a listener
+/// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`];
+/// what is kept there is read and taken out only as the entity's closures say. Read by the kinds that keep something there: the advanced entities, a listener
 /// (`connectivity`) and the declaration watch.
 #[cfg(any(
     feature = "advanced",
@@ -775,10 +759,15 @@ pub(crate) unsafe fn kept_at<T, K>(object: *const T) -> *mut K {
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
 /// whose owner has not let go of it.
 #[cfg(any(
-    feature = "query",
     feature = "connectivity",
     feature = "remote-declaration-watch",
-    feature = "declarations-synced-event"
+    feature = "declarations-synced-event",
+    all(
+        test,
+        not(feature = "engine-tokio"),
+        feature = "peer",
+        feature = "query"
+    )
 ))]
 pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
     object: *const T,
@@ -786,6 +775,32 @@ pub(crate) unsafe fn count_in_entity<T, K: KeptPast, C>(
 ) {
     // SAFETY: the caller's.
     closure.count_in(unsafe { count_of::<T, K>(object) });
+}
+
+/// A hold of the place of the entity whose object is at `object`, as a get's callback keeps it with
+/// its closure and lets it go after the closure's C drop (`wz_capi_port::LetGo`): the place stands
+/// until then, as it does for a closure counted in it, and the callback keeps one pointer for it.
+///
+/// # Safety
+/// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
+/// whose owner has not let go of it.
+#[cfg(feature = "query")]
+pub(crate) unsafe fn entity_let_go<T, K: KeptPast>(object: *const T) -> wz_capi_port::LetGo {
+    // SAFETY: the caller's.
+    let place = unsafe { count_of::<T, K>(object) }.hold().into_place();
+    // SAFETY: `let_go_entity_hold::<T, K>` takes back the one hold parted above, once.
+    unsafe { wz_capi_port::LetGo::new(let_go_entity_hold::<T, K>, place.as_ptr()) }
+}
+
+/// Let go of a hold [`entity_let_go`] parted from its value.
+///
+/// # Safety
+/// `place` is the place of the entity of `T` and `K` that hold was counted in, called once for it.
+#[cfg(feature = "query")]
+unsafe fn let_go_entity_hold<T, K: KeptPast>(place: *mut core::ffi::c_void) {
+    // SAFETY: the caller's: the hold keeps the place standing until it is let go of, here; the
+    // object lies where the place begins, as `count_of` reads it.
+    drop(unsafe { crate::ffi::HeldIn::adopt(count_of::<T, K>(place.cast::<T>())) });
 }
 
 /// Hold the place of the entity whose object is at `object` open as a closure counted in it does:
@@ -892,9 +907,10 @@ unsafe fn count_of<T, K: KeptPast>(object: *const T) -> crate::ffi::CountIn {
 }
 
 /// Let go of an entity's object for its owner: drop the object, and give its place back now when
-/// no closure counted in it is held, or leave that to the last one let go of. The owner waits for
-/// those closures first ([`closures_of`]) where the entity's contract says it does; one that does
-/// not (an owner inside a callback, a background declaration) leaves the place to them.
+/// no closure counted in it is held, or leave that to the last one let go of. Where the entity's
+/// contract waits for those closures, the engine's undeclaration the owner made first waited for
+/// them; one that does not (an owner inside a callback, a background declaration) leaves the place
+/// to them.
 ///
 /// # Safety
 /// `object` is a live handle [`Slot::take_entity`] placed and filled for an [`Answering<T, K>`],
@@ -1538,9 +1554,8 @@ mod tests {
         }
     }
 
-    /// An entity its owner lets go of from inside a callback, while a closure counted in it is
-    /// held, has its object dropped at once and its place left to that closure, whose drop gives it
-    /// back; one let go of with no closure held gives its place back at once. Turned red by a
+    /// An entity its owner lets go of while a closure counted in it is held has its object dropped
+    /// at once and its place left to that closure, whose drop gives it back; one let go of with no closure held gives its place back at once. Turned red by a
     /// release that gives the place back under a closure still counted in it, or never.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
     #[test]
@@ -1578,14 +1593,8 @@ mod tests {
         );
         // SAFETY: `object` was filled for an `Answering` just above, and its owner holds it.
         unsafe { count_in_entity::<_, (), _>(object, &mut closure) };
-        // An owner inside a callback does not wait for the closures it counts.
-        crate::ffi::InCallback::run(&mut || {
-            // SAFETY: as above; the owner lets go of `object` once, here.
-            unsafe {
-                closures_of::<_, ()>(object).wait_none();
-                retire_entity::<_, ()>(object);
-            }
-        });
+        // SAFETY: as above; the owner lets go of `object` once, here, with the closure held.
+        unsafe { retire_entity::<_, ()>(object) };
         assert_eq!(drops.get(), 1, "the owner's release drops the object");
         assert_eq!(
             free(&engine),
@@ -1609,12 +1618,11 @@ mod tests {
         unsafe { z_session_drop(z_session_move(&mut session)) };
     }
 
-    /// A keep of an entity's place holds it past its owner's release, and the owner's wait does not
-    /// wait for it, as it is no closure; the keep's drop gives the place back. Turned red by a wait
-    /// that waits for a keep (the test hangs), or a release that gives the place back under one.
+    /// A keep of an entity's place holds it past its owner's release; the keep's drop gives the
+    /// place back. Turned red by a release that gives the place back under a keep.
     #[cfg(all(not(feature = "engine-tokio"), feature = "peer", feature = "query"))]
     #[test]
-    fn a_kept_place_outlives_its_owner_and_is_not_waited_for() {
+    fn a_kept_place_outlives_its_owner() {
         use crate::session::{
             engine_held, listening_on_loopback, session_handle, z_session_drop, z_session_loan,
             z_session_move,
@@ -1640,10 +1648,7 @@ mod tests {
         // SAFETY: `object` was filled for an `Answering` just above, and its owner holds it.
         let kept = unsafe { keep_entity::<_, ()>(object) };
         // SAFETY: as above; the owner lets go of `object` once, here.
-        unsafe {
-            closures_of::<_, ()>(object).wait_none();
-            retire_entity::<_, ()>(object);
-        }
+        unsafe { retire_entity::<_, ()>(object) };
         assert_eq!(drops.get(), 1, "the owner's release drops the object");
         assert_eq!(free(&engine), places - 1, "the keep holds the place");
         drop(kept);

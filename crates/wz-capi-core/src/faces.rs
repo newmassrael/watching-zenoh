@@ -194,6 +194,20 @@ pub type LivelinessSink =
 /// port's get ([`wz_capi_port::ReplyCallback`], one a get) is made by [`SharedSession::face_leg`].
 pub type ReplyCallback = Box<dyn FnMut(&dyn ReplyView) + Send + 'static>;
 
+/// What every leg of a get calls ([`SharedSession::face_leg`]): the get's one callback, held by
+/// itself or with the get's place among the session's pending gets
+/// (`crate::pending_gets::PlacedGet`).
+pub trait LegCallback: Send + Sync + 'static {
+    /// Hand `reply` to the get's callback.
+    fn hand(&self, reply: &dyn ReplyView);
+}
+
+impl LegCallback for wz_capi_port::ReplyCallback {
+    fn hand(&self, reply: &dyn ReplyView) {
+        self.call(reply);
+    }
+}
+
 /// The port's callback `sink` as a per-face factory, as [`face_sink`] makes a subscriber's, and
 /// what tells when it is let go of. Each call is a delivery of the session of `deliveries`. Each
 /// leg the factory mints, a face's or one the session tells of its own tokens through, is a leg of
@@ -2405,7 +2419,9 @@ struct DeclWatchEntry {
     /// watch's listener on each face as its sink is.
     key: Option<Arc<str>>,
     /// Shared by the watch's listener on each face, so it is let go of with the last of them.
-    sink: Arc<DeclWatchSink>,
+    sink: Arc<Released<DeclWatchSink>>,
+    /// What tells when the sink has been let go of, which the watch's undeclaration waits for.
+    release: SinkRelease,
 }
 
 /// Whether this build hears the peers' declarations of `plane`: the runtime's registry of that
@@ -2451,7 +2467,7 @@ fn install_decl_watch(
     session: &TokioSession,
     plane: DeclPlane,
     key: Option<&Arc<str>>,
-    sink: &Arc<DeclWatchSink>,
+    sink: &Arc<Released<DeclWatchSink>>,
 ) -> Option<DeclListener> {
     let sink = Arc::clone(sink);
     let key = key.map(Arc::clone);
@@ -3169,6 +3185,16 @@ pub struct SharedSession {
     /// faces' holders hold it weakly, so a keep the program never releases goes with the session.
     #[cfg(feature = "queryable")]
     pub(crate) kept_queries: Arc<wz_capi_port::HeldSlab<crate::engine_port::FaceKept>>,
+    /// The gets the session asked for itself that still hold their callback, which its close ends and joins
+    /// ([`SharedSession::end_live_gets`]).
+    pub(crate) live_gets: Arc<crate::live_gets::LiveGets>,
+    /// The queries the session holds pending, at most as many as its ABI states
+    /// (`OpenStance::pending_gets`).
+    #[cfg(feature = "query")]
+    pub(crate) pending_queries: Arc<crate::pending_gets::PendingGets>,
+    /// The liveliness snapshots the session holds pending, likewise.
+    #[cfg(feature = "liveliness-get")]
+    pub(crate) pending_liveliness_gets: Arc<crate::pending_gets::PendingGets>,
     /// The periodic jobs a C ABI started on the session ([`wz_capi_port::Tickers::start_ticker`]), each a
     /// task of the `net` runtime that ends when its entry leaves the table. Dropped with the
     /// session, so a job outlives neither it nor its `stop_ticker`. Only the advanced plane
@@ -3326,6 +3352,9 @@ pub struct SessionResources {
     /// every face session is handed for its link (`shared-key-ids`).
     #[cfg(feature = "shared-key-ids")]
     pub key_ids: KeyIdPlan,
+    /// The most gets of each kind the node holds pending at once, as the calling ABI states them
+    /// (`OpenStance::pending_gets`): a get past it is refused before it is asked.
+    pub pending_gets: crate::pending_gets::PendingGetBounds,
 }
 
 /// The key ids a node holds and the key-wire form of each of its faces (`shared-key-ids`): the
@@ -3449,6 +3478,7 @@ impl SessionResources {
             session_limits: SessionLimits::defaults(),
             #[cfg(feature = "shared-key-ids")]
             key_ids: KeyIdPlan::none(session_policy.key_wire_form()),
+            pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
         }
     }
 }
@@ -3595,6 +3625,11 @@ impl SharedSession {
             session_limits,
             #[cfg(feature = "shared-key-ids")]
             key_ids,
+            #[cfg(any(feature = "query", feature = "liveliness-get"))]
+            pending_gets,
+            // A build that asks no get holds none pending.
+            #[cfg(not(any(feature = "query", feature = "liveliness-get")))]
+                pending_gets: _,
         } = resources;
         // Built over the node's own wire zid, before `zid` is moved into the plane's params.
         // A zid the graph cannot hold (empty or all zero) leaves the node not gossiping rather
@@ -3751,6 +3786,13 @@ impl SharedSession {
             face_record: Arc::new(wz_capi_port::face_record::FaceRecord::new()),
             #[cfg(feature = "queryable")]
             kept_queries: Arc::new(wz_capi_port::HeldSlab::new()),
+            live_gets: Arc::default(),
+            #[cfg(feature = "query")]
+            pending_queries: crate::pending_gets::PendingGets::new(pending_gets.queries),
+            #[cfg(feature = "liveliness-get")]
+            pending_liveliness_gets: crate::pending_gets::PendingGets::new(
+                pending_gets.liveliness_gets,
+            ),
             #[cfg(feature = "advanced")]
             tickers: StdMutex::new(BTreeMap::new()),
             #[cfg(feature = "advanced")]
@@ -4038,15 +4080,28 @@ impl SharedSession {
     /// A leg this registry calls over the port's one `callback` of a get, each call a delivery of
     /// this session: the leg holds a count of the callback, which the registry counts its legs
     /// by, as each face asks its own query; the get's callback goes with the last count.
-    pub fn face_leg(&self, callback: &Arc<wz_capi_port::ReplyCallback>) -> ReplyCallback {
+    pub fn face_leg<C: LegCallback>(&self, callback: &Arc<C>) -> ReplyCallback {
         let deliveries = self.deliveries;
         let callback = Arc::clone(callback);
-        Box::new(move |reply: &dyn ReplyView| deliveries.within(|| callback.call(reply)))
+        Box::new(move |reply: &dyn ReplyView| deliveries.within(|| callback.hand(reply)))
     }
 
     /// The mark of this session's deliveries, which each callback it mints enters.
     pub(crate) fn deliveries(&self) -> Deliveries {
         self.deliveries
+    }
+
+    /// End every get the session asked for itself that still stands, a get a query the program
+    /// keeps holds open among them, so its end is handed out now and once, then return once no
+    /// call or end of one runs on another thread past the close, as the cooperative engine's close
+    /// ends its gets and joins their calls; the join at once inside a callback of this session,
+    /// where the call waited for could be the caller's own.
+    pub(crate) fn end_live_gets(&self) {
+        #[cfg(any(feature = "query", feature = "liveliness-get"))]
+        self.live_gets.end_all();
+        if !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries) {
+            self.live_gets.join();
+        }
     }
 
     /// Wake the local plane's drain. Call after staging anything on it.
@@ -8329,6 +8384,7 @@ impl SharedSession {
         }
         guard.last_decl_watch_id = guard.last_decl_watch_id.wrapping_add(1);
         let id = guard.last_decl_watch_id;
+        let (sink, release) = Released::new(sink, self.deliveries());
         let sink = Arc::new(sink);
         for face in guard.faces.values_mut() {
             if let Some(listener) = install_decl_watch(&face.session, plane, key.as_ref(), &sink) {
@@ -8344,13 +8400,17 @@ impl SharedSession {
             plane,
             key,
             sink,
+            release,
         });
         Ok(id)
     }
 
     /// Stop the C declaration watch `id`: no face that comes up is given it, and each face's
     /// listener is undeclared, so no event staged and not yet handed over reaches the sink. The
-    /// sink is let go of outside the lock. `false` when no watch was declared under `id`.
+    /// sink is let go of outside the lock, and this returns once its last call ended and its drop
+    /// ran, unless this thread delivers for the session now ([`SinkRelease::wait`]), as
+    /// zenoh-pico's undeclaration waits for its closure's dropper. `false` when no watch was
+    /// declared under `id`.
     #[cfg(any(
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
@@ -8372,7 +8432,10 @@ impl SharedSession {
             listener.undeclare();
         }
         let found = entry.is_some();
-        drop(entry);
+        if let Some(DeclWatchEntry { sink, release, .. }) = entry {
+            drop(sink);
+            release.wait();
+        }
         found
     }
 

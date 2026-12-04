@@ -93,6 +93,14 @@ impl OneThreadDeliveries {
         self.deferred.store(node.as_ptr(), Ordering::Relaxed);
     }
 
+    /// A let-go owed where every call runs on one thread: no wait joins it, so nothing is
+    /// counted ([`Owing`]).
+    #[cfg(not(feature = "threads"))]
+    #[inline(always)]
+    pub(super) fn owe(&self) -> Owing<'_> {
+        Owing(core::marker::PhantomData)
+    }
+
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
     /// which a callback that steps its session again is.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {
@@ -119,6 +127,12 @@ impl EngineDeliveries for OneThreadDeliveries {
     }
 }
 
+/// A let-go owed in a build of one thread, which counts nothing: held where the threads' form
+/// is, so the engine's code is one for both.
+#[cfg(not(feature = "threads"))]
+#[must_use = "a let-go owed is paid as this drops, after what it owes for"]
+pub(super) struct Owing<'a>(core::marker::PhantomData<&'a OneThreadDeliveries>);
+
 /// The delivery of the one thread, ended as it drops, so a callback that unwinds ends it too.
 #[cfg(any(not(feature = "threads"), all(test, feature = "std")))]
 struct Delivering<'a>(&'a OneThreadDeliveries);
@@ -141,13 +155,16 @@ impl Drop for Delivering<'_> {
 ///
 /// # Safety
 /// Each node of the list stands until it runs and was deferred once.
-unsafe fn run_deferred(mut head: *mut DeferredLetGo) {
+unsafe fn run_deferred(mut head: *mut DeferredLetGo) -> usize {
+    let mut ran: usize = 0;
     while let Some(node) = core::ptr::NonNull::new(head) {
         // SAFETY: the caller's: the node stands until it runs.
         head = unsafe { node.as_ref() }.next();
         // SAFETY: the caller's: once, now that the deliveries it was deferred under have ended.
         unsafe { DeferredLetGo::run(node) };
+        ran = ran.saturating_add(1);
     }
+    ran
 }
 
 /// The threads delivering for one engine.
@@ -165,6 +182,9 @@ pub(super) struct Deliveries {
     active: AtomicUsize,
     /// The let-goes deferred while a delivery was in flight ([`Self::defer`]).
     deferred: Lock<Deferred>,
+    /// The let-goes owed and not yet run, which a join of them waits for ([`Self::owes`]): each
+    /// one deferred, counted in as it is linked, and each one owed ([`Self::owe`]).
+    owed: AtomicUsize,
     /// Told each time something a wait of the session's calls waits on has been let go of outside
     /// the session's lock ([`Self::wait_let_go`]): a periodic job its runner let go of, or a row
     /// of the session's tables whose last call ended, taken out and dropped.
@@ -193,6 +213,9 @@ struct Others(*const Beside);
 struct LetGoNotice {
     gate: os::Mutex<()>,
     told: os::Condvar,
+    /// How many waits wait now: read before a let-go paid off tells them, so one that no wait
+    /// waits on, a get's call, takes no lock ([`Deliveries::paid`]).
+    waiting: AtomicUsize,
 }
 
 /// The first let-go deferred while a delivery was in flight, null for none.
@@ -229,6 +252,8 @@ impl Deliveries {
             addr_of_mut!((*at).others).write(Lock::new(Others(core::ptr::null())));
             addr_of_mut!((*at).active).write(AtomicUsize::new(0));
             addr_of_mut!((*at).deferred).write(Lock::new(Deferred(core::ptr::null_mut())));
+            addr_of_mut!((*at).owed).write(AtomicUsize::new(0));
+            addr_of_mut!((*at).let_go.waiting).write(AtomicUsize::new(0));
             os::mutex_in(
                 core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).let_go.gate)),
                 |gate| gate.write(()),
@@ -310,6 +335,9 @@ impl Deliveries {
             if self.active.load(Ordering::SeqCst) == 0 {
                 return true;
             }
+            // Owed from here until it ran: counted under the list's lock, as the last delivery
+            // takes the list under it.
+            self.owed.fetch_add(1, Ordering::SeqCst);
             // SAFETY: the caller's: the node stands until it runs.
             unsafe { node.as_ref() }.link(deferred.0);
             deferred.0 = node.as_ptr();
@@ -326,9 +354,42 @@ impl Deliveries {
     /// held, which a teller takes only after the lock `held` reads under, so no telling is missed
     /// between an answer and the wait.
     pub(super) fn wait_let_go(&self, mut held: impl FnMut() -> bool) {
+        // Counted in before `held` is first asked, so a let-go paid off after that reads a wait.
+        self.let_go.waiting.fetch_add(1, Ordering::SeqCst);
         let mut gate = self.let_go.gate.lock();
         while held() {
             gate = self.let_go.told.wait(gate);
+        }
+        drop(gate);
+        self.let_go.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Count a let-go owed until what this hands back is dropped: taken under the session's lock
+    /// where a row leaves its tables with a call of it, or its drop, still to come with no lock
+    /// held, and dropped after that, so a join that reads the tables after finds it owed
+    /// ([`Self::owes`]).
+    pub(super) fn owe(&self) -> Owing<'_> {
+        self.owed.fetch_add(1, Ordering::SeqCst);
+        Owing(self)
+    }
+
+    /// Whether a let-go is owed: one deferred and not yet run, or one counted by [`Self::owe`]
+    /// and not yet paid. What a join of the session's let-goes waits on, by [`Self::wait_let_go`].
+    pub(super) fn owes(&self) -> bool {
+        self.owed.load(Ordering::SeqCst) != 0
+    }
+
+    /// `ran` let-goes owed have run. The waits are told once none is owed, which is all they
+    /// read, and only when one waits: read after the count, as a wait counts itself in before it
+    /// reads the count, so no wait misses the last one.
+    fn paid(&self, ran: usize) {
+        if ran == 0 {
+            return;
+        }
+        if self.owed.fetch_sub(ran, Ordering::SeqCst) == ran
+            && self.let_go.waiting.load(Ordering::SeqCst) != 0
+        {
+            self.tell_let_go();
         }
     }
 
@@ -358,6 +419,18 @@ impl Deliveries {
 impl EngineDeliveries for Deliveries {
     fn delivers_here(&self) -> bool {
         self.delivers(os::current_word())
+    }
+}
+
+/// A let-go owed ([`Deliveries::owe`]), paid as it drops.
+#[cfg(feature = "threads")]
+#[must_use = "a let-go owed is paid as this drops, after what it owes for"]
+pub(super) struct Owing<'a>(&'a Deliveries);
+
+#[cfg(feature = "threads")]
+impl Drop for Owing<'_> {
+    fn drop(&mut self) {
+        self.0.paid(1);
     }
 }
 
@@ -391,7 +464,8 @@ impl Drop for Active<'_> {
         });
         // SAFETY: each was deferred while a delivery was in flight, and none is now: none can
         // reach it, and each stands until it runs.
-        unsafe { run_deferred(head) };
+        let ran = unsafe { run_deferred(head) };
+        self.0.paid(ran);
     }
 }
 
@@ -655,6 +729,57 @@ mod tests {
             1,
             "run as the last one returned"
         );
+    }
+
+    /// A let-go deferred while another thread's delivery is in flight is owed until it ran, and a
+    /// wait for the let-goes owed returns once the last delivery ran it, told with no polling; a
+    /// let-go owed by a guard is paid as the guard drops. Turned red by a deferred let-go not
+    /// counted (the wait returns at once, before the run), or by a count paid before the run.
+    #[test]
+    fn a_wait_for_the_let_goes_owed_returns_after_the_deferred_one_ran() {
+        unsafe fn count(at: *mut core::ffi::c_void) {
+            // SAFETY: the test's counter, which outlives the node.
+            unsafe { &*at.cast::<std::sync::atomic::AtomicUsize>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        let set = Deliveries::boxed();
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let at = core::ptr::from_ref(&runs)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `count` only counts, from any thread, and `runs` outlives the node.
+        let node = unsafe { DeferredLetGo::new(count, at) };
+        assert!(!set.owes(), "CONTROL: nothing owed at first");
+        let owed = set.owe();
+        assert!(set.owes(), "a guard owes until it drops");
+        drop(owed);
+        assert!(!set.owes(), "and is paid as it drops");
+        let (entered, release) = (Barrier::new(2), Barrier::new(2));
+        std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                set.within(|_| {
+                    entered.wait();
+                    release.wait();
+                });
+            });
+            entered.wait();
+            // SAFETY: the node stands, unmoved, until the last delivery's end runs it.
+            unsafe { set.defer(core::ptr::NonNull::from(&node)) };
+            assert!(set.owes(), "deferred behind the other thread's delivery");
+            let waiter = scope.spawn(|| {
+                set.wait_let_go(|| set.owes());
+                runs.load(Ordering::SeqCst)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!waiter.is_finished(), "the wait waits while it is owed");
+            release.wait();
+            assert_eq!(
+                waiter.join().expect("the waiter"),
+                1,
+                "the wait returned after the let-go ran"
+            );
+            other.join().expect("the other thread");
+        });
+        assert!(!set.owes(), "nothing owed once it ran");
     }
 
     /// A thread that delivers already enters no second delivery, which is how a callback that

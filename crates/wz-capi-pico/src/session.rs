@@ -828,8 +828,8 @@ pub(crate) type SessionPlace = crate::session_place::HeldPlace<PicoSessionHandle
 
 /// What stays in the place of a session's handle after the handle is let go of, until the last
 /// closure the session answers for (each get it issued) is let go of too: the count of those
-/// closures, which its close waits on and which a closure let go of after the handle (a close or a
-/// drop made from inside its own callback) still tells, and on the cooperative engine a hold on the
+/// closures, which a closure let go of after the handle (a close or a drop made from inside its own
+/// callback) still tells, and on the cooperative engine a hold on the
 /// session's engine, whose arena the place lies in. Whichever of the handle and those closures goes
 /// last gives the place back (`give_back_session_place`), so no closure takes memory of its own.
 pub(crate) struct SessionTail {
@@ -867,16 +867,7 @@ impl SessionTail {
     }
 }
 
-/// What stays beside the handle of the session `zs` names.
-///
-/// # Safety
-/// `zs` names a session a door read open, whose place still stands.
-unsafe fn session_tail<'a>(zs: *const z_loaned_session_t) -> &'a SessionTail {
-    // SAFETY: the caller's: `_val` is the place `z_open` filled, and it stands.
-    unsafe { (*((*zs)._val as *const SessionPlace)).beside() }
-}
-
-/// The count of the session `zs` names, to count what its close waits for in: a closure, or a
+/// The count of the session `zs` names, to count in what keeps its place: a closure, or a
 /// background entity's place, either of which keeps the place of the session's handle standing
 /// until it is let go of.
 ///
@@ -930,20 +921,6 @@ pub(crate) unsafe fn session_hold_let_go(count: crate::ffi::CountIn) -> wz_capi_
 unsafe fn let_go_session_hold(place: *mut c_void) {
     // SAFETY: the caller's: the hold keeps the place standing until it is let go of, here.
     drop(unsafe { crate::ffi::HeldIn::adopt(count_at(core::ptr::NonNull::new_unchecked(place))) });
-}
-
-/// Count `closure` in the session `zs` names: its close waits for the closure's `drop(context)`,
-/// and the place of the session's handle stands until it has run.
-///
-/// # Safety
-/// As [`session_count`].
-#[cfg(feature = "query")]
-pub(crate) unsafe fn count_in_session<C>(
-    zs: *const z_loaned_session_t,
-    closure: &mut crate::ffi::CClosure<C>,
-) {
-    // SAFETY: the caller's.
-    closure.count_in(unsafe { session_count(zs) });
 }
 
 /// Give back the place of a session's handle once neither the handle nor a closure counted in the
@@ -3132,6 +3109,10 @@ unsafe fn open_on_tokio(zs: *mut z_owned_session_t, request: OpenRequest) -> ZRe
             // zenoh-pico reads which reply keys a query accepts by its bare `_anyke` alone, and
             // judges each token of a liveliness get against its key.
             reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+            // zenoh-pico refuses a pending get it has no room for, and the engine holds the
+            // number the cooperative engine's tables are laid out by: the gets a door asks keep
+            // no place of the door's to bound them.
+            pending_gets: wz_capi_core::pending_gets::PendingGetBounds::of_limits(&limits),
             // zenoh-pico has no gossip: its peers are introduced by scouting alone.
             gossip: None,
             // Its one listener's bind failing has always failed the open, at the first attempt.
@@ -5474,11 +5455,11 @@ pub unsafe extern "C" fn z_close(zs: *mut z_loaned_session_t, _options: *const c
         {
             return code;
         }
+        // The engine's close lets go of every closure the session held and returns once a call
+        // of them still running on another thread finished and their drops ran
+        // (`SessionDrive::close`).
         handle.drive.close();
         handle.ext.close_listeners();
-        // The close let go of every closure the session held; a callback still running on a
-        // dispatch thread finishes before this returns, and then the drops have run.
-        session_tail(zs).open.wait_none();
         Z_OK
     })
 }
@@ -7277,7 +7258,7 @@ mod session_place_tests {
                 None,
                 Some(counted_drop),
             );
-            count_in_session(z_session_loan(&session), &mut closure);
+            closure.count_in(session_count(z_session_loan(&session)));
             z_session_drop(z_session_move(&mut session));
             assert!(
                 crate::session::EngineHold::holders(&engine) > 1,
@@ -7292,6 +7273,67 @@ mod session_place_tests {
                 "the last closure gave the place back"
             );
             drop(engine);
+        }
+    }
+
+    /// A get's callback made of its closure holds the session it was asked under past the
+    /// session's drop: the closure's C drop runs with the session's place still standing, and the
+    /// hold let go of after it gives the place back. Turned red by a hold let go of before the
+    /// closure's drop, or never.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_gets_callback_holds_its_session_until_after_its_closures_drop() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        /// What the closure's drop saw: how many held the engine as it ran.
+        struct Seen {
+            engine: crate::session::EngineHold,
+            holders_at_drop: AtomicUsize,
+        }
+
+        unsafe extern "C" fn seen_drop(context: *mut c_void) {
+            // SAFETY: the test hands the address of its own record, which outlives the closure.
+            let seen = unsafe { &*context.cast::<Seen>() };
+            seen.holders_at_drop.store(
+                crate::session::EngineHold::holders(&seen.engine),
+                Ordering::SeqCst,
+            );
+        }
+
+        // SAFETY: every pointer is to a live owned value of this frame.
+        unsafe {
+            let mut session = listening_on_loopback();
+            // A holder of the test's own, through which it reads how many the engine has.
+            let seen = Seen {
+                engine: engine_held(
+                    session_handle(z_session_loan(&session))
+                        .expect("an open session has its handle"),
+                )
+                .clone(),
+                holders_at_drop: AtomicUsize::new(0),
+            };
+            let closure = crate::get::CReplyClosure::uncounted(
+                core::ptr::from_ref(&seen).cast_mut().cast(),
+                None,
+                Some(seen_drop),
+            );
+            let callback =
+                crate::get::reply_callback(closure, Some(session_let_go(z_session_loan(&session))));
+            z_session_drop(z_session_move(&mut session));
+            assert!(
+                crate::session::EngineHold::holders(&seen.engine) > 1,
+                "the callback keeps the session's place, which holds the engine"
+            );
+            drop(callback);
+            assert!(
+                seen.holders_at_drop.load(Ordering::SeqCst) > 1,
+                "the closure's drop ran with the session's place standing"
+            );
+            assert_eq!(
+                crate::session::EngineHold::holders(&seen.engine),
+                1,
+                "the hold let go of after the drop gave the place back"
+            );
         }
     }
 

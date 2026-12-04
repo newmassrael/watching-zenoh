@@ -393,7 +393,7 @@ pub(crate) struct ToldEnd {
 }
 
 // SAFETY: the context is the program's closure's, which the closure's own argument hands to any
-// thread (`crate::get::CReplyClosure`); the rest is atomic or never written after it is made.
+// thread (`crate::get::reply_callback`); the rest is atomic or never written after it is made.
 #[cfg(feature = "get-options")]
 unsafe impl Send for ToldEnd {}
 // SAFETY: as `Send`.
@@ -1146,7 +1146,7 @@ mod tests {
                     crate::get::fan_get_told(
                         engine,
                         Kind::Get,
-                        closure,
+                        crate::get::reply_callback(closure, None),
                         "demo/get",
                         token,
                         ext,

@@ -493,6 +493,11 @@ QUERY_HOLDER = (r"wz_capi_port::query::(?:QueryHolder|HeldQueryId)\b"
 # The engine's second way to answer and release a kept query, by the id of its keep (D3-4): a kept
 # query is answered and released by its row through the one answer every row takes.
 HELD_REPLY = r"wz_capi_port::engine::SessionEngine>?::(?:reply|release)_held\b"
+# The pico door's own wait for the closures an owner answers for (D3-10,
+# docs/design/d3-one-call-path.md 11.7): a second eye on the calls in flight beside the engine's. An
+# undeclaration or a close joins the let-goes the engine owes (`SessionEngine::join_let_gos`), and
+# the door's count only gives the owner's place back, so neither wait is linked.
+DOOR_CLOSURE_WAIT = r"wz_capi_pico::ffi::OpenClosures::wait_(?:none|at_most)\b"
 
 
 @dataclass(frozen=True)
@@ -528,6 +533,9 @@ REMOVED: Mapping[str, Removed] = types.MappingProxyType({
     # is read in the port alone, which declares the engine's operations.
     HELD_REPLY: Removed("pico-client-coop-query", r"\bfn\s+(?:reply|release)_held\b",
                         within="crates/wz-capi-port/src"),
+    # The name is the door's alone; read in the file that held it, as its symbol is qualified.
+    DOOR_CLOSURE_WAIT: Removed("pico-default", r"\bfn\s+wait_(?:none|at_most)\b",
+                               within="crates/wz-capi-pico/src/ffi.rs"),
 })
 COOP_REMOVED = tuple(REMOVED)
 

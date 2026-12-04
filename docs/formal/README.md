@@ -352,6 +352,9 @@ at `2ce0c67a4d`. None is verified by a test or a run; each is a lead for the cod
   wait for a session's closures is skipped on a thread inside a callback of any session, not only
   of the one closed, so a close of one session made in a callback of another may return before the
   closures of the first are dropped (two sessions, outside the model).
+- Both leads on `crates/wz-capi-pico/src/ffi.rs:449` go with the door's wait, which D3-10 removes
+  (`docs/design/d3-one-call-path.md` section 11.7): the join is the engine's alone, and its form
+  inside a callback is `delivers_here`'s.
 
 Not modelled: a query a queryable keeps, a background declaration, matching and connectivity
 listeners and the advanced entities (whose rows keep the same promise), a get's cancellation, two

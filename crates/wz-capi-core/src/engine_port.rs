@@ -600,6 +600,17 @@ impl SessionEngine for SharedSession {
         crate::column::detach(core::ptr::from_ref(self).cast(), row);
     }
 
+    // The let-go a column's place owes runs where its last holder lets it go, a job's task or a
+    // walk the undeclaration did not join: waited for here. Every other let-go of this engine is
+    // joined by the undeclaration that makes it.
+    fn join_let_gos(&self) {
+        #[cfg(feature = "advanced")]
+        crate::column::join_detached(
+            core::ptr::from_ref(self).cast(),
+            !wz_capi_port::EngineDeliveries::delivers_here(&self.deliveries()),
+        );
+    }
+
     fn longest_key(&self) -> wz_session_core::limit_binding::Quota {
         self.session_limits().max_keyexpr_bytes()
     }
@@ -962,10 +973,15 @@ impl SessionEngine for SharedSession {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        // Refused past the session's pending gets, as `get`'s is.
+        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
-        // Each leg holds a count of the get's one callback, as `get`'s does.
-        let callback = Arc::new(callback);
+        // Each leg holds a count of the get's one callback, as `get`'s does, and its place.
+        let callback = Arc::new(crate::pending_gets::PlacedGet {
+            callback,
+            _place: place,
+        });
         // `get`'s fan, each leg asking with the chunk (`QueryLeg::query_shm`): a face that
         // negotiated shared memory is sent its descriptor and every other leg the bytes. A query
         // whose value is a chunk names its key literally, as the registry's own getter does, so
@@ -1140,9 +1156,14 @@ impl SharedSession {
         if SharedSession::is_closed(self) {
             return Err(Refusal::Closed);
         }
+        // A get past the session's pending gets is refused before anything is asked, its
+        // callback let go of here (`crate::pending_gets`).
+        let place = self.pending_queries.admit().ok_or(Refusal::TableFull)?;
         // An owner's get is given a fan of its own, which its owner's undeclaration cancels.
         let (own, callback) = crate::fan_undo::owned_get(fan, callback);
-        let fan = fan.or(own.as_deref());
+        let fan = own.as_deref().or(fan);
+        // Counted until it is let go of, so the close joins a call or an end of it on any thread.
+        let callback = self.live_gets.counted(callback);
         // Each leg keeps its options past the call: the slots the caller lent are copied.
         let opts = &opts.to_owned_options();
         // The registry's fan: one leg per face (and group), and the local plane where the
@@ -1150,8 +1171,11 @@ impl SharedSession {
         // as does this issue until it returns, so the callback goes with the last of them and
         // stands while the fan is read. A leg whose issue fails (a face mid-teardown, an alias the
         // face was never told) drops its count with its rolled-back pending entry, so it cannot
-        // hold the get open; it is not counted.
-        let callback = Arc::new(callback);
+        // hold the get open; it is not counted. The get's place goes with the callback.
+        let callback = Arc::new(crate::pending_gets::PlacedGet {
+            callback,
+            _place: place,
+        });
         let mut issued = 0;
         self.fan_query(
             opts.allowed_destination,
@@ -1213,7 +1237,15 @@ impl SharedSession {
         if self.is_closed() {
             return Err(Refusal::Closed);
         }
-        let callback = Arc::new(callback);
+        // As a query's: refused past the session's pending snapshots, and joined by the close.
+        let place = self
+            .pending_liveliness_gets
+            .admit()
+            .ok_or(Refusal::TableFull)?;
+        let callback = Arc::new(crate::pending_gets::PlacedGet {
+            callback: self.live_gets.counted(callback),
+            _place: place,
+        });
         let mut leg = || self.face_leg(&callback);
         Ok(self.liveliness_get_on_links(keyexpr, timeout_ms, told, links, fan, &mut leg))
     }

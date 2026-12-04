@@ -604,6 +604,19 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
         false
     }
 
+    /// Return once every let-go this engine owes has run: what it deferred
+    /// ([`Self::defer_let_go`]), and a row it took out of its tables whose call or drop is still
+    /// to come on another thread (a get its deadline retired while its last call runs). What an
+    /// undeclaration made through the engine calls last, after its retractions, so it returns
+    /// after the program's drops they lead to, as zenoh-pico's undeclare returns after its
+    /// closure's dropper (`_z_sync_group_wait`). At once from inside a delivery of this engine
+    /// ([`crate::EngineDeliveries::delivers_here`]), where the delivery runs them as it returns,
+    /// as [`Self::undeclare_entity`] returns there. It may wait for the let-goes of other
+    /// entities as well, never longer than the calls on other threads they wait on. The provided
+    /// answer returns at once, for an engine that owes none: each let-go runs where its last
+    /// holder lets it go, and each holder is joined by the undeclaration that lets it go.
+    fn join_let_gos(&self) {}
+
     /// [`Self::undeclare_entity`], returning at once: a call of the entity's callback in flight
     /// on another thread runs to its end, and the callback is let go of as that call ends, as
     /// zenoh's undeclare returns unless it is asked to wait for the callbacks

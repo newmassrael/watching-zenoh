@@ -509,7 +509,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
 /// `Declare(DeclToken)` and the snapshot ends with one `DeclFinal`. wz models
 /// that through the engine's one `get`, whose application surface is
 /// already reply-shaped — which is why this maps onto the same
-/// `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal that
+/// `z_owned_closure_reply_t` and the same `crate::get::reply_callback` marshal that
 /// `z_get` uses, rather than a parallel one.
 ///
 /// Consumes the moved closure on EVERY path (pico's contract), and because the
@@ -575,13 +575,13 @@ pub(crate) unsafe fn ask_snapshot(
     zs: *const z_loaned_session_t,
     keyexpr: *const z_loaned_keyexpr_t,
     options: *mut z_liveliness_get_options_t,
-    mut closure: crate::get::CReplyClosure,
+    closure: crate::get::CReplyClosure,
     token: Option<Strong<CancellationToken>>,
     ext: crate::get_end::GetExt,
 ) -> ZResult {
     // A closed session issues no get and a key the gate refuses is refused; the closure
     // adopted runs its drop.
-    let (engine, ke) = match crate::get::asked_on_session(zs, keyexpr, &mut closure) {
+    let (engine, ke, callback) = match crate::get::asked_on_session(zs, keyexpr, closure) {
         Ok(asked) => asked,
         Err(code) => return code,
     };
@@ -608,7 +608,7 @@ pub(crate) unsafe fn ask_snapshot(
     crate::get::fan_get_told(
         engine,
         crate::object_slot::Kind::LivelinessGet,
-        closure,
+        callback,
         ke,
         token.map(wz_capi_port::cancellation::TokenRef::shared),
         ext,

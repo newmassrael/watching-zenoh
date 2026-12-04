@@ -877,3 +877,23 @@ table operation; every other form read +928 to +2,032 B. With the relation refus
 does not rise, so it stays without code. It comes back only with a declaration path that is one table
 operation by another route (lane D1's dispatch, D9 10.4) and a reading of its build in which neither
 image rises. D3-8, which needs D3-2, stays blocked with it.
+
+### 11.7 D3-10: the door's wait goes, the engine is the one eye
+
+The door's count of closures (`wz_capi_pico::ffi` `OpenClosures`) stays only as what gives an owner's
+place back; its wait (`wait_none`, `wait_at_most`) is gone and listed in `REMOVED`. Three windows were
+seen by that wait alone, and each is now the engine's: a get's last call or end on another thread at a
+querier's undeclaration or a close (the get is ended by its owner, `SessionEngine::cancel_gets_of`, and
+the querier's gets are its own, as zenoh-pico's `_z_unregister_pending_queries_from_querier`); a
+column's let-go deferred behind a delivery in flight on another thread; and a job's let-go run where the
+job's runner lets it go. The undeclaration or close that let them go joins them last
+(`SessionEngine::join_let_gos`), which, as D1.6's join, returns at once from inside a delivery.
+
+The join waits for every let-go the engine owes, not only the entity's: a count of them, with no list,
+is what keeps it a word. It can therefore wait past its own entity's let-goes, for those of another
+entity whose last call or deferred delivery is running on another thread at that moment. That wait is
+bounded by the calls running on other threads: a let-go is owed only by such a call, and is paid as
+the call returns, so the join returns the first moment none is running that owes one, and never waits
+for the program's order or for a thread that runs no call. A call that begins on another thread while
+the join waits, and owes a let-go, holds it for as long as that call runs. It never waits from inside
+a delivery, where the call being waited for could be the caller's own.
