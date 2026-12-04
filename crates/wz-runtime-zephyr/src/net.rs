@@ -782,7 +782,9 @@ fn received(got: isize, src: &RawAddr) -> Result<Received, ZephyrNetError> {
 impl DatagramSocket for ZephyrUdpSocket {
     type Error = ZephyrNetError;
 
-    fn bind(at: SocketAddr) -> Result<Self, ZephyrNetError> {
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, ZephyrNetError> {
         ZephyrUdpSocket::bind(at)
     }
 

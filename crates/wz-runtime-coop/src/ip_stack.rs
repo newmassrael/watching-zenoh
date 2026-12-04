@@ -209,7 +209,16 @@ impl<K, N: CountKind> LinkCell<K, N> {
 /// [`IpLink`], beside the one kind `X` its composer holds ([`IpLinks::closed`]), so each call
 /// on a link is a tag test and its variant's body and no table is reached.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub struct IpLinks<U, D, L = NoDial, G = NoGroups, N: CountKind = OneTask, X = NoLink> {
+pub struct IpLinks<
+    U: DatagramSocket,
+    D,
+    L = NoDial,
+    G = NoGroups,
+    N: CountKind = OneTask,
+    X = NoLink,
+> {
+    /// The network every datagram socket of these links is bound in ([`DatagramSocket::Net`]).
+    net: U::Net,
     local: IpAddr,
     dial: D,
     tls: L,
@@ -452,7 +461,7 @@ impl<N: CountKind> LinkShape<N> {
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<U, D> IpLinks<U, D>
 where
-    U: DatagramSocket + 'static,
+    U: DatagramSocket<Net = ()> + 'static,
     D: StreamDial,
     D::Stream: 'static,
 {
@@ -461,7 +470,22 @@ where
     /// which carry no `tls/` link until [`IpLinks::with_tls`] gives them one. A dial to a peer of
     /// the other family binds the unspecified address of the peer's (`udp_link::dial_bind`).
     pub fn new(local: impl Into<IpAddr>, dial: D) -> Self {
+        Self::in_net((), local, dial)
+    }
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<U, D> IpLinks<U, D>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+{
+    /// The links [`IpLinks::new`] makes, whose datagram sockets are bound in `net`: the handle
+    /// of the one network instance a socket of `U` is made inside.
+    pub fn in_net(net: U::Net, local: impl Into<IpAddr>, dial: D) -> Self {
         Self {
+            net,
             local: local.into(),
             dial,
             tls: NoDial,
@@ -502,6 +526,7 @@ where
             "the groups' buffers are lent after the links are made"
         );
         IpLinks {
+            net: self.net,
             local: self.local,
             dial: self.dial,
             tls: self.tls,
@@ -518,6 +543,7 @@ where
     /// The same links, whose `tls/` links run over the secure channels `tls` opens.
     pub fn with_tls<S: StreamDial>(self, tls: S) -> IpLinks<U, D, S, G, N, X> {
         IpLinks {
+            net: self.net,
             local: self.local,
             dial: self.dial,
             tls,
@@ -535,6 +561,7 @@ where
     /// ([`SessionLinks::open_group`]).
     pub fn with_groups<J: GroupJoiner>(self, groups: J) -> IpLinks<U, D, L, J, N, X> {
         IpLinks {
+            net: self.net,
             local: self.local,
             dial: self.dial,
             tls: self.tls,
@@ -565,6 +592,7 @@ where
     #[must_use]
     pub fn closed<Y: HeldKind>(self) -> IpLinks<U, D, L, G, N, Y> {
         IpLinks {
+            net: self.net,
             local: self.local,
             dial: self.dial,
             tls: self.tls,
@@ -619,7 +647,8 @@ where
             LinkProto::Udp => {
                 let (rx, tx) = self.shape.buffers(self.shape.datagram_rx)?;
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket =
+                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 self.shape.place.udp::<U, X>(socket, Some(ip.at), rx, tx)
             }
             LinkProto::Tcp if !D::CARRIED => Err(LinkOpenError::Unsupported),
@@ -708,7 +737,8 @@ where
     fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, N>, LinkOpenError> {
         let (rx, tx) = self.shape.buffers(self.shape.datagram_rx)?;
         // The peer is whoever opens a session first; the driver is bound by its InitSyn.
-        let socket = U::bind(SocketAddr::new(self.local, port)).map_err(bind_refused::<U>)?;
+        let socket =
+            U::bind(&self.net, SocketAddr::new(self.local, port)).map_err(bind_refused::<U>)?;
         self.shape.place.udp::<U, X>(socket, None, rx, tx)
     }
 
@@ -805,7 +835,8 @@ where
             LinkProto::Udp => {
                 let (rx, tx) = buffers;
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket =
+                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 self.shape
                     .place
                     .udp::<U, X>(socket, Some(ip.at), rx, tx)
@@ -852,7 +883,7 @@ where
                 // whose cell the heap refuses, as a stack with no port left opens none. Asked
                 // before the socket is bound, so a refused port binds nothing.
                 let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
-                let socket = U::bind(ip.at).map_err(bind_refused::<U>)?;
+                let socket = U::bind(&self.net, ip.at).map_err(bind_refused::<U>)?;
                 let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
                 return Ok(LinkPort::Datagram(DatagramPort {
                     port: CellRc::try_on_heap(port).ok_or(LinkOpenError::Exhausted)?,
@@ -1215,7 +1246,9 @@ where
 /// descriptors, so no pool of them is declared here; a descriptor the platform cannot give is the
 /// dial's [`LinkOpenError::Exhausted`], and the session host's tables bound how many are open.
 #[cfg(feature = "session-slot")]
-pub struct IpStack<U, D, L = NoDial> {
+pub struct IpStack<U: DatagramSocket, D, L = NoDial> {
+    /// The network every datagram socket of this stack is bound in ([`DatagramSocket::Net`]).
+    net: U::Net,
     local: IpAddr,
     pub(crate) rx: &'static dyn ByteSource,
     pub(crate) tx: &'static dyn ByteSource,
@@ -1227,21 +1260,22 @@ pub struct IpStack<U, D, L = NoDial> {
     datagrams: core::marker::PhantomData<fn() -> U>,
 }
 
-// Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
+// Not derived: a derive would ask `U: Clone`, and the stack holds no socket, only the network
+// its sockets are bound in.
 #[cfg(feature = "session-slot")]
-impl<U, D: Copy, L: Copy> Clone for IpStack<U, D, L> {
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy> Clone for IpStack<U, D, L> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
 #[cfg(feature = "session-slot")]
-impl<U, D: Copy, L: Copy> Copy for IpStack<U, D, L> {}
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy> Copy for IpStack<U, D, L> {}
 
 #[cfg(feature = "session-slot")]
 impl<U, D> IpStack<U, D>
 where
-    U: DatagramSocket + 'static,
+    U: DatagramSocket<Net = ()> + 'static,
     D: StreamDial,
     D::Stream: 'static,
 {
@@ -1256,7 +1290,28 @@ where
         tx: &'static dyn ByteSource,
         dial: D,
     ) -> Self {
+        Self::in_net((), local, rx, tx, dial)
+    }
+}
+
+#[cfg(feature = "session-slot")]
+impl<U, D> IpStack<U, D>
+where
+    U: DatagramSocket + 'static,
+    D: StreamDial,
+    D::Stream: 'static,
+{
+    /// The stack [`IpStack::new`] makes, whose datagram sockets are bound in `net`: the handle
+    /// of the one network instance a socket of `U` is made inside.
+    pub const fn in_net(
+        net: U::Net,
+        local: IpAddr,
+        rx: &'static dyn ByteSource,
+        tx: &'static dyn ByteSource,
+        dial: D,
+    ) -> Self {
         Self {
+            net,
             local,
             rx,
             tx,
@@ -1280,6 +1335,7 @@ where
     /// The same stack, whose `tls/` links run over the secure channels `tls` opens.
     pub fn with_tls<S: StreamDial>(self, tls: S) -> IpStack<U, D, S> {
         IpStack {
+            net: self.net,
             local: self.local,
             rx: self.rx,
             tx: self.tx,
@@ -1329,7 +1385,8 @@ where
             LinkProto::Udp => {
                 let (rx, tx) = self.claim()?;
                 // Port 0 has the stack choose a free one, one per initiator session.
-                let socket = U::bind(dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
+                let socket =
+                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
                 if !datagram_ends_fit(&socket, Some(ip.at)) {
                     return Err(LinkOpenError::Unsupported);
                 }
@@ -1608,7 +1665,9 @@ mod tests {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Waits = crate::session_drive::NoWaits;
         const IPV6: bool = V6;
-        fn bind(at: SocketAddr) -> Result<Self, NoIpv6> {
+        type Net = ();
+
+        fn bind(_net: &(), at: SocketAddr) -> Result<Self, NoIpv6> {
             if at.is_ipv6() && !V6 {
                 return Err(NoIpv6);
             }
@@ -1634,6 +1693,40 @@ mod tests {
             Ok(None)
         }
         fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, NoIpv6> {
+            Ok(None)
+        }
+    }
+
+    /// A socket made inside a network that hands each socket bound to port 0 the port the network
+    /// is named by, so the end a link names says which network its socket was bound in.
+    #[cfg(any(feature = "alloc", feature = "session-slot"))]
+    struct Netted(SocketAddr);
+
+    #[cfg(any(feature = "alloc", feature = "session-slot"))]
+    impl DatagramSocket for Netted {
+        type Error = ();
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Waits = crate::session_drive::NoWaits;
+        type Net = u16;
+
+        fn bind(net: &u16, at: SocketAddr) -> Result<Self, ()> {
+            let port = if at.port() == 0 { *net } else { at.port() };
+            Ok(Self(SocketAddr::new(at.ip(), port)))
+        }
+        fn local(&self) -> SocketAddr {
+            self.0
+        }
+        fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+        fn times_out(&self) -> bool {
+            false
+        }
+        fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+            Ok(None)
+        }
+        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
             Ok(None)
         }
     }
@@ -1901,6 +1994,34 @@ mod tests {
             tcp.link_mtu(),
             34,
             "a whole slot: the length is counted in the batch"
+        );
+    }
+
+    #[cfg(feature = "session-slot")]
+    static NET_RX: ByteCells<66, 1> = ByteCells::new();
+    #[cfg(feature = "session-slot")]
+    static NET_TX: ByteCells<34, 1> = ByteCells::new();
+
+    /// A stack binds each datagram socket in the network it holds, and a stack given a secure
+    /// channel keeps it. The CONTROL is a stack of another network, whose socket is that one's.
+    /// Turned red by a bind handed any network but the stack's own.
+    #[cfg(feature = "session-slot")]
+    #[test]
+    fn a_stack_binds_its_datagram_sockets_in_the_network_it_holds() {
+        let mut stack = IpStack::<Netted, Dial>::in_net(40_123, NODE, &NET_RX, &NET_TX, Dial)
+            .with_tls(ChannelDial);
+        let udp = stack.bind(Locator::udp(ROUTER)).expect("a datagram link");
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40123")
+        );
+        drop(udp);
+        let mut other = IpStack::<Netted, Dial>::in_net(40_124, NODE, &NET_RX, &NET_TX, Dial);
+        let udp = other.bind(Locator::udp(ROUTER)).expect("a datagram link");
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40124"),
+            "CONTROL: another network's socket is that network's"
         );
     }
 
@@ -2534,6 +2655,35 @@ mod tests {
     /// the datagram link binds the unspecified IPv6 address and names its ends in brackets, the
     /// stream link names its peer the same way. A stack without IPv6 refuses the datagram dial as
     /// unsupported, permanent for the locator, and not as a socket it has none of now.
+    /// Links bind each datagram socket in the network they hold, through every change of their
+    /// kind (a count, a secure channel). The CONTROL is links of another network, whose socket is
+    /// that one's. Turned red by a bind handed any network but the links' own.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn heap_links_bind_their_datagram_sockets_in_the_network_they_hold() {
+        let links = IpLinks::<Netted, Dial>::in_net(40_123, NODE, Dial)
+            .counted_by::<OneTask>()
+            .with_tls(ChannelDial);
+        let udp = links
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link")
+            .into_sink();
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40123")
+        );
+        let other = IpLinks::<Netted, Dial>::in_net(40_124, NODE, Dial);
+        let udp = other
+            .open_initiator(Locator::udp(ROUTER))
+            .expect("a datagram link")
+            .into_sink();
+        assert_eq!(
+            udp.link_endpoints().as_ref().map(|ends| ends.src.as_str()),
+            Some("udp/10.0.0.2:40124"),
+            "CONTROL: another network's socket is that network's"
+        );
+    }
+
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[test]
     fn a_heap_dial_to_an_ipv6_locator_opens_a_socket_of_its_family() {
@@ -2881,7 +3031,9 @@ mod tests {
         impl DatagramSocket for Waitable {
             type Error = ();
             type Waits = crate::session_drive::NoWaits;
-            fn bind(at: SocketAddr) -> Result<Self, ()> {
+            type Net = ();
+
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
                 Ok(Self(SocketAddr::new(at.ip(), 40_002)))
             }
             fn local(&self) -> SocketAddr {
@@ -3811,7 +3963,9 @@ mod tests {
             type Error = ();
             #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
             type Waits = crate::session_drive::NoWaits;
-            fn bind(_at: SocketAddr) -> Result<Self, ()> {
+            type Net = ();
+
+            fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
                 Ok(Self {
                     queued: Queue::default(),
                     sent: Sent::default(),

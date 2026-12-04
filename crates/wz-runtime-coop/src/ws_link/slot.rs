@@ -35,19 +35,19 @@ use crate::udp_link::{DatagramSocket, SERVICE_WAIT_MS};
 
 /// An [`IpStack`] whose `ws/` links run over the plain streams of its own dial, timed and keyed by
 /// `source`: made by [`IpStack::with_ws`]. Every other locator is the stack's own.
-pub struct WsStack<U, D, L, W> {
+pub struct WsStack<U: DatagramSocket, D, L, W> {
     ip: IpStack<U, D, L>,
     source: W,
 }
 
 // Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
-impl<U, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<U, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
+impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
 
 impl<U, D, L> IpStack<U, D, L>
 where

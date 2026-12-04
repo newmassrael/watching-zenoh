@@ -94,9 +94,16 @@ pub trait DatagramSocket: Sized {
     /// receive failure for the deploy to report.
     type Error: Copy + Debug;
 
-    /// Open a socket of `at`'s family and bind it to `at`; port 0 has the stack choose one, as a
-    /// dialling link needs, and [`Self::local`] then names the port it chose, never the 0.
-    fn bind(at: SocketAddr) -> Result<Self, Self::Error>;
+    /// The network a socket of this type is opened in, a value the stack of these sockets holds
+    /// and hands each bind, as a stack holds the dial its streams are opened by: `()` for a
+    /// platform whose sockets are opened by a call that needs nothing more (a POSIX host's,
+    /// Zephyr's), the handle of the one stack instance where a socket is made inside that
+    /// instance's state (lwIP's).
+    type Net: Clone + 'static;
+
+    /// Open a socket of `at`'s family in `net` and bind it to `at`; port 0 has the stack choose
+    /// one, as a dialling link needs, and [`Self::local`] then names the port it chose, never the 0.
+    fn bind(net: &Self::Net, at: SocketAddr) -> Result<Self, Self::Error>;
 
     /// The address and port this socket is bound to.
     fn local(&self) -> SocketAddr;
@@ -305,7 +312,9 @@ impl DatagramSocket for NoDatagram {
     // A socket that opens nothing opens no IPv6 address either.
     const IPV6: bool = false;
 
-    fn bind(_at: SocketAddr) -> Result<Self, ()> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
         Err(())
     }
 
@@ -358,7 +367,9 @@ impl<U: DatagramSocket> DatagramSocket for NoDatagramOf<U> {
     // A socket that opens nothing opens no IPv6 address either.
     const IPV6: bool = false;
 
-    fn bind(_at: SocketAddr) -> Result<Self, ()> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, ()> {
         Err(())
     }
 
@@ -1888,7 +1899,9 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket for
         }
     }
 
-    fn bind(_at: SocketAddr) -> Result<Self, Self::Error> {
+    type Net = S::Net;
+
+    fn bind(_net: &S::Net, _at: SocketAddr) -> Result<Self, Self::Error> {
         Err(PortPeerError::Unbound)
     }
 
@@ -1980,9 +1993,13 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
 
     const RESOLVES: bool = S::RESOLVES;
 
+    type Net = S::Net;
+
     /// A socket of its own: a share is made by its port's listener and never bound.
-    fn bind(at: SocketAddr) -> Result<Self, Self::Error> {
-        S::bind(at).map(Self::Own).map_err(PortPeerError::Socket)
+    fn bind(net: &S::Net, at: SocketAddr) -> Result<Self, Self::Error> {
+        S::bind(net, at)
+            .map(Self::Own)
+            .map_err(PortPeerError::Socket)
     }
 
     fn refuses_address(error: &Self::Error) -> bool {
@@ -2825,7 +2842,9 @@ mod tests {
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
         type Waits = crate::session_drive::NoWaits;
 
-        fn bind(_at: SocketAddr) -> Result<Self, Refused> {
+        type Net = ();
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
             Ok(Loop::default())
         }
 
@@ -2920,7 +2939,9 @@ mod tests {
 
         const COMPLETES_INTO_BUFFER: bool = true;
 
-        fn bind(_at: SocketAddr) -> Result<Self, Refused> {
+        type Net = ();
+
+        fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
             Ok(PostingUdp::default())
         }
 
@@ -3662,7 +3683,9 @@ mod tests {
             type Error = Refused;
             type Waits = crate::session_drive::NoWaits;
             const CAN_SET_RECEIVE_TIMEOUT: bool = true;
-            fn bind(_at: SocketAddr) -> Result<Self, Refused> {
+            type Net = ();
+
+            fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Refused> {
                 Ok(Named(Loop::default()))
             }
             fn local(&self) -> SocketAddr {

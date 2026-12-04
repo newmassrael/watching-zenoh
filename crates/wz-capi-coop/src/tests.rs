@@ -3265,8 +3265,10 @@ struct WatchedUdp(PosixUdpSocket);
 impl DatagramSocket for WatchedUdp {
     type Error = PosixNetError;
 
-    fn bind(at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
-        <PosixUdpSocket as DatagramSocket>::bind(at).map(Self)
+    type Net = ();
+
+    fn bind(_net: &(), at: std::net::SocketAddr) -> Result<Self, PosixNetError> {
+        PosixUdpSocket::bind(at).map(Self)
     }
 
     fn local(&self) -> std::net::SocketAddr {

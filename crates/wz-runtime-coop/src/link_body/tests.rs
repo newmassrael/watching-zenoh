@@ -74,7 +74,9 @@ impl DatagramSocket for Datagrams {
 
     type Waits = NoWaits;
 
-    fn bind(_at: SocketAddr) -> Result<Self, Broken> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
         Err(Broken)
     }
 

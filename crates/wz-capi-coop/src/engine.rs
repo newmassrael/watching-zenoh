@@ -17893,6 +17893,7 @@ pub trait ComposedLinks {
 impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X> ComposedLinks
     for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X>
 where
+    U: wz_runtime_coop::udp_link::DatagramSocket,
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
     type WithTls<S> = wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;

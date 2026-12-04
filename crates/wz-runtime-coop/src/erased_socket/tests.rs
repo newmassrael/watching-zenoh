@@ -128,7 +128,9 @@ impl DatagramSocket for Port {
 
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;
 
-    fn bind(_at: SocketAddr) -> Result<Self, Broken> {
+    type Net = ();
+
+    fn bind(_net: &(), _at: SocketAddr) -> Result<Self, Broken> {
         Err(Broken)
     }
 

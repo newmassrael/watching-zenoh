@@ -1345,11 +1345,10 @@ pub(super) struct SimUdpSocket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AddressHeld;
 
-impl DatagramSocket for SimUdpSocket {
-    type Error = AddressHeld;
-
-    // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
-    fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
+impl SimUdpSocket {
+    /// A socket of the world's network bound to `at`. Port 0 is given a port of the dynamic range
+    /// nobody holds, as a host's stack gives one.
+    pub(super) fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
         let net = WORLD.with(World::net);
         let claim = if at.port() == 0 {
             Claim::Ephemeral(at.ip())
@@ -1358,6 +1357,17 @@ impl DatagramSocket for SimUdpSocket {
         };
         let (id, local) = net.state().claim(claim).ok_or(AddressHeld)?;
         Ok(Self { net, local, id })
+    }
+}
+
+impl DatagramSocket for SimUdpSocket {
+    type Error = AddressHeld;
+
+    // The world a socket is made in is the thread's, so a stack holds no value of it.
+    type Net = ();
+
+    fn bind(_net: &(), at: SocketAddr) -> Result<Self, AddressHeld> {
+        Self::bind(at)
     }
 
     fn local(&self) -> SocketAddr {
