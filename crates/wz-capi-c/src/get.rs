@@ -51,13 +51,7 @@ use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
 use wz_capi_core::cancellation::CancellationToken;
-#[cfg(any(
-    feature = "liveliness-get",
-    all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    )
-))]
+#[cfg(feature = "liveliness-get")]
 use wz_capi_core::cancellation::{register_fan, CancellableFan};
 use wz_capi_core::faces::SharedSession;
 use wz_capi_port::cancellation::TokenRef;
@@ -1126,8 +1120,10 @@ pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
     }
 }
 
-/// The get of a query whose value is a chunk of shared memory, fanned across every face as
-/// the engine's get fans one, each leg asking with the chunk.
+/// The get of a query whose value is a chunk of shared memory, through the engine's get of one
+/// ([`wz_capi_port::SessionEngine::get_shm_on_wire`]): a face that negotiated shared memory is
+/// sent the chunk's descriptor and every other leg its bytes, the local leg included, the token
+/// and the answer as [`issue_get`]'s.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
@@ -1140,37 +1136,16 @@ fn issue_shm_get(
     closure: Arc<CReplyClosure>,
     token: Option<CancelToken>,
 ) -> ZResult {
-    let fan = match register_on(token.as_ref()) {
-        Ok(fan) => fan,
-        Err(refusal) => return refusal,
-    };
-    // The C thread's own clone, held across the whole fan, so a face that finalises early cannot
-    // complete the get while later faces are still being issued.
-    let guard = closure.clone();
-    shared.fan_query(
-        opts.allowed_destination,
-        wz_capi_core::faces::QueryReach::of(&opts),
-        fan.as_deref(),
-        |query| {
-            let leg = LegReply {
-                closure: closure.clone(),
-                _fan: fan.clone(),
-            };
-            // Sent as its descriptor where the leg's face negotiated shared memory and as the
-            // buffer's bytes everywhere else, the local leg included.
-            query
-                .query_shm(keyexpr, opts.clone(), &value, move |view: &ReplyRef<'_>| {
-                    leg.fire(view)
-                })
-                .ok()
-                .map(|handle| handle.rid())
-        },
+    let issued = SessionEngine::get_shm_on_wire(
+        &**shared,
+        keyexpr,
+        &wz_capi_port::WireKey::literal(),
+        &opts,
+        value,
+        token.map(TokenRef::shared),
+        reply_callback(closure),
     );
-    drop(guard);
-    // After `guard`: the fan, which is the registration, goes last, so a concurrent `cancel`
-    // cannot return before a zero-leg get's C `drop(context)` has run.
-    drop(fan);
-    Z_OK
+    get_answer(issued)
 }
 
 /// The options and the value buffer of a get once its session has decided whether to copy the
@@ -1201,13 +1176,7 @@ pub(crate) fn with_promoted_value(
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
 
-#[cfg(any(
-    feature = "liveliness-get",
-    all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    )
-))]
+#[cfg(feature = "liveliness-get")]
 /// A get's registration on `token`, made before any of its legs is issued: none without a token,
 /// the fan its legs share with one. A token whose cancel has started fails the get with
 /// `Z_EGENERIC`, upstream's "Query was cancelled", and a heap with no room for the fan with
@@ -1233,25 +1202,13 @@ pub(crate) fn register_on(
 /// `&self` guarantees. A closure writing `leg.closure` captures only that
 /// field (Rust 2021 disjoint capture) and drops the registration at once — the defect the pico ABI's differential test measured
 /// when this shape was first built there.
-#[cfg(any(
-    feature = "liveliness-get",
-    all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    )
-))]
+#[cfg(feature = "liveliness-get")]
 pub(crate) struct LegReply {
     pub(crate) closure: Arc<CReplyClosure>,
     pub(crate) _fan: Option<Strong<CancellableFan>>,
 }
 
-#[cfg(any(
-    feature = "liveliness-get",
-    all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    )
-))]
+#[cfg(feature = "liveliness-get")]
 impl LegReply {
     pub(crate) fn fire(&self, view: &ReplyRef<'_>) {
         fire_reply(&self.closure, view);

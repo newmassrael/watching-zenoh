@@ -33,6 +33,7 @@ mod peer_put_routing;
 mod put_cost;
 mod redial_zenohd_interop;
 mod registry_get_refusals;
+mod registry_get_shm_value;
 mod router_node_zenoh_ext_group_interop;
 mod router_node_zenohd_interop;
 mod scouting_autoconnect;
