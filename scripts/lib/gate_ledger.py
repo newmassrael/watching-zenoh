@@ -81,9 +81,12 @@ that hold it say so (`runci_plan.py --check`, `lane_digest.py --check`).
 
 ## What this does NOT claim
 
-That a receipt says how many tests ran (bx's result file does not carry it), or
-where the lane's log is kept: those fields are written null until the runner
-reports them. Receipts are not deleted; removal by age is left to a later stage.
+That a receipt says how many tests ran (bx's result file does not carry it). Where
+the lane's log is kept is written only by a runner that kept it: the postsubmit
+tier (`scripts/lib/postsubmit.py`) keeps each bx call's log in the store by its
+SHA-256 and names it in every receipt of the call; `verify-once.sh` keeps none, and
+its receipts say null. Receipts are not deleted; removal by age is left to a later
+stage.
 
 Usage:
     python3 scripts/lib/gate_ledger.py plan --mode changed --tier presubmit --base origin/main --head HEAD
@@ -539,9 +542,10 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
 
 
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
-           reason: str | None, started: str) -> int:
+           reason: str | None, started: str, *, log: dict | None = None) -> int:
     """A receipt per lane the results name. A unit with no exit status is written
-    unmeasured, which is no verdict."""
+    unmeasured, which is no verdict. `log`, when the caller kept the run's log in the
+    store, is its {"sha256", "ref"} (a path under the store), named by every receipt."""
     head_sha = resolve(root, head)
     if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
@@ -580,8 +584,8 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
             "exit": exit_status,
             "unmeasured_why": why,
             "ran": None,
-            "log_sha256": None,
-            "log_ref": None,
+            "log_sha256": log["sha256"] if log else None,
+            "log_ref": log["ref"] if log else None,
             "executor": executor,
             "tools": lane.get("tools"),
             "started": started,
