@@ -1360,9 +1360,14 @@ pub(crate) mod tests {
         };
         let (first, second) = (TxLender::new(open()), TxLender::new(open()));
         assert_eq!(
-            (first.slots(), first.slot_len()),
+            (first.shared_slots(), first.slot_len()),
             (1, 32),
-            "one slot of its own"
+            "one slot of its own under the count"
+        );
+        assert_eq!(
+            first.slots(),
+            2,
+            "and its reserved slot behind it, which the count does not bound"
         );
         let held = first.acquire(2).expect("the count's one slot");
         assert!(!first.spare(), "no other slot for the other links");
