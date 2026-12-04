@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+- Layer C1cs failed for two reasons that are not about size. (1) Its UDP pattern named the cooperative link UdpDriver, which 0cd23d17df renamed DatagramFlow, so every pico case that requires the UDP plane read it as absent. (2) Since d892953c94, the zenoh-c defconfig states the local subscriber policy on. Every wz-capi-c size case was built under that preset, and capic-client builds without the local-subscriber capability, so its build script refused the statement and the lane stopped. A size case now states no policy whose capability its build lacks, nor that policy's allowances, which is how the conformance build reads an original's value it cannot carry.
+'''
+changes = '''
+- scripts/lib/capability_cost_gate.py: UDP is udp_pipeline|udp_writer|udp_link::DatagramFlow, and its selftest sample names DatagramFlow; case_limits leaves out the policies whose capability the case's features lack, and their _ALLOWS_ entries.
+'''
+verification = '''
+- python3 scripts/lib/capability_cost_gate.py --selftest: 205/205.
+- bash scripts/run-ci.sh --layer C1cs through bx: the UDP absences of pico-client-udp, the coop client cases, pico-peer-coop and pico-api-coop-nostd are gone, capic-client builds where it panicked on WZ_POLICY_LOCAL_SUBSCRIBER=on before, and no case reads a statement mismatch.
+'''
+carry = '''
+- Layer C1cs stays red on size, which the gate says only the owner moves or bytes taken back clear. pico-client-coop-nostd is 5,626 B over its text budget and over its size-ledger ratchets (sessions 2.23, doors 1.89, driver 1.76) and job ceilings; its ship-rule build also differs from the measured one in .text and .text.run. pico-client-coop-nostd-on-use is 11,212 B over. capic-router-node is 175,320 B over. capic-default is 17,501 B over.
+- pico-default requires CONCURRENT_READS (lead_read, step_lent under cfg wz_leaders), and the build links neither; it exports 834 symbols against a pin of 816. Both belong to the Leader/Followers lane (58a45c27fb, 76e32a1ff4).
+'''
