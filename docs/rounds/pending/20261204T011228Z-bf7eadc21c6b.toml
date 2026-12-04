@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/local-ci-gates"]
+decision = '''
+- Layer F's codec-scout and codec-hello lanes judged no code: the baseline wz-ap-demo links no scouting symbol (its scout role is behind scouting-active), so their -256 B floors judged the ripple of the features' cfg, read as -336/-344 B. They are pinned as codecs the measurement binary does not reach, judged by name (no matching baseline symbol, an empty table failing) and by a ripple bound of 512 B, and a baseline that reaches them fails and asks for a witness.
+- Three run-ci count guards moved to the printed numbers; the reassembly multicast arm names storage-profile, codec-frame and codec-close, because cb6d869311 gated fragment_pipeline on them and its eight cases had stopped running anywhere.
+'''
+changes = '''
+- scripts/measure-codec-footprint.sh: CODEC_UNREACHED and CODEC_UNREACHED_NOISE replace the scout and hello floors.
+- scripts/run-ci.sh: C1bb qos 44 -> 46, C1p multicast 64 -> 71, the reassembly arm 112 -> 127 with three more features.
+'''
+verification = '''
+- Layer F shards 0 and 3 on a build machine pass: codec-hello -320 B and codec-scout -296 B, both unreached OK; the full run before the change failed both floors at -344/-336 B.
+- The three guard commands, run on a build machine at 780ff127a, print 46, 71 and 127 passed; the reassembly arm without the three features prints 102 and lists none of fragment_pipeline's eight cases. Of the 26 cases it lost since 108afaa0d, eighteen were deleted by 4938f518e8 and 26d97d298b, and eight are fragment_pipeline's.
+'''
+carry = '''
+- C1ce leg 5, upstream z_pub.c's matching listener against a real pico z_sub, has not been reproduced yet: the build machine had no pico CLI.
+'''
