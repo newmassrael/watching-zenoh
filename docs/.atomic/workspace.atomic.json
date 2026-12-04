@@ -12923,6 +12923,26 @@
       "carry_forward_bullets": [
         "The code at origin/main differs from the promise in places the refactor lanes own: an undeclaration of a gravestone or after a close answers OK in the pico door, an undeclaration of a row a close took returns while a callback may still run, and section 8.5 of docs/c-abi-architecture.md states the waiting form; sent to the coordinating session to register or fold into the owning lane. The SCE judge (sce-codegen formal models) has not run the two models."
       ]
+    },
+    "Round 4912": {
+      "decision_summary": "- A link's socket place is stated by its composer: the place type parameter P rides LinkBody, StreamFlow, DatagramFlow, IpLink and the ports, so each build holds a composer-sized erased place in place of one platform-wide socket size.\n- The deleted mirrors (SOCKET_WORDS, LayeredStream, PLATFORM_SOCKET_BYTES, StreamDriver) stay gone; the one-body links of main carry P.",
+      "changes_bullets": [
+        "wz-runtime-coop: P on DatagramFlow, StreamFlow, LinkBody, IpLink, open_link, LinkDial and the ports; IpLinks and AppLinks name their place, placed_in checks the fit at compile time.",
+        "wz-capi-pico: BuildPlace per release profile, a socket_place test per profile; the ended-session replay call typed on the core's event.",
+        "runtime-posix, session-lwip, runtime-zephyr, tls-mbedtls and the zephyr deploy follow the place parameter."
+      ],
+      "verification_bullets": [
+        "wz-runtime-coop lib (wide features) 548 passed; slot features 194 passed.",
+        "wz-capi-coop arena_links 4; wz-tls-mbedtls place test 1; wz-capi-pico socket_place on mt and st, x86_64 and i686, 1 each; replay_subscriber_ended_session 1.",
+        "wz-runtime-posix stream 31; wz-session-lwip stream 1 and session_ws_slot 2; wz-runtime-zephyr check exit 0."
+      ],
+      "impact_refs": [
+        "watching-zenoh/what-it-does",
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "wz-session-core lints under coop session-slot,ws without codec bodies (inbound.rs, session_actions.rs) were red before this lane."
+      ]
     }
   },
   "inventory_entries": {
