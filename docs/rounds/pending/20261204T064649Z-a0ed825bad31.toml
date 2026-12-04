@@ -1,0 +1,16 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-27-api-compat"]
+decision = '''
+- A C matching listener over the registry of faces now counts what each face's peer declared before the listener existed. The row is seeded from the local plane, which has no peer, and a face's peer voted on the half's watches only when a declaration arrived; so a listener declared after its peer's subscriber heard nothing until the peer declared again. zenoh-pico in peer mode answers no Interest on a unicast link and pushes its declarations once as it accepts the link, so upstream z_pub.c on the C ABI, a client of a real pico z_sub, never saw a match. Session::announce_matching_row now casts the link's vote from the rows it holds before it asks, and SharedSession runs the staged flip on the declaring thread once its registry lock is let go of.
+'''
+changes = '''
+- wz-runtime-tokio session/matching_listener.rs: announce_matching_row votes from the link's held subscribers or queryables first (vote_held_declarations).
+- wz-capi-core faces.rs: declare_matching_listener_counting stages the faces' votes and drains them after the lock; new test a_listener_counts_the_subscribers_a_pico_peer_pushes_on_accept.
+'''
+verification = '''
+- The new test failed before the change in the two cells where the listener came after the peer's declaration (pushed with interest id 0, and plain), and passes in all four after it.
+- wz-capi-core tests matching 'match' (39) and wz-runtime-tokio tests matching 'matching' (60) pass; clippy -D warnings passes for wz-runtime-tokio (all targets, and no default features) and wz-capi-core.
+- Layer C1cc passes on a build machine bx placed, including leg 5 (upstream z_pub.c on the C ABI against a real zenoh-pico z_sub), which failed on the same layer before the change.
+'''
+carry = '''
+- A C session opened as a node (router-node) watches through the router's tables (watch_on_node), not through this registry; whether a listener declared after a peer's push counts it there was not examined.
+'''
