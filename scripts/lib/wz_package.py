@@ -11,6 +11,9 @@ describe what was built.
     wz_package.py --sdk-bundle-check ID
     wz_package.py --write-fixtures | --check-fixtures | --record-measured DIR
     wz_package.py --selftest
+    wz_package.py ... --print-cargo-argv
+                  the cargo commands that run would make, one JSON object a line ({"cwd", "env",
+                  "argv"}), and run none (scripts/lib/preflight_shapes.py reads them)
 
 `package` (the default) builds the named artifacts for the platform with cargo, copies each into
 `DIR/lib` or `DIR/bin` (a release build with its debug information taken off, `strip_debug`, and a
@@ -1196,6 +1199,65 @@ def cargo_argv(platform: dict, cross: bool, row: dict, cargo_profile: str,
     return argv + through_dependency(row, extra_args or [])
 
 
+def cargo_invocation(platform: dict, cross: bool, row: dict, cargo_profile: str,
+                     extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None,
+                     node: dict | None = None, ship_config: pathlib.Path | None = None
+                     ) -> tuple[list[str], dict[str, str], pathlib.Path]:
+    """The command that builds one artifact (`cargo_build`), the environment it adds to the
+    caller's, and the directory it runs in."""
+    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node, ship_config)
+    env = dict(extra_env or {})
+    if cargo_profile == "release":
+        env.update(ship_debug_env("release" if row.get("input") == "node"
+                                  else row.get("cargo_profile", SHIP_PROFILE)))
+    cwd = ROOT / "crates"
+    if row.get("input") == "node":
+        env = {**env, "WZ_DECLARED_RS": str(node["generated"]), **node["limits"], **node["policies"]}
+        cwd = (ROOT / row["manifest"]).parent
+    return argv, env, cwd
+
+
+#: The mode scripts/lib/preflight_shapes.py asks for: the cargo commands of a run, printed, none run.
+PRINT_CARGO_ARGV = "--print-cargo-argv"
+#: What that reader passes for a word the lane computes; a run it decides is refused.
+UNKNOWN_WORD = "@UNKNOWN@"
+#: The modes of `main` other than `package`: each reads, checks or prints, and none runs cargo.
+NO_BUILD_MODES = frozenset({"--ready", "--required-platforms", "--lane-plan", "--sdk-bundle-check",
+                            "--write-fixtures", "--check-fixtures", "--record-measured", "--selftest",
+                            "--verify"})
+
+
+def planned_commands(decl: dict, platform_id: str, artifact_ids: list[str], cargo_profile: str,
+                     profile_id: str | None, node_id: str | None, node_file: pathlib.Path | None,
+                     capabilities: list[str]) -> list[dict]:
+    """The cargo commands `package` makes for these arguments, each as {cwd, env, argv} (`cwd`
+    from the repository root, `env` what it adds to the caller's), after the refusals it makes
+    before it builds; nothing is built or written. The ship rule's `--config` is left out: it holds
+    path maps alone (`build_normalization.ship_remap`), which move no compile, and its file is one
+    the build writes. A node given as a file is refused: its constants are generated into the
+    build's own directory, which is gone when the build is."""
+    decided = [platform_id, *artifact_ids, cargo_profile, profile_id, node_id, *capabilities]
+    if UNKNOWN_WORD in decided or node_file is not None:
+        raise Refusal("the builds of this run depend on a word not given (a computed value, or a node "
+                      "declaration given as a file)")
+    platform, rows = preflight(decl, platform_id, artifact_ids)
+    check_capabilities(decl, rows, capabilities)
+    node = node_input(decl, rows, node_id)
+    if profile_id is not None:
+        view = resolve_profile(decl, profile_id)
+        for row in rows:
+            profile_cargo_args(row, view)
+    cross = platform["triple"] != rustc_identity()[1]
+    out = []
+    for row in rows:
+        build = artifact_build(decl, row, profile_id, capabilities)
+        argv, env, cwd = cargo_invocation(platform, cross, row, cargo_profile, build[0] if build else None,
+                                          build[1] if build else None,
+                                          node if row.get("input") == "node" else None)
+        out.append({"cwd": cwd.relative_to(ROOT).as_posix(), "env": env, "argv": argv})
+    return out
+
+
 def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
                 extra_args: list[str] | None = None, extra_env: dict[str, str] | None = None,
                 node: dict | None = None, ship_config: pathlib.Path | None = None
@@ -1208,16 +1270,10 @@ def cargo_build(platform: dict, cross: bool, row: dict, cargo_profile: str,
     includes and the budgets it states. That build runs in its package's own directory, so the
     cargo config there (the image's budgets) applies and the declaration's override it.
     """
-    argv = cargo_argv(platform, cross, row, cargo_profile, extra_args, node, ship_config)
-    env = {**os.environ, **(extra_env or {})}
-    if cargo_profile == "release":
-        env.update(ship_debug_env("release" if row.get("input") == "node"
-                                  else row.get("cargo_profile", SHIP_PROFILE)))
-    cwd = ROOT / "crates"
-    if row.get("input") == "node":
-        env = {**env, "WZ_DECLARED_RS": str(node["generated"]), **node["limits"], **node["policies"]}
-        cwd = (ROOT / row["manifest"]).parent
-    run = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, text=True, check=False, env=env)
+    argv, added, cwd = cargo_invocation(platform, cross, row, cargo_profile, extra_args, extra_env, node,
+                                        ship_config)
+    run = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, text=True, check=False,
+                         env={**os.environ, **added})
     if run.returncode != 0:
         raise RuntimeError(f"cargo build -p {build_package(row)} failed ({run.returncode})")
     return read_build(row, run.stdout)
@@ -2125,6 +2181,20 @@ def _selftest() -> int:
            == ["cargo", "build", "--manifest-path", str(ROOT / node_row["manifest"]), "--bin", "declared-node",
                "--features", "declared", "--message-format=json-render-diagnostics"]
            and "-p" not in cargo_argv(platform, False, node_row, "release", None, view))
+    invoked, added, where = cargo_invocation(platform, False, node_row, "release", None, None, view)
+    expect("a node build runs in its package's directory, given the declaration's constants and the "
+           "line tables of its profile",
+           invoked == cargo_argv(platform, False, node_row, "release", None, view)
+           and where == (ROOT / node_row["manifest"]).parent
+           and added.get("WZ_DECLARED_RS") == str(view["generated"])
+           and "CARGO_PROFILE_RELEASE_DEBUG" in added)
+    refuses("--print-cargo-argv of a run whose platform the lane computes", "a word not given",
+            lambda: planned_commands(decl, UNKNOWN_WORD, ["capi-pico"], "release", None, None, None, []))
+    refuses("--print-cargo-argv of a node given as a file", "a word not given",
+            lambda: planned_commands(decl, host, ["declared-node"], "release", None, None,
+                                     pathlib.Path("x.toml"), []))
+    expect("--print-cargo-argv of a mode that builds nothing prints nothing",
+           main(["--verify", "x", PRINT_CARGO_ARGV]) == 0)
 
     lacking = copy.deepcopy(decl)
     for p in lacking["platforms"]:
@@ -2715,6 +2785,11 @@ def ready_platforms(decl: dict, host: str, environ: dict[str, str]) -> list[str]
 
 
 def main(argv: list[str]) -> int:
+    printing = PRINT_CARGO_ARGV in argv
+    if printing:
+        argv = [a for a in argv if a != PRINT_CARGO_ARGV]
+        if argv[:1] and argv[0] in NO_BUILD_MODES:
+            return 0
     if argv in (["--ready"], ["--required-platforms"]):
         decl = wz_config.load_decl()
         host = rustc_identity()[1]
@@ -2806,6 +2881,16 @@ def main(argv: list[str]) -> int:
     if not platform_id or not artifact_ids or not out or cargo_profile not in ("release", "debug"):
         print(__doc__.split("\n\n")[0], file=sys.stderr)
         return 2
+    if printing:
+        try:
+            commands = planned_commands(decl, platform_id, artifact_ids, cargo_profile, profile_id, node_id,
+                                        node_file, capabilities)
+        except Refusal as err:
+            print(f"wz-package: REFUSED -- {err}", file=sys.stderr)
+            return 2
+        for command in commands:
+            print(json.dumps(command, separators=(",", ":")))
+        return 0
     try:
         return package(decl, platform_id, artifact_ids, pathlib.Path(out), cargo_profile, profile_id, node_id,
                        node_file, capabilities)
