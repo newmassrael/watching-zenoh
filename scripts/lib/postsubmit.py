@@ -57,9 +57,11 @@ it is not a second run and classifies nothing; it is kept as a fact of the run.
 
 A digest that holds both verdicts is flaky from then on, at every tip that shares it: it is not
 run again there and never read as a pass, here or by the culprit search. What leaves that state is
-a change of the lane's inputs (a fix moves the digest) or the quarantine list RFC 0001, 8.3 plans
-(`deploy/quarantine.json`), which does not exist yet; a flake record is the evidence its entry
-will cite.
+a change of the lane's inputs (a fix moves the digest). Meanwhile the lane can be quarantined
+(`deploy/quarantine.json`, held by `scripts/lib/quarantine_gate.py`, RFC 0001, 8.3), an entry
+citing the flake record as its evidence: `close` reads the list from the tip's own tree, and a
+red or a flake of a lane an unexpired entry holds is `quarantined`, printed with its debt and
+keeping nothing from green. It still runs at every new digest, as an observation.
 
 ## Finding the culprit
 
@@ -105,10 +107,12 @@ import hashlib
 import json
 import re
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_ledger as ledger  # noqa: E402
+import quarantine_gate  # noqa: E402
 
 REPO_ROOT = ledger.REPO_ROOT
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
@@ -251,7 +255,8 @@ def tip_lines(record: dict) -> list[str]:
         if lane.get("outcome") in ("pass", "deferred"):
             continue
         said_outcome = str(lane.get("outcome")) + (" (same host)" if lane.get("same_host") else "")
-        out.append(f"  {said_outcome:10} {lane_id}  digest {str(lane.get('digest'))[:12]}")
+        out.append(f"  {said_outcome:10} {lane_id}  digest {str(lane.get('digest'))[:12]}"
+                   + (f"  ({lane.get('observed')}; owned by {lane['debt']})" if lane.get("debt") else ""))
     return out
 
 
@@ -557,8 +562,26 @@ def retry(root: Path, provider, head: str, ids: list[str], results: Path, out: P
     return 0
 
 
+def quarantined(outcome_word: str, entry: dict | None) -> str:
+    """A lane's outcome once the tip's quarantine list is read: a red or a flake of a lane the list
+    holds is an observation (RFC 0001, 8.3), which keeps nothing from green."""
+    return "quarantined" if entry is not None and outcome_word in ("red", "flaky") else outcome_word
+
+
+def quarantine_at(root: Path, tip: str) -> list[dict]:
+    """The entries of the quarantine list as the tip's tree holds it; none when it holds no list.
+    An entry the gate would refuse quarantines nothing it does not name."""
+    text = ledger.git(root, "show", f"{tip}:{quarantine_gate.QUARANTINE}", check=False)
+    entries, problems = quarantine_gate.load(text or None)
+    for problem in problems:
+        print(f"postsubmit: {problem}; no lane is quarantined at {tip[:12]}", file=sys.stderr)
+    return entries
+
+
 def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
     head_sha = ledger.resolve(root, head)
+    entries = quarantine_at(root, head_sha)
+    today = date.today()
     lanes: dict[str, dict] = {}
     for lane, digest, recs in lane_facts(root, provider, head_sha):
         if lane["class"] == "S":
@@ -576,6 +599,11 @@ def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
         if lanes[lane["id"]]["outcome"] == "flaky":
             kept = keep_flake(root, lane["id"], digest, recs)
             print(f"postsubmit: {lane['id']} is flaky at digest {digest[:12]}; both runs: {kept}")
+        entry = quarantine_gate.active(entries, lane["id"], digest, today)
+        said = quarantined(lanes[lane["id"]]["outcome"], entry)
+        if said != lanes[lane["id"]]["outcome"]:
+            lanes[lane["id"]].update(outcome=said, observed=lanes[lane["id"]]["outcome"],
+                                     debt=entry.get("debt") if entry else None)
     rec = tip_record(head_sha, lanes, ledger.now(), ledger.recorded_ns())
     data = ledger.encode(rec)
     ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
@@ -660,6 +688,15 @@ def selftest() -> int:
     expect("no observation when bx observed no run", observation({"name": "A", "observed": None}) is None)
     got = observation({"name": "A", "observed": {"run": "r"}, "key": "k"})
     expect("the observation and the key go to --confirm", got == {"observed": {"run": "r"}, "key": "k"}, got)
+
+    # Red when a quarantine hides a pass or an unmeasured run, or misses a red or a flake.
+    entry = {"lane": "A", "scope": "lane"}
+    for word, want in (("red", "quarantined"), ("flaky", "quarantined"), ("pass", "pass"),
+                       ("unmeasured", "unmeasured")):
+        expect(f"a quarantined {word} reads {want}", quarantined(word, entry) == want)
+    expect("a red with no entry stays red", quarantined("red", None) == "red")
+    held = tip_record("a" * 40, {"A": {"outcome": "pass"}, "Q": {"outcome": "quarantined"}}, "t", 1)
+    expect("a quarantined lane keeps no tip from green", tip_code(held) == GREEN, held)
 
     # Red when a flake record loses a run, its log or which verdict it was.
     flaky_recs = [dict(receipt("fail", "e" * 40, "t1"), log_ref="logs/1.log", mode="postsubmit"),
