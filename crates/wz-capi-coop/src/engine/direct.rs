@@ -9291,7 +9291,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             // reads of peers that may be waiting for this reader's own: what the link had no room
             // for is refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && self.seat.sits_here() {
+            let for_room = if left != 0 && self.reads_here() {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
                 } else {

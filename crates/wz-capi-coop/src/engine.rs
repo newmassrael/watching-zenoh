@@ -15628,7 +15628,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // callback of a query it read, that its link has no room for is not sent, and the callback
         // is told, while the query's Final still leaves (`Self::answer`).
         #[cfg(wz_finals_kept)]
-        let reads = self.seat.sits_here();
+        let reads = self.reads_here();
         #[cfg(wz_finals_kept)]
         let unsent = core::cell::Cell::new(false);
         let reply = |actions: &LinkActions<C, SinkOf<L>>| {

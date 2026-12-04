@@ -48,7 +48,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if spent || no_room.is_empty() {
                 return out;
             }
-            if self.seat.sits_here() {
+            if self.reads_here() {
                 return to_reader(out);
             }
             #[cfg(all(test, feature = "listen"))]
@@ -92,6 +92,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             drop(core);
             again = Some(no_room);
         }
+    }
+
+    /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it
+    /// hands out what a read read, its callbacks' sends among them, which a read that leads its
+    /// pass does after it stood up from the seat (`leader_seat`).
+    pub(super) fn reads_here(&self) -> bool {
+        self.seat.sits_here() || self.deliveries.delivers_here()
     }
 
     /// Wait with nothing of the session or of any face held, within `left_us` (and
