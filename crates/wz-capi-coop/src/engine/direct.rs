@@ -436,13 +436,14 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         self.end_arrivals();
     }
 
-    /// Dispatch `record`, a record that is not a Push lent where its frame lies, to the planes its
-    /// kind names of the face's tables `hand` reaches, the held session's, and send the answers to
-    /// the peer's Interests it staged.
-    fn dispatch_record<Rec: 'static>(
+    /// Dispatch a record that is not a Push, lent where its frame lies, by `entry`, the entry of
+    /// its kind the one dispatch matched it to, into the face's tables `hand` reaches, the held
+    /// session's, and send the answers to the peer's Interests it staged.
+    #[inline(always)]
+    fn dispatch_record_by<'d, Rec: 'static>(
         &self,
-        hand: &mut Dispatch<'_, Rec>,
-        record: &InPlaceRecord<'_, '_>,
+        hand: &mut Dispatch<'d, Rec>,
+        entry: impl FnOnce(&mut Dispatch<'d, Rec>, HeldFace),
     ) {
         let face = self.face;
         // What the declaration watches are told of this record is this face's peer's.
@@ -451,7 +452,7 @@ impl<X: RecordActions> RecordsLent<'_, X> {
             feature = "declarations-synced-event"
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
-        hand.dispatch_record(face, record);
+        entry(hand, face);
         hand.drain_interest_answers(face, self.answer.sink());
         #[cfg(feature = "queryable")]
         self.end_arrivals();
@@ -782,6 +783,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // stages a reply or a Final for it.
             #[cfg(not(feature = "queryable"))]
             RecordKind::Request => return AfterRecord::NOTHING,
+            // A build that asks no get keeps no row a reply or its Final reaches, so nothing of the
+            // session reads either and the session is not taken.
+            #[cfg(not(feature = "query"))]
+            RecordKind::Response | RecordKind::ResponseFinal => return AfterRecord::NOTHING,
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
@@ -822,13 +827,27 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             }
             #[cfg(feature = "liveliness")]
             RecordKind::Declare => AfterRecord::watched(self.declare(held, record)),
-            // A kind the build reads into no plane of its own: the planes its kind names, and
-            // what that staged sent after it.
-            _ => AfterRecord::watched(self.engine.dispatch_record(
+            // The Declare's own entry: the peer's aliases and the declaration planes, and what
+            // they staged sent after it.
+            #[cfg(not(feature = "liveliness"))]
+            RecordKind::Declare => AfterRecord::watched(self.engine.dispatch_declare(
                 &mut held,
                 &self.records,
                 record,
             )),
+            // The Interest's own entry: answered from the session's tables, and the answers sent
+            // after it.
+            RecordKind::Interest => AfterRecord::watched(self.engine.dispatch_interest(
+                &mut held,
+                &self.records,
+                record,
+            )),
+            // Returned before the session was taken.
+            RecordKind::Oam => AfterRecord::NOTHING,
+            #[cfg(not(feature = "queryable"))]
+            RecordKind::Request => AfterRecord::NOTHING,
+            #[cfg(not(feature = "query"))]
+            RecordKind::Response | RecordKind::ResponseFinal => AfterRecord::NOTHING,
         }
     }
 
@@ -7917,7 +7936,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// Dispatch the declaration `record` of the face `records` reads to every plane under the
     /// hold `held`, then, with the hold let go of, hand `news`, its peer token, to each liveliness
     /// subscriber it reaches, one call at a time (`tokens`). Whether the hold ended a get
-    /// (`Self::dispatch_record`), which the caller hands out after the record.
+    /// (`Self::dispatch_declare`), which the caller hands out after the record.
     #[cfg(feature = "liveliness")]
     fn tell_declaration<X: RecordActions>(
         &self,
@@ -7926,7 +7945,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         record: &InPlaceRecord<'_, '_>,
         news: Option<&wz_session_core::declare::liveliness_subscriber::TokenNews>,
     ) -> bool {
-        let ended = self.dispatch_record(&mut held, records, record);
+        let ended = self.dispatch_declare(&mut held, records, record);
         drop(held);
         if let Some(news) = news {
             self.hand_peer_token(news, false);
@@ -7950,16 +7969,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.ended_gets(&held.0.session)
     }
 
-    /// [`Self::dispatch_records`] for one record of the face `records` reads, lent where its
-    /// frame lies: handed to the planes its kind names under the hold `held`.
+    /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
+    /// frame lies: handed to the Declare's own entry under the hold `held`
+    /// (`Dispatch::dispatch_declare_record`).
     #[inline(always)]
-    fn dispatch_record<X: RecordActions>(
+    fn dispatch_declare<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C>,
         records: &RecordsLent<'_, X>,
         record: &InPlaceRecord<'_, '_>,
     ) -> bool {
-        records.dispatch_record(&mut held.0.hand(), record);
+        #[cfg(test)]
+        self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
+        records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
+            hand.dispatch_declare_record(face, record);
+        });
+        self.ended_gets(&held.0.session)
+    }
+
+    /// [`Self::dispatch_records`] for one Interest of the face `records` reads, lent where its
+    /// frame lies: handed to the Interest's own entry under the hold `held`
+    /// (`Dispatch::dispatch_interest_record`).
+    #[inline(always)]
+    fn dispatch_interest<X: RecordActions>(
+        &self,
+        held: &mut LiveCore<'_, L, C>,
+        records: &RecordsLent<'_, X>,
+        record: &InPlaceRecord<'_, '_>,
+    ) -> bool {
+        #[cfg(test)]
+        self.takes.record_entries[RecordKind::Interest as usize].fetch_add(1, Ordering::Relaxed);
+        records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
+            hand.dispatch_interest_record(face, record);
+        });
         self.ended_gets(&held.0.session)
     }
 

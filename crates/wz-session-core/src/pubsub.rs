@@ -1950,7 +1950,8 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// One record of the sending peer lent where its frame lies, taken by its kind alone, as
     /// zenoh-pico's dispatch switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): a Push delivered to `subs`
-    /// through `cx`, a Declare or an Interest taken as [`Self::take_control_of_record`] takes it,
+    /// through `cx`, a Declare or an Interest taken as [`Self::take_declare_of_record`] and
+    /// [`Self::take_interest_of_record`] take each,
     /// and a record of any other kind left to its own plane. Returns one when the record is a Push
     /// no subscription took (one that matched none, one the key gate refused, or one dropped
     /// before any match: a key that does not resolve, a body this build does not deliver, the
@@ -1971,24 +1972,24 @@ impl<Q: Storage> SubscriberPeer<Q> {
         match record.kind() {
             #[cfg(any(feature = "pubsub-put", feature = "pubsub-delete"))]
             crate::driver_loop::RecordKind::Push => self.dispatch_in_place(subs, cx, record),
-            crate::driver_loop::RecordKind::Declare | crate::driver_loop::RecordKind::Interest => {
-                self.take_control_of_record(subs, record);
+            crate::driver_loop::RecordKind::Declare => {
+                self.take_declare_of_record(subs, record);
+                0
+            }
+            crate::driver_loop::RecordKind::Interest => {
+                self.take_interest_of_record(subs, record);
                 0
             }
             _ => 0,
         }
     }
 
-    /// The control records this registry owns, lent where
-    /// their frame lies: a `Declare`'s `DeclKexpr` / `UndeclKexpr` bind and unbind
-    /// the peer's keyexpr aliases, and a subscriber `Interest` is answered from this
-    /// session's own subscriptions. Both are the owned forms' rules over the
-    /// borrowed views (`SubscriberPeer::absorb_declare_view`,
-    /// `respond_to_subscriber_interest_view`); a record of any other kind is another
-    /// registry's. What a caller that hands each Push's sample out itself takes of a record
-    /// that is no Push.
+    /// A Declare of the sending peer lent where its frame lies, as this registry takes it: its
+    /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
+    /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
+    /// it resolve through. A record of another kind binds nothing.
     #[cfg(feature = "storage-profile")]
-    pub fn take_control_of_record<L: LocalSubscribers>(
+    pub fn take_declare_of_record<L: LocalSubscribers>(
         &mut self,
         subs: &mut L,
         record: &crate::driver_loop::InPlaceRecord<'_, '_>,
@@ -2006,6 +2007,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
             }
             self.absorb_declare_view(&declare.body, subs.own_space(), record.sender());
         }
+        // A build without declarations reads none.
+        let _ = (&self, &subs, &record);
+    }
+
+    /// An Interest of the sending peer lent where its frame lies, as this registry takes it: a
+    /// subscriber `Interest` answered from this session's own subscriptions, the owned form's rule
+    /// over the borrowed view (`SubscriberPeer::respond_to_subscriber_interest_view`). A record of
+    /// another kind is answered nothing.
+    #[cfg(feature = "storage-profile")]
+    pub fn take_interest_of_record<L: LocalSubscribers>(
+        &mut self,
+        subs: &mut L,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
         #[cfg(feature = "declare-subscriber")]
         if let Some(interest) = record.interest() {
             #[cfg(feature = "interest-answer")]
@@ -2013,7 +2028,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             #[cfg(not(feature = "interest-answer"))]
             Self::ignore_subscriber_interest(interest.interest_id);
         }
-        // Nothing of either kind is compiled in: the arguments are unread.
+        // A build without its own subscribers answers none.
         let _ = (&self, &subs, &record);
     }
 
@@ -2129,7 +2144,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// plane (`vendor/zenoh-pico/src/session/rx.c` @ `case _Z_N_INTEREST: {`), which returns
     /// before reading it on a unicast one (`vendor/zenoh-pico/src/session/interest.c` @
     /// `// Nothing to do on unicast`). A node that takes sessions or joins a group answers.
-    /// Called by the two record entries, `take_control_of_record` (`storage-profile`) and
+    /// Called by the two record entries, `take_interest_of_record` (`storage-profile`) and
     /// `take_control_record` (`alloc`), so a build with neither has no caller.
     #[cfg(all(
         feature = "declare-subscriber",

@@ -772,7 +772,7 @@ pub trait ObserverSinks {
     /// through it is the rows' own: [`Self::Queryable`], [`Self::LivelinessSubscriber`]; a
     /// subscriber's sample is handed to it ([`SampleDelivery`]) only by a dispatch that hands the
     /// samples out through it, so a caller that hands each sample out itself
-    /// (`SlotObserverOf::dispatch_record_but_samples`) names a context that takes none.
+    /// (`SlotObserverOf::dispatch_declare_record`) names a context that takes none.
     type Delivery;
     /// The application's tables, of storage `P`, as one bundle: the registries of the storage
     /// policies ([`RegistryTables`]), or the session's one table set, whose rows are the session's
@@ -1784,14 +1784,16 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         untaken
     }
 
-    /// [`Self::dispatch_record_among`] for a caller that hands a Push's sample out itself, one
-    /// subscriber at a time (`SubscriberPeer::lend_in_place`): the subscribers' side takes a
-    /// control record alone (`SubscriberPeer::take_control_of_record`), binding the aliases the
-    /// planes after it resolve through, and no sample reaches `cx`, so a delivery that holds no
-    /// sample is enough for it. What else the caller took itself it says with `taken`, as there.
+    /// A Declare lent where its frame lies, for a caller that matched the record's kind once and
+    /// hands each kind to its own entry (a Push's sample handed out one subscriber at a time,
+    /// `SubscriberPeer::lend_in_place`): the subscribers' side binds the aliases it declares
+    /// (`SubscriberPeer::take_declare_of_record`), which the declaration planes after it resolve
+    /// through ([`Self::planes_of_record`]'s Declare arm), and no sample reaches `cx`, so a
+    /// delivery that holds no sample is enough for it. What else the caller took itself it says
+    /// with `taken`, as [`Self::dispatch_record_among`] does.
     #[inline(never)]
     #[cfg(wz_lent_records)]
-    pub fn dispatch_record_but_samples<Q: RequesterTables, O: OtherPeers, T: Storage>(
+    pub fn dispatch_declare_record<Q: RequesterTables, O: OtherPeers, T: Storage>(
         &mut self,
         cx: &mut K::Delivery,
         peers: &mut PeerTables<T>,
@@ -1802,12 +1804,38 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         peers
             .subscribers
-            .take_control_of_record(&mut self.tables, record);
-        let taken = Taken {
-            replies: false,
-            ahead: taken,
-        };
-        self.planes_of_record(cx, peers, requesters, record, others, taken);
+            .take_declare_of_record(&mut self.tables, record);
+        #[cfg(feature = "codec-declare")]
+        self.declarations_of_record(
+            cx,
+            peers,
+            requesters,
+            record,
+            others,
+            Taken {
+                replies: false,
+                ahead: taken,
+            },
+        );
+        // A build that reads no declaration plane reads none of these.
+        let _ = (&cx, &requesters, others, taken);
+    }
+
+    /// An Interest lent where its frame lies, for a caller that matched the record's kind once and
+    /// hands each kind to its own entry ([`Self::dispatch_declare_record`]): answered from the
+    /// session's own subscribers (`SubscriberPeer::take_interest_of_record`), then by the planes
+    /// that read an Interest ([`Self::planes_of_record`]'s Interest arm).
+    #[inline(never)]
+    #[cfg(wz_lent_records)]
+    pub fn dispatch_interest_record<T: Storage>(
+        &mut self,
+        peers: &mut PeerTables<T>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        peers
+            .subscribers
+            .take_interest_of_record(&mut self.tables, record);
+        self.interests_of_record(peers, record);
     }
 
     /// [`Self::dispatch_event_among`] to every plane but the subscribers' and the answers to the
@@ -1991,36 +2019,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
                 #[cfg(feature = "codec-declare")]
                 self.declarations_of_record(cx, peers, requesters, record, others, taken);
             }
-            RecordKind::Interest => {
-                // A build that answers no peer's Interest (`interest-answer` off) stages none, as
-                // the subscriber plane does.
-                #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
-                peers.token_answers.answer_record(
-                    self.tables.held_tokens(),
-                    record,
-                    peers
-                        .subscribers
-                        .mapping_spaces_over(self.tables.own_space()),
-                );
-                // The answer to a queryables Interest is read off the queryables at the drain,
-                // so only the Interest is kept until then.
-                #[cfg(all(
-                    feature = "alloc",
-                    feature = "query-queryable",
-                    feature = "declare-queryable",
-                    feature = "interest-answer",
-                    any(feature = "liveliness-token", feature = "declare-subscriber")
-                ))]
-                if let Some(interest) = record.interest() {
-                    peers.queries.owe_queryables_answer(
-                        interest,
-                        peers
-                            .subscribers
-                            .mapping_spaces_over(self.tables.own_space())
-                            .from_sender(record.sender()),
-                    );
-                }
-            }
+            RecordKind::Interest => self.interests_of_record(peers, record),
             RecordKind::Response | RecordKind::ResponseFinal => {
                 #[cfg(any(
                     feature = "codec-response",
@@ -2034,6 +2033,46 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         }
         // Read by the planes the build has, which a build with none of them lacks.
         let _ = (&cx, &peers, &requesters, others, taken.replies, taken.ahead);
+    }
+
+    /// The planes of an Interest lent where its frame lies after the subscribers' side: the
+    /// answers of the session's tokens, and the queryables' answer owed at the drain. A build that
+    /// answers no peer's Interest (`interest-answer` off) stages none, as the subscriber plane does.
+    #[inline(always)]
+    #[cfg(wz_lent_records)]
+    fn interests_of_record<T: Storage>(
+        &self,
+        peers: &mut PeerTables<T>,
+        record: &crate::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        #[cfg(all(feature = "liveliness-token", feature = "interest-answer"))]
+        peers.token_answers.answer_record(
+            self.tables.held_tokens(),
+            record,
+            peers
+                .subscribers
+                .mapping_spaces_over(self.tables.own_space()),
+        );
+        // The answer to a queryables Interest is read off the queryables at the drain, so only the
+        // Interest is kept until then.
+        #[cfg(all(
+            feature = "alloc",
+            feature = "query-queryable",
+            feature = "declare-queryable",
+            feature = "interest-answer",
+            any(feature = "liveliness-token", feature = "declare-subscriber")
+        ))]
+        if let Some(interest) = record.interest() {
+            peers.queries.owe_queryables_answer(
+                interest,
+                peers
+                    .subscribers
+                    .mapping_spaces_over(self.tables.own_space())
+                    .from_sender(record.sender()),
+            );
+        }
+        // Read by the planes the build has, which a build with neither lacks.
+        let _ = (&peers, record);
     }
 
     /// The queryables' plane of a Request lent where its frame lies, unless the caller took it
@@ -3146,14 +3185,14 @@ mod tests {
         );
     }
 
-    /// The record fan that leaves a Push's sample to its caller still takes a control record's
-    /// subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push the whole
-    /// fan delivers, and the context is handed no sample of the record. Turned red by a fan that
-    /// leaves the subscribers' control side out (`SubscriberPeer::take_control_of_record`), which
-    /// leaves the later Push unresolved.
+    /// A Declare's own entry, which a caller that matched the record's kind once hands it, still
+    /// takes its subscribers' side: the alias a lent `DeclKexpr` binds there resolves a later Push
+    /// the whole fan delivers, and the context is handed no sample of the record. Turned red by an
+    /// entry that leaves the subscribers' side out (`SubscriberPeer::take_declare_of_record`),
+    /// which leaves the later Push unresolved.
     #[cfg(feature = "rx-control")]
     #[test]
-    fn the_record_fan_but_samples_binds_the_aliases_and_delivers_no_sample() {
+    fn a_declares_own_entry_binds_the_aliases_and_delivers_no_sample() {
         use crate::session_tables::KeyForm;
         use wz_codecs::lent::{Push, WireexprLocal};
         let mut observer = SlotObserverOf::<LoggedTableSinks>::new();
@@ -3198,7 +3237,7 @@ mod tests {
             crate::qos::Priority::DEFAULT,
         );
         let mut log = HandleLog::default();
-        observer.dispatch_record_but_samples(
+        observer.dispatch_declare_record(
             &mut log,
             &mut peers,
             &mut requesters,

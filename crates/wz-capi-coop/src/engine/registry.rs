@@ -1510,7 +1510,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let _ = (&self.state.decl_watches, face);
     }
 
-    /// The next [`Self::dispatch_record`] is of a link whose peer's zid `peer` reads: what
+    /// The next record's dispatch is of a link whose peer's zid `peer` reads: what
     /// the watches are told of it is held as that peer's events (`DeclWatches::hear_link`). A
     /// group's dispatch says nothing, and what it tells is held for no one.
     #[cfg(any(
@@ -1639,10 +1639,10 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     }
 
     /// One record of face `face` lent where its frame lies, handed to the planes its kind names
-    /// against that face's tables in the face table (`SlotObserverOf::dispatch_record_among`, or,
-    /// where the read hands each sample out itself, `SlotObserverOf::dispatch_record_but_samples`),
-    /// then to the face's legs and the gets' rows, in its order. A face the face table no longer
-    /// holds hears nothing.
+    /// against that face's tables in the face table (`SlotObserverOf::dispatch_record_among`), then
+    /// to the face's legs and the gets' rows, in its order. A face the face table no longer holds
+    /// hears nothing.
+    #[cfg(wz_round)]
     pub(super) fn dispatch_record(
         &mut self,
         face: HeldFace,
@@ -1656,20 +1656,57 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         let was_final = declarations_final(&self.state.faces, face);
         self.with_face(face, true, &mut |app, delivery, set, asks, others| {
             let others = others_of(others);
-            #[cfg(wz_round)]
             app.dispatch_record_among(delivery, &mut set.peer, asks, record, &others, READ_TAKES);
-            #[cfg(not(wz_round))]
-            app.dispatch_record_but_samples(
-                delivery,
-                &mut set.peer,
-                asks,
-                record,
-                &others,
-                READ_TAKES,
-            );
         });
         #[cfg(feature = "query")]
         self.take_lent_answer(face, record);
+        self.tell_watches_after(
+            face,
+            #[cfg(feature = "declarations-synced-event")]
+            was_final,
+        );
+    }
+
+    /// A Declare of face `face` lent where its frame lies, which the one dispatch's Declare arm
+    /// hands here: to the subscribers' aliases and the declaration planes against that face's
+    /// tables (`SlotObserverOf::dispatch_declare_record`), then to the face's legs and the
+    /// snapshots' rows. A face the face table no longer holds hears nothing.
+    #[cfg(not(wz_round))]
+    pub(super) fn dispatch_declare_record(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        #[cfg(feature = "declarations-synced-event")]
+        let was_final = declarations_final(&self.state.faces, face);
+        self.with_face(face, true, &mut |app, delivery, set, asks, others| {
+            let others = others_of(others);
+            app.dispatch_declare_record(delivery, &mut set.peer, asks, record, &others, READ_TAKES);
+        });
+        #[cfg(feature = "query")]
+        self.take_lent_answer(face, record);
+        self.tell_watches_after(
+            face,
+            #[cfg(feature = "declarations-synced-event")]
+            was_final,
+        );
+    }
+
+    /// An Interest of face `face` lent where its frame lies, which the one dispatch's Interest
+    /// arm hands here: answered against that face's tables
+    /// (`SlotObserverOf::dispatch_interest_record`). A face the face table no longer holds hears
+    /// nothing.
+    #[cfg(not(wz_round))]
+    pub(super) fn dispatch_interest_record(
+        &mut self,
+        face: HeldFace,
+        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+    ) {
+        #[cfg(feature = "declarations-synced-event")]
+        let was_final = declarations_final(&self.state.faces, face);
+        self.with_face(face, true, &mut |app, _, set, _, _| {
+            app.dispatch_interest_record(&mut set.peer, record);
+        });
         self.tell_watches_after(
             face,
             #[cfg(feature = "declarations-synced-event")]
@@ -1799,7 +1836,7 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     }
 
     /// What a face's legs and the gets' rows take of `record`, lent where its frame lies, which
-    /// [`Self::dispatch_record`] hands it after the planes: a ResponseFinal ends its leg at the
+    /// the dispatch of a Declare or a reply hands it after the planes: a ResponseFinal ends its leg at the
     /// last its face owes, and then that leg of its get's row, a DeclFinal a snapshot's alike; in a
     /// build that keeps a round, a Response and an alive token answering a pending snapshot are
     /// admitted to their get's row and offered to the round.

@@ -2319,10 +2319,12 @@ fn a_read_on_held_input_takes_nothing_of_the_session_for_its_wait() {
 }
 
 /// A peer's reply, its Final and a declaration are each handed by their kind's one entry with one
-/// take of the session's lock, what the read hands out after each record apart. The CONTROL is
-/// the count of the records of each kind handed. Turned red by an arm that takes the session
-/// twice for one record (a read and a dispatch each under a take of its own), or by a record
-/// handed through another kind's entry.
+/// take of the session's lock, what the read hands out after each record apart, and each
+/// declaration reaches the face's tables through the Declare's own entry, matched once. The
+/// CONTROL is the count of the records of each kind handed. Turned red by an arm that takes the
+/// session twice for one record (a read and a dispatch each under a take of its own), or by a
+/// record handed through another kind's entry (`DirectSink::on_record`'s Declare arm calling the
+/// Interest's, or a fan of every kind's planes).
 #[cfg(all(feature = "query", not(wz_round)))]
 #[test]
 fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
@@ -2338,7 +2340,11 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             |kind: RecordKind| engine.takes.record_hands[kind as usize].load(Ordering::SeqCst);
         let holds =
             |kind: RecordKind| engine.takes.record_holds[kind as usize].load(Ordering::SeqCst);
+        let entries =
+            |kind: RecordKind| engine.takes.record_entries[kind as usize].load(Ordering::SeqCst);
         let declares = hands(RecordKind::Declare);
+        let (declare_entries, interest_entries) =
+            (entries(RecordKind::Declare), entries(RecordKind::Interest));
         router.send(Command::DeclareSubscriber(1, "demo/s"));
         let opts = super::get::remote_get().with_consolidation(ConsolidationMode::None);
         let (issued, leg) = super::get::ask(&engine, "demo/g/a", &opts, None, None);
@@ -2354,6 +2360,14 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             assert!(hands(kind) >= 1, "CONTROL: no {kind:?} was handed");
             assert_eq!(holds(kind), 1, "a {kind:?} took the session more than once");
         }
+        assert_eq!(
+            (
+                entries(RecordKind::Declare) - declare_entries,
+                entries(RecordKind::Interest) - interest_entries,
+            ),
+            (hands(RecordKind::Declare) - declares, 0),
+            "each declaration reached its kind's one entry once, and no other kind's"
+        );
     });
 }
 

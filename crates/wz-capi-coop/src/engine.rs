@@ -2419,6 +2419,11 @@ pub(crate) struct Takes {
     /// (`direct`).
     #[cfg(not(wz_round))]
     pub(crate) record_holds: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
+    /// The records handed to the face's tables by the entry of their kind the one dispatch matched
+    /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
+    /// Interest's, the kinds whose planes the session core reads.
+    #[cfg(not(wz_round))]
+    pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     #[cfg(not(wz_round))]
