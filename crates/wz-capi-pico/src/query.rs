@@ -3332,7 +3332,7 @@ mod tests {
         session: Option<&EngineHandle>,
     ) -> (ZResult, z_owned_query_t) {
         // SAFETY: the marshal is dropped before `view`, `call` and `session`.
-        let mut marshal = unsafe { QueryMarshal::new(view).with_call(call) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()).with_call(call) };
         if let Some(session) = session {
             // SAFETY: as above.
             marshal = unsafe { marshal.with_session(session) };
@@ -3493,8 +3493,8 @@ mod tests {
             generation: 1,
             rid: 7,
         };
-        sink.call(&view, row);
-        sink.call(&view, row);
+        sink.call(&view.record(), row);
+        sink.call(&view.record(), row);
         assert_eq!(ROW_CALLS.load(Ordering::SeqCst), 2);
         assert_eq!(ROW_CONTEXT.load(Ordering::SeqCst), 0x5a);
         assert_eq!(ROW_DROPS.load(Ordering::SeqCst), 0);
@@ -3536,7 +3536,7 @@ mod tests {
             session: &session,
         };
         // SAFETY: the marshal is dropped before `view` and `unlent`.
-        let mut marshal = unsafe { QueryMarshal::new(&view).with_call(&unlent) };
+        let mut marshal = unsafe { QueryMarshal::new(&view.record()).with_call(&unlent) };
         marshal.bind();
         // SAFETY: an owned element's null value is all zero bits; the loaned query is live.
         let control = unsafe {
@@ -3554,7 +3554,7 @@ mod tests {
         drop(marshal);
         let closure = CQueryClosure::uncounted(core::ptr::null_mut(), Some(cloning_call), None);
         let sink = queryable_sink(closure, no_session(), None);
-        sink.call(&view, row);
+        sink.call(&view.record(), row);
         assert_eq!(
             CLONED.load(Ordering::SeqCst),
             Z_ERR_SESSION_CLOSED,

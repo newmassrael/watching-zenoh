@@ -14,7 +14,7 @@ use wz_session_core::query_sink::AnswerParts;
 use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, SessionEngine, WireKey};
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
-use wz_session_core::query_sink::{AnswerParts, QueryAnswer, QueryRef, ReplyError};
+use wz_session_core::query_sink::{QueryRef, ReplyError};
 
 use super::entity_tables::open_under;
 use super::sim::{each_seed, Sim, SimEngine};

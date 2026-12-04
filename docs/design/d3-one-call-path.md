@@ -528,11 +528,14 @@ reply reads the thread's innermost answer record, so a query's row stays sixteen
 - A queryable's callback is called with the query's view and the plain name of its row,
   `QueryRow { generation, rid }` (`Copy`, no drop): `QueryableSink::call(&self, query, row)` in every
   form (raw, C, shared). No responder object and no holder object is lent to a callback.
-- What a queryable answers is plain data of L3's, `wz_session_core::query_sink::QueryAnswer`: the kind
-  (`reply_sink::ReplyKind`: Put, Del, Err), the sample's key, the payload, the `ReplyMeta` (an Err's
-  encoding is its `encoding`), the responder's identity and, with `pubsub-ts-stack`, the timestamp stack.
-  `QueryAnswer::write_to(&mut dyn ReplyOut)` is the one body that writes any answer into a responder, so
-  the doors' own writers (`flush_one` in both C ABIs, the Rust API's `write_answer`) go.
+- What a queryable answers is plain data of L3's: `query_sink::AnswerParts` (a sample: key, payload,
+  `ReplyMeta`) or `ErrParts` (an Err: encoding, schema, payload), which `ReplyOut::send` and
+  `ReplyOut::send_err` write, one body per kind. `query_sink::QueryAnswer` is the enum of the two, for a
+  door that holds an answer before it writes it (the pico door's deferred replies, `reply_query`), and
+  `QueryAnswer::write_to(&mut dyn ReplyOut)` hands it to the method of its kind. The responder's
+  identity and the timestamp stack are written on the lent `ReplyOut` (`with_responder`,
+  `with_ts_stack`) inside the write closure, by the door's own writer (the pico door's
+  `name_the_responder`, the Rust API's `write_answer`), so an answer carries no copy of them.
 - Four operations of the engine name the row. The primitive is
   `answer_query(row, query_key, write: &mut dyn FnMut(&mut dyn ReplyOut))`: the engine lends the
   responder of the row's query to `write` (the dispatch's while the row's callback runs, the kept
@@ -558,14 +561,14 @@ reply reads the thread's innermost answer record, so a query's row stays sixteen
   named to a record by where its slab of kept queries lies. A kept query lies in the engine's
   `HeldSlab`, keyed by `QueryRow`, whose turn is held to 31 bits so a kept row never has the call bit.
 - The pico door's query is a view and a row: the marshal is lent the call (the row and the session
-  the queryable's row keeps weakly) for the callback, and each reply door writes its `QueryAnswer` by
+  the queryable's row keeps weakly) for the callback, and each reply door writes its answer by
   the row, upgrading the session once per reply as `z_query_reply` does
   (`vendor/zenoh-pico/src/api/api.c` @ `_z_session_weak_upgrade_if_open`); a copy kept past the
   callback holds the kept row and the session weakly, counted by its clones as zenoh-pico counts
   `_z_query_rc_t` (`vendor/zenoh-pico/src/net/query.c` @ `void _z_query_clear(_z_query_t *q) {`).
   The zenoh-c door gathers a callback's replies as before and writes them by the call's row once the
   callback returns, while the call is still the engine's, so they leave before the Final; both doors
-  and the Rust API write every reply through `QueryAnswer::write_to`.
+  and the Rust API write every reply through `ReplyOut::send` or `ReplyOut::send_err`.
 
 **HEADS in every form (the Miri unit `answer-heads` covers it).** `Heads<CALLBACK_THREADS>` is a static
 table under `wz_platform::sync::Lock`: the host's lock with `std` or `os-sys`, the critical section an

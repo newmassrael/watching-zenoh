@@ -23,7 +23,7 @@ use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{AnswerParts, QueryAnswer, QueryRef, ReplyError};
+use wz_session_core::query_sink::{QueryRef, ReplyError};
 use wz_session_core::reply_sink::{ReplyKind, ReplyView};
 use wz_session_core::sample::SourceInfo;
 
