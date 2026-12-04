@@ -28,8 +28,11 @@
 //! What a call leaves behind is the blocks made while it ran that are still live once the
 //! sessions are closed and the process has settled, followed by address
 //! (`pipe_pair::window_blocks_live`): the run with no failure leaves none, and neither may a run
-//! whose call met its failure. A count of every block the process holds would also take in what
-//! the process makes once for its life outside the call (the runtime's threads, a lock table grown
+//! whose call met its failure. A call that returns after its failure answers a named allocation
+//! error (`NAMED_ALLOCATION_ERRORS`); a `z_open` whose failure fell on the listening session
+//! answers what zenoh-pico's open answers for that side's end of the handshake, and only where the
+//! pipe saw that end (`listening_sides_code`). A count of every block the process holds would
+//! also take in what the process makes once for its life outside the call (the runtime's threads, a lock table grown
 //! to their number, a timer's task that ends at its next wake), which moves from run to run.
 //!
 //! What a build is held to depends on its memory, which `MEMORY_TAKEN_AT_OPEN` and
@@ -56,7 +59,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use wz_capi_pico::result::{
+    Z_ERR_MESSAGE_UNEXPECTED, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_ERR_TRANSPORT_RX_DURATION_EXPIRED,
+    Z_ERR_TRANSPORT_RX_FAILED,
+};
 use wz_capi_pico::{
     z_config_move, z_declare_publisher, z_open, z_owned_publisher_t, z_owned_queryable_t,
     z_owned_session_t, z_owned_subscriber_t, z_publisher_move, z_queryable_move, z_session_loan,
@@ -70,8 +76,8 @@ mod pipe_pair;
 use pipe_pair::{
     close_window, config_over, count_panics, declare_queryable, declare_subscriber, get,
     open_window, payload, put, query_closure, reply_closure, sample_closure, view, wait_for,
-    window_blocks_live, window_blocks_unfollowed, Injecting, Pair, DATA_KEY, DECLARED_KEY, PANICS,
-    WAIT_BOUND,
+    window_blocks_live, window_blocks_unfollowed, Injecting, ListeningAnswer, Pair, DATA_KEY,
+    DECLARED_KEY, PANICS, WAIT_BOUND,
 };
 
 /// Whether this build answers every failed allocation with a named error and leaves nothing
@@ -91,6 +97,24 @@ const CALLS_AFTER_OPEN_ALLOCATE: bool = cfg!(feature = "engine-tokio");
 /// The codes a call may answer a failed allocation with: pico's own for it
 /// (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`).
 const NAMED_ALLOCATION_ERRORS: [ZResult; 1] = [Z_ERR_SYSTEM_OUT_OF_MEMORY];
+
+/// The code a dialler's `z_open` answers when its failure fell on the listening session, by what
+/// the pipe saw that side do, as zenoh-pico's open answers the same end of its handshake: a Close
+/// where its answer should come (a listener that refused the link, its own allocation having
+/// failed) is a message out of step, the link let go first is a read that failed, and a dial it
+/// took and never answered is a read past its deadline. `None` when the listening side did none
+/// of these, so a failure of the caller's own still answers a named allocation error.
+fn listening_sides_code(answer: ListeningAnswer) -> Option<ZResult> {
+    if answer.closed {
+        Some(Z_ERR_MESSAGE_UNEXPECTED)
+    } else if answer.let_go {
+        Some(Z_ERR_TRANSPORT_RX_FAILED)
+    } else if answer.asked && !answer.answered {
+        Some(Z_ERR_TRANSPORT_RX_DURATION_EXPIRED)
+    } else {
+        None
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // The allocator, counting every call and failing one on request (`support/pipe_pair.rs`).
@@ -242,6 +266,7 @@ fn run_once(call: Call, point: u64) {
         let mut pair = Pair::open(call != Call::Open);
         let opened = close_window().allocations;
         let counts = Arc::clone(&pair.counts);
+        let mut answer = ListeningAnswer::default();
         let (rc, seen) = match call {
             Call::Open => {
                 let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, pair.dialling_transport);
@@ -249,6 +274,9 @@ fn run_once(call: Call, point: u64) {
                 open_window(point);
                 let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
                 let seen = close_window();
+                // Read as the open returned: what the listening side did after it is no part of
+                // the code the open answered.
+                answer = pair.pipe.listening_answer();
                 if rc == Z_OK {
                     pair.dialler = Some(session);
                 }
@@ -323,13 +351,14 @@ fn run_once(call: Call, point: u64) {
         };
         println!(
             "{VERDICT_PREFIX} fired={} rc={rc} allocations={} opened={opened} left={left} \
-             unfollowed={} balanced={} dropped={} panics={}",
+             unfollowed={} balanced={} dropped={} panics={} answer={}",
             u8::from(seen.fired),
             seen.allocations,
             window_blocks_unfollowed(),
             u8::from(balanced),
             u8::from(dropped),
             PANICS.load(Ordering::SeqCst),
+            answer_word(answer),
         );
     }
 }
@@ -349,6 +378,29 @@ struct Verdict {
     balanced: bool,
     dropped: bool,
     panics: usize,
+    /// What the listening side did with the dial of a `z_open` run; nothing for another call.
+    answer: ListeningAnswer,
+}
+
+/// `ListeningAnswer` as a run prints it: one digit for each fact, in the order of its fields.
+fn answer_word(answer: ListeningAnswer) -> String {
+    [answer.asked, answer.answered, answer.closed, answer.let_go]
+        .iter()
+        .map(|&fact| if fact { '1' } else { '0' })
+        .collect()
+}
+
+fn parse_answer(word: &str) -> Option<ListeningAnswer> {
+    let facts: Vec<bool> = word.chars().map(|c| c == '1').collect();
+    match facts[..] {
+        [asked, answered, closed, let_go] => Some(ListeningAnswer {
+            asked,
+            answered,
+            closed,
+            let_go,
+        }),
+        _ => None,
+    }
 }
 
 fn parse_verdict(stdout: &str) -> Option<Verdict> {
@@ -363,6 +415,7 @@ fn parse_verdict(stdout: &str) -> Option<Verdict> {
         balanced: field(line, "balanced")? == "1",
         dropped: field(line, "dropped")? == "1",
         panics: field(line, "panics")?.parse().ok()?,
+        answer: parse_answer(field(line, "answer")?)?,
     })
 }
 
@@ -537,6 +590,8 @@ fn jobs() -> usize {
 struct Tally {
     in_the_handler: usize,
     named_errors: usize,
+    /// Runs whose open answered the code of the listening side's end of the handshake.
+    the_listeners_end: usize,
     absorbed: usize,
     not_reached: usize,
     failures: Vec<String>,
@@ -577,10 +632,17 @@ impl Tally {
                     }
                     self.not_reached += 1;
                 } else {
-                    if verdict.rc != Z_OK && !NAMED_ALLOCATION_ERRORS.contains(&verdict.rc) {
+                    let listeners = listening_sides_code(verdict.answer);
+                    let the_listeners = verdict.rc != Z_OK && Some(verdict.rc) == listeners;
+                    if verdict.rc != Z_OK
+                        && !NAMED_ALLOCATION_ERRORS.contains(&verdict.rc)
+                        && !the_listeners
+                    {
                         broke.push(format!(
-                            "returned {}, not a named allocation error ({NAMED_ALLOCATION_ERRORS:?})",
-                            verdict.rc
+                            "returned {}, not a named allocation error \
+                             ({NAMED_ALLOCATION_ERRORS:?}) nor the code of what the listening \
+                             side did ({listeners:?} for {:?})",
+                            verdict.rc, verdict.answer
                         ));
                     }
                     if verdict.left != 0 {
@@ -591,6 +653,8 @@ impl Tally {
                     }
                     if verdict.rc == Z_OK {
                         self.absorbed += 1;
+                    } else if the_listeners {
+                        self.the_listeners_end += 1;
                     } else {
                         self.named_errors += 1;
                     }
@@ -759,12 +823,13 @@ fn sweep(call: Call) {
         report,
         "{} ({engine}): {reach} allocation(s) in the call with none failed, {} left once closed; \
          points 1 to {} run: ended in the allocation-failure handler {}, returned a named error \
-         {}, returned Z_OK {}, not reached {}",
+         {}, returned the code of the listening side's end {}, returned Z_OK {}, not reached {}",
         call.name(),
         reference.left,
         next - 1,
         tally.in_the_handler,
         tally.named_errors,
+        tally.the_listeners_end,
         tally.absorbed,
         tally.not_reached,
     );
