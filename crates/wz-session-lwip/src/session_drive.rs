@@ -191,19 +191,52 @@ mod tests {
     use super::*;
     use alloc::rc::Rc;
     use alloc::vec;
-    use core::cell::RefCell;
+    #[cfg(feature = "codec-push")]
     use wz_runtime_coop::link_cells::{CellOwner, CellRc};
 
-    use wz_link_lwip::ipv4_addr_loopback;
-    // Round 3277 -- see `driver`'s tests: one body on both profiles.
-    use wz_link_lwip::test_bind::session_rx as bind_session_rx;
+    use core::net::SocketAddr;
+    use wz_link_lwip::LwipLink;
+    use wz_runtime_coop::link_body::LinkBody;
+    use wz_runtime_coop::session_drive::{Locator, SessionLinks};
+    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_session_core::driver_loop::IterationEvent;
     use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
     use wz_session_core::reliability::Reliability;
     use wz_session_core::session_init_params::SessionInitParams;
     use wz_session_core::signing_key::SigningKey;
     use wz_session_core::WhatAmI;
 
-    use crate::driver::{LwipUdpDriver, SharedSessionSocket};
+    use crate::datagram::LwipDatagram;
+    use crate::links::{test_links, test_net, LwipLinkParts};
+
+    /// A link of lwIP's heap links as it is opened, its sink and its pump.
+    #[cfg(feature = "codec-push")]
+    type Opened = OpenedLink<<crate::datagram::LwipIpLinks as SessionLinks>::Pump>;
+
+    /// The loopback address on `port`.
+    fn at(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    /// A plain socket of lwIP's bound on `port` in `net`: the other end of a link in these tests.
+    fn plain(net: &crate::LwipLinks, port: u16) -> LwipDatagram {
+        LwipDatagram::bind(net, at(port)).expect("bind a plain socket")
+    }
+
+    /// Every datagram queued on `socket` once lwIP's input path has run, copied out.
+    fn delivered(link: &LwipLink, socket: &LwipDatagram) -> alloc::vec::Vec<alloc::vec::Vec<u8>> {
+        link.poll_loopback();
+        link.check_timeouts();
+        let mut out = vec![];
+        while socket
+            .lend_recv(&mut |bytes, _from| {
+                out.push(bytes.to_vec());
+                true
+            })
+            .expect("a sound socket")
+        {}
+        out
+    }
 
     /// The next datagram `link` lends, copied out for the test to read.
     fn lent<L: SessionDatagramLink + ?Sized>(link: &L) -> Option<alloc::vec::Vec<u8>> {
@@ -263,118 +296,85 @@ mod tests {
         }
     }
 
-    /// A session's actions over a driver, built in the heap with the gate they send through, the
-    /// hold that owns the driver, and the reference the session's link reads it by while the hold
-    /// stands ([`DriverHandle`]).
-    struct HeldDriver {
-        driver: DriverHandle,
-        actions: SessionHandle<FrozenClock>,
-        _hold: wz_runtime_coop::owned_session::SessionLinkHold<
-            FrozenClock,
-            dyn BoxedLinkDriver,
-            wz_runtime_coop::sync::Shared,
-        >,
-    }
-
-    /// [`HeldDriver`] over `driver`, its session on `clock` with the tests' parameters.
-    fn held_driver(driver: LwipUdpDriver, clock: CoopTime<FrozenClock>) -> HeldDriver {
-        let whole = CellRc::try_boxed(driver).expect("the heap has room");
-        let Ok(owner) = CellOwner::of_only(whole) else {
-            panic!("a cell made just now has one handle");
-        };
-        // SAFETY: the reference is read while the hold, which takes the owner below, lives: the
-        // test's `HeldDriver` keeps both.
-        let driver = unsafe { owner.reference() };
-        let (actions, hold, _key) = wz_runtime_coop::owned_session::held_actions::<
-            FrozenClock,
-            dyn BoxedLinkDriver,
-            wz_runtime_coop::sync::Shared,
-        >(
-            <LwipUdpDriver as wz_runtime_coop::session_drive::DynSink>::owner_into_dyn_sink(owner),
-            test_params(),
-            clock,
+    /// The session of `parts` driven by its own pump in a loop on this thread until the loop ends:
+    /// what the synchronous driver (`wz_runtime_coop::session_drive::run_session`) does with a
+    /// link it is handed by value, here a link its sink owns.
+    fn run_owned(
+        runtime: &CoopRuntime<FrozenClock>,
+        parts: LwipLinkParts<FrozenClock>,
+        clock: &CoopTime<FrozenClock>,
+        config: SessionDriveConfig,
+    ) -> DriverOutcome {
+        let mut pump = wz_runtime_coop::owned_session::OwnedPump::try_new(
+            runtime.clone(),
+            parts,
+            SessionEntropy::try_new(Dry).expect("the heap has room"),
+            clock.clone(),
+            config,
         )
         .expect("the heap has room");
-        HeldDriver {
-            driver,
-            actions,
-            _hold: hold,
+        loop {
+            if let Some(outcome) = pump.step(&mut |_event: IterationEvent<'_, '_>| {}) {
+                return outcome;
+            }
         }
     }
 
-    /// Stage 4b integration smoke. lwIP under NO_SYS=1 is a process-global
-    /// single-init resource (a second `lwip_init` aborts "netif already
-    /// added") while cargo runs a binary's tests on parallel threads. R311lu
-    /// resolved the R71-deferred harness: this test and the multicast_drive
-    /// loop test now share wz-link-lwip's `lwip_test_link` init-once +
-    /// serialized handle (exposed via its `test-support` dev-feature), so two
-    /// lwIP-touching tests coexist in one binary. Hold `_serial` for the test
-    /// body; drive the input path through the returned link.
+    /// Stage 4b integration smoke over lwIP's heap links. lwIP under NO_SYS=1 is a
+    /// process-global single-init resource (a second `lwip_init` aborts "netif already
+    /// added") while cargo runs a binary's tests on parallel threads; every lwIP-touching
+    /// test of the binary shares wz-link-lwip's `lwip_test_link` init-once and serialized
+    /// handle, held as `_serial` for the test body.
     #[test]
     fn mcu_session_shell_drives_over_lwip() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let link = Rc::new(link);
+        let net = test_net(link.clone());
+        let links = test_links(link.clone());
 
-        // (1) Outbound seam: LwipUdpDriver::send_blocking -> LwipUdpSocket::
-        // send_to -> lwIP loopback -> LwipUdpDriver::try_recv. The adapter
-        // drives a real datagram round trip over the shared socket.
+        // (1) Outbound seam: the link's send -> lwIP's socket -> the loopback -> the peer's
+        // socket. A refusal here (pbuf exhaustion, dead netif) would otherwise surface only as
+        // the receive below finding nothing.
         {
-            let port: u16 = 7450;
-            let socket: SharedSessionSocket = Rc::new(RefCell::new(
-                bind_session_rx(&link, port).expect("bind session rx"),
-            ));
-            let driver = LwipUdpDriver::new(socket, ipv4_addr_loopback(), port);
-
-            let payload: &[u8] = b"stage4b wz-session-lwip driver send";
-            // R2371 — the MCU driver reports its outcome too, and a refusal here
-            // (pbuf exhaustion, dead netif) would otherwise surface only as the
-            // loopback receive below finding nothing.
+            let peer = plain(&net, 7450);
+            let opened = links
+                .open_initiator(Locator::udp(at(7450)))
+                .expect("dial the peer");
+            let payload: &[u8] = b"stage4b wz-session-lwip link send";
             std::assert_eq!(
-                driver.send_blocking(payload, Reliability::Reliable),
+                opened.sink().send_blocking(payload, Reliability::Reliable),
                 LinkSendOutcome::Sent,
-                "the lwIP driver accepted the datagram"
+                "lwIP accepted the datagram"
             );
-            link.poll_loopback();
-            link.check_timeouts();
-
-            let dg = driver.try_recv().expect("loopback datagram delivered");
-            std::assert_eq!(&dg.data[..], payload);
-            std::assert_eq!(dg.src_port, port);
+            std::assert_eq!(
+                delivered(&link, &peer),
+                vec![payload.to_vec()],
+                "the peer read it whole"
+            );
         }
 
-        // (2) The full loop machinery composes over the live CoopRuntime +
-        // the real SessionLinkActions + the LwipUdpDriver: an acceptor with
-        // no inbound peer and a frozen clock ticks the sync loop and returns
-        // IterationLimit (no deadline fires, no final state reached). The
-        // real session machinery runs on the MCU profile through a live
-        // socket; the real-wire acceptor handshake e2e is Stage 5.
+        // (2) The full loop machinery composes over the live CoopRuntime, the real
+        // SessionLinkActions and the link: an acceptor with no inbound peer and a frozen clock
+        // ticks the loop and returns IterationLimit (no deadline fires, no final state is
+        // reached).
         {
-            let port: u16 = 7451;
-            let socket: SharedSessionSocket = Rc::new(RefCell::new(
-                bind_session_rx(&link, port).expect("bind session rx"),
-            ));
             let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
             let clock = CoopTime::new(&runtime);
-            let HeldDriver {
-                driver,
-                actions,
-                _hold,
-            } = held_driver(
-                LwipUdpDriver::new(socket, ipv4_addr_loopback(), port),
+            let (_key, parts) = session_actions(
+                links.open_acceptor(7451).expect("bind the session's port"),
+                test_params(),
                 clock.clone(),
-            );
-
-            let outcome = run_session(
+            )
+            .expect("the heap has room");
+            let outcome = run_owned(
                 &runtime,
-                LwipSessionLink::new(&link, driver),
-                &actions,
-                SessionEntropy::try_new(Dry).expect("the heap has room"),
+                parts,
                 &clock,
                 SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
                     max_iters: Some(32),
                 },
-                |_event| {},
             );
             std::assert_eq!(outcome, DriverOutcome::IterationLimit);
         }
@@ -388,54 +388,47 @@ mod tests {
     #[test]
     fn an_accepting_lwip_link_is_bound_by_the_init_syn_and_lets_a_stranger_go() {
         let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let link = Rc::new(link);
+        let net = test_net(link.clone());
 
         let (session_port, speaker_port, stranger_port): (u16, u16, u16) = (7454, 7455, 7466);
-        let socket: SharedSessionSocket = Rc::new(RefCell::new(
-            bind_session_rx(&link, session_port).expect("bind session rx"),
-        ));
-        let whole = CellRc::try_boxed(LwipUdpDriver::accepting(socket)).expect("the heap has room");
-        let Ok(owner) = CellOwner::of_only(whole) else {
-            panic!("a cell made just now has one handle");
+        let opened = test_links(link.clone())
+            .open_acceptor(session_port)
+            .expect("bind the session's port");
+        let LinkBody::Datagram(flow) = &**opened.sink() else {
+            panic!("a udp/ link is the datagram body");
         };
-        // SAFETY: read by the session's link while the owner, kept to the end of the test, holds it.
-        let driver = unsafe { owner.reference() };
-        let session_link = LwipSessionLink::new(&link, driver);
-        std::assert_eq!(driver.peer(), None);
+        std::assert_eq!(flow.peer(), None);
 
-        let speaker: SharedSessionSocket = Rc::new(RefCell::new(
-            bind_session_rx(&link, speaker_port).expect("bind speaker"),
-        ));
-        let stranger: SharedSessionSocket = Rc::new(RefCell::new(
-            bind_session_rx(&link, stranger_port).expect("bind stranger"),
-        ));
+        let speaker = plain(&net, speaker_port);
+        let stranger = plain(&net, stranger_port);
         // An InitSyn header and a byte of body: only the header is read.
         let syn: &[u8] = &[0x01, 0x09];
         std::assert!(wz_session_core::datagram_peer::is_init_syn(syn));
-        let send = |from: &SharedSessionSocket, bytes: &[u8]| {
-            from.borrow_mut()
-                .send_to(ipv4_addr_loopback(), session_port, bytes)
+        let send = |from: &LwipDatagram, bytes: &[u8]| {
+            from.send_to(at(session_port), bytes)
                 .expect("a loopback send");
         };
         // Two datagrams queued at a time: the slim receive pool has four slots,
-        // and four queued at once did not all reach the driver under it. What
-        // the queue cannot hold lwIP drops before the driver sees it.
+        // and four queued at once did not all reach the link under it. What
+        // the queue cannot hold lwIP drops before the link sees it.
         send(&stranger, b"stray");
         send(&speaker, syn);
 
-        session_link.service();
-        let frame = lent(&session_link).expect("the InitSyn is handed over");
+        opened.pump().service();
+        let frame = lent(opened.pump()).expect("the InitSyn is handed over");
         std::assert_eq!(&frame[..], syn, "the stray before it was let go");
-        std::assert_eq!(driver.peer(), Some((ipv4_addr_loopback(), speaker_port)));
+        std::assert_eq!(flow.peer(), Some(at(speaker_port)));
 
         send(&stranger, syn);
         send(&speaker, b"peer");
-        session_link.service();
-        let frame = lent(&session_link).expect("the peer's next datagram");
+        opened.pump().service();
+        let frame = lent(opened.pump()).expect("the peer's next datagram");
         std::assert_eq!(&frame[..], b"peer", "the stranger's InitSyn was refused");
-        std::assert!(lent(&session_link).is_none(), "nothing else is the peer's");
-        std::assert_eq!(driver.peer(), Some((ipv4_addr_loopback(), speaker_port)));
+        std::assert!(lent(opened.pump()).is_none(), "nothing else is the peer's");
+        std::assert_eq!(flow.peer(), Some(at(speaker_port)));
         std::assert_eq!(
-            driver.foreign(),
+            flow.foreign(),
             wz_session_core::datagram_peer::ForeignCounts {
                 strays: 1,
                 refused: 1
@@ -474,43 +467,35 @@ mod tests {
     #[test]
     fn mcu_session_runs_as_a_task_on_the_cooperative_executor() {
         use core::cell::Cell;
-        use wz_runtime_coop::session_drive::SessionLinks;
         use wz_runtime_coop::CoopLocalSet;
         use wz_runtime_core::Runtime;
 
         let (_serial, link) = wz_link_lwip::lwip_test_link();
         let link = Rc::new(link);
 
-        let make_session = |port: u16| {
-            let socket: SharedSessionSocket = Rc::new(RefCell::new(
-                bind_session_rx(&link, port).expect("bind session rx"),
-            ));
-            let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
-            let clock = CoopTime::new(&runtime);
-            let held = held_driver(
-                LwipUdpDriver::new(socket, ipv4_addr_loopback(), port),
-                clock.clone(),
-            );
-            (runtime, clock, held)
-        };
-
         // The reference value: the synchronous driver, one permitted
         // iteration. Assertion 3 compares against this rather than against a
         // literal, so the two drivers are pinned to each other.
         let sync_outcome = {
-            let (runtime, clock, held) = make_session(7452);
-            run_session(
+            let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+            let clock = CoopTime::new(&runtime);
+            let (_key, parts) = session_actions(
+                test_links(link.clone())
+                    .open_acceptor(7452)
+                    .expect("bind the session's port"),
+                test_params(),
+                clock.clone(),
+            )
+            .expect("the heap has room");
+            run_owned(
                 &runtime,
-                LwipSessionLink::new(&link, held.driver),
-                &held.actions,
-                SessionEntropy::try_new(Dry).expect("the heap has room"),
+                parts,
                 &clock,
                 SessionDriveConfig {
                     timeouts: SessionTimeouts::from_build(),
                     role: SessionRole::Acceptor,
                     max_iters: Some(1),
                 },
-                |_event| {},
             )
         };
 
@@ -518,7 +503,7 @@ mod tests {
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (_key, parts) = session_actions(
-            crate::links::test_links(link.clone())
+            test_links(link.clone())
                 .open_acceptor(7453)
                 .expect("bind the session's port"),
             test_params(),
@@ -629,26 +614,28 @@ mod tests {
     }
 
     /// ARCHITECTURE section 9.1 on the MCU profile, the two ends joined: the real
-    /// session encodes a push straight into the slot the real lwIP driver lends,
-    /// and the datagram that comes out is the one the same session makes through a
-    /// driver that lends nothing. Each end is pinned alone (the session against a
-    /// fake lender, the driver against hand-made frames); this is the join, where
-    /// the headroom the driver grants must be the room the session's encode starts
-    /// after.
+    /// session encodes a push straight into the slot a real link of lwIP's heap
+    /// links lends, and the datagram that comes out is the one the same session
+    /// makes through a driver that lends nothing. Each end is pinned alone (the
+    /// session against a fake lender, the link against hand-made frames); this is
+    /// the join, where the headroom the link grants must be the room the session's
+    /// encode starts after.
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_push_encoded_into_the_lent_slot_is_the_datagram_a_copying_driver_sends() {
-        /// The same driver with the lend taken away: every default method.
-        struct NoLend(Rc<LwipUdpDriver>);
+        /// The same link with the lend taken away: every default method.
+        struct NoLend(Opened);
         impl BoxedLinkDriver for NoLend {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-                self.0.send_blocking(bytes, reliability)
+                self.0.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
         }
 
         let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let link = Rc::new(link);
+        let (net, links) = (test_net(link.clone()), test_links(link.clone()));
         let payload: &[u8] = b"joined at both ends";
 
         let push_through = |sink: CellOwner<dyn BoxedLinkDriver>| {
@@ -657,28 +644,19 @@ mod tests {
             let (actions, _hold, _key) = established(sink, clock);
             actions.send_push_literal("home/lent", payload, true)
         };
-        let delivered = |driver: &LwipUdpDriver| {
-            link.poll_loopback();
-            link.check_timeouts();
-            let mut out = vec![];
-            while let Some(dg) = driver.try_recv() {
-                out.push(dg.data[..].to_vec());
-            }
-            out
-        };
 
-        /// The real driver behind a count of which door each frame used: the
+        /// The real link behind a count of which door each frame used: the
         /// datagram is the same either way, so without it a lend that quietly fell
         /// back to the copying send would pass and prove nothing about the join.
         struct Doors {
-            inner: Rc<LwipUdpDriver>,
+            inner: Opened,
             by_slot: Rc<core::cell::Cell<usize>>,
             by_bytes: Rc<core::cell::Cell<usize>>,
         }
         impl BoxedLinkDriver for Doors {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
                 self.by_bytes.set(self.by_bytes.get() + 1);
-                self.inner.send_blocking(bytes, reliability)
+                self.inner.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
@@ -687,10 +665,10 @@ mod tests {
                 want: usize,
                 priority: wz_session_core::qos::Priority,
             ) -> Option<wz_session_core::link::TxSlotGrant> {
-                self.inner.tx_slot_acquire(want, priority)
+                self.inner.sink().tx_slot_acquire(want, priority)
             }
             fn tx_slot_storage(&self, slot: wz_session_core::link::TxSlot) -> (*mut u8, usize) {
-                self.inner.tx_slot_storage(slot)
+                self.inner.sink().tx_slot_storage(slot)
             }
             fn tx_slot_send(
                 &self,
@@ -702,23 +680,21 @@ mod tests {
             ) -> LinkSendOutcome {
                 self.by_slot.set(self.by_slot.get() + 1);
                 self.inner
+                    .sink()
                     .tx_slot_send(slot, start, len, reliability, priority)
             }
             fn tx_slot_abort(&self, slot: wz_session_core::link::TxSlot) {
-                self.inner.tx_slot_abort(slot)
+                self.inner.sink().tx_slot_abort(slot)
             }
         }
 
-        let lending = Rc::new(LwipUdpDriver::new(
-            Rc::new(RefCell::new(
-                bind_session_rx(&link, 7490).expect("bind lending"),
-            )),
-            ipv4_addr_loopback(),
-            7490,
-        ));
+        let lending_peer = plain(&net, 7490);
+        let lending = links
+            .open_initiator(Locator::udp(at(7490)))
+            .expect("dial the lending peer");
         let (by_slot, by_bytes) = (Rc::default(), Rc::default());
         push_through(owned_sink(Doors {
-            inner: lending.clone(),
+            inner: lending,
             by_slot: Rc::clone(&by_slot),
             by_bytes: Rc::clone(&by_bytes),
         }))
@@ -728,22 +704,19 @@ mod tests {
             (1, 0),
             "the push went through the lent slot and not the copying send"
         );
-        let lent = delivered(&lending);
+        let lent = delivered(&link, &lending_peer);
         std::assert_eq!(lent.len(), 1, "one push is one datagram");
         std::assert!(
             lent[0].windows(payload.len()).any(|w| w == payload),
             "and it carries the payload"
         );
 
-        let copying = Rc::new(LwipUdpDriver::new(
-            Rc::new(RefCell::new(
-                bind_session_rx(&link, 7491).expect("bind copying"),
-            )),
-            ipv4_addr_loopback(),
-            7491,
-        ));
-        let copied_sent = push_through(owned_sink(NoLend(copying.clone())));
-        let copied = delivered(&copying);
+        let copying_peer = plain(&net, 7491);
+        let copying = links
+            .open_initiator(Locator::udp(at(7491)))
+            .expect("dial the copying peer");
+        let copied_sent = push_through(owned_sink(NoLend(copying)));
+        let copied = delivered(&link, &copying_peer);
 
         // A lend-only session has no copying send: through a driver that lends nothing its push
         // is refused, counted, and nothing reaches the wire.
@@ -775,10 +748,8 @@ mod tests {
     #[cfg(feature = "codec-push")]
     #[test]
     fn a_push_over_an_owned_lwip_link_leaves_as_the_slot_its_driver_lends() {
-        use wz_runtime_coop::session_drive::{Locator, SessionLinks};
-
         let (_serial, link) = wz_link_lwip::lwip_test_link();
-        let links = crate::links::test_links(Rc::new(link));
+        let links = test_links(Rc::new(link));
         let port = 7498;
         let peer = links.open_acceptor(port).expect("bind the peer");
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
@@ -834,9 +805,9 @@ mod tests {
     }
 
     /// ARCHITECTURE section 9.1 on the MCU profile, the batching window: the
-    /// window's frame is opened in the slot the real lwIP driver reserves for its
-    /// link, every message of the window is encoded into it, and the flush hands
-    /// that slot to the driver, which copies the datagram into ONE slot of the
+    /// window's frame is opened in the one slot a real link of lwIP's heap links
+    /// lends, every message of the window is encoded into it, and the flush hands
+    /// that slot to the link, whose socket copies the datagram into ONE slot of the
     /// transmit pool. Nothing crosses the session's copying send, and the datagram
     /// is the one the heap stage makes through a driver that lends nothing. The
     /// pool's own lifecycle balances at the end.
@@ -849,27 +820,27 @@ mod tests {
     fn a_batch_window_leaves_as_its_lent_slot_through_one_pool_slot() {
         use wz_link_lwip::tx_pool::{self, TxPoolStorage};
 
-        /// The same driver with the lend taken away: every default method.
+        /// The same link with the lend taken away: every default method.
         #[cfg(not(feature = "tx-lend-only"))]
-        struct NoLend(Rc<LwipUdpDriver>);
+        struct NoLend(Opened);
         #[cfg(not(feature = "tx-lend-only"))]
         impl BoxedLinkDriver for NoLend {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-                self.0.send_blocking(bytes, reliability)
+                self.0.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
         }
-        /// The real driver behind a count of which door each frame used.
+        /// The real link behind a count of which door each frame used.
         struct Doors {
-            inner: Rc<LwipUdpDriver>,
+            inner: Opened,
             by_slot: Rc<core::cell::Cell<usize>>,
             by_bytes: Rc<core::cell::Cell<usize>>,
         }
         impl BoxedLinkDriver for Doors {
             fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
                 self.by_bytes.set(self.by_bytes.get() + 1);
-                self.inner.send_blocking(bytes, reliability)
+                self.inner.sink().send_blocking(bytes, reliability)
             }
             fn open_blocking(&self) {}
             fn close_blocking(&self) {}
@@ -878,10 +849,10 @@ mod tests {
                 want: usize,
                 priority: wz_session_core::qos::Priority,
             ) -> Option<wz_session_core::link::TxSlotGrant> {
-                self.inner.tx_slot_acquire(want, priority)
+                self.inner.sink().tx_slot_acquire(want, priority)
             }
             fn tx_slot_storage(&self, slot: wz_session_core::link::TxSlot) -> (*mut u8, usize) {
-                self.inner.tx_slot_storage(slot)
+                self.inner.sink().tx_slot_storage(slot)
             }
             fn tx_slot_send(
                 &self,
@@ -893,10 +864,11 @@ mod tests {
             ) -> LinkSendOutcome {
                 self.by_slot.set(self.by_slot.get() + 1);
                 self.inner
+                    .sink()
                     .tx_slot_send(slot, start, len, reliability, priority)
             }
             fn tx_slot_abort(&self, slot: wz_session_core::link::TxSlot) {
-                self.inner.tx_slot_abort(slot)
+                self.inner.sink().tx_slot_abort(slot)
             }
         }
         /// The pool for the length of the test, taken away even if it fails.
@@ -908,6 +880,8 @@ mod tests {
         }
 
         let (_serial, link) = wz_link_lwip::lwip_test_link();
+        let link = Rc::new(link);
+        let (net, links) = (test_net(link.clone()), test_links(link.clone()));
         let storage: &'static mut TxPoolStorage =
             alloc::boxed::Box::leak(alloc::boxed::Box::new(TxPoolStorage::uninit()));
         tx_pool::install(storage);
@@ -927,27 +901,15 @@ mod tests {
             actions.batch_stop().expect("batch_stop");
             actions.batch_lend_counts()
         };
-        let delivered = |driver: &LwipUdpDriver| {
-            link.poll_loopback();
-            link.check_timeouts();
-            let mut out = vec![];
-            while let Some(dg) = driver.try_recv() {
-                out.push(dg.data[..].to_vec());
-            }
-            out
-        };
 
-        let lending = Rc::new(LwipUdpDriver::new(
-            Rc::new(RefCell::new(
-                bind_session_rx(&link, 7492).expect("bind lending"),
-            )),
-            ipv4_addr_loopback(),
-            7492,
-        ));
+        let lending_peer = plain(&net, 7492);
+        let lending = links
+            .open_initiator(Locator::udp(at(7492)))
+            .expect("dial the lending peer");
         let (by_slot, by_bytes) = (Rc::default(), Rc::default());
         let before = tx_pool::stats().expect("installed");
         let counts = window(owned_sink(Doors {
-            inner: lending.clone(),
+            inner: lending,
             by_slot: Rc::clone(&by_slot),
             by_bytes: Rc::clone(&by_bytes),
         }));
@@ -963,23 +925,20 @@ mod tests {
             1,
             "one pool slot for the whole window: {after:?}"
         );
-        let lent = delivered(&lending);
+        let lent = delivered(&link, &lending_peer);
         std::assert_eq!(lent.len(), 1, "the whole window is one datagram");
 
         // The heap stage is the CONTROL where there is one: a lend-only session stages no window
         // on the heap, and its refusal of a send no slot is lent for is `tx_allocations`'.
         #[cfg(not(feature = "tx-lend-only"))]
         {
-            let copying = Rc::new(LwipUdpDriver::new(
-                Rc::new(RefCell::new(
-                    bind_session_rx(&link, 7493).expect("bind copying"),
-                )),
-                ipv4_addr_loopback(),
-                7493,
-            ));
-            let control = window(owned_sink(NoLend(copying.clone())));
+            let copying_peer = plain(&net, 7493);
+            let copying = links
+                .open_initiator(Locator::udp(at(7493)))
+                .expect("dial the copying peer");
+            let control = window(owned_sink(NoLend(copying)));
             std::assert_eq!(control.heap_no_slot, 1, "CONTROL: the heap stage, counted");
-            let copied = delivered(&copying);
+            let copied = delivered(&link, &copying_peer);
             std::assert_eq!(lent, copied, "the same datagram either way");
         }
         let s = tx_pool::stats().expect("installed");
