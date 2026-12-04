@@ -6003,7 +6003,7 @@ mod tests {
             qos: None,
             stamp: Default::default(),
         };
-        reg.deliver_local_reply(&own);
+        reg.deliver_local_reply(&own.record());
         assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert_eq!(reg.len(), 1, "a dropped reply does not retire the query");
         // An open registry takes every key.

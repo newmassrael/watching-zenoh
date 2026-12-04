@@ -10943,6 +10943,7 @@ mod metadata_decode_isolation_tests {
     use super::*;
     use alloc::boxed::Box;
     use core::sync::atomic::{AtomicUsize, Ordering};
+    use sce_forge_runtime::codec::{Bounded, FrameSlice, FrameText, Maybe};
     use std::sync::Arc;
     use wz_codecs::lent::{Push, Wireexpr, WireexprLocal, WireexprVariant};
 
@@ -10952,8 +10953,8 @@ mod metadata_decode_isolation_tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Maybe::some(keyexpr.len() as u64),
+                    suffix: Maybe::some(Bounded::new(FrameText::new(keyexpr)).unwrap()),
                 }),
             },
             ..Push::default()
@@ -10968,10 +10969,10 @@ mod metadata_decode_isolation_tests {
     fn put_push_with_timestamp(keyexpr: &str) -> PushOwned {
         let zid = [0x01u8, 0x02, 0x03, 0x04];
         let put = wz_codecs::lent::MsgPut {
-            timestamp: Some(wz_codecs::lent::Timestamp {
+            timestamp: Maybe::some(wz_codecs::lent::Timestamp {
                 time: 0x0102_0304_0506_0708,
                 zid_len: zid.len() as u64,
-                zid: sce_forge_runtime::codec::Bounded::new(&zid[..]).unwrap(),
+                zid: Bounded::new(FrameSlice::new(&zid[..])).unwrap(),
             }),
             ..wz_codecs::lent::MsgPut::default()
         }
@@ -10991,7 +10992,7 @@ mod metadata_decode_isolation_tests {
         ext.set_enc(0x02); // ENC_ZBUF
         ext.body = wz_codecs::lent::ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: bytes.len() as u64,
-            value: sce_forge_runtime::codec::Bounded::new(bytes).unwrap(),
+            value: Bounded::new(FrameSlice::new(bytes)).unwrap(),
         });
         let mut put: crate::wire::parts::MsgPutOwned = crate::put_payload::inline(b"").unwrap();
         crate::put_payload::set_chain(
