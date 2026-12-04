@@ -127,8 +127,8 @@ pub(crate) const STATE_REGION_LINES: usize = REGISTRY_REGION_LINES;
 /// go of its keys after the registry, whose handle drops it first.
 pub struct StateRegion<Rec: 'static> {
     registry: RegistryRegion<Rec>,
-    /// The values the state owns and its tasks reach by handles: its round, its planes and its
-    /// step places, written by the open (`StatePlaces`), none of them laid out over rows here.
+    /// The values the state owns and its tasks reach by handles: its round and its planes,
+    /// written by the open (`StatePlaces`), none of them laid out over rows here.
     places: StatePlaces<Rec>,
     keys: KeyArena<{ caps::KEY_ARENA_BYTES }>,
 }

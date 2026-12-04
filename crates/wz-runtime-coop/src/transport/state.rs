@@ -12,7 +12,6 @@
 //! features of the same names, which it forwards to this crate.
 
 use core::mem::MaybeUninit;
-use core::ops::Deref;
 use core::ptr::NonNull;
 
 use wz_runtime_core::TimeSource;
@@ -33,8 +32,6 @@ use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::session_zid::SessionZid;
 #[cfg(feature = "shared-key-ids")]
 use wz_session_core::shared_key_ids::LinkKeyForms;
-use wz_session_core::step_lend::LendCell;
-use wz_session_core::unicast_rx::RouterLend;
 
 use super::{EndpointAt, EndpointRefusal, LinkCalls, Refusal, TransportRefusal, TransportSession};
 #[cfg(feature = "group")]
@@ -100,14 +97,6 @@ pub type LinkPump<T, P> = SessionPump<
     <T as TransportFaces>::LinkStage,
     <T as TransportFaces>::Lock,
 >;
-
-/// A reassembly Router of the transport of `T`, holding the chains of the peers its links compose
-/// it for ([`TransportFaces::Peers`]) in the buffers the storage of its tables gives them
-/// ([`TransportFaces::Policy`]).
-pub type RouterOf<T> = SessionReassembly<<T as TransportFaces>::Peers, ChainsOf<T>>;
-
-/// The staging of a reassembly Router of the transport of `T`, as the storage of its tables says.
-type ChainsOf<T> = <<T as TransportFaces>::Policy as ChainStore>::Chains;
 
 /// The handle on the actions of a link's session over the transport of `T`.
 type LinkHandle<T> =
@@ -216,12 +205,6 @@ pub trait TransportFaces {
     /// serves, each chain keyed by its channel alone. The engine composes the links with their
     /// Routers, so it says which.
     type Peers: ChainPeers + 'static;
-    /// The handle on the place the session lends its Router in ([`TransportState::lend`]): a
-    /// counted cell, or one the session's arena holds.
-    type RouterPlace: Deref<
-            Target = LendCell<SessionReassembly<Self::Peers, <Self::Policy as ChainStore>::Chains>>,
-        > + Clone
-        + 'static;
     /// The Router as the transport holds it ([`TransportState::router`]): the session's one
     /// Router, or nothing where the session keeps its Router apart from its state, beside the
     /// pump of the one link it steps itself, so that a receive that lends the Router does so with
@@ -229,7 +212,7 @@ pub trait TransportFaces {
     type Router: TransportRouter;
     /// What the receive of a link its owner steps itself stages its fragments in, made with its
     /// pump ([`PumpPlace::stage`]): the Router of the face the link serves, lent through a place
-    /// of the face's (a [`RouterLend`] over [`Self::RouterPlace`]), or the link's own buffers, one
+    /// of the face's (`wz_session_core::unicast_rx::RouterLend`), or the link's own buffers, one
     /// for each reliability, in zenoh-pico's shape
     /// (`wz_session_core::face_rejoin::FaceRejoin`), which the receive holds as its own.
     type LinkStage: wz_session_core::unicast_rx::RxReassembly
@@ -329,15 +312,11 @@ pub struct TransportState<T: TransportFaces> {
     /// their peers where its links are several peers' (`TransportFaces::Peers`), and staged in
     /// the session's buffers for them, each claimed by a chain while it is open, lent from the
     /// arena (`ArenaPlan::reassembly`). The session sweeps it and ends a lost peer's chains; its
-    /// links' receives reach it only while the session's pass of its tasks lends it
-    /// ([`RouterLend::lend_for`]). None where the session keeps it apart
-    /// ([`TransportFaces::Router`]).
+    /// links' receives reach it only while it is lent to them
+    /// (`wz_session_core::unicast_rx::RouterLend::lend_for`). None where the session keeps it
+    /// apart ([`TransportFaces::Router`]): beside the one link it steps itself, or, where no
+    /// Router is linked, in each link's own buffers ([`TransportFaces::LinkStage`]).
     pub router: T::Router,
-    /// Where the session lends its Router to its links' receives, each link's task holding the
-    /// place: lent for the length of a pass of the tasks and at no other time. A link whose owner
-    /// steps it itself stages its fragments in what its pump was written with instead
-    /// ([`PumpPlace::stage`]).
-    pub lend: RouterLend<RouterOf<T>, T::RouterPlace>,
 }
 
 /// What a step reads of a face and what its life makes of it ([`TransportState::face_step`]): the
