@@ -96,11 +96,6 @@ impl SocketFault {
     }
 }
 
-/// The call that lends the oldest queued datagram, with its sender, to a closure where the socket
-/// holds it (`DatagramSocket::lend_recv`).
-type LendRecv =
-    unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
-
 /// The calls of one socket type, made once for it ([`Self::datagram`], [`Self::stream`], and a
 /// serial line's `line`): each a forward to the socket's trait over the place its
 /// [`ErasedSocket`] holds it in. A call of another flow's is a shared body that answers it
