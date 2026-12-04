@@ -9337,8 +9337,8 @@ mod tests {
         wz_codecs::lent::Wireexpr {
             body: wz_codecs::lent::WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                 id: 0,
-                suffix_len: Some(keyexpr.len() as u64),
-                suffix: Some(wz_codecs::Bounded::new(keyexpr).unwrap()),
+                suffix_len: Some(keyexpr.len() as u64).into(),
+                suffix: Some(wz_codecs::Text::try_from(keyexpr).unwrap()).into(),
             }),
         }
     }
@@ -9379,10 +9379,10 @@ mod tests {
                 header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
                 keyexpr: literal("demo/temp"),
                 body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(5),
+                    payload_len: Some(5).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(b"hello" as &[u8]).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(b"hello" as &[u8]).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -9410,10 +9410,10 @@ mod tests {
             keyexpr: literal("demo/q"),
             body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
                 body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(6),
+                    payload_len: Some(6).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(b"answer" as &[u8]).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(b"answer" as &[u8]).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -9985,10 +9985,10 @@ mod tests {
             header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
             keyexpr: literal("demo/temp"),
             body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(5),
+                payload_len: Some(5).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(b"hello" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"hello" as &[u8]).unwrap(),
                 },
                 ..Default::default()
             }),
@@ -11715,11 +11715,11 @@ mod tests {
                         | wz_codecs::wire_const::FLAG_N_N,
                     keyexpr: literal("demo/sensor"),
                     body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                        payload_len: Some(frame.len() as u64),
+                        payload_len: Some(frame.len() as u64).into(),
                         extensions_has_0x12:
                             wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                                 extensions: None,
-                                payload: wz_codecs::Bounded::new(&frame[..]).unwrap(),
+                                payload: wz_codecs::Bytes::try_from(&frame[..]).unwrap(),
                             },
                         ..Default::default()
                     }),
@@ -11830,10 +11830,10 @@ mod tests {
                 header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
                 keyexpr: literal("demo/sensor"),
                 body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(payload.len() as u64),
+                    payload_len: Some(payload.len() as u64).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(payload).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -11899,13 +11899,14 @@ mod tests {
                     encoding: Some(wz_codecs::lent::Encoding {
                         // The WIRE WORD is `(id << 1) | has_schema`.
                         packed_id: encoding_id << 1,
-                        schema_len: None,
-                        schema: None,
-                    }),
-                    payload_len: Some(payload.len() as u64),
+                        schema_len: Default::default(),
+                        schema: Default::default(),
+                    })
+                    .into(),
+                    payload_len: Some(payload.len() as u64).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(payload).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
                     },
                     ..Default::default()
                 }),
@@ -16535,7 +16536,8 @@ mod tests {
         scout.set_what(0x03);
         scout.set_i(true);
         scout.set_zid_len_m1(3);
-        scout.zid = Some(wz_codecs::Bounded::new(&[0x11u8, 0x22, 0x33, 0x44] as &[u8]).unwrap());
+        scout.zid =
+            Some(wz_codecs::Bytes::try_from(&[0x11u8, 0x22, 0x33, 0x44] as &[u8]).unwrap()).into();
         let mut wire = vec![wz_session_core::wire_const::S_MID_SCOUT];
         wire.extend_from_slice(&scout.encode_to_vec());
         udp_packet(asker, asker_port, [224, 0, 0, 224], 7446, &wire)
@@ -16547,9 +16549,9 @@ mod tests {
         let hello = wz_codecs::lent::Hello {
             version: 0x09,
             cbyte: (3 << 4) | 0x01,
-            zid: wz_codecs::Bounded::new(&[0x55u8, 0x66, 0x77, 0x88] as &[u8]).unwrap(),
-            num_locators: None,
-            locators: None,
+            zid: wz_codecs::Bytes::try_from(&[0x55u8, 0x66, 0x77, 0x88] as &[u8]).unwrap(),
+            num_locators: Default::default(),
+            locators: Default::default(),
         };
         let mut wire = vec![wz_session_core::wire_const::S_MID_HELLO];
         wire.extend_from_slice(&hello.encode_to_vec());
@@ -19257,11 +19259,11 @@ mod tests {
                 body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
                     body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(
                         wz_codecs::lent::MsgPut {
-                            payload_len: Some(1),
+                            payload_len: Some(1).into(),
                             extensions_has_0x12:
                                 wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                                     extensions: None,
-                                    payload: wz_codecs::Bounded::new(b"r" as &[u8]).unwrap(),
+                                    payload: wz_codecs::Bytes::try_from(b"r" as &[u8]).unwrap(),
                                 },
                             ..Default::default()
                         },
@@ -19290,10 +19292,10 @@ mod tests {
         };
         let put = push(wz_codecs::lent::PushVariant::CodecZenohMsgPut(
             wz_codecs::lent::MsgPut {
-                payload_len: Some(5),
+                payload_len: Some(5).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(b"hello" as &[u8]).unwrap(),
+                    payload: wz_codecs::Bytes::try_from(b"hello" as &[u8]).unwrap(),
                 },
                 ..Default::default()
             },
@@ -21428,11 +21430,11 @@ mod tests {
                         | wz_codecs::wire_const::FLAG_N_N,
                     keyexpr: literal("demo/sensor"),
                     body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                        payload_len: Some(frame.len() as u64),
+                        payload_len: Some(frame.len() as u64).into(),
                         extensions_has_0x12:
                             wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                                 extensions: None,
-                                payload: wz_codecs::Bounded::new(&frame[..]).unwrap(),
+                                payload: wz_codecs::Bytes::try_from(&frame[..]).unwrap(),
                             },
                         ..Default::default()
                     }),
@@ -21906,10 +21908,10 @@ mod tests {
             keyexpr: literal("demo/q"),
             body: wz_codecs::lent::ResponseVariant::CodecZenohReply(wz_codecs::lent::Reply {
                 body: wz_codecs::lent::ReplyVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                    payload_len: Some(6),
+                    payload_len: Some(6).into(),
                     extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                         extensions: None,
-                        payload: wz_codecs::Bounded::new(b"answer" as &[u8]).unwrap(),
+                        payload: wz_codecs::Bytes::try_from(b"answer" as &[u8]).unwrap(),
                     },
                     ..Default::default()
                 }),
