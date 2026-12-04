@@ -649,6 +649,30 @@ mod tests {
         }
     }
 
+    /// The bytes of a sample record in a build with the storage profile, which needs the allocator,
+    /// when the record still held the owned hints' cells and the view it was read off: 232 with
+    /// and without `pubsub-ts-stack`, read by `size_of` on x86_64.
+    #[cfg(all(feature = "storage-profile", target_pointer_width = "64"))]
+    const RECORD_WITH_HINTS_BYTES: usize = 232;
+
+    /// A sample record is plain data no larger than the record that held the hints' cells and the
+    /// view: a copy of it is a copy of its parts. Turned red by a field that grows the record past
+    /// it, or one that gives it drop glue.
+    #[cfg(all(feature = "storage-profile", target_pointer_width = "64"))]
+    #[test]
+    fn a_sample_record_is_plain_data_no_larger_than_the_one_with_hints() {
+        const {
+            assert!(
+                core::mem::size_of::<SampleRef<'static>>() <= RECORD_WITH_HINTS_BYTES,
+                "a sample record grew past the one that held the hints' cells and the view"
+            );
+            assert!(
+                !core::mem::needs_drop::<SampleRef<'static>>(),
+                "a sample record owns nothing to drop"
+            );
+        }
+    }
+
     /// The owned hints a keeper holds are made from the record's parts, and a record with no parts
     /// makes none. Turned red by a hint that drops a part or is made from nothing.
     #[cfg(feature = "alloc")]
