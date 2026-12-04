@@ -43,7 +43,9 @@ macro_rules! unstable_option_fields {
 pub(crate) use unstable_option_fields;
 
 /// The offset of a field of an options struct, held to the field's type when it is compiled: a
-/// facts table names a field by it, and [`field`] reads the field as that type.
+/// facts table names a field by it, and [`field`] reads the field as that type. The get doors'
+/// tables are its only readers, so a build without them has neither.
+#[cfg(feature = "query")]
 macro_rules! field_at {
     ($options:ty, $($field:ident).+ : $t:ty) => {{
         const _: fn(&$options) -> $t = |options| options.$($field).+;
@@ -51,6 +53,7 @@ macro_rules! field_at {
     }};
 }
 
+#[cfg(feature = "query")]
 pub(crate) use field_at;
 
 /// The field at `offset` of the options `options` points at.
@@ -58,6 +61,7 @@ pub(crate) use field_at;
 /// # Safety
 /// `options` points at a live options struct whose field at `offset` is a `T`, as a facts
 /// table's [`field_at`] states it.
+#[cfg(feature = "query")]
 #[inline]
 pub(crate) unsafe fn field<T: Copy>(options: *const core::ffi::c_void, offset: usize) -> T {
     // SAFETY: the caller's: the offset is a field of type `T` in the struct `options` points at.
