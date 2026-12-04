@@ -76,7 +76,8 @@ port gates side by side and merge without a conflict.
     the file with `rustfmt --edition 2021 wz-verify/src/gates/<module>.rs` (`cargo fmt` reaches
     only the modules it finds through `mod` declarations, and the registry declares the gates
     inside an `include!`). The main session runs `wz-verify parity <module>` against the
-    script on the real tree.
+    script on the real tree. Parity reproduces the production invocation, `python3
+    scripts/lib/<module>.py ARGS` with the root as the working directory, as `run-ci.sh` calls it.
 
 ## The work list
 
