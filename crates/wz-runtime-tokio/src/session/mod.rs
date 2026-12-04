@@ -5939,13 +5939,13 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
         };
         match self
             .actions()
-            .try_send_network_message_qos(msg, reliable, express, priority)
+            .try_send_network_message_qos(&msg, reliable, express, priority)
         {
             Ok(()) => Ok(WireProbe::Queued),
-            Err(Unsent::NoRoom(_)) => Ok(WireProbe::NoRoom),
-            // The message is returned whole and already past the policy and the namespace, so it
-            // goes to the floor of the send, which waits, and not through the stages again.
-            Err(Unsent::Chain(msg)) => Ok(self
+            Err(Unsent::NoRoom) => Ok(WireProbe::NoRoom),
+            // The message is still this call's and already past the policy and the namespace, so
+            // it goes to the floor of the send, which waits, and not through the stages again.
+            Err(Unsent::Chain) => Ok(self
                 .actions()
                 .send_network_message_qos(msg, reliable, express, priority)
                 .map(|()| WireProbe::Queued)?),

@@ -4142,8 +4142,8 @@ impl LinkLeg<'_> {
     /// [`Self::offer_to`] for a put its link does not take from its parts (a kind or metadata a
     /// build without the lent publication writes only as the owned message, a session that
     /// rewrites the keys it originates): the owned message offered without waiting
-    /// (`SessionLinkActions::try_send_network_message_qos`), each pass building it again, since an
-    /// offer the link had no room for drops what it was handed.
+    /// (`SessionLinkActions::try_send_network_message_qos`), each pass building it again: the
+    /// message is not kept past an offer the link had no room for.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn offer_owned<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -4160,10 +4160,10 @@ impl LinkLeg<'_> {
             express,
             priority,
         } = self.send;
-        match actions.try_send_network_message_qos(msg, reliable, express, priority) {
+        match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
             Ok(()) => (Ok(0), Some(Offered::Took)),
-            Err(Unsent::NoRoom(_)) => (Ok(0), Some(Offered::NoRoom)),
-            Err(Unsent::Chain(_)) => (Err(FanoutError::RetriedChain), None),
+            Err(Unsent::NoRoom) => (Ok(0), Some(Offered::NoRoom)),
+            Err(Unsent::Chain) => (Err(FanoutError::RetriedChain), None),
             Err(Unsent::Failed(error)) => (leg_outcome(Err(error)), None),
         }
     }
