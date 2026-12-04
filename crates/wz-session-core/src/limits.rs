@@ -961,27 +961,6 @@ mod enforcement {
         }
     }
 
-    /// A one-byte reply on `bound/reply`, as a queryable of a peer's session describes it.
-    #[cfg(feature = "query-queryable")]
-    fn reply_parts() -> crate::reply_stage::ReplyParts<'static> {
-        use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
-        ReplyParts {
-            rid: 0,
-            keyexpr: "bound/reply",
-            responder: None,
-            qos: crate::sample::QosLevel::DEFAULT,
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: None,
-            kind: PartsKind::Reply {
-                body: PartsBody::Put(b"r"),
-                encoding: None,
-                timestamp: None,
-                attachment: None,
-                source_info: None,
-            },
-        }
-    }
-
     /// What `observer` wrote to the peer while it answered `frame`, each reply where its
     /// queryable made it: the replies and the `Final`s, none of the latter in a build that writes
     /// no `Final`.
@@ -1041,13 +1020,10 @@ mod enforcement {
     }
 
     /// `MAX_PENDING_REPLIES` stated as two: a queryable's three replies to one query are each
-    /// written where they are made and none is refused, the count bounding no queryable. A
-    /// peer's stage is held to it, and keeps the quota when the peer is forgotten.
+    /// written where they are made and none is refused, the count bounding no queryable.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_pending_replies_stated_refuses_the_next() {
-        use crate::query_sink::ReplyError;
-        use crate::reply_stage::ReplyStaging;
         use std::sync::{Arc, Mutex};
         held_to_two(
             SessionLimits::select_max_pending_replies,
@@ -1073,24 +1049,6 @@ mod enforcement {
                     [Ok(()), Ok(()), Ok(())]
                 );
                 assert_eq!(observer.reply_refusals().staging_full, 0);
-
-                let mut peers = crate::peer_tables::PeerTables::new();
-                peers.limit_to(limits);
-                assert_eq!(peers.replies.stage_parts(reply_parts()), Ok(()));
-                assert_eq!(peers.replies.stage_parts(reply_parts()), Ok(()));
-                assert_eq!(
-                    peers.replies.stage_parts(reply_parts()),
-                    Err(ReplyError::StagingFull)
-                );
-                assert_eq!(peers.replies.staged(), 2);
-                peers.forget_peer();
-                assert_eq!(peers.replies.stage_parts(reply_parts()), Ok(()));
-                assert_eq!(peers.replies.stage_parts(reply_parts()), Ok(()));
-                assert_eq!(
-                    peers.replies.stage_parts(reply_parts()),
-                    Err(ReplyError::StagingFull)
-                );
-                assert_eq!(peers.replies.refusals().staging_full, 2);
             },
         );
     }
@@ -1535,8 +1493,8 @@ mod enforcement {
     }
 
     /// `MAX_REPLY_PAYLOAD_BYTES` with nothing stated: a reply one byte past the build's value is
-    /// staged on the heap, which never bounded it, as it was, and refused as too large by a
-    /// fixed stage, which holds the build's value.
+    /// written on the heap, which never bounded it, as it was, and refused as too large on a
+    /// fixed backing, which holds the build's value.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_reply_payload_bytes_with_nothing_stated_admits_what_the_build_admitted() {
@@ -1573,15 +1531,15 @@ mod enforcement {
     }
 
     /// `MAX_REPLY_PAYLOAD_BYTES` stated as two: a reply of three bytes is refused to the handler
-    /// as too large and counted, and stages nothing, while a reply of two is staged; an
-    /// attachment of three is refused the same. The stage a runtime makes to answer one query
-    /// apart from the observer, held to the observer's bounds, and a peer's tables are held the
-    /// same.
+    /// as too large and counted, and writes nothing, while a reply of two is written; an
+    /// attachment of three is refused the same. The writer a runtime answers one query with apart
+    /// from the observer, held to the observer's bounds, is held the same.
     #[cfg(feature = "query-queryable")]
     #[test]
     fn max_reply_payload_bytes_stated_refuses_the_next() {
         use crate::query_sink::ReplyError;
-        use crate::reply_stage::{ReplyBounds, ReplyStage, ReplyStaging};
+        use crate::reply_pass::ReplyPass;
+        use crate::reply_stage::{ReplyBounds, ReplyParts, StagesReplies};
         use std::sync::{Arc, Mutex};
         held_to_two(
             SessionLimits::select_max_reply_payload_bytes,
@@ -1613,33 +1571,30 @@ mod enforcement {
                 assert_eq!(observer.reply_refusals().staging_full, 0);
                 assert_eq!(observer.reply_bounds(), ReplyBounds::of(limits));
 
-                let mut stage = ReplyStage::held_to(observer.reply_bounds());
-                assert_eq!(
-                    stage.stage_parts(reply_carrying(b"abc", None)),
-                    Err(ReplyError::PayloadTooLarge)
-                );
-                assert_eq!(
-                    stage.stage_parts(reply_carrying(b"a", Some(&b"abc"[..]))),
-                    Err(ReplyError::PayloadTooLarge)
-                );
-                assert_eq!(
-                    stage.stage_parts(reply_carrying(b"ab", Some(&b"ab"[..]))),
-                    Ok(())
-                );
-                assert_eq!(stage.staged(), 1);
-                assert_eq!(stage.refusals().payload_too_large, 2);
-
-                let mut peers = crate::peer_tables::PeerTables::new();
-                peers.limit_to(limits);
-                assert_eq!(
-                    peers.replies.stage_parts(reply_carrying(b"abc", None)),
-                    Err(ReplyError::PayloadTooLarge)
-                );
-                assert_eq!(
-                    peers.replies.stage_parts(reply_carrying(b"ab", None)),
-                    Ok(())
-                );
-                assert_eq!(peers.replies.staged(), 1);
+                // The writer a runtime answers one query with apart from the observer, held to the
+                // observer's bounds, refuses alike.
+                let mut written = 0usize;
+                let refusals = {
+                    let mut pass =
+                        ReplyPass::new(observer.reply_bounds(), |_parts: ReplyParts<'_>| {
+                            written += 1;
+                        });
+                    assert_eq!(
+                        pass.stage_reply(reply_carrying(b"abc", None)),
+                        Err(ReplyError::PayloadTooLarge)
+                    );
+                    assert_eq!(
+                        pass.stage_reply(reply_carrying(b"a", Some(&b"abc"[..]))),
+                        Err(ReplyError::PayloadTooLarge)
+                    );
+                    assert_eq!(
+                        pass.stage_reply(reply_carrying(b"ab", Some(&b"ab"[..]))),
+                        Ok(())
+                    );
+                    pass.refusals()
+                };
+                assert_eq!(written, 1);
+                assert_eq!(refusals.payload_too_large, 2);
             },
         );
     }

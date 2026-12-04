@@ -3409,12 +3409,10 @@ const fn rows_within(
 
 /// The rows of each table of what one face's peer is owed, under `limits`.
 ///
-/// The face's reply stage is lent no row. This engine's queryable answers outside the session's
-/// lock into a stage of its own, held to the same limits (the engine's `answer`): the sink it
-/// registers copies the query out and leaves the responder the dispatch hands it over the face's
-/// stage unwritten, so rows lent there would be memory nothing reads. A reply staged there anyway
-/// is refused and counted as one past a full stage is. The reply limits are still held to the
-/// build's here, so a value over it refuses the open by its name as before.
+/// A face's tables keep no reply: this engine's queryable answers outside the session's lock and
+/// writes each reply onward as it is made, held to the same limits (the engine's `answer`). The
+/// reply limits are still held to the build's here, so a value over it refuses the open by its
+/// name as before.
 const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
     if cfg!(feature = "queryable") {
         tried!(lent::<{ caps::MAX_PENDING_REPLIES }>(
@@ -3427,8 +3425,6 @@ const fn peer_rows(limits: &SessionLimits) -> Result<PeerRows, ArenaRefused> {
         ));
     }
     Ok(PeerRows {
-        replies: 0,
-        reply_bytes: 0,
         // A peer's queries owe their Finals in the rows of the queryables' plane, one table for the
         // session (`query::FinalHolds`): its tables stage none.
         finals: 0,
@@ -3872,11 +3868,7 @@ const UNLAID_ROW: ArenaRow = ArenaRow {
 };
 
 /// What a face's peer is owed, no row of it: a plan's before it is laid out, or after a refusal.
-const NO_PEER_ROWS: PeerRows = PeerRows {
-    replies: 0,
-    reply_bytes: 0,
-    finals: 0,
-};
+const NO_PEER_ROWS: PeerRows = PeerRows { finals: 0 };
 
 /// What the peers write, no row of it: a build whose faces keep it inline, or a refused plan.
 const NO_POOL_ROWS: PeerPoolRows = PeerPoolRows {

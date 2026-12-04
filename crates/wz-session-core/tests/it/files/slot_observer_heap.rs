@@ -47,7 +47,6 @@ use wz_session_core::peer_tables::{lend_peer_pools, PeerPoolRows, PeerRows, Peer
 use wz_session_core::push_build::build_push_aliased;
 use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reply_sink::BoxedReplySink;
-use wz_session_core::reply_stage::ReplyStage;
 use wz_session_core::request_build::build_request_query;
 use wz_session_core::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 use wz_session_core::sink::{BoxedSink, SampleRef};
@@ -380,17 +379,13 @@ fn for_one_session_the_slot_observer_does_what_the_application_observer_does() {
 #[repr(C, align(16))]
 struct Block([u8; ARENA_ALIGN]);
 
-/// A peer's tables lent `each` rows of every table, with room for each reply's key and payload
-/// of 64 bytes, what its peer writes kept in pools of `each` rows of every kind, and their rows'
-/// keys kept in a key arena of 1 KiB, from an arena the test process leaks, so it outlives them.
+/// A peer's tables lent `each` rows of every table, what its peer writes kept in pools of `each`
+/// rows of every kind, and their rows' keys kept in a key arena of 1 KiB, from an arena the test
+/// process leaks, so it outlives them.
 fn lent_peers(each: usize) -> PeerTables<Lent> {
     use wz_session_core::key_arena::KeySpace;
 
-    let rows = PeerRows {
-        replies: each,
-        reply_bytes: ReplyStage::<Lent>::area_bytes(each, 64, 64).expect("a small area"),
-        finals: each,
-    };
+    let rows = PeerRows { finals: each };
     let pool_rows = PeerPoolRows {
         aliases: each,
         remote_decls: each,

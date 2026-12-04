@@ -131,10 +131,7 @@ fn a_row_counted_on_use_holds_the_rows_it_is_counted() {
     use crate::peer_tables::PeerRows;
     for finals in [0, 1] {
         let block = Zeroed::<FaceRow<OnUse>>::new();
-        let rows = PeerRows {
-            finals,
-            ..PeerRows::default()
-        };
+        let rows = PeerRows { finals };
         // SAFETY: the block is aligned for a row and reached by this test alone; the set columns
         // are written before the face, and the row is referenced only after.
         let row = unsafe {

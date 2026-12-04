@@ -1192,9 +1192,9 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
-/// Each face's peer tables are lent no stage: the answers to its peer's Interests are written where
-/// they are made, the engine's queryable answers into a stage of its own, and a reply limit over
-/// the build's still refuses the open by its name. Nor is the `Final`s' stage lent a row: a peer's
+/// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
+/// engine's queryable's replies are written where they are made, and a reply limit over the
+/// build's still refuses the open by its name. Nor is the `Final`s' stage lent a row: a peer's
 /// queries owe theirs in the rows of the queryables' plane.
 #[test]
 fn each_faces_peer_tables_are_lent_no_stage() {
@@ -1202,7 +1202,7 @@ fn each_faces_peer_tables_are_lent_no_stage() {
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     let rows = built.peers().rows;
     let answers = cfg!(feature = "queryable");
-    assert_eq!((rows.replies, rows.reply_bytes, rows.finals), (0, 0, 0));
+    assert_eq!(rows.finals, 0);
     let mut over = SessionLimits::defaults();
     // A build that sizes the stage by the limit has no value over it in its domain.
     if answers

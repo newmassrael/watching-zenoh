@@ -2913,15 +2913,10 @@ mod tests {
     }
 
     /// The rows of the tables of each of `faces` faces a test's registry is lent, and its pools:
-    /// one of each table, and no reply staged, as the engine's plan lends none
-    /// (`arena::peer_rows`).
+    /// one of each table.
     fn test_peers(faces: usize, pools: PeerPoolRows, dial: bool) -> FacePeers {
         FacePeers {
-            rows: PeerRows {
-                replies: 0,
-                reply_bytes: 0,
-                finals: 1,
-            },
+            rows: PeerRows { finals: 1 },
             tables: faces,
             pools,
             dial,

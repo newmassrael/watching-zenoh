@@ -434,9 +434,9 @@ mod tests {
         assert_eq!(peer.remote_subscribers().refusals(), 0);
         assert_eq!(peer.remote_subscribers().declared_count(), 1);
         assert_eq!(
-            core::mem::size_of_val(&peer.finals) + core::mem::size_of_val(&peer.replies),
+            core::mem::size_of_val(&peer.finals),
             0,
-            "a face's tables keep no stage of Finals or replies: the plane's rows hold them"
+            "a face's tables keep no stage of Finals: the plane's rows hold them"
         );
         assert!(
             placed.keys.counts().used > 0,

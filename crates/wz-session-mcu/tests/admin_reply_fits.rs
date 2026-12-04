@@ -6,9 +6,9 @@
 //! queryable, status and host (`admin_fixed`) and the session's own tables
 //! (`PeerTables`).
 //!
-//! A GET is dispatched through the real query path, a session's stage and `Final`
-//! table receive what the admin queryable replies, and the heap is counted over the
-//! whole dispatch:
+//! A GET is dispatched through the real query path, each reply the admin queryable
+//! makes is written as it is made and the session's `Final` table owes the query, and
+//! the heap is counted over the whole dispatch:
 //!
 //! - the whole admin surface answered by one wildcard GET (the root document with its
 //!   session row, the config document, the connection status, the manifest) costs
@@ -21,7 +21,7 @@
 //! - the status table refuses a row past its bound and counts it, allocating
 //!   nothing, and the identity refuses what does not fit at startup.
 //!
-//! What a staged reply costs when DRAINED to the wire is the codec mirrors' step and
+//! What a reply costs when it is encoded onto the wire is the codec mirrors' step and
 //! is not claimed. Compiles only on the slot profile.
 #![cfg(all(
     feature = "session-slot",
@@ -36,7 +36,9 @@ use wz_admin::adminspace::{AdminLink, AdminSession};
 use wz_session_core::caps;
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::peer_tables::{PeerTables, PEER_LINK};
-use wz_session_core::query::{QueryPeer, QueryReply, QueryableRegistry, ReplyBody};
+use wz_session_core::query::{QueryPeer, QueryableRegistry};
+use wz_session_core::reply_pass::ReplyPass;
+use wz_session_core::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use wz_session_core::request_build::RequestQueryBuilder;
 use wz_session_core::wz_root::ADMIN_SURFACE_LEG;
 use wz_session_mcu::admin_fixed::{
@@ -120,29 +122,63 @@ fn get(rid: wz_session_core::wire_id::RequestId, keyexpr: &str) -> NetworkMessag
     ))
 }
 
-/// What a session's stage holds, as `(key, Put body as text)`; an Err reply as
-/// `(key, "ERR " + body)`.
-fn staged(peers: &PeerTables) -> Vec<(String, String)> {
-    peers
-        .replies
-        .iter()
-        .map(|reply| match reply {
-            QueryReply::Reply {
-                keyexpr_literal,
-                body: ReplyBody::Put(payload),
+/// What a session was written, each reply as the admin queryable made it, as `(key, Put body as
+/// text)`; an Err reply as `(key, "ERR " + body)`. Kept in room made before the GET, so writing a reply allocates nothing and
+/// the heap counted over the dispatch is the dispatch's own.
+struct Written {
+    bytes: Vec<u8>,
+    /// Each reply's start in `bytes`, its key's length, its body's, and whether it is an Err.
+    replies: Vec<(usize, usize, usize, bool)>,
+}
+
+impl Written {
+    fn with_room() -> Self {
+        Self {
+            bytes: Vec::with_capacity(16 * 1024),
+            replies: Vec::with_capacity(16),
+        }
+    }
+
+    fn keep(&mut self, parts: ReplyParts<'_>) {
+        let (body, err) = match parts.kind {
+            PartsKind::Reply {
+                body: PartsBody::Put(payload),
                 ..
-            } => (keyexpr_literal, String::from_utf8(payload).expect("text")),
-            QueryReply::Err {
-                keyexpr_literal,
-                payload,
-                ..
-            } => (
-                keyexpr_literal,
-                format!("ERR {}", String::from_utf8(payload).expect("text")),
-            ),
-            other => panic!("an admin reply, got {other:?}"),
-        })
-        .collect()
+            } => (payload, false),
+            PartsKind::Err { payload, .. } => (payload, true),
+            PartsKind::Reply { .. } => panic!("an admin reply is a Put"),
+        };
+        let key = parts.keyexpr.as_bytes();
+        assert!(
+            self.bytes.len() + key.len() + body.len() <= self.bytes.capacity()
+                && self.replies.len() < self.replies.capacity(),
+            "the room made before the GET holds every reply"
+        );
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(key);
+        self.bytes.extend_from_slice(body);
+        self.replies.push((start, key.len(), body.len(), err));
+    }
+
+    fn replies(&self) -> Vec<(String, String)> {
+        self.replies
+            .iter()
+            .map(|&(start, key, body, err)| {
+                let text = |from: usize, len: usize| {
+                    String::from_utf8(self.bytes[from..from + len].to_vec()).expect("text")
+                };
+                let body_text = text(start + key, body);
+                (
+                    text(start, key),
+                    if err {
+                        format!("ERR {body_text}")
+                    } else {
+                        body_text
+                    },
+                )
+            })
+            .collect()
+    }
 }
 
 /// A Box of the session's tables: they are large, and a session owns them in its slot.
@@ -181,17 +217,21 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
 
     let mut peers = session();
     let messages = [get(1, "@/a1b2/peer/**")];
-    let (_, allocations) = allocations_during(|| {
+    let mut written = Written::with_room();
+    let bounds = peers.reply_bounds();
+    let (refusals, allocations) = allocations_during(|| {
         let peers = peers.views_mut();
+        let mut pass = ReplyPass::new(bounds, |parts: ReplyParts<'_>| written.keep(parts));
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
             peers.subscribers.shared().mapping_spaces(),
-            peers.replies,
+            &mut pass,
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
+        pass.refusals()
     });
-    let replies = staged(&peers);
+    let replies = written.replies();
     let keys: Vec<&str> = replies.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(
         (status_allocations, allocations, peers.finals.len()),
@@ -221,7 +261,7 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
     );
     assert_eq!(HOST.refusals(), Default::default());
     assert_eq!(HOST.busy_refusals(), 0);
-    assert_eq!(peers.replies.refusals(), Default::default());
+    assert_eq!(refusals, Default::default());
 }
 
 #[test]
@@ -254,13 +294,15 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
     let (mut a, mut b) = (session(), session());
     let wildcard = [get(1, "@/a1b2/peer/**")];
     let config_only = [get(2, "@/a1b2/peer/config")];
+    let (mut a_written, mut b_written) = (Written::with_room(), Written::with_room());
+    let (a_bounds, b_bounds) = (a.reply_bounds(), b.reply_bounds());
     let (_, allocations) = allocations_during(|| {
         let a_views = a.views_mut();
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &wildcard,
             a_views.subscribers.shared().mapping_spaces(),
-            a_views.replies,
+            &mut ReplyPass::new(a_bounds, |parts: ReplyParts<'_>| a_written.keep(parts)),
             &mut a_views.finals.of_link(PEER_LINK, 0),
         );
         // A second session asks the leg that fits, after the first was refused.
@@ -269,12 +311,12 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
             &mut registry,
             &config_only,
             b_views.subscribers.shared().mapping_spaces(),
-            b_views.replies,
+            &mut ReplyPass::new(b_bounds, |parts: ReplyParts<'_>| b_written.keep(parts)),
             &mut b_views.finals.of_link(PEER_LINK, 0),
         );
     });
-    let a_replies = staged(&a);
-    let b_replies = staged(&b);
+    let a_replies = a_written.replies();
+    let b_replies = b_written.replies();
     let served = |replies: &[(String, String)]| -> Vec<String> {
         replies
             .iter()
