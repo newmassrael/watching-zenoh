@@ -3539,20 +3539,24 @@ mod tests {
             let grant = whole
                 .tx_slot_acquire(0, Priority::DEFAULT)
                 .expect("a slot the link lends");
-            let variant: &dyn BoxedLinkDriver = match &*whole {
-                LinkBody::Datagram(flow) => flow,
-                LinkBody::Stream(flow) => flow,
+            let variant = match &*whole {
+                LinkBody::Datagram(flow) => flow.tx_slot_storage(grant.slot),
+                LinkBody::Stream(flow) => flow.tx_slot_storage(grant.slot),
                 LinkBody::Added(_) => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(
                 whole.tx_slot_storage(grant.slot),
-                variant.tx_slot_storage(grant.slot),
+                variant,
                 "the slot's place and length, as the variant lent it"
             );
             #[cfg(feature = "session-unicast-accept")]
             {
-                assert_eq!(whole.tx_slot_spare(), variant.tx_slot_spare());
-                assert_eq!(whole.tx_slot_claimable(), variant.tx_slot_claimable());
+                let variant = match &*whole {
+                    LinkBody::Datagram(flow) => (flow.tx_slot_spare(), flow.tx_slot_claimable()),
+                    LinkBody::Stream(flow) => (flow.tx_slot_spare(), flow.tx_slot_claimable()),
+                    LinkBody::Added(_) => unreachable!("matched above"),
+                };
+                assert_eq!((whole.tx_slot_spare(), whole.tx_slot_claimable()), variant);
                 assert!(
                     !SessionDatagramLink::waits_for_buffer(&*whole),
                     "a buffer of the link's own is never waited for"

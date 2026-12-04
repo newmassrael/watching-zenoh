@@ -9,7 +9,7 @@
 use core::cell::Cell;
 
 use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
 
 #[cfg(feature = "session-unicast-accept")]
 use crate::link_region::PoolClaim;
@@ -483,12 +483,61 @@ pub fn copied_send(
     send_copied(link, bytes, reliability, priority)
 }
 
-/// [`copied_send`] over a link of the type `D`: the send of a stack's links that are one closed
-/// type (`crate::ip_link::IpLink`), which reaches the slot entries as that type's own, so no table
-/// of one of its variants is built for the send. One body wherever it is called from: the table's
-/// send above, and the closed type's.
+/// The slot entries a frame handed over as bytes is sent through ([`send_copied`]): every link's
+/// ([`BoxedLinkDriver`]), and each flow's a link body is made of
+/// (`crate::link_body::LinkBody`), which is no link of its own and answers them for the body.
+pub(crate) trait SlotLink {
+    /// [`BoxedLinkDriver::tx_slot_acquire`].
+    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant>;
+
+    /// [`BoxedLinkDriver::tx_slot_storage`].
+    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize);
+
+    /// [`BoxedLinkDriver::tx_slot_abort`].
+    fn tx_slot_abort(&self, slot: TxSlot);
+
+    /// [`BoxedLinkDriver::tx_slot_send`].
+    fn tx_slot_send(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome;
+}
+
+impl<D: BoxedLinkDriver + ?Sized> SlotLink for D {
+    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
+        BoxedLinkDriver::tx_slot_acquire(self, want, priority)
+    }
+
+    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+        BoxedLinkDriver::tx_slot_storage(self, slot)
+    }
+
+    fn tx_slot_abort(&self, slot: TxSlot) {
+        BoxedLinkDriver::tx_slot_abort(self, slot);
+    }
+
+    fn tx_slot_send(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        BoxedLinkDriver::tx_slot_send(self, slot, start, len, reliability, priority)
+    }
+}
+
+/// [`copied_send`] over a link of the type `D`: the send of a link that is one closed type
+/// (`crate::link_body::LinkBody`), which reaches the slot entries as that type's own, so no table
+/// is built for the send, and of each flow it is made of. One body wherever it is called from: the
+/// table's send above, the closed type's and each flow's.
 #[inline]
-pub(crate) fn send_copied<D: BoxedLinkDriver + ?Sized>(
+pub(crate) fn send_copied<D: SlotLink + ?Sized>(
     link: &D,
     bytes: &[u8],
     reliability: Reliability,

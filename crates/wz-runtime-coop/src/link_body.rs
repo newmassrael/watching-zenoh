@@ -14,6 +14,8 @@ use core::mem::MaybeUninit;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
+#[cfg(not(feature = "session-unicast-accept"))]
+use wz_session_core::link::LinkRoom;
 #[cfg(feature = "alloc")]
 use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
@@ -233,7 +235,16 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     // Forwarded, or every session over this link would find room on a stream that has none.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        on_flow!(self, flow => flow.wait_for_room(priority, wait))
+        match self {
+            #[cfg(feature = "session-unicast-accept")]
+            LinkBody::Datagram(flow) => flow.wait_for_room(priority, wait),
+            // A datagram socket takes a datagram whole and at once, and a link whose session
+            // accepts nothing shares no pool of slots that another link could hold.
+            #[cfg(not(feature = "session-unicast-accept"))]
+            LinkBody::Datagram(_) => RoomAnswer::at_once(LinkRoom::Free),
+            LinkBody::Stream(flow) => flow.wait_for_room(priority, wait),
+            LinkBody::Added(link) => link.wait_for_room(priority, wait),
+        }
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -297,11 +308,26 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
-        on_flow!(self, flow => flow.peer_credential_zid())
+        match self {
+            // A datagram link's identity is its subject's, which names no certificate.
+            #[cfg(feature = "alloc")]
+            LinkBody::Datagram(flow) => flow
+                .link_subject()
+                .and_then(|subject| subject.cert_credential_zid),
+            #[cfg(not(feature = "alloc"))]
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.peer_credential_zid(),
+            LinkBody::Added(link) => link.peer_credential_zid(),
+        }
     }
 
+    // A datagram is a batch whole, with no length before it.
     fn batch_length_prefixed(&self) -> bool {
-        on_flow!(self, flow => flow.batch_length_prefixed())
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.batch_length_prefixed(),
+            LinkBody::Added(link) => link.batch_length_prefixed(),
+        }
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -325,12 +351,21 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.service())
     }
 
+    // A stream's wait is its service's whatever its session has due.
     fn service_within(&self, max_wait_ms: u64) {
-        on_flow!(self, flow => flow.service_within(max_wait_ms))
+        match self {
+            LinkBody::Datagram(flow) => flow.service_within(max_wait_ms),
+            LinkBody::Stream(flow) => flow.service(),
+            LinkBody::Added(link) => link.service_within(max_wait_ms),
+        }
     }
 
     fn uses_wake_budget(&self) -> bool {
-        on_flow!(self, flow => flow.uses_wake_budget())
+        match self {
+            LinkBody::Datagram(flow) => flow.uses_wake_budget(),
+            LinkBody::Stream(_) => false,
+            LinkBody::Added(link) => link.uses_wake_budget(),
+        }
     }
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
@@ -349,8 +384,13 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.holds_input())
     }
 
+    // A datagram held is a unit whole.
     fn holds_whole_unit(&self) -> bool {
-        on_flow!(self, flow => flow.holds_whole_unit())
+        match self {
+            LinkBody::Datagram(flow) => flow.holds_input(),
+            LinkBody::Stream(flow) => flow.holds_whole_unit(),
+            LinkBody::Added(link) => link.holds_whole_unit(),
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -359,17 +399,30 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.waits_for_buffer())
     }
 
+    // A datagram socket takes each datagram whole at its send, so a datagram link owes nothing.
     fn owes_write(&self) -> bool {
-        on_flow!(self, flow => flow.owes_write())
+        match self {
+            LinkBody::Datagram(_) => false,
+            LinkBody::Stream(flow) => flow.owes_write(),
+            LinkBody::Added(link) => link.owes_write(),
+        }
     }
 
     fn owes_write_if_free(&self) -> Option<bool> {
-        on_flow!(self, flow => flow.owes_write_if_free())
+        match self {
+            LinkBody::Datagram(_) => Some(false),
+            LinkBody::Stream(flow) => flow.owes_write_if_free(),
+            LinkBody::Added(link) => link.owes_write_if_free(),
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")]
     fn write_owed_now(&self) {
-        on_flow!(self, flow => flow.write_owed_now())
+        match self {
+            LinkBody::Datagram(_) => {}
+            LinkBody::Stream(flow) => flow.write_owed_now(),
+            LinkBody::Added(link) => link.write_owed_now(),
+        }
     }
 
     fn keeps_input(&self) -> bool {
@@ -389,9 +442,14 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> Session
         on_flow!(self, flow => flow.input_wait())
     }
 
+    // A datagram link never owes its socket a write, so it never waits for room.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     fn room_wait(&self) -> Option<WaitOn> {
-        on_flow!(self, flow => flow.room_wait())
+        match self {
+            LinkBody::Datagram(_) => None,
+            LinkBody::Stream(flow) => flow.room_wait(),
+            LinkBody::Added(link) => link.room_wait(),
+        }
     }
 }
 

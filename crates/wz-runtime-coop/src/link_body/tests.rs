@@ -11,6 +11,8 @@ use std::rc::Rc;
 use std::vec;
 use std::vec::Vec;
 
+use wz_session_core::link::LinkDropCause;
+
 use super::*;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{LinkProto, NoWaits};
@@ -241,6 +243,39 @@ fn a_datagram_link_written_where_it_lies_answers_as_its_flow() {
     );
     assert_eq!(received(link), None, "nothing more");
     assert_eq!(link.error(), None, "no read failed");
+    // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A datagram longer than the slots its link lends is refused through the link as too long for
+/// it, its slot given back each time, and nothing reaches the peer; a datagram of the slot's length
+/// is sent whole (CONTROL). Turned red by the copying send's fit test (`send_copied`) letting a
+/// longer datagram into a slot, or by a refused send that keeps the slot it was granted.
+#[test]
+fn a_datagram_longer_than_its_links_slots_is_refused_through_the_link() {
+    let wire = Rc::new(Wire::default());
+    let mut place = MaybeUninit::<LinkBody>::uninit();
+    let link = datagram_in(&mut place, &wire);
+    let slot = link.link_mtu();
+    assert_eq!(slot, 32, "the slots `datagram_in` lends");
+
+    let long = vec![7u8; slot + 1];
+    // More refusals than the link has slots: each refused send gave its slot back.
+    for _ in 0..3 {
+        assert_eq!(
+            link.send_blocking(&long, Reliability::Reliable),
+            LinkSendOutcome::Dropped(LinkDropCause::Oversize)
+        );
+    }
+    assert!(wire.sent.borrow().is_empty(), "nothing reached the peer");
+
+    let whole = vec![9u8; slot];
+    assert_eq!(
+        link.send_blocking(&whole, Reliability::Reliable),
+        LinkSendOutcome::Sent,
+        "CONTROL: a datagram of the slot's length"
+    );
+    assert_eq!(*wire.sent.borrow(), [(PEER, whole)]);
     // SAFETY: `datagram_in` wrote the link whole in `place`, dropped once, here.
     unsafe { place.assume_init_drop() };
 }

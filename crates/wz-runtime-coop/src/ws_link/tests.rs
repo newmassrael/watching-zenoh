@@ -9,13 +9,13 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::vec::Vec;
 
-use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LostCause};
+use wz_session_core::link::{LinkEndpoints, LostCause};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::ws_link::MASK_SEED_LEN;
 
 use super::*;
 use crate::link_storage::{RxRegion, TxRegion};
-use crate::session_drive::{LinkProto, SessionDatagramLink};
+use crate::session_drive::LinkProto;
 use crate::stream_link::{StreamFlow, StreamFraming, StreamSocket};
 
 /// What the peer sent, in the pieces the stream cuts it into, and what the link wrote.
@@ -101,6 +101,11 @@ fn frame(fin: bool, opcode: u8, payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8>
         }
     }
     out
+}
+
+/// The locator pair a reader of the link writes its ends as.
+fn endpoints(link: &Link) -> Option<LinkEndpoints> {
+    link.link_ends()?.endpoints().ok()
 }
 
 fn received(link: &Link) -> Option<Vec<u8>> {
@@ -264,7 +269,7 @@ fn the_link_names_itself_a_websocket_and_frames_no_length() {
     assert!(!link.batch_length_prefixed());
     assert_eq!(link.link_mtu(), 300 - 8);
     assert_eq!(link.link_rx_capacity(), 512 - MAX_HEAD_LEN);
-    let ends = link.link_endpoints().expect("both ends");
+    let ends = endpoints(&link).expect("both ends");
     assert_eq!(ends.dst.as_str(), "ws/10.0.0.1:7447");
     assert_eq!(ends.src.as_str(), "ws/10.0.0.2:40000");
     assert_eq!(WsFraming::mtu(100_000), WS_MTU);

@@ -26,6 +26,7 @@ use crate::CoopConfig;
 fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
     use std::net::SocketAddr;
 
+    use wz_runtime_coop::link_body::LinkBody;
     use wz_runtime_coop::session_drive::SessionDatagramLink;
     use wz_runtime_coop::udp_link::{DatagramFlow, DatagramSocket};
     use wz_session_core::limits::SessionLimits;
@@ -51,7 +52,8 @@ fn a_link_reads_into_the_buffer_its_sessions_arena_lent() {
         let socket =
             SimUdpSocket::bind(SocketAddr::new(SESSION_HOST, 0)).expect("a socket of the link");
         let at = socket.local();
-        let link = DatagramFlow::<SimUdpSocket, _>::initiator_in(socket, peer.local(), rx, tx);
+        let link: LinkBody<SimUdpSocket, _> =
+            DatagramFlow::initiator_in(socket, peer.local(), rx, tx).into();
         peer.send_to(at, b"a batch").expect("sent to the link");
         let mut read = None;
         assert!(
