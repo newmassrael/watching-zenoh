@@ -4,9 +4,10 @@
 //! Sends of one session that overlap on its faces: a listening peer and [`DIALLERS`] peers that
 //! dial it over the loopback, each of the sessions shared by [`PUTTERS`] threads that put, by key
 //! and through publishers, with congestion control that blocks and that drops, and by a thread
-//! that gets, for [`RUN`]. On the listener every put fans out to every dialler's face while a get
-//! holds every face and a query's reply holds the face it came by; on a dialler the puts and the
-//! gets share its one face. With `shared-key-ids`, as the host library is built, a publisher's
+//! that gets, for [`RUN`]; every other dialler opens as a client, and a put's payload is mostly a
+//! few bytes and now and then a batch's or more. On the listener every put fans out to every
+//! dialler's face while a get holds every face and a query's reply holds the face it came by; on a
+//! dialler the puts and the gets share its one face. With `shared-key-ids`, as the host library is built, a publisher's
 //! first put at a send epoch asks every face how it names the key under the take that decides the
 //! put, which holds no face's place and so may find one another thread holds. A panic of any
 //! thread ends the process across the C boundary. The run must show, besides finishing:
@@ -62,11 +63,15 @@ const NODES: usize = DIALLERS + 1;
 /// The threads of each session that put.
 const PUTTERS: usize = 2;
 
+/// The outbound slots, and the receive buffers, the links of a session share: fewer than the
+/// listener's links.
+const POOLED: usize = 2;
+
 /// The threads of each session: its putters, then its getter.
 const THREADS_PER_NODE: usize = PUTTERS + 1;
 
 /// How long the threads call.
-const RUN: Duration = Duration::from_secs(4);
+const RUN: Duration = Duration::from_secs(10);
 
 /// The timeout of each get; one that is not answered ends at it.
 const GET_TIMEOUT: Duration = Duration::from_secs(2);
@@ -81,6 +86,18 @@ const STALL: Duration = Duration::from_secs(30);
 /// room.
 const CONGESTION_DROP: z_congestion_control_t = 0;
 const CONGESTION_BLOCK: z_congestion_control_t = 1;
+
+/// The largest payload a put carries: past one batch of the default build (2,048 bytes) and
+/// below its largest message (4,096).
+const LARGEST_PAYLOAD: usize = 3000;
+
+/// Every this many samples a subscriber is handed, it holds the read of its session for
+/// [`SLOW_FOR`].
+const SLOW_EVERY: u64 = 64;
+const SLOW_FOR: Duration = Duration::from_millis(20);
+
+/// The sizes of the run's payloads, the same on every run.
+const SEED: u64 = 0x5EED_B10C_0004;
 
 /// The keys of the run. Synthetic.
 const EVERY_PUT: &CStr = c"overlap/put/**";
@@ -153,6 +170,8 @@ struct Put {
 #[derive(Default)]
 struct Heard {
     puts: Mutex<Vec<Put>>,
+    /// Every sample the subscriber was handed, of either congestion control.
+    samples: AtomicU64,
 }
 
 impl Heard {
@@ -186,11 +205,41 @@ unsafe fn bytes_of(payload: *const z_loaned_bytes_t) -> Vec<u8> {
     out
 }
 
-/// A put's payload: `node:putter:b:seq` for one that blocks, `node:putter:d:seq` for one that
-/// drops.
-fn payload(node: usize, putter: usize, block: bool, seq: u64) -> Vec<u8> {
+/// A put's payload of `size` bytes at least: `node:putter:b:seq:` for one that blocks,
+/// `node:putter:d:seq:` for one that drops, filled up to `size`.
+fn payload(node: usize, putter: usize, block: bool, seq: u64, size: usize) -> Vec<u8> {
     let kind = if block { 'b' } else { 'd' };
-    format!("{node}:{putter}:{kind}:{seq}").into_bytes()
+    let mut bytes = format!("{node}:{putter}:{kind}:{seq}:").into_bytes();
+    if bytes.len() < size {
+        bytes.resize(size, b'.');
+    }
+    bytes
+}
+
+/// SplitMix64: the same sizes for the same seed on every run, whatever the threads' interleaving.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A payload's size: mostly a few bytes, now and then one past the default build's batch
+    /// (2,048 bytes), which is sent in fragments there and fills a link's room in a few puts
+    /// wherever the batch is larger.
+    fn payload_size(&mut self) -> usize {
+        match self.next_u64() % 64 {
+            0 => LARGEST_PAYLOAD,
+            1..=7 => 1024,
+            8..=23 => 256,
+            24..=39 => 64,
+            _ => 16,
+        }
+    }
 }
 
 /// The put that blocks `payload` names; `None` for one that drops or is not a put of the run.
@@ -212,6 +261,11 @@ unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mu
         if let Ok(mut puts) = heard.puts.lock() {
             puts.push(put);
         }
+    }
+    // Now and then the subscriber takes its time, as a program's does, so the read of its session
+    // falls behind its peers' puts, their streams fill and their sends wait for room.
+    if heard.samples.fetch_add(1, Ordering::Relaxed) % SLOW_EVERY == SLOW_EVERY - 1 {
+        std::thread::sleep(SLOW_FOR);
     }
 }
 
@@ -248,21 +302,24 @@ fn put_key(node: usize, putter: usize) -> CString {
     CString::new(format!("overlap/put/n{node}/p{putter}")).unwrap()
 }
 
-unsafe fn open(endpoint_key: u8, endpoint: &str) -> z_owned_session_t {
+unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
         zp_config_insert(
             z_config_loan_mut(&mut cfg),
             Z_CONFIG_MODE_KEY,
-            c"peer".as_ptr()
+            mode.as_ptr()
         ),
         Z_OK
     );
     // A publisher for each congestion control of each putter; every session's get may be owed
-    // its answer at once.
+    // its answer at once. The listener's links share fewer outbound slots and receive buffers
+    // than they are, as the host library's profile states them, so a send on one face may find
+    // every slot taken by the sends on the others.
     let limits = CString::new(format!(
-        "MAX_PUBLISHERS={publishers},MAX_PENDING_FINALS={NODES},MAX_PENDING_REPLIES={NODES}",
+        "MAX_PUBLISHERS={publishers},MAX_PENDING_FINALS={NODES},MAX_PENDING_REPLIES={NODES},\
+         TX_POOL_SLOTS={POOLED},RX_POOL_BUFFERS={POOLED}",
         publishers = 2 * PUTTERS
     ))
     .unwrap();
@@ -337,7 +394,9 @@ unsafe fn node(node: usize, port: u16) -> Node {
     } else {
         Z_CONFIG_CONNECT_KEY
     };
-    let session = open(key, &endpoint);
+    // Every other dialler is a client, so the listener's faces are of both modes.
+    let mode = if node % 2 == 1 { c"client" } else { c"peer" };
+    let session = open(key, &endpoint, mode);
     let heard = Arc::new(Heard::default());
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -521,6 +580,7 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
     let beat = &run.beats[node * THREADS_PER_NODE + putter];
     let at = &run.nodes[node];
     let key = put_key(node, putter);
+    let mut sizes = Rng(SEED ^ ((node * PUTTERS + putter) as u64));
     let (mut blocked, mut dropped) = (0u64, 0u64);
     for call in PUTS.iter().copied().cycle() {
         if run.started.elapsed() >= RUN {
@@ -528,7 +588,8 @@ fn putter(run: &Run, node: usize, putter: usize) -> u64 {
         }
         beat.start(call as u8);
         let block = matches!(call, Call::PutBlock | Call::PublisherBlock);
-        let sent = payload(node, putter, block, if block { blocked } else { dropped });
+        let seq = if block { blocked } else { dropped };
+        let sent = payload(node, putter, block, seq, sizes.payload_size());
         // SAFETY: the session and its publishers are open until every thread has ended.
         let rc = unsafe {
             match call {
@@ -621,7 +682,7 @@ unsafe fn converge(from: &Node, from_index: usize, to: &Node) {
                 &from.session,
                 &key,
                 CONGESTION_BLOCK,
-                &payload(from_index, PUTTERS, true, seq)
+                &payload(from_index, PUTTERS, true, seq, 0)
             ),
             Z_OK
         );
