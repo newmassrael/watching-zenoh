@@ -73,9 +73,7 @@ use wz_session_core::policy_document::{self, PolicySet, Profile, Stated, Stateme
 #[cfg(feature = "config-document")]
 use wz_session_core::policy_document::{DocumentLayers, LimitSet, LimitStatement, StatedLimits};
 #[cfg(feature = "config-document")]
-use wz_session_core::policy_document::{
-    DocumentTransport, DOCUMENT_VERSION, EXT_MEMBER, RETIRED_MEMBER,
-};
+use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION, EXT_MEMBER};
 
 #[cfg(feature = "config-policy")]
 use crate::abi::z_loaned_config_t;
@@ -776,10 +774,6 @@ impl DocumentRows {
             let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
             if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
-            } else if is(RETIRED_MEMBER) {
-                // Refused rather than stepped over as a member of zenoh's, which would drop what
-                // it states unread; the other ABIs' reader refuses it by the same name.
-                return Err(Refused);
             } else {
                 lex.skip_value(Self::MEMBER_DEPTH)?;
             }
@@ -1516,8 +1510,7 @@ mod tests {
 
     /// The `zext` members of the zenoh document `text`, gathered in their order as the members of a
     /// document of their own, or `Z_ERR_CONFIG_INVALID_VALUE` for text that is no JSON5 object. A
-    /// `zext: null` states nothing, as the zenoh-c ABI's reader of the same document takes it; a
-    /// member under the retired name is gathered whatever it holds, for the reader to refuse.
+    /// `zext: null` states nothing, as the zenoh-c ABI's reader of the same document takes it.
     #[cfg(feature = "config-document")]
     fn ext_members(text: &str) -> Result<Json5Value, ZResult> {
         let Ok(Json5Value::Object(members)) = json5::parse(text) else {
@@ -1526,10 +1519,7 @@ mod tests {
         Ok(Json5Value::Object(
             members
                 .into_iter()
-                .filter(|(key, value)| {
-                    key == RETIRED_MEMBER
-                        || (key == EXT_MEMBER && !matches!(value, Json5Value::Null))
-                })
+                .filter(|(key, value)| key == EXT_MEMBER && !matches!(value, Json5Value::Null))
                 .collect(),
         ))
     }
@@ -1796,8 +1786,6 @@ mod tests {
             String::from("{ zext: { colour: \"blue\" } }"),
             String::from("{ zext: { profile: \"no-such-profile\" } }"),
             String::from("{ zext: {}, zext: {} }"),
-            String::from("{ wz: {} }"),
-            String::from("{ wz: null }"),
             policies_document(&[("no-such-policy", value)]),
             policies_document(&[(entry.id(), "no-such-value")]),
             policies_document(&[(entry.id(), value), (entry.id(), value)]),
@@ -1811,27 +1799,6 @@ mod tests {
             resolved.provenance.origin(entry.id()),
             Some(Origin::Document)
         );
-    }
-
-    /// The member is read under `zext`, and the same statements under the retired name `wz` are
-    /// refused, a `null` too, leaving the config as it was. Turned red by a door that steps over
-    /// the retired name as a member of zenoh's, or reads it as the member.
-    #[cfg(feature = "config-document")]
-    #[test]
-    fn the_document_door_reads_zext_and_refuses_the_retired_member() {
-        let (entry, value) = one_allowed();
-        let mut config = Config::new();
-        let taken = policies_document(&[(entry.id(), value)]);
-        assert!(taken.contains("zext:"), "{taken}");
-        assert_eq!(config.document(&taken), Z_OK);
-        let retired = taken.replace("zext:", "wz:");
-        assert_eq!(
-            config.document(&retired),
-            Z_ERR_CONFIG_INVALID_VALUE,
-            "{retired}"
-        );
-        assert_eq!(config.document("{ wz: null }"), Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(entry.value_in(&config.resolved().policy), value);
     }
 
     /// The document door takes the version this build reads and refuses any other, and takes
@@ -2163,7 +2130,6 @@ mod tests {
             "key-ids",
             "owned-address",
             EXT_MEMBER,
-            RETIRED_MEMBER,
             UNBOUNDED,
         ];
         let policies = POLICIES
@@ -2518,9 +2484,6 @@ mod tests {
             "{ zext: { policies: {}, policies: {} } }",
             "{ zext: { other: 1 } }",
             "{ zext: {} } {}",
-            "{ wz: {} }",
-            "{ wz: null }",
-            "{ zext: {}, wz: { limits: {} } }",
             "{ zext: { transport: \"system\" } }",
             "{ zext: { version: 2 } }",
             "{ zext: { \"key-ids\": { dictionary: [ { id: 1, key: \"lab/a\" } ] } } }",
