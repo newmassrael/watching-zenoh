@@ -243,7 +243,7 @@ fn target_bytes(id: &[u8; Z_ID_SIZE]) -> Vec<u8> {
 /// The code a refused target answers.
 fn target_refusal(refusal: PeerTargetError) -> ZResult {
     match refusal {
-        PeerTargetError::PolicyOff => WZ_CAPI_C_E_POLICY_OFF,
+        PeerTargetError::PolicyOff(_) => WZ_CAPI_C_E_POLICY_OFF,
         PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_EINVAL,
     }
 }
@@ -874,7 +874,7 @@ mod tests {
             WZ_CAPI_C_E_POLICY_OFF
         );
         assert_eq!(
-            target_refusal(PeerTargetError::PolicyOff),
+            target_refusal(PeerTargetError::PolicyOff(peer_target::TargetPolicy::Query)),
             WZ_CAPI_C_E_POLICY_OFF
         );
         assert_eq!(target_refusal(PeerTargetError::Empty), Z_EINVAL);

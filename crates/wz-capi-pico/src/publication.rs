@@ -472,7 +472,7 @@ fn node_of(id: &z_id_t) -> Result<SessionZid, ZResult> {
 #[cfg(feature = "publication-options")]
 const fn target_refusal(refused: PeerTargetError) -> ZResult {
     match refused {
-        PeerTargetError::PolicyOff => ZEXT_ERR_POLICY_OFF,
+        PeerTargetError::PolicyOff(_) => ZEXT_ERR_POLICY_OFF,
         PeerTargetError::Empty | PeerTargetError::TooLong(_) => Z_EINVAL,
     }
 }
