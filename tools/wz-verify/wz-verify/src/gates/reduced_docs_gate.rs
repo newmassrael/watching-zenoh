@@ -845,15 +845,15 @@ fn run(cx: &Context, argv: &[String]) -> Report {
     if !extras.is_empty() {
         return top_error(&format!("unrecognized arguments: {}", extras.join(" ")));
     }
-    let files = args.values("files").unwrap_or_default();
+    let files = || args.values("files").unwrap_or_default();
     match command.as_str() {
         "measure" => not_ported("`measure` runs `cargo doc` over every reduced configuration"),
         "weights" => not_ported(&format!("`weights` rewrites {WEIGHTS}")),
         "ledger" if args.flag("write") => {
             not_ported(&format!("`ledger --write` rewrites {LEDGER}"))
         }
-        "ledger" => print_ledger(files),
-        _ => settle(files, || corpus_ledger(cx)),
+        "ledger" => print_ledger(files()),
+        _ => settle(files(), || corpus_ledger(cx)),
     }
 }
 
