@@ -295,3 +295,27 @@ zext_closure_family! {
     check: zext_internal_closure_replay_sample_check,
     tests: replay_sample_tests,
 }
+
+/// The bytes of a transfer a transfer receiver tells, as its door builds it: the doors' library
+/// holds an event as storage of this size, and the door holds its struct to it in every build.
+#[cfg(feature = "transfer-receiver")]
+pub const TRANSFER_EVENT_BYTES: usize = 4 * core::mem::size_of::<usize>() + 24;
+/// The alignment of a transfer a transfer receiver tells, its 64-bit numbers among its fields,
+/// held as [`TRANSFER_EVENT_BYTES`] is.
+#[cfg(feature = "transfer-receiver")]
+pub const TRANSFER_EVENT_ALIGN: usize = core::mem::align_of::<u64>();
+
+#[cfg(feature = "transfer-receiver")]
+zext_closure_family! {
+    event: zext_transfer_event_t,
+    callback: zext_closure_transfer_callback_t,
+    owned: zext_owned_closure_transfer_t,
+    loaned: zext_loaned_closure_transfer_t,
+    moved: zext_moved_closure_transfer_t,
+    new: zext_closure_transfer, call: zext_closure_transfer_call,
+    loan: zext_closure_transfer_loan, mv: zext_closure_transfer_move,
+    drop: zext_closure_transfer_drop,
+    null: zext_internal_closure_transfer_null,
+    check: zext_internal_closure_transfer_check,
+    tests: transfer_tests,
+}

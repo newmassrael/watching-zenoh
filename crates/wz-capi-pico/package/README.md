@@ -193,6 +193,8 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | e2e-receiver | `zext_e2e_receiver_*` | the receiving judge of protected frames: a verdict per frame, the payload always handed on |
 | e2e-sender-demux | options of `zext_e2e_receiver_new` | the judge kept one per sender, keyed by the frame's sender identity |
 | e2e-supervision | `zext_stream_supervisor_*` | a deadline per periodic stream, a loss told once, error counts |
+| transfer-sender | `zext_transfer_sender_*` | a message larger than one frame cut into segments, each protected as a frame of its own on one stream of an end-to-end sender, and put on a publisher or handed to the program |
+| transfer-receiver | `zext_transfer_receiver_*`, `zext_closure_transfer*` | the frames of such a message judged, its segments joined in storage the program lends, and the program told of each transfer completed or let go |
 | instance-key | `zext_instance_keyer_*` | the instance of a message read from fields of its payload, a last value per instance |
 | message-catalog | `zext_message_catalog_*` | a deployment's messages declared once as JSON5, and the senders, receivers and supervision rows made from it |
 | message-payload | `zext_payload_schema_*`, `zext_message_payload_*` | a catalog message's payload set and read by field path under `.proto` files read at run time, its protobuf bytes encoded and decoded |

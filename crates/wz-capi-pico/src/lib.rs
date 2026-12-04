@@ -491,6 +491,7 @@ pub mod clock_source;
     feature = "supervision",
     feature = "e2e-supervision",
     feature = "replay-cache",
+    feature = "transfer-receiver",
     feature = "link-event-cause",
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -861,6 +862,16 @@ pub mod token_state;
 // starts: wz doors (`zext.h`) of the unstable surface, over `wz-capi-coop`'s `tls`.
 #[cfg(feature = "tls-mbedtls")]
 pub mod tls_memory;
+// The joining of a message larger than one frame from its protected segments: wz doors (`zext.h`)
+// of the unstable surface, over the reassembly of `wz-app-frame`.
+#[cfg(feature = "transfer-receiver")]
+#[cfg(not(wz_additional_apart))]
+pub mod transfer_receiver;
+// The cutting of a message larger than one frame into protected segments: wz doors (`zext.h`) of
+// the unstable surface, over the transfer sender of `wz-app-frame`.
+#[cfg(feature = "transfer-sender")]
+#[cfg(not(wz_additional_apart))]
+pub mod transfer_sender;
 // zenoh-pico's TLS keys, of the session and of a `tls/` locator, read into a session's material.
 #[cfg(any(
     feature = "engine-tokio",
