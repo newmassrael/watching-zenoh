@@ -104,6 +104,7 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     /// Whether a JOIN of the group left through this state, ahead of which no frame of it leaves.
     announced: R::Flag,
     /// Whether the driver holds a frame the socket refused, as the state's last send left it.
+    #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
 }
 
@@ -113,6 +114,7 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             drops: core::array::from_fn(|_| R::Count::new(0)),
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
+            #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
         }
     }
@@ -175,9 +177,17 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
     }
 
     /// Whether the driver held a frame the socket refused as the state's last send left it: what a
-    /// holder that sends nothing reads to offer the frame again within a tick.
+    /// holder that sends nothing reads to offer the frame again within a tick. A build without
+    /// `multicast-send-hold` holds none.
     pub fn holds(&self) -> bool {
-        self.held.load(Ordering::Acquire)
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            self.held.load(Ordering::Acquire)
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
     }
 }
 
@@ -307,6 +317,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// Tell the counts whether the driver holds a frame the socket refused, after a send that may
     /// have changed it.
     pub(super) fn note_held(&self) {
+        #[cfg(feature = "multicast-send-hold")]
         self.counts
             .held
             .store(self.driver.holds(), Ordering::Release);
@@ -392,7 +403,7 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     fn reply_slot(&self) -> bool {
         self.quota
             .get()
-            .admits(usize::from(self.driver.holds()).saturating_add(1))
+            .admits(usize::from(self.holds()).saturating_add(1))
     }
 
     /// Send `message`, a reply whose body `body` writes, at once: counted as `count` says once
@@ -428,16 +439,31 @@ impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
 
 impl<R: SessionRuntime, D: HeldFrame> GroupTxCore<R, D> {
     /// Offer the frame the driver holds to the socket again, without waiting: whether it is still
-    /// refused.
+    /// refused. A build without `multicast-send-hold` holds none, and so offers none.
     pub fn offer_held(&self) -> bool {
-        let refused = self.driver.offer_held();
-        self.note_held();
-        refused
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            let refused = self.driver.offer_held();
+            self.note_held();
+            refused
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
     }
 
-    /// Whether the driver holds a frame the socket refused.
+    /// Whether the driver holds a frame the socket refused. A build without
+    /// `multicast-send-hold` holds none.
     pub fn holds(&self) -> bool {
-        self.driver.holds()
+        #[cfg(feature = "multicast-send-hold")]
+        {
+            self.driver.holds()
+        }
+        #[cfg(not(feature = "multicast-send-hold"))]
+        {
+            false
+        }
     }
 
     /// How many frames a send the stack failed lost.

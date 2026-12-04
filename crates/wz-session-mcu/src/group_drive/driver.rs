@@ -344,13 +344,16 @@ struct Held {
 /// What a group's step and its JOIN read of the driver its sends leave by, past the walk: the
 /// frames a full socket has not taken, which the step offers again before anything else of the
 /// group and whose numbers the JOIN advertises in place of the next, and the frames a send the
-/// stack failed lost. Without `multicast-send-hold` nothing is held, and the answers say so.
+/// stack failed lost. Without `multicast-send-hold` the driver has no hold, so the trait asks
+/// nothing of one: a full socket is waited on, as zenoh-pico's group send blocks on its socket.
 pub trait HeldFrame {
     /// Whether a frame the socket refused is held.
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool;
 
     /// Offer the held frames to the socket again, the first first, without waiting: whether one is
     /// still refused. A frame the socket took, or lost, is let go.
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool;
 
     /// How many frames a send the stack failed lost since the driver was made.
@@ -595,26 +598,14 @@ impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> GroupLinkDriver<L
 impl<L: GroupPort, P: GroupTxPace, B: AsRef<[UnsafeCell<u8>]>> HeldFrame
     for GroupLinkDriver<L, P, B>
 {
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        {
-            !self.held.borrow().is_empty()
-        }
-        #[cfg(not(feature = "multicast-send-hold"))]
-        {
-            false
-        }
+        !self.held.borrow().is_empty()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
-        #[cfg(feature = "multicast-send-hold")]
-        {
-            self.offer_again()
-        }
-        #[cfg(not(feature = "multicast-send-hold"))]
-        {
-            false
-        }
+        self.offer_again()
     }
 
     fn lost(&self) -> u32 {
@@ -644,10 +635,12 @@ where
     D: ?Sized + DynSink,
     K: LockKind,
 {
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
         (**self).holds()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
         (**self).offer_held()
     }
@@ -670,10 +663,12 @@ where
 // out (`wz_session_core::session_slot::DriverSlot`).
 #[cfg(feature = "session-slot")]
 impl<X: HeldFrame + BoxedLinkDriver + ?Sized + 'static> HeldFrame for SlotSink<X> {
+    #[cfg(feature = "multicast-send-hold")]
     fn holds(&self) -> bool {
         self.driver().holds()
     }
 
+    #[cfg(feature = "multicast-send-hold")]
     fn offer_held(&self) -> bool {
         self.driver().offer_held()
     }
@@ -965,6 +960,7 @@ mod tests {
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
         );
         assert_eq!(driver.lost(), 1);
+        #[cfg(feature = "multicast-send-hold")]
         assert!(!driver.holds(), "a lost frame is not held");
         wire.borrow_mut().fail = false;
         assert_eq!(

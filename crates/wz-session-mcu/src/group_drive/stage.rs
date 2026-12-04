@@ -831,6 +831,27 @@ mod tests {
         assert_eq!(stage.stats().report().tx.n_dropped, 1);
     }
 
+    /// Without the hold, a put the socket has no room for waits on the host inside the send and
+    /// leaves there, as zenoh-pico's group send blocks on its socket: nothing is held, so the
+    /// counts tell of none, no reply slot is taken, and the JOIN advertises past the put. Turned red
+    /// by a put that returns on a full socket, or a held frame a build without the hold answers.
+    #[cfg(not(feature = "multicast-send-hold"))]
+    #[test]
+    fn a_put_the_socket_has_no_room_for_waits_on_it_and_nothing_is_held() {
+        // Room for the stage's first JOIN alone.
+        let wire = wire(1);
+        let stage_placed = joined(&wire, &SessionLimits::defaults());
+        let stage = &stage_placed.core;
+        assert_eq!(push_put(stage, "first"), PushOutcome::Pushed);
+        assert_eq!(taken(&wire), ["join", "first"]);
+        assert!(!stage.holds());
+        assert!(!stage.counts().holds());
+        assert!(!stage.offer_held());
+        assert!(stage.has_reply_slot());
+        assert_eq!(advertised(stage), 1);
+        assert_eq!(stage.drops_total(), 0);
+    }
+
     /// The frame the driver holds takes a reply slot: with `MAX_MULTICAST_REPLIES` stated as one,
     /// a reply while a frame is held is dropped and counted, and one after the frame left is sent.
     /// The JOIN advertises the held frame's number on its lane, and the counts tell a holder that
