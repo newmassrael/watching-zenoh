@@ -17,7 +17,8 @@
 //! `z_result_t _z_trigger_queryables(`), and zenoh keeps by sending the Final when the last `Query` is
 //! dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`).
 //!
-//! A query the callback keeps ([`QueryHolder::keep_query`]) is one hold more, released when the C
+//! A query the callback keeps ([`wz_capi_port::SessionEngine::keep_query`]) is one hold more,
+//! released when the C
 //! program lets it go; until then it answers on its own link. Its row keeps what a reply is built
 //! from beside the key (the replies its parameters accept and its QoS); the program's copy keeps
 //! the key and the parameters and hands the key to each reply, so a keep takes no memory of the
@@ -46,19 +47,23 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use wz_capi_port::{HeldQueryId, QueryHolder, QueryableSink, Refusal};
+use core::cell::Cell;
+
+use wz_capi_port::{QueryRow, QueryableSink, Refusal};
 
 use super::CoopLinks;
 use wz_runtime_coop::ClockSource;
+use wz_session_core::keyexpr_match::KeyFacts;
 use wz_session_core::query::QueryResponder;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::query_options::QueryOptionsOf;
 use wz_session_core::query_sink::{QueryRef, ReplyError, ReplyOut};
-use wz_session_core::reply_acceptance::{ReplyKeyDialect, ReplyKeyExpr};
+use wz_session_core::reply_acceptance::ReplyKeyExpr;
 use wz_session_core::reply_stage::{ReplyParts, StagesReplies};
 use wz_session_core::row_callback::RowCallback;
 #[cfg(feature = "local-queryable")]
 use wz_session_core::sample::EncodingHint;
+#[cfg(feature = "local-queryable")]
 use wz_session_core::sample::QosLevel;
 
 use crate::calls::CoopCalls;
@@ -78,14 +83,14 @@ pub(super) mod answering;
 pub(crate) type QueryableRow = super::LatchedRow<QueryableSink>;
 
 impl QueryableRow {
-    /// Hand `query` to the callback, its replies made through `responder` and its holds taken
-    /// through `holder`, unless the queryable was undeclared since the call was begun: the one
-    /// place a query is handed to a queryable's callback.
-    fn ask(&self, query: &QueryRef<'_>, responder: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
+    /// Hand `query` to the callback with `row`, which it answers and keeps the query by, unless
+    /// the queryable was undeclared since the call was begun: the one place a query is handed to a
+    /// queryable's callback.
+    fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
         if self.latch.retired() {
             return;
         }
-        self.sink.call(query, responder, holder);
+        self.sink.call(query, row);
     }
 }
 
@@ -125,15 +130,9 @@ impl QueryableCall {
         self.row().latch.retired()
     }
 
-    /// Hand `query` to the queryable's callback, its replies made through `responder` and its
-    /// holds taken through `holder`.
-    pub(super) fn ask(
-        &self,
-        query: &QueryRef<'_>,
-        responder: &mut dyn ReplyOut,
-        holder: &dyn QueryHolder,
-    ) {
-        self.row().ask(query, responder, holder);
+    /// Hand `query` to the queryable's callback with `row`, its name.
+    pub(super) fn ask(&self, query: &QueryRef<'_>, row: QueryRow) {
+        self.row().ask(query, row);
     }
 
     /// End the call: `true` when it was the last call of an undeclared queryable, whose row the
@@ -144,22 +143,6 @@ impl QueryableCall {
         // (`Latch::ENDS_HELD` is asserted false where the rows are chosen).
         unsafe { <QueryableRow as RowCallback>::end(self.call) }
     }
-}
-
-/// The responder the dispatch would have built for a query: its key, the replies its parameters
-/// accept (`_anyke` admits any key), its QoS.
-pub(super) fn responder_for<'a>(
-    rid: wz_session_core::wire_id::RequestId,
-    keyexpr: &'a str,
-    parameters: Option<&[u8]>,
-    qos: QosLevel,
-    reply_keys: ReplyKeyDialect,
-    replies: &'a mut dyn StagesReplies,
-) -> QueryResponder<'a> {
-    let accept = ReplyKeyExpr::from_parameter_bytes_in(reply_keys, parameters);
-    // The key is borrowed where the query lies for as long as its callback runs: nothing of it is
-    // copied to answer.
-    QueryResponder::borrowing(rid, keyexpr, accept, qos, replies)
 }
 
 /// Where a query's replies go as its queryable makes them: each one onto the link the query came in
@@ -176,31 +159,29 @@ pub(super) fn responder_for<'a>(
 pub(super) struct Onward<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
     engine: &'a CoopEngine<L, C>,
     generation: u64,
-    /// Whether a reply of this turn raised the hold on the link's replies.
-    raised: bool,
+    /// Whether a reply of this turn raised the hold on the link's replies: the turn's own flag,
+    /// shared by every reply of the turn, which the turn's end reads.
+    raised: &'a Cell<bool>,
 }
 
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Onward<'a, L, C> {
-    /// The replies to a query that came in under `generation`.
-    pub(super) fn to(engine: &'a CoopEngine<L, C>, generation: u64) -> Self {
+    /// The replies to a query that came in under `generation`, in the turn whose flag `raised` is.
+    pub(super) fn to(
+        engine: &'a CoopEngine<L, C>,
+        generation: u64,
+        raised: &'a Cell<bool>,
+    ) -> Self {
         Self {
             engine,
             generation,
-            raised: false,
+            raised,
         }
-    }
-
-    /// Whether a reply of this turn raised the hold on the link's replies, which the turn's end
-    /// lets go of.
-    pub(super) fn raised(&self) -> bool {
-        self.raised
     }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> StagesReplies for Onward<'_, L, C> {
     fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine
-            .send_reply(self.generation, parts, &mut self.raised)
+        self.engine.send_reply(self.generation, parts, self.raised)
     }
 }
 
@@ -389,35 +370,6 @@ fn leaked_holds(rows: usize) -> PlaneHolds {
     )
 }
 
-/// The session as a queryable's callbacks hold queries through ([`QueryHolder`]).
-pub(super) struct CoopHolder<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    pub(super) engine: super::EngineHandle<CoopEngine<L, C>>,
-}
-
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> QueryHolder for CoopHolder<L, C> {
-    fn keep_query(&self, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
-        let engine = self.engine.upgrade().ok_or(Refusal::Closed)?;
-        let Some(answering::Answer {
-            engine: at,
-            generation,
-            rid,
-        }) = answering::HEADS.innermost()
-        else {
-            return Ok(None);
-        };
-        // Only the query this thread is answering, of this engine, can be kept: a hold taken
-        // anywhere else would come after the Final it was meant to keep.
-        if at != super::EngineHold::as_ptr(&engine) as usize || rid != view.rid {
-            return Ok(None);
-        }
-        engine.keep(generation, view)
-    }
-
-    fn session_closed(&self) -> bool {
-        !self.engine.is_open()
-    }
-}
-
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
     /// How many arrivals at a queryable were refused for want of a row to hold their Final.
     #[cfg(all(test, feature = "std"))]
@@ -432,53 +384,100 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.plane.stale()
     }
 
-    /// Keep the query `view` describes, which this thread's callback answers under link
-    /// `generation` and whose row its call holds: the row keeps what its replies are built from
-    /// beside its key, which the caller keeps, and one hold more of its Final. A query kept already
-    /// is kept once more. Refused, holding nothing, as [`QueryHolder::keep_query`] says.
-    fn keep(&self, generation: u64, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
+    /// Keep the query `row` names, whose callback this thread runs: its row keeps what its replies
+    /// are built from beside its key, read from the thread's record of the answer, which the
+    /// caller keeps, and one hold more of its Final. A query kept already is kept once more. The
+    /// row answered is `row` itself; `None`, holding nothing, when `row` is not the query this
+    /// thread's innermost callback answers on this engine, since a hold taken anywhere else would
+    /// come after the Final it was meant to keep. Refused as
+    /// [`super::SessionEngine::keep_query`] says.
+    pub(super) fn keep_row(&self, row: QueryRow) -> Result<Option<QueryRow>, Refusal> {
         if super::SessionEngine::is_closed(self) {
             return Err(Refusal::Closed);
         }
-        let id = HeldQueryId {
-            generation,
-            rid: view.rid,
+        let me = core::ptr::from_ref(self) as usize;
+        let answer = answering::HEADS
+            .with_innermost(|answer| {
+                answer
+                    .names(me, row.generation, row.rid)
+                    .then_some((answer.accept, answer.qos))
+            })
+            .flatten();
+        let Some(answer) = answer else {
+            return Ok(None);
         };
-        let answer = (
-            ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, view.parameters),
-            view.qos,
-        );
         self.plane
-            .with_holds(|holds| holds.keep(generation, id.rid, answer))
-            .map(|_| Some(id))
+            .with_holds(|holds| holds.keep(row.generation, row.rid, answer))
+            .map(|_| Some(row))
             .ok_or(Refusal::TableFull)
     }
 
-    /// Answer the kept query `id`, whose key is `key`, with what `answer` writes
-    /// ([`super::SessionEngine::reply_held`]), built from what its row's keep keeps. The reply is
-    /// made under the keep its caller holds for the call, as a kept query's owned copy holds it
-    /// until the last of its clones is let go of, so it takes no keep of its own and the Final
-    /// cannot leave before it.
-    pub(super) fn reply_kept(
+    /// Write one reply to the query `row` names, whose key is `key`, by `write` into a responder
+    /// built as its callback's is: from the thread's record when this thread's innermost callback
+    /// answers it, the reply joining the turn's hold on the link's replies; else from what a keep
+    /// of it keeps, under the keep its caller holds for the call, as a kept query's owned copy
+    /// holds it until the last of its clones is let go of, so the reply takes no keep of its own
+    /// and the Final cannot leave before it. `Err(None)` for a closed session, which answers
+    /// nothing; `Err(Some(ReplyError::NoQuery))` for a row neither answered nor kept.
+    pub(super) fn reply_row<R>(
         &self,
-        id: HeldQueryId,
+        row: QueryRow,
         key: &str,
-        answer: &mut dyn FnMut(&mut dyn ReplyOut),
-    ) {
+        write: impl FnOnce(&mut dyn ReplyOut) -> R,
+    ) -> Result<R, Option<ReplyError>> {
         if super::SessionEngine::is_closed(self) {
-            return;
+            return Err(None);
+        }
+        let me = core::ptr::from_ref(self) as usize;
+        let mut write = Some(write);
+        let in_turn = answering::HEADS
+            .with_innermost(|answer| {
+                if !answer.names(me, row.generation, row.rid) {
+                    return None;
+                }
+                let write = write.take()?;
+                let mut onward = Onward::to(self, row.generation, &answer.raised);
+                let mut responder = QueryResponder::of_facts(
+                    row.rid,
+                    key,
+                    answer.facts,
+                    answer.accept,
+                    answer.qos,
+                    &mut onward,
+                );
+                Some(write(&mut responder))
+            })
+            .flatten();
+        if let Some(written) = in_turn {
+            return Ok(written);
         }
         let kept = self
             .plane
-            .with_holds(|holds| holds.kept_answer(id.generation, id.rid));
-        let Some((accept, qos)) = kept else {
-            return;
+            .with_holds(|holds| holds.kept_answer(row.generation, row.rid));
+        let (Some((accept, qos)), Some(write)) = (kept, write) else {
+            return Err(Some(ReplyError::NoQuery));
         };
-        let mut onward = Onward::to(self, id.generation);
-        {
-            let mut responder = QueryResponder::borrowing(id.rid, key, accept, qos, &mut onward);
-            answer(&mut responder);
+        let raised = Cell::new(false);
+        let written = {
+            let mut onward = Onward::to(self, row.generation, &raised);
+            let mut responder = QueryResponder::borrowing(row.rid, key, accept, qos, &mut onward);
+            write(&mut responder)
+        };
+        self.answer(row.generation, row.rid, Release::Turn, raised.get());
+        Ok(written)
+    }
+
+    /// The record of the answer to `query`, which came in on the link of `generation`: what each
+    /// reply its callback makes is built from, found once for the call.
+    pub(super) fn answer_of(&self, query: &QueryRef<'_>, generation: u64) -> answering::Answer {
+        answering::Answer {
+            engine: core::ptr::from_ref(self) as usize,
+            generation,
+            rid: query.rid,
+            accept: ReplyKeyExpr::from_parameter_bytes_in(self.reply_keys, query.parameters),
+            qos: query.qos,
+            facts: KeyFacts::of(query.keyexpr),
+            raised: Cell::new(false),
         }
-        self.answer(id.generation, id.rid, Release::Turn, onward.raised());
     }
 }

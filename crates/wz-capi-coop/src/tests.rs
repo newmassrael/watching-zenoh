@@ -24,7 +24,7 @@ use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
 #[cfg(feature = "listen")]
 use wz_runtime_coop::session_drive::Locator;
 #[cfg(feature = "threads")]
-use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, StackWake, WaitOn};
+use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
 use wz_runtime_coop::session_drive::{
     OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
 };
@@ -115,6 +115,41 @@ const ADVANCED_PUBLISHER_EID: u32 = 7;
 const ADVANCED_PUBLISHER_KEY: &str = "demo/data/@adv/pub/2/7/_";
 
 type Engine = CoopEngine<PosixLinks, PosixClock>;
+
+/// A queryable's callback that answers each query it is handed with what `answer` writes into a
+/// responder of it, through the engine `engine` holds, reached without holding it, by the query's
+/// row: how a test's queryable that answers inside its callback is declared.
+#[cfg(feature = "queryable")]
+pub(crate) fn answering<H>(
+    engine: &H,
+    answer: impl Fn(
+            &wz_session_core::query_sink::QueryRef<'_>,
+            &mut dyn wz_session_core::query_sink::ReplyOut,
+        ) + Send
+        + Sync
+        + 'static,
+) -> wz_capi_port::QueryableSink
+where
+    H: wz_capi_port::EngineHolder,
+    H::Handle: 'static,
+{
+    let session = H::downgrade(engine);
+    wz_capi_port::QueryableSink::shared(move |query, row| {
+        if let Some(engine) = H::upgrade(&session) {
+            let answered = wz_capi_port::SessionEngine::answer_query(
+                &*engine,
+                row,
+                query.keyexpr,
+                &mut |out| answer(query, out),
+            );
+            assert_eq!(
+                answered,
+                Ok(()),
+                "the query a callback is handed has a route"
+            );
+        }
+    })
+}
 
 pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
     SessionInitParams {
@@ -1470,6 +1505,7 @@ fn client_config() -> CoopConfig {
                 .expect("the build admits its own value"),
         groups: Vec::new(),
         clock_moves: None,
+        node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
         initial_interest: false,
         reply_keys: Default::default(),
@@ -1908,6 +1944,102 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
     assert!(
         !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
         "no subscriber answers it"
+    );
+}
+
+/// The open builds the session's node clock from its config's ask, over the session's zid as the
+/// session's ABI reads it, and a config that asks for none leaves the engine a clock that stamps
+/// nothing. Turned red by a clock built over a zid other than the session's (`engine_of`), or one
+/// built for a config that asked for none.
+#[cfg(feature = "node-clock")]
+#[test]
+fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
+    static LIMITS: wz_session_core::limits::RuntimeLimits =
+        wz_session_core::limits::RuntimeLimits::BUILD;
+    let router = Router::start(CatchAll::None);
+    let asked = open_with(CoopConfig {
+        node_clock: Some(crate::NodeClockAsk {
+            enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+            limits: &LIMITS,
+            max_delta_ms: None,
+        }),
+        ..config(&router)
+    });
+    let zid = SessionEngine::zid(&*asked);
+    let clock = asked.node_clock().view();
+    assert!(asked.node_clock().clock_refused().is_none());
+    assert!(clock.is_stamping(), "every role stamps under the ask");
+    assert_eq!(clock.stamp_zid(), Some(&zid[..]), "over the session's zid");
+    let first = clock.stamp().expect("a clock under `always` stamps").time;
+    let second = clock.stamp().expect("and stamps again").time;
+    assert!(first < second, "one clock: {first} then {second}");
+
+    let other = Router::start(CatchAll::None);
+    let unasked = open(&other);
+    let none = unasked.node_clock().view();
+    assert!(!none.is_stamping(), "CONTROL: a config that asks for none");
+    assert_eq!(none.stamp_zid(), None);
+    assert!(none.stamp().is_none());
+}
+
+/// An open whose node clock's configured bound the build does not allow opens nothing and says
+/// why, as the tokio engine refuses its open; the build's own bound opens the session with the
+/// clock held to it. Turned red by an open that goes on without the clock it was asked for.
+#[cfg(feature = "node-clock")]
+#[test]
+fn an_open_whose_clock_bound_is_refused_opens_nothing() {
+    use crate::OpenError;
+    use wz_node_time::node_clock::{MaxDeltaRefused, TimestampingEnabled};
+    use wz_session_core::limits::RuntimeLimits;
+    static LIMITS: RuntimeLimits = RuntimeLimits::BUILD;
+    let ask = |max_delta_ms| {
+        Some(crate::NodeClockAsk {
+            enabled: TimestampingEnabled::all(true),
+            limits: &LIMITS,
+            max_delta_ms: Some(max_delta_ms),
+        })
+    };
+    let build_ms = LIMITS.clock_max_forward_step_ms();
+    let router = Router::start(CatchAll::None);
+    let held = open_with(CoopConfig {
+        node_clock: ask(build_ms),
+        ..config(&router)
+    });
+    let clock = held.node_clock().view();
+    assert!(clock.is_stamping(), "CONTROL: the build's own bound");
+    let bound = clock.max_delta_word().expect("the clock is built");
+    let build_bound =
+        wz_session_core::ntp64::Ntp64::from_duration(Duration::from_millis(build_ms as u64));
+    assert_eq!(bound, build_bound.as_word(), "the clock is held to it");
+
+    // A build of the default alone refuses the next value; every build refuses a word past the
+    // domain's 32-bit ceiling.
+    let (refused_ms, outside) = [build_ms + 1, usize::MAX]
+        .into_iter()
+        .find_map(|ms| {
+            let mut probe = LIMITS;
+            probe
+                .select_clock_max_forward_step_ms(ms)
+                .err()
+                .map(|why| (ms, why))
+        })
+        .expect("a value the build's domain refuses");
+    let other = Router::start(CatchAll::None);
+    let refused = Engine::open(
+        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        PosixClock,
+        PosixEntropy,
+        CoopConfig {
+            node_clock: ask(refused_ms),
+            ..config(&other)
+        },
+    )
+    .err();
+    assert_eq!(
+        refused,
+        Some(OpenError::ClockRefused(MaxDeltaRefused::Configured(
+            outside
+        )))
     );
 }
 
@@ -3325,6 +3457,8 @@ const WATCHED_ROOM: usize = 8;
 
 #[cfg(feature = "threads")]
 impl LinkWaits for WatchedWaits {
+    type Wake = <PosixWaits as LinkWaits>::Wake;
+
     // The host's plain wait tells nothing of what it found, so the same entries are waited on
     // through the form that does, which makes the same poll.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
@@ -3352,7 +3486,7 @@ impl LinkWaits for WatchedWaits {
         PosixWaits.wait_room(on, timeout_us)
     }
 
-    fn wake(&self) -> Option<StackWake> {
+    fn wake(&self) -> Option<Self::Wake> {
         PosixWaits.wake()
     }
 

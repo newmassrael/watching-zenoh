@@ -4565,6 +4565,8 @@ mod tests {
 
     #[cfg(feature = "listen")]
     impl LinkWaits for NoneReady {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
         fn wait_ready(&self, _on: &mut [LinkWait], _timeout_ms: u32) -> usize {
@@ -5063,6 +5065,8 @@ mod tests {
     }
 
     impl LinkWaits for Asked {
+        type Wake = crate::session_drive::StackWake;
+
         fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
             self.entries.store(on.len(), Ordering::Relaxed);
             self.ms.store(timeout_ms, Ordering::Relaxed);
@@ -8010,6 +8014,8 @@ mod tests {
         }
 
         impl LinkWaits for Counted {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {
                 self.plain.fetch_add(1, Ordering::Relaxed);
             }
@@ -8064,6 +8070,8 @@ mod tests {
         }
 
         impl LinkWaits for LastOnce {
+            type Wake = crate::session_drive::StackWake;
+
             fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
 
             fn wait_ready(&self, on: &mut [LinkWait], _timeout_ms: u32) -> usize {

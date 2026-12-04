@@ -175,7 +175,8 @@ impl TimestampingEnabled {
 /// The node-scoped Hybrid Logical Clock: ONE clock per node, `Arc`-shared by
 /// every auto-stamp consumer on it (the storage capture leg, the advanced
 /// publisher, and the two forward seams), or absent when this node's role does
-/// not timestamp.
+/// not timestamp. A holder whose lifetime bounds every use of the clock places it once instead
+/// and lends it ([`PlacedNodeHlc`]); both lend it as a [`NodeHlcRef`].
 ///
 /// wz's counterpart of zenoh's `Option<Arc<HLC>>` on the Runtime
 /// (`zenoh/src/net/runtime/mod.rs:147`, reachable as `Runtime::hlc()` at `:336`).
@@ -209,7 +210,7 @@ pub struct NodeHlc {
     /// `false` is upstream's shipped default
     /// (`commons/zenoh-config/src/defaults.rs` @ `    pub const drop_future_timestamp: bool = false;`),
     /// and it is what `Default` yields here.
-    #[cfg(feature = "time-hlc")]
+    #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
     drop_future_timestamp: bool,
     /// The `clock-quality-stamping` policy: `true` is `trusted-only`, which stamps nothing while
     /// the clock's standing ([`Self::report_sync_acquired`] and its siblings) is not a trusted
@@ -229,6 +230,51 @@ pub struct NodeHlc {
     /// honour. `None` for every node whose clock was built, and for one that was to have none.
     #[cfg(feature = "time-hlc")]
     clock_refused: Option<MaxDeltaRefused>,
+}
+
+/// A node's clock where it lies, owned once and borrowed by every holder for the length of a use
+/// ([`Self::view`]): what a holder whose lifetime bounds every use of the clock places (the
+/// cooperative engine places it in its session's block), with no count to keep. The same clock
+/// and policies [`NodeHlc`] counts; built by the same constructors.
+#[derive(Default)]
+pub struct PlacedNodeHlc {
+    /// The node's one clock: its role's stamping clock when `stamps`, and with
+    /// `pubsub-ts-stack` the clock its interceptions are recorded with whatever the role. `None`
+    /// for a node that builds none (see [`NodeHlc`]'s fields).
+    #[cfg(feature = "time-hlc")]
+    own: Option<NodeClock>,
+    /// Whether the node's role stamps (the role gate), which lends `own` as the stamping clock.
+    #[cfg(feature = "time-hlc")]
+    stamps: bool,
+    /// As [`NodeHlc`]'s.
+    #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
+    drop_future_timestamp: bool,
+    /// As [`NodeHlc`]'s.
+    #[cfg(feature = "time-hlc")]
+    trusted_only: bool,
+    /// As [`NodeHlc`]'s.
+    #[cfg(feature = "time-hlc")]
+    clock_refused: Option<MaxDeltaRefused>,
+}
+
+/// A node's clock lent for one use, by its placed holder ([`PlacedNodeHlc::view`]) or its counted
+/// one ([`NodeHlc::view`]): every stamp, absorb and verdict of the clock is made through this.
+/// It copies two references and two flags, and holds nothing of the clock past the lend.
+#[derive(Clone, Copy)]
+pub struct NodeHlcRef<'c> {
+    /// The role's stamping clock, `None` for a node that does not stamp.
+    #[cfg(feature = "time-hlc")]
+    clock: Option<&'c NodeClock>,
+    /// The clock interceptions are recorded with.
+    #[cfg(feature = "pubsub-ts-stack")]
+    interception_clock: Option<&'c NodeClock>,
+    /// Read by the forward-path verdict alone.
+    #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
+    drop_future_timestamp: bool,
+    #[cfg(feature = "time-hlc")]
+    trusted_only: bool,
+    /// The lend, which a build without `time-hlc` carries no reference of.
+    lent: core::marker::PhantomData<&'c ()>,
 }
 
 /// R2626 — what `NodeHlc::treat_timestamp` (with `codec-push`) tells its caller to do with the
@@ -357,6 +403,10 @@ pub enum MaxDeltaRefused {
         /// The number stated.
         stated_ms: u64,
     },
+    /// The bound the node's creator's configuration states
+    /// ([`PlacedNodeHlc::for_node_configured_by`]) is one the build does not allow for
+    /// `CLOCK_MAX_FORWARD_STEP_MS`.
+    Configured(wz_session_core::limit_binding::OutsideLimitDomain),
 }
 
 impl core::fmt::Display for MaxDeltaRefused {
@@ -377,6 +427,10 @@ impl core::fmt::Display for MaxDeltaRefused {
             Self::TooLarge { stated_ms } => write!(
                 f,
                 "`{MAX_DELTA_VARIABLE}` is {stated_ms} ms, more than this target can hold"
+            ),
+            Self::Configured(outside) => write!(
+                f,
+                "the configured bound of the clock is one this build does not allow: {outside}"
             ),
         }
     }
@@ -469,12 +523,34 @@ fn max_delta_of(
                 .map_err(MaxDeltaRefused::OutsideDomain)?;
         }
     }
-    Ok(wz_session_core::ntp64::Ntp64::from_duration(
-        core::time::Duration::from_millis(limits.clock_max_forward_step_ms() as u64),
+    Ok(bound_of(&limits))
+}
+
+/// The bound a node's creator's configuration states, `max_delta_ms`, selected over `limits` as
+/// the environment's is, which the environment then does not move: `uhlc`'s builder takes a bound
+/// in place of the one its environment gives (`uhlc-0.8.2/src/lib.rs` @
+/// `pub fn with_max_delta(mut self, delta: Duration) -> HLCBuilder {`).
+#[cfg(feature = "time-hlc")]
+fn configured_max_delta(
+    max_delta_ms: usize,
+    limits: &RuntimeLimits,
+) -> Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused> {
+    let mut limits = *limits;
+    limits
+        .select_clock_max_forward_step_ms(max_delta_ms)
+        .map_err(MaxDeltaRefused::Configured)?;
+    Ok(bound_of(&limits))
+}
+
+/// The bound `limits` hold, `CLOCK_MAX_FORWARD_STEP_MS`, as the clock's word.
+#[cfg(feature = "time-hlc")]
+fn bound_of(limits: &RuntimeLimits) -> wz_session_core::ntp64::Ntp64 {
+    wz_session_core::ntp64::Ntp64::from_duration(core::time::Duration::from_millis(
+        limits.clock_max_forward_step_ms() as u64,
     ))
 }
 
-impl NodeHlc {
+impl PlacedNodeHlc {
     /// Build this node's clock: `Some` when [`TimestampingEnabled`] says a node
     /// of role `whatami` timestamps, `None` otherwise. Its stamps carry `zid`
     /// and its time is the system clock through
@@ -485,10 +561,10 @@ impl NodeHlc {
     /// gate is evaluated ONCE at node construction, not per stamp, so a build
     /// that does not stamp pays nothing per message.
     ///
-    /// Call this ONCE per node and clone the result to each consumer. Building
-    /// it twice re-introduces the duplicate-`ID` defect the module note
-    /// describes; that is why the parameter list is the node's identity and
-    /// role rather than anything a per-consumer call site would have handy.
+    /// Call this ONCE per node, place the result where the node's holders reach it, and lend it
+    /// to each consumer ([`Self::view`]). Building it twice re-introduces the duplicate-`ID`
+    /// defect the module note describes; that is why the parameter list is the node's identity
+    /// and role rather than anything a per-consumer call site would have handy.
     ///
     /// `policy` is the snapshot the node's creator resolved: the node's `clock-quality-stamping`
     /// policy is the one it holds, read once, here.
@@ -503,7 +579,6 @@ impl NodeHlc {
     /// A `zid` longer than the sixteen bytes a timestamp carries builds no clock either, whatever
     /// the role: every stamp of the clock would carry it, and none can. No zenoh id is that long,
     /// so a node's creator that holds a session's zid never meets this.
-    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
     pub fn for_node_by(
         zid: &[u8],
         whatami: WhatAmI,
@@ -511,28 +586,60 @@ impl NodeHlc {
         policy: &SessionPolicy,
         limits: &RuntimeLimits,
     ) -> Self {
-        #[cfg(all(feature = "time-hlc", feature = "clock-source"))]
+        Self::for_node_configured_by(zid, whatami, enabled, policy, limits, None)
+    }
+
+    /// [`for_node_by`](Self::for_node_by) with the bound the node's creator's configuration
+    /// states, `max_delta_ms` in milliseconds, as `uhlc`'s builder takes one in place of the one
+    /// its environment gives (`uhlc-0.8.2/src/lib.rs` @
+    /// `pub fn with_max_delta(mut self, delta: Duration) -> HLCBuilder {`). `None` states none:
+    /// the bound is then `limits`' `CLOCK_MAX_FORWARD_STEP_MS`, whose build default is upstream's
+    /// (`uhlc-0.8.2/src/lib.rs` @ `const DEFAULT_DELTA_MS: u64 = 500;`), unless
+    /// `UHLC_MAX_DELTA_MS` states another. A stated bound is selected over `limits` and the
+    /// environment does not move it; one the build does not allow is refused
+    /// ([`MaxDeltaRefused::Configured`]), as [`for_node_by`](Self::for_node_by) refuses one the
+    /// environment states.
+    #[cfg_attr(not(feature = "time-hlc"), allow(unused_variables))]
+    pub fn for_node_configured_by(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        policy: &SessionPolicy,
+        limits: &RuntimeLimits,
+        max_delta_ms: Option<usize>,
+    ) -> Self {
+        #[cfg(feature = "time-hlc")]
         {
-            Self::for_node_with_registry_by(
-                zid,
-                whatami,
-                enabled,
-                &crate::clock_registry::GLOBAL,
-                policy,
-                limits,
-            )
-        }
-        #[cfg(all(feature = "time-hlc", not(feature = "clock-source")))]
-        {
-            Self::over_source(
-                zid,
-                whatami,
-                enabled,
-                crate::timestamp_source::SystemEpoch,
-                StandingHome::Own(alloc::boxed::Box::default()),
-                policy.clock_quality_stamping(),
-                limits,
-            )
+            let max_delta = match max_delta_ms {
+                Some(ms) => configured_max_delta(ms, limits),
+                None => max_delta_at_open(limits),
+            };
+            let stamping = policy.clock_quality_stamping();
+            #[cfg(feature = "clock-source")]
+            {
+                let registry = &crate::clock_registry::GLOBAL;
+                Self::over_source_bounded(
+                    zid,
+                    whatami,
+                    enabled,
+                    crate::clock_registry::RegisteredOrSystem(registry),
+                    StandingHome::Shared(registry),
+                    stamping,
+                    max_delta,
+                )
+            }
+            #[cfg(not(feature = "clock-source"))]
+            {
+                Self::over_source_bounded(
+                    zid,
+                    whatami,
+                    enabled,
+                    crate::timestamp_source::SystemEpoch,
+                    StandingHome::Own(alloc::boxed::Box::default()),
+                    stamping,
+                    max_delta,
+                )
+            }
         }
         #[cfg(not(feature = "time-hlc"))]
         {
@@ -642,13 +749,12 @@ impl NodeHlc {
             },
             _ => (None, None),
         };
-        let clock = own.as_ref().filter(|_| stamps).cloned();
         // Upstream's shipped default; `with_drop_future_timestamp` is how a
         // host that read the key states otherwise.
         Self {
-            clock,
-            #[cfg(feature = "pubsub-ts-stack")]
-            interception_clock: own,
+            own,
+            stamps,
+            #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
             drop_future_timestamp: false,
             trusted_only: matches!(
                 stamping,
@@ -688,71 +794,138 @@ impl NodeHlc {
         self
     }
 
-    /// The host reports that the clock follows a reference, for the first time or again after a
-    /// loss. Whether it changed the clock's standing; `false` also on a node with no clock.
-    pub fn report_sync_acquired(&self) -> bool {
-        #[cfg(feature = "time-hlc")]
-        {
-            self.clock
-                .as_deref()
-                .is_some_and(|clock| clock.standing.cell().report_sync_acquired())
-        }
-        #[cfg(not(feature = "time-hlc"))]
-        {
-            false
-        }
+    /// A node that does not timestamp. Distinct from [`Self::for_node_by`] with a
+    /// disabling map only in that it names the intent at the call site (a test
+    /// fixture, or a construction path with no role to consult yet).
+    pub fn disabled() -> Self {
+        Self::default()
     }
 
-    /// The host reports that the reference is gone. With `clock-source` the clock is held over;
-    /// without it, it is unsynchronised again.
-    pub fn report_sync_lost(&self) -> bool {
-        #[cfg(feature = "time-hlc")]
+    /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).
+    ///
+    /// A BUILDER rather than another argument to [`Self::for_node_by`], because
+    /// this knob is orthogonal to the role gate and every one of that
+    /// constructor's callers means the upstream default. Making it positional
+    /// would have edited a dozen sites to write `false`.
+    ///
+    /// ⚠ It has no effect on a node that does not stamp: with no clock there is
+    /// no `update_with_timestamp` to reject anything, so nothing can reach the
+    /// drop arm. That mirrors upstream, where the whole macro body sits inside
+    /// `if let Some(hlc)`.
+    #[cfg_attr(
+        not(all(feature = "time-hlc", feature = "codec-push")),
+        allow(unused_mut, unused_variables)
+    )]
+    pub fn with_drop_future_timestamp(mut self, drop_future: bool) -> Self {
+        #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
         {
-            self.clock
-                .as_deref()
-                .is_some_and(|clock| clock.standing.cell().report_sync_lost())
+            self.drop_future_timestamp = drop_future;
         }
-        #[cfg(not(feature = "time-hlc"))]
-        {
-            false
-        }
+        self
     }
 
-    /// The host reports that its bound on running without a reference has passed.
+    /// The clock as its holders borrow it, for the length of one use: the role's stamping clock,
+    /// the clock interceptions are recorded with, and the node's policies.
+    pub fn view(&self) -> NodeHlcRef<'_> {
+        NodeHlcRef {
+            #[cfg(feature = "time-hlc")]
+            clock: self.own.as_ref().filter(|_| self.stamps),
+            #[cfg(feature = "pubsub-ts-stack")]
+            interception_clock: self.own.as_ref(),
+            #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
+            drop_future_timestamp: self.drop_future_timestamp,
+            #[cfg(feature = "time-hlc")]
+            trusted_only: self.trusted_only,
+            lent: core::marker::PhantomData,
+        }
+    }
+}
+
+impl NodeHlc {
+    /// [`PlacedNodeHlc::for_node_by`], counted: the clock in an allocation of its own, which every
+    /// clone of this shares.
+    pub fn for_node_by(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        policy: &SessionPolicy,
+        limits: &RuntimeLimits,
+    ) -> Self {
+        PlacedNodeHlc::for_node_by(zid, whatami, enabled, policy, limits).into()
+    }
+
+    /// [`PlacedNodeHlc::for_node_with_registry_by`], counted.
     #[cfg(feature = "clock-source")]
-    pub fn report_holdover_expired(&self) -> bool {
-        self.clock
-            .as_deref()
-            .is_some_and(|clock| clock.standing.cell().report_holdover_expired())
+    pub fn for_node_with_registry_by(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        registry: &'static crate::clock_registry::ClockRegistry,
+        policy: &SessionPolicy,
+        limits: &RuntimeLimits,
+    ) -> Self {
+        PlacedNodeHlc::for_node_with_registry_by(zid, whatami, enabled, registry, policy, limits)
+            .into()
     }
 
-    /// How far the clock is to be trusted now, or `None` on a node with no clock.
+    /// [`PlacedNodeHlc::for_node_over_source_by`], counted.
     #[cfg(feature = "time-hlc")]
-    pub fn clock_standing(&self) -> Option<wz_session_core::clock_quality::ClockQualityState> {
-        self.clock
-            .as_deref()
-            .map(|clock| clock.standing.cell().state())
+    pub fn for_node_over_source_by(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+        policy: &SessionPolicy,
+        limits: &RuntimeLimits,
+    ) -> Self {
+        PlacedNodeHlc::for_node_over_source_by(zid, whatami, enabled, source, policy, limits).into()
     }
 
-    /// How many data messages this node passed on unstamped because the `trusted-only` policy
-    /// found its clock untrusted. Zero on a node with no clock.
-    pub fn unstamped(&self) -> u32 {
+    /// [`PlacedNodeHlc::over_source_bounded`], counted.
+    #[cfg(all(test, feature = "time-hlc"))]
+    fn over_source_bounded(
+        zid: &[u8],
+        whatami: WhatAmI,
+        enabled: TimestampingEnabled,
+        source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
+        standing: StandingHome,
+        stamping: wz_session_core::policy::ClockQualityStamping,
+        max_delta: Result<wz_session_core::ntp64::Ntp64, MaxDeltaRefused>,
+    ) -> Self {
+        PlacedNodeHlc::over_source_bounded(
+            zid, whatami, enabled, source, standing, stamping, max_delta,
+        )
+        .into()
+    }
+
+    /// Why the node holds no clock although it was to have one: the bound `UHLC_MAX_DELTA_MS`
+    /// states is one it does not honour. `None` for a node whose clock was built, for one that was
+    /// to have none, and on every build without `time-hlc`, which reads no bound.
+    ///
+    /// A creator that can fail (an open that returns an error) refuses with this; one that cannot
+    /// still runs a node that stamps nothing with an HLC, as a node whose role does not stamp,
+    /// rather than one whose bound silently differs from what was stated.
+    pub fn clock_refused(&self) -> Option<&MaxDeltaRefused> {
         #[cfg(feature = "time-hlc")]
         {
-            self.clock.as_deref().map_or(0, |clock| {
-                clock.unstamped.load(core::sync::atomic::Ordering::Relaxed)
-            })
+            self.clock_refused.as_ref()
         }
         #[cfg(not(feature = "time-hlc"))]
         {
-            0
+            None
         }
     }
 
-    /// Whether the `trusted-only` policy forbids stamping now.
-    #[cfg(feature = "time-hlc")]
-    fn quality_forbids_stamping(&self, clock: &NodeClock) -> bool {
-        self.trusted_only && !clock.standing.cell().is_trusted()
+    /// Set the `clock-quality-stamping` policy (builder): `true` is `trusted-only`. The
+    /// constructors read the snapshot's value; this is for a host that states it another way, and
+    /// for a test that names the value it is about.
+    #[cfg_attr(not(feature = "time-hlc"), allow(unused_mut, unused_variables))]
+    pub fn with_trusted_only_stamping(mut self, trusted_only: bool) -> Self {
+        #[cfg(feature = "time-hlc")]
+        {
+            self.trusted_only = trusted_only;
+        }
+        self
     }
 
     /// A node that does not timestamp. Distinct from [`Self::for_node_by`] with a
@@ -773,19 +946,227 @@ impl NodeHlc {
     /// no `update_with_timestamp` to reject anything, so nothing can reach the
     /// drop arm. That mirrors upstream, where the whole macro body sits inside
     /// `if let Some(hlc)`.
-    #[cfg_attr(not(feature = "time-hlc"), allow(unused_mut, unused_variables))]
+    #[cfg_attr(
+        not(all(feature = "time-hlc", feature = "codec-push")),
+        allow(unused_mut, unused_variables)
+    )]
     pub fn with_drop_future_timestamp(mut self, drop_future: bool) -> Self {
-        #[cfg(feature = "time-hlc")]
+        #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
         {
             self.drop_future_timestamp = drop_future;
         }
         self
     }
 
+    /// The clock as its holders borrow it, for the length of one use ([`PlacedNodeHlc::view`]).
+    pub fn view(&self) -> NodeHlcRef<'_> {
+        NodeHlcRef {
+            #[cfg(feature = "time-hlc")]
+            clock: self.clock.as_deref(),
+            #[cfg(feature = "pubsub-ts-stack")]
+            interception_clock: self.interception_clock.as_deref(),
+            #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
+            drop_future_timestamp: self.drop_future_timestamp,
+            #[cfg(feature = "time-hlc")]
+            trusted_only: self.trusted_only,
+            lent: core::marker::PhantomData,
+        }
+    }
+
+    /// [`NodeHlcRef::report_sync_acquired`] of this node's clock.
+    pub fn report_sync_acquired(&self) -> bool {
+        self.view().report_sync_acquired()
+    }
+
+    /// [`NodeHlcRef::report_sync_lost`] of this node's clock.
+    pub fn report_sync_lost(&self) -> bool {
+        self.view().report_sync_lost()
+    }
+
+    #[cfg(feature = "clock-source")]
+    /// [`NodeHlcRef::report_holdover_expired`] of this node's clock.
+    pub fn report_holdover_expired(&self) -> bool {
+        self.view().report_holdover_expired()
+    }
+
+    #[cfg(feature = "time-hlc")]
+    /// [`NodeHlcRef::clock_standing`] of this node's clock.
+    pub fn clock_standing(&self) -> Option<wz_session_core::clock_quality::ClockQualityState> {
+        self.view().clock_standing()
+    }
+
+    /// [`NodeHlcRef::unstamped`] of this node's clock.
+    pub fn unstamped(&self) -> u32 {
+        self.view().unstamped()
+    }
+
+    /// [`NodeHlcRef::is_stamping`] of this node's clock.
+    pub fn is_stamping(&self) -> bool {
+        self.view().is_stamping()
+    }
+
+    /// [`NodeHlcRef::stamp`] of this node's clock.
+    pub fn stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.view().stamp()
+    }
+
+    /// [`NodeHlcRef::data_stamp`] of this node's clock.
+    pub fn data_stamp(&self) -> DataStamp {
+        self.view().data_stamp()
+    }
+
+    /// [`NodeHlcRef::clock_stamp`] of this node's clock.
+    pub fn clock_stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+        self.view().clock_stamp()
+    }
+
+    /// [`NodeHlcRef::next_word`] of this node's clock.
+    pub fn next_word(&self) -> Option<u64> {
+        self.view().next_word()
+    }
+
+    /// [`NodeHlcRef::absorb_word`] of this node's clock.
+    pub fn absorb_word(&self, remote: u64) -> Option<bool> {
+        self.view().absorb_word(remote)
+    }
+
+    /// [`NodeHlcRef::max_delta_word`] of this node's clock.
+    pub fn max_delta_word(&self) -> Option<u64> {
+        self.view().max_delta_word()
+    }
+
+    /// [`NodeHlcRef::stamp_zid`] of this node's clock.
+    pub fn stamp_zid(&self) -> Option<&[u8]> {
+        self.view().stamp_zid()
+    }
+
+    #[cfg(feature = "pubsub-ts-stack")]
+    /// [`NodeHlcRef::interception_timestamp`] of this node's clock.
+    pub fn interception_timestamp(&self) -> Option<alloc::vec::Vec<u8>> {
+        self.view().interception_timestamp()
+    }
+
+    #[cfg(feature = "codec-push")]
+    /// [`NodeHlcRef::treat_timestamp`] of this node's clock.
+    pub fn treat_timestamp(&self, push: &mut wz_session_core::wire::PushOwned) -> TimestampVerdict {
+        self.view().treat_timestamp(push)
+    }
+
+    #[cfg(feature = "codec-push")]
+    /// [`NodeHlcRef::treat_own_timestamp`] of this node's clock.
+    pub fn treat_own_timestamp(
+        &self,
+        push: &mut wz_session_core::wire::PushOwned,
+    ) -> TimestampVerdict {
+        self.view().treat_own_timestamp(push)
+    }
+
+    #[cfg(feature = "codec-push")]
+    /// [`NodeHlcRef::stamp_own_publication`] of this node's clock.
+    pub fn stamp_own_publication<'a>(
+        &self,
+        push: &'a wz_session_core::wire::PushOwned,
+    ) -> Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>> {
+        self.view().stamp_own_publication(push)
+    }
+}
+
+/// The counted holder of a placed node clock: the clock moves into an allocation every clone of
+/// the holder shares.
+impl From<PlacedNodeHlc> for NodeHlc {
+    fn from(placed: PlacedNodeHlc) -> Self {
+        #[cfg(feature = "time-hlc")]
+        {
+            let own = placed.own.map(alloc::sync::Arc::new);
+            #[cfg(feature = "pubsub-ts-stack")]
+            let clock = own.clone().filter(|_| placed.stamps);
+            #[cfg(not(feature = "pubsub-ts-stack"))]
+            let clock = own.filter(|_| placed.stamps);
+            Self {
+                clock,
+                #[cfg(feature = "pubsub-ts-stack")]
+                interception_clock: own,
+                #[cfg(all(feature = "time-hlc", feature = "codec-push"))]
+                drop_future_timestamp: placed.drop_future_timestamp,
+                trusted_only: placed.trusted_only,
+                clock_refused: placed.clock_refused,
+            }
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            let _ = placed;
+            Self {}
+        }
+    }
+}
+
+impl<'c> NodeHlcRef<'c> {
+    /// The host reports that the clock follows a reference, for the first time or again after a
+    /// loss. Whether it changed the clock's standing; `false` also on a node with no clock.
+    pub fn report_sync_acquired(self) -> bool {
+        #[cfg(feature = "time-hlc")]
+        {
+            self.clock
+                .is_some_and(|clock| clock.standing.cell().report_sync_acquired())
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            false
+        }
+    }
+
+    /// The host reports that the reference is gone. With `clock-source` the clock is held over;
+    /// without it, it is unsynchronised again.
+    pub fn report_sync_lost(self) -> bool {
+        #[cfg(feature = "time-hlc")]
+        {
+            self.clock
+                .is_some_and(|clock| clock.standing.cell().report_sync_lost())
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            false
+        }
+    }
+
+    /// The host reports that its bound on running without a reference has passed.
+    #[cfg(feature = "clock-source")]
+    pub fn report_holdover_expired(self) -> bool {
+        self.clock
+            .is_some_and(|clock| clock.standing.cell().report_holdover_expired())
+    }
+
+    /// How far the clock is to be trusted now, or `None` on a node with no clock.
+    #[cfg(feature = "time-hlc")]
+    pub fn clock_standing(self) -> Option<wz_session_core::clock_quality::ClockQualityState> {
+        self.clock.map(|clock| clock.standing.cell().state())
+    }
+
+    /// How many data messages this node passed on unstamped because the `trusted-only` policy
+    /// found its clock untrusted. Zero on a node with no clock.
+    pub fn unstamped(self) -> u32 {
+        #[cfg(feature = "time-hlc")]
+        {
+            self.clock.map_or(0, |clock| {
+                clock.unstamped.load(core::sync::atomic::Ordering::Relaxed)
+            })
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            0
+        }
+    }
+
+    /// Whether the `trusted-only` policy forbids stamping now.
+    #[cfg(feature = "time-hlc")]
+    fn quality_forbids_stamping(self, clock: &NodeClock) -> bool {
+        self.trusted_only && !clock.standing.cell().is_trusted()
+    }
+
     /// Whether this node holds a clock — zenoh's `runtime.hlc().is_some()`.
     /// The `active <=> cfg-toggle` observable: `false` on every build without
     /// `time-hlc`, and on a `time-hlc` build whose role disables stamping.
-    pub fn is_stamping(&self) -> bool {
+    pub fn is_stamping(self) -> bool {
         #[cfg(feature = "time-hlc")]
         {
             self.clock.is_some()
@@ -812,7 +1193,7 @@ impl NodeHlc {
     /// that is the logical counter in the low `uhlc::CSIZE` bits of the NTP64
     /// fraction, and it is the whole reason a node prefers this over the bare
     /// wall clock.
-    pub fn stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+    pub fn stamp(self) -> Option<wz_session_core::sample::TimestampHint> {
         match self.data_stamp() {
             DataStamp::Stamped(stamp) => Some(stamp),
             DataStamp::Withheld | DataStamp::NoClock => None,
@@ -822,10 +1203,10 @@ impl NodeHlc {
     /// [`Self::stamp`] with the reason when there is none: whether the `trusted-only` policy
     /// withheld it, or the node holds no clock that can say the time. The policy is read once, so
     /// a standing reported in between cannot make the answer and its reason disagree.
-    pub fn data_stamp(&self) -> DataStamp {
+    pub fn data_stamp(self) -> DataStamp {
         #[cfg(feature = "time-hlc")]
         {
-            let Some(clock) = self.clock.as_deref() else {
+            let Some(clock) = self.clock else {
                 return DataStamp::NoClock;
             };
             if self.quality_forbids_stamping(clock) {
@@ -844,10 +1225,10 @@ impl NodeHlc {
     ///
     /// A source that cannot say what time it is stamps nothing: a node that does not know the date
     /// does not invent one, and its caller falls back as it does for a node with no clock.
-    pub fn clock_stamp(&self) -> Option<wz_session_core::sample::TimestampHint> {
+    pub fn clock_stamp(self) -> Option<wz_session_core::sample::TimestampHint> {
         #[cfg(feature = "time-hlc")]
         {
-            let clock = self.clock.as_deref()?;
+            let clock = self.clock?;
             let time = clock.hlc.new_timestamp().ok()?.as_word();
             Some(wz_session_core::sample::TimestampHint {
                 time,
@@ -869,10 +1250,10 @@ impl NodeHlc {
     /// ([`Self::stamp`]). A source that cannot say what time it is reads as a time behind every
     /// stamp, so the stamp is the last one plus one: what `uhlc` gives for a physical clock that
     /// reads behind.
-    pub fn next_word(&self) -> Option<u64> {
+    pub fn next_word(self) -> Option<u64> {
         #[cfg(feature = "time-hlc")]
         {
-            let clock = self.clock.as_deref()?;
+            let clock = self.clock?;
             let stamp = match clock.hlc.new_timestamp() {
                 Ok(stamp) => stamp,
                 Err(_) => clock
@@ -894,10 +1275,10 @@ impl NodeHlc {
     /// unchanged), `None` for a node that holds no clock. A source that cannot be read reads as a
     /// time behind every stamp, as in [`Self::next_word`], so a remote time beyond the bound of
     /// that is refused.
-    pub fn absorb_word(&self, remote: u64) -> Option<bool> {
+    pub fn absorb_word(self, remote: u64) -> Option<bool> {
         #[cfg(feature = "time-hlc")]
         {
-            let clock = self.clock.as_deref()?;
+            let clock = self.clock?;
             let remote = wz_session_core::ntp64::Ntp64::from_word(remote);
             let verdict = match clock.hlc.update_with_timestamp(remote) {
                 Ok(verdict) => verdict,
@@ -919,10 +1300,10 @@ impl NodeHlc {
     /// How far ahead of the clock's reading a remote time word may be before
     /// [`Self::absorb_word`] refuses it, as a word: `uhlc`'s `HLC::get_delta`. `None` for a node
     /// that holds no clock.
-    pub fn max_delta_word(&self) -> Option<u64> {
+    pub fn max_delta_word(self) -> Option<u64> {
         #[cfg(feature = "time-hlc")]
         {
-            Some(self.clock.as_deref()?.hlc.max_delta().as_word())
+            Some(self.clock?.hlc.max_delta().as_word())
         }
         #[cfg(not(feature = "time-hlc"))]
         {
@@ -932,10 +1313,10 @@ impl NodeHlc {
 
     /// The identity this node's stamps carry, the zid it was built with: the `uhlc::ID` of
     /// upstream's clock. `None` for a node that holds no clock.
-    pub fn stamp_zid(&self) -> Option<&[u8]> {
+    pub fn stamp_zid(self) -> Option<&'c [u8]> {
         #[cfg(feature = "time-hlc")]
         {
-            Some(self.clock.as_deref()?.zid.as_slice())
+            Some(self.clock?.zid.as_slice())
         }
         #[cfg(not(feature = "time-hlc"))]
         {
@@ -953,8 +1334,8 @@ impl NodeHlc {
     /// node has none, so a node that does not stamp its data still stamps its stack. Nor does the
     /// `trusted-only` policy refuse it; the policy is about the data a node passes on as its own.
     #[cfg(feature = "pubsub-ts-stack")]
-    pub fn interception_timestamp(&self) -> Option<alloc::vec::Vec<u8>> {
-        let clock = self.interception_clock.as_deref()?;
+    pub fn interception_timestamp(self) -> Option<alloc::vec::Vec<u8>> {
+        let clock = self.interception_clock?;
         let time = clock.hlc.new_timestamp().ok()?.as_word();
         Some(wz_session_core::ts_stack::timestamp_bytes(time, &clock.zid))
     }
@@ -1001,7 +1382,7 @@ impl NodeHlc {
     /// fans the one stamped `msg` out to all of `route`. A forwarder takes it
     /// through [`ForwardStamp`], which holds both rules.
     #[cfg(feature = "codec-push")]
-    pub fn treat_timestamp(&self, push: &mut wz_session_core::wire::PushOwned) -> TimestampVerdict {
+    pub fn treat_timestamp(self, push: &mut wz_session_core::wire::PushOwned) -> TimestampVerdict {
         self.treat_timestamp_of(push, false)
     }
 
@@ -1010,7 +1391,7 @@ impl NodeHlc {
     /// time from its clock, whichever kind it is, where a router stamps only the puts it relays.
     #[cfg(feature = "codec-push")]
     pub fn treat_own_timestamp(
-        &self,
+        self,
         push: &mut wz_session_core::wire::PushOwned,
     ) -> TimestampVerdict {
         self.treat_timestamp_of(push, true)
@@ -1019,7 +1400,7 @@ impl NodeHlc {
     /// The verdict on `push`, a delete included only when `stamps_deletes`, written into it.
     #[cfg(feature = "codec-push")]
     fn treat_timestamp_of(
-        &self,
+        self,
         push: &mut wz_session_core::wire::PushOwned,
         stamps_deletes: bool,
     ) -> TimestampVerdict {
@@ -1048,13 +1429,13 @@ impl NodeHlc {
     /// An absorb moves the clock, so it is asked once per message.
     #[cfg(feature = "codec-push")]
     fn verdict_on(
-        &self,
+        self,
         applies: bool,
         carried: Option<wz_session_core::sample::TimestampHint>,
     ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
         #[cfg(feature = "time-hlc")]
         {
-            let Some(clock) = self.clock.as_deref() else {
+            let Some(clock) = self.clock else {
                 return Some(None);
             };
             if !applies {
@@ -1104,7 +1485,7 @@ impl NodeHlc {
     /// route has a destination, not before.
     #[cfg(feature = "codec-push")]
     fn relay_verdict(
-        &self,
+        self,
         received: RoutedPush<'_, '_>,
     ) -> Option<Option<wz_session_core::sample::TimestampHint>> {
         if !self.is_stamping() {
@@ -1121,7 +1502,7 @@ impl NodeHlc {
     /// What it returns is routed as a [`ForwardStamp::settled`] Push.
     #[cfg(feature = "codec-push")]
     pub fn stamp_own_publication<'a>(
-        &self,
+        self,
         push: &'a wz_session_core::wire::PushOwned,
     ) -> Option<alloc::borrow::Cow<'a, wz_session_core::wire::PushOwned>> {
         if !self.is_stamping() {
@@ -1155,7 +1536,7 @@ impl NodeHlc {
 #[cfg(feature = "codec-push")]
 pub struct ForwardStamp<'a, 'f: 'a> {
     /// The clock that stamps, `None` for a Push whose stamp is settled already.
-    node: Option<&'a NodeHlc>,
+    node: Option<NodeHlcRef<'a>>,
     received: RoutedPush<'a, 'f>,
     /// The verdict, taken once: `None` for a dropped Push, else the timestamp written into it,
     /// `None` inside for a Push sent as it came.
@@ -1167,7 +1548,7 @@ impl<'a, 'f: 'a> ForwardStamp<'a, 'f> {
     /// The stamp `node` owes `received`, a Push it relays, not taken yet.
     pub fn relayed(node: &'a NodeHlc, received: RoutedPush<'a, 'f>) -> Self {
         Self {
-            node: Some(node),
+            node: Some(node.view()),
             received,
             verdict: core::cell::OnceCell::new(),
         }
@@ -1257,6 +1638,25 @@ impl core::fmt::Debug for NodeHlc {
     }
 }
 
+impl core::fmt::Debug for PlacedNodeHlc {
+    /// As [`NodeHlc`]'s.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PlacedNodeHlc")
+            .field("stamping", &self.view().is_stamping())
+            .field("clock_refused", &self.clock_refused())
+            .finish()
+    }
+}
+
+impl core::fmt::Debug for NodeHlcRef<'_> {
+    /// As [`NodeHlc`]'s.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NodeHlcRef")
+            .field("stamping", &self.is_stamping())
+            .finish()
+    }
+}
+
 /// Assemble one node clock over an injectable time `source`.
 ///
 /// The source is a parameter for one reason, and it is a testing reason
@@ -1278,13 +1678,13 @@ fn build_clock(
     source: impl wz_session_core::epoch::EpochSource + Send + Sync + 'static,
     standing: StandingHome,
     max_delta: wz_session_core::ntp64::Ntp64,
-) -> alloc::sync::Arc<NodeClock> {
-    alloc::sync::Arc::new(NodeClock {
+) -> NodeClock {
+    NodeClock {
         hlc: wz_session_core::hlc::Hlc::new(NodeEpoch(alloc::boxed::Box::new(source)), max_delta),
         zid,
         standing,
         unstamped: core::sync::atomic::AtomicU32::new(0),
-    })
+    }
 }
 
 #[cfg(test)]

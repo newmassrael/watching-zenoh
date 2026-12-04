@@ -2,70 +2,47 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The query plane's vocabulary: a queryable's callback, which its row keeps and calls with the
-//! holder of the face a query came in on, a query kept past its handler, and the reply callback of
-//! one leg of a get.
+//! query and the plain name of its row ([`QueryRow`]), a query kept past its callback, and the
+//! reply callback of one leg of a get.
 //!
-//! A queryable's handler answers through session-core's [`ReplyOut`] while it runs. A C program
+//! A queryable's callback answers by the row it is handed
+//! ([`crate::SessionEngine::reply_query`]); no responder and no holder is lent to it. A program
 //! may also KEEP the query (zenoh-pico's `z_query_take_from_loaned`, zenoh-c's `z_query_clone`)
-//! and answer it later, from any thread: zenoh's `Query` carries the route it answers on, and the
-//! query's `ResponseFinal` goes out when the last copy is dropped (`zenoh/src/api/queryable.rs` @
-//! `impl Drop for QueryInner {`). How an engine holds the Final open and which route a reply
-//! takes is the engine's; what an ABI needs of it is [`QueryHolder`] and [`HeldQueryId`].
+//! and answer it later, from any thread ([`crate::SessionEngine::keep_query`]): zenoh's `Query`
+//! carries the route it answers on, and the query's `ResponseFinal` goes out when the last copy
+//! is dropped (`zenoh/src/api/queryable.rs` @ `impl Drop for QueryInner {`). How an engine holds
+//! the Final open and which route a reply takes is the engine's.
 
 use alloc::sync::Arc;
 use core::mem::ManuallyDrop;
 
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::wire_id::RequestId;
-
-use crate::Refusal;
 
 /// The entity id a queryable is declared under on the wire, of the width [`crate::SubId`] has for
 /// the same reason; what an ABI's object of the queryable keeps is its row ([`crate::EntityRow`]).
 pub type QblId = wz_session_core::wire_id::EntityId;
 
-/// A query a C program keeps past its handler, as the engine that keeps it names it
-/// ([`QueryHolder::keep_query`]): plain values. Each keep is one hold of the query's
-/// `ResponseFinal`, given back once ([`crate::SessionEngine::release_held`]): a query kept twice
-/// is held twice, under one id or under two as the engine names its keeps.
-#[must_use = "a kept query holds its Final until it is released (`SessionEngine::release_held`)"]
+/// A query an engine answers, named as its engine names the query's row: plain values, copied
+/// freely and dropped with nothing to let go of. A queryable's callback is handed the row of the
+/// query it answers; a reply names it ([`crate::SessionEngine::reply_query`]), and so does a
+/// program that keeps the query past the callback ([`crate::SessionEngine::keep_query`]), by the
+/// row the keep answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HeldQueryId {
-    /// What the engine knows the keep by beside its request id: the cooperative engine's
-    /// generation of the link the query came in on, or the row and its turn in an engine's
-    /// [`crate::HeldSlab`].
+pub struct QueryRow {
+    /// What the engine knows the query by beside its request id: the cooperative engine's
+    /// generation of the link the query came in on.
     pub generation: u64,
     /// The query's request id.
     pub rid: RequestId,
 }
 
-/// What a queryable's callbacks are minted with: the session a query arrives on, as far as a query
-/// needs it.
-pub trait QueryHolder: Send + Sync {
-    /// Keep the query `view` describes past its handler, its `ResponseFinal` held until the id
-    /// answered is released ([`crate::SessionEngine::release_held`]). The engine keeps of it only
-    /// what a reply is built from beside its key (the replies its parameters accept and its QoS),
-    /// so a keep holds none of the session's memory but its row: the caller keeps the key and the
-    /// parameters itself, and hands the key to each reply ([`crate::SessionEngine::reply_held`]).
-    /// Called from inside the handler, which is what makes the hold visible before the query's
-    /// Final would otherwise go out. `Ok(None)` when `view` is not the query this thread's
-    /// handler answers, which nothing can keep. Refused with [`Refusal::TableFull`] when the
-    /// query's row holds as many holds as a count holds, and [`Refusal::Closed`] for a closed
-    /// session.
-    fn keep_query(&self, view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal>;
-
-    /// Whether the session has been closed: zenoh-pico refuses a reply on a query whose session
-    /// is closed before it does anything else.
-    fn session_closed(&self) -> bool;
-}
-
 /// A queryable's callback, as an ABI hands it to an engine: one for the declaration, kept in the
-/// queryable's row and called through a shared borrow with the query, the responder its replies
-/// are written into and what the face the query came in on holds queries through, which the call
-/// borrows. Called from any thread and at any depth, as a subscriber's callback is
-/// ([`crate::SubscriberSink`]), and let go of once, after its last call: its drop is the
-/// program's.
+/// queryable's row and called through a shared borrow with the query and its row, by which the
+/// callback answers it and keeps it ([`QueryRow`]). Called from any thread and at any depth, as
+/// a subscriber's callback is ([`crate::SubscriberSink`]), and let go of once, after its last
+/// call: its drop is the program's.
 pub enum QueryableSink {
     /// A C program's closure: its function, its context and its drop, held as they are, with no
     /// heap ([`Self::raw`]).
@@ -78,15 +55,11 @@ pub enum QueryableSink {
 }
 
 /// A Rust program's queryable callback, as [`QueryableSink::Shared`] shares it.
-pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync;
+pub type SharedQueryFn = dyn Fn(&QueryRef<'_>, QueryRow) + Send + Sync;
 
 /// The function a C program's queryable closure is called through ([`QueryableSink::Raw`]).
-pub type RawQueryFn = unsafe fn(
-    context: *mut core::ffi::c_void,
-    query: &QueryRef<'_>,
-    out: &mut dyn ReplyOut,
-    holder: &dyn QueryHolder,
-);
+pub type RawQueryFn =
+    unsafe fn(context: *mut core::ffi::c_void, query: &QueryRef<'_>, row: QueryRow);
 
 /// The parts of a C program's closure an engine calls ([`QueryableSink::Raw`]): plain values; the
 /// drop runs once, when the [`QueryableSink`] holding them is dropped.
@@ -130,15 +103,13 @@ impl Drop for SessionWord {
 }
 
 /// How a C program's queryable closure held by its ABI is called ([`QueryableSink::c`]): with its
-/// function, its context and the session's word, the query, the responder its replies are written
-/// into and what the face the query came in on holds queries through.
+/// function, its context and the session's word, the query and its row.
 pub type CQueryMarshal = unsafe fn(
     call: crate::CCall,
     context: *mut core::ffi::c_void,
     session: &SessionWord,
     query: &QueryRef<'_>,
-    out: &mut dyn ReplyOut,
-    holder: &dyn QueryHolder,
+    row: QueryRow,
 );
 
 /// The marshal of a C queryable closure given no function: it calls nothing.
@@ -147,8 +118,7 @@ fn no_query_call(
     _context: *mut core::ffi::c_void,
     _session: &SessionWord,
     _query: &QueryRef<'_>,
-    _out: &mut dyn ReplyOut,
-    _holder: &dyn QueryHolder,
+    _row: QueryRow,
 ) {
 }
 
@@ -184,7 +154,7 @@ impl QueryableSink {
     }
 
     /// A C program's closure as its ABI holds it, as a subscriber's ([`crate::SubscriberSink::c`]):
-    /// `marshal(call, context, session, query, out, holder)` for each query while `call` is given,
+    /// `marshal(call, context, session, query, row)` for each query while `call` is given,
     /// `drop(context)` once when the engine lets it go, `then` after that drop, and `session` let
     /// go of last.
     ///
@@ -205,30 +175,20 @@ impl QueryableSink {
     }
 
     /// A Rust program's closure, shared.
-    pub fn shared(
-        call: impl Fn(&QueryRef<'_>, &mut dyn ReplyOut, &dyn QueryHolder) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn shared(call: impl Fn(&QueryRef<'_>, QueryRow) + Send + Sync + 'static) -> Self {
         Self::Shared(ManuallyDrop::new(Arc::new(call)))
     }
 
-    /// Hand `query` to the callback, its replies written into `out` and its holds taken through
-    /// `holder`.
-    pub fn call(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut, holder: &dyn QueryHolder) {
+    /// Hand `query` to the callback, with `row`, the name its engine answers and keeps it by.
+    pub fn call(&self, query: &QueryRef<'_>, row: QueryRow) {
         match self {
             // SAFETY: `Self::raw`'s contract: the call may be made from here, now.
-            Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, out, holder) },
+            Self::Raw(raw) => unsafe { (raw.call)(raw.context, query, row) },
             // SAFETY: `Self::c`'s contract: the call may be made from here, now.
             Self::C(c) => unsafe {
-                (c.plain.marshal)(
-                    c.plain.call,
-                    c.plain.context,
-                    &c.session,
-                    query,
-                    out,
-                    holder,
-                )
+                (c.plain.marshal)(c.plain.call, c.plain.context, &c.session, query, row)
             },
-            Self::Shared(call) => call(query, out, holder),
+            Self::Shared(call) => call(query, row),
         }
     }
 }
@@ -456,61 +416,29 @@ mod tests {
 
     const QUERY: QueryRef<'static> = QueryRef::new(7, "demo/q", QosLevel::DEFAULT);
 
-    struct Out;
-
-    impl ReplyOut for Out {
-        fn send(
-            &mut self,
-            _parts: wz_session_core::query_sink::AnswerParts<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            Ok(())
-        }
-        fn send_err(
-            &mut self,
-            _parts: wz_session_core::query_sink::ErrParts<'_>,
-        ) -> Result<(), wz_session_core::query_sink::ReplyError> {
-            Ok(())
-        }
-        fn with_responder(&mut self, _zid: &[u8], _eid: u32) {}
-        fn clear_responder(&mut self) {}
-        fn responder(&self) -> Option<(&[u8], u32)> {
-            None
-        }
-    }
-
-    /// A face's holder whose session is closed or not.
-    struct Holder(bool);
-
-    impl QueryHolder for Holder {
-        fn keep_query(&self, _view: &QueryRef<'_>) -> Result<Option<HeldQueryId>, Refusal> {
-            Ok(None)
-        }
-
-        fn session_closed(&self) -> bool {
-            self.0
-        }
+    /// The row a test hands a callback: generation `generation` of the query `QUERY` names.
+    fn row(generation: u64) -> QueryRow {
+        QueryRow { generation, rid: 7 }
     }
 
     #[derive(Default)]
     struct Counts {
         calls: AtomicUsize,
-        closed_seen: AtomicUsize,
+        /// The sum of the generations of the rows the callback was handed.
+        generations: AtomicUsize,
         drops: AtomicUsize,
         released: AtomicUsize,
     }
 
-    unsafe fn count_call(
-        context: *mut c_void,
-        query: &QueryRef<'_>,
-        _out: &mut dyn ReplyOut,
-        holder: &dyn QueryHolder,
-    ) {
+    unsafe fn count_call(context: *mut c_void, query: &QueryRef<'_>, row: QueryRow) {
         let counts = &*(context as *const Counts);
         assert_eq!(query.keyexpr, "demo/q");
+        assert_eq!(row.rid, query.rid, "the row of the query handed");
         counts.calls.fetch_add(1, Ordering::SeqCst);
-        if holder.session_closed() {
-            counts.closed_seen.fetch_add(1, Ordering::SeqCst);
-        }
+        counts.generations.fetch_add(
+            usize::try_from(row.generation).unwrap_or(usize::MAX),
+            Ordering::SeqCst,
+        );
     }
 
     unsafe fn count_drop(context: *mut c_void) {
@@ -519,19 +447,20 @@ mod tests {
             .fetch_add(1, Ordering::SeqCst);
     }
 
-    /// A C program's queryable closure kept as one sink is called with the holder of each face a
-    /// query came in on, through a shared borrow, and its drop runs once, when the sink is let go.
+    /// A C program's queryable closure kept as one sink is called with each query's row, through a
+    /// shared borrow, and its drop runs once, when the sink is let go. Turned red by a call that
+    /// hands the closure another row than it was given, or a drop run while the sink is held.
     #[test]
-    fn a_raw_row_sink_is_called_with_each_faces_holder_and_dropped_once() {
+    fn a_raw_row_sink_is_called_with_each_querys_row_and_dropped_once() {
         let counts = Counts::default();
         let context = &counts as *const Counts as *mut c_void;
         // SAFETY: `counts` outlives the sink, and its counters may be touched from anywhere.
         let sink = unsafe { QueryableSink::raw(count_call, context, Some(count_drop)) };
-        sink.call(&QUERY, &mut Out, &Holder(true));
-        sink.call(&QUERY, &mut Out, &Holder(false));
-        sink.call(&QUERY, &mut Out, &Holder(true));
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
+        sink.call(&QUERY, row(4));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(counts.closed_seen.load(Ordering::SeqCst), 2);
+        assert_eq!(counts.generations.load(Ordering::SeqCst), 7);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 0, "held, not dropped");
         drop(sink);
         assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
@@ -548,11 +477,10 @@ mod tests {
         context: *mut c_void,
         session: &SessionWord,
         query: &QueryRef<'_>,
-        out: &mut dyn ReplyOut,
-        holder: &dyn QueryHolder,
+        row: QueryRow,
     ) {
         assert_eq!(session.words()[1], 42, "the word the closure was held with");
-        count_call(context, query, out, holder);
+        count_call(context, query, row);
     }
 
     unsafe fn release_words(words: [usize; 2]) {
@@ -566,7 +494,7 @@ mod tests {
     }
 
     /// A C program's queryable closure held by its ABI hands its marshal the session's word with
-    /// each query and the holder of the face it came in on; let go of, its drop runs once and the
+    /// each query and its row; let go of, its drop runs once and the
     /// word is let go of once after it. Turned red by a marshal handed another word, a word let go
     /// of before the drop or never, or a drop run twice.
     #[test]
@@ -586,10 +514,10 @@ mod tests {
                 None,
             )
         };
-        sink.call(&QUERY, &mut Out, &Holder(false));
-        sink.call(&QUERY, &mut Out, &Holder(true));
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
         assert_eq!(counts.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(counts.closed_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.generations.load(Ordering::SeqCst), 3);
         assert_eq!(
             (
                 counts.drops.load(Ordering::SeqCst),
@@ -653,21 +581,21 @@ mod tests {
         ReplyCallback::shared(|_| {}).note_end(GetOutcome::Closed);
     }
 
-    /// A Rust program's closure is called with the query, the responder and the holder it is
-    /// handed.
+    /// A Rust program's closure is called with the query and the row it is handed.
     #[test]
-    fn a_shared_row_sink_reads_the_holder_it_is_handed() {
-        let closed_seen = Arc::new(AtomicUsize::new(0));
-        let seen = Arc::clone(&closed_seen);
-        let sink = QueryableSink::shared(move |query, _out, holder| {
-            assert_eq!(query.rid, 7);
-            if holder.session_closed() {
-                seen.fetch_add(1, Ordering::SeqCst);
-            }
+    fn a_shared_row_sink_reads_the_row_it_is_handed() {
+        let generations = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&generations);
+        let sink = QueryableSink::shared(move |query, row| {
+            assert_eq!(query.rid, row.rid);
+            seen.fetch_add(
+                usize::try_from(row.generation).unwrap_or(usize::MAX),
+                Ordering::SeqCst,
+            );
         });
-        sink.call(&QUERY, &mut Out, &Holder(false));
-        sink.call(&QUERY, &mut Out, &Holder(true));
-        assert_eq!(closed_seen.load(Ordering::SeqCst), 1);
+        sink.call(&QUERY, row(1));
+        sink.call(&QUERY, row(2));
+        assert_eq!(generations.load(Ordering::SeqCst), 3);
     }
 
     /// The shared forms of a queryable's and a get's callbacks let their closure go with the
@@ -679,7 +607,7 @@ mod tests {
     fn every_form_of_a_callback_lets_its_parts_go_once_with_the_sink() {
         let held = Arc::new(());
         let kept = Arc::clone(&held);
-        let queryable = QueryableSink::shared(move |_query, _out, _holder| {
+        let queryable = QueryableSink::shared(move |_query, _row| {
             let _ = &kept;
         });
         let kept = Arc::clone(&held);
