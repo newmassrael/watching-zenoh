@@ -58,10 +58,14 @@ lanes in a wave edit the same header.
 
 **Rule.** No baseline of the C ABI is ever frozen (owner's ruling,
 2026-12-04). Whenever a better structure is found it is taken, whatever it
-costs. Within one ABI major the surface only grows: each addition moves the
-revision (V1). A break, anything `capi_abi_baseline_gate.py --write` calls
-one, is allowed at any time and moves the ABI major in the same commit, with
-the revision and a reason recorded in each baseline's changes. The major is
+costs. Within one ABI major a release has shipped the surface only grows:
+each addition moves the revision (V1). A break, anything
+`capi_abi_baseline_gate.py --write` calls one, is allowed at any time and
+moves the revision with a reason recorded in each baseline's changes; within a
+shipped major (`WZ_CAPI_PICO_RELEASED_MAJORS` in `revision.rs`, the one
+record, which the package's `--release` holds) it moves the ABI major in the
+same commit too. Before a major ships no program can be built against it, so
+its breaks move the revision alone. The major is
 one constant, `WZ_CAPI_PICO_ABI_MAJOR` beside the revision in
 `crates/wz-capi-pico/src/revision.rs`: the package names the DLL with it
 (V5), the gate reads it with the package script's reader, `zext_version_info`

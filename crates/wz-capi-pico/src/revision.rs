@@ -38,15 +38,29 @@
 //!
 //! There is no freeze (rule R0 of `docs/design/zext-conventions.md`, the owner's ruling of
 //! 2026-12-04): a break is made whenever a better structure is found, and the commit that makes it
-//! moves this major and the revision together. `scripts/lib/capi_abi_baseline_gate.py` reads both
-//! constants with the Windows package script's own readers, the ones that name the DLL
-//! `<name>-<major>.dll` and fill its manifest, and refuses a break whose major did not move and an
-//! addition whose revision did not. The revision does not restart under a new major: it stays one
+//! moves the revision, and this major too once a library of the major has been released
+//! (`WZ_CAPI_PICO_RELEASED_MAJORS`): before a release no program can have been built against the
+//! major, so a break within it moves the revision alone. `scripts/lib/capi_abi_baseline_gate.py`
+//! reads these constants with the Windows package script's own readers, the ones that name the DLL
+//! `<name>-<major>.dll` and fill its manifest, and refuses a break of a released major whose major
+//! did not move, and a change whose revision did not. The revision does not restart under a new major: it stays one
 //! monotone count, so "since revision N" names one surface whatever the major, and a program's
 //! `#if ZEXT_ABI_REVISION >= N` keeps its meaning when it is rebuilt against a later one.
 
 /// The ABI major: what a program compiled against `zext/version.h`'s `ZEXT_ABI_MAJOR` runs on.
 pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
+
+/// The ABI majors a release has shipped, ascending: the one record of which majors a program may
+/// already have been built against.
+///
+/// A major binds a program only once a library of it is released, so the rule that a break moves
+/// the major holds from that release on (`scripts/lib/capi_abi_baseline_gate.py`): within a major
+/// no release recorded here, a break moves the revision alone, as an addition does. That is no
+/// freeze and no exemption, only the point where a program can exist. The record sits beside the
+/// major it is about, read by the same reader the package script names the DLL with, and the
+/// package script's `--release` refuses a package of a major not recorded here, so a release is cut
+/// only from a commit that records it and the record cannot lag the release.
+pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];
 
 /// The revision the stamp carries.
 ///
@@ -158,7 +172,8 @@ pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 1;
 /// of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
 /// feature macro of another prefix than the API's was the one name of the core a program had to
 /// spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
-/// door it guards as absent, so it is rebuilt against the new names.
+/// door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
+/// been released (`WZ_CAPI_PICO_RELEASED_MAJORS`), so the major stays.
 pub const WZ_CAPI_PICO_ABI_REVISION: u32 = 15;
 
 /// The layout switches of the stamp, by its key for each and whether this build has it: the
@@ -215,6 +230,23 @@ wz_abi_stamp::facts!(
         ),
     ]
 );
+
+#[cfg(test)]
+mod released_tests {
+    use super::{WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_RELEASED_MAJORS};
+
+    /// The record of released majors is ascending, each major once, and names none the library has
+    /// not reached. Turned red by a major recorded twice, out of order, or past the ABI major.
+    #[test]
+    fn the_released_majors_are_ascending_and_reached() {
+        assert!(WZ_CAPI_PICO_RELEASED_MAJORS
+            .windows(2)
+            .all(|pair| pair[0] < pair[1]));
+        assert!(WZ_CAPI_PICO_RELEASED_MAJORS
+            .iter()
+            .all(|major| (1..=WZ_CAPI_PICO_ABI_MAJOR).contains(major)));
+    }
+}
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

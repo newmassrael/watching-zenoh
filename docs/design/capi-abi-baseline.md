@@ -141,10 +141,10 @@ numbers, and the gate checks that it did:
 - **Additions** require the stamp's revision to move (`WZ_CAPI_PICO_ABI_REVISION` in
   `crates/wz-capi-pico/src/revision.rs`, which `abi_stamp_gate.py` reads out of the
   `wz-abi-stamp` note). The baseline records the revision it was written at. A program can then ask whether a door is there.
-- **Breaks** require the ABI major to move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in
-  `revision.rs`), which is a new library name, the revision to move with it, and a reason line in
-  the baseline's `changes` list (section 10). Within a major a break is refused, but for the
-  erratum of section 5.
+- **Breaks** require the revision to move and a reason line in the baseline's `changes` list,
+  and, within a major a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`), the ABI major to
+  move (`WZ_CAPI_PICO_ABI_MAJOR`, beside the revision in `revision.rs`), which is a new library
+  name (section 10). Within a shipped major a break is refused, but for the erratum of section 5.
 
 ## 5. The freeze, and its end
 
@@ -323,8 +323,14 @@ gate's one rule is:
 - **Each baseline records the major it belongs to** (`major`). A baseline written before baselines
   recorded it belongs to the `ZEXT_ABI_MAJOR` its own macros state. A break is recorded in its
   `changes` as `{"major": M, "revision": N, "reason": R, "breaks": [...]}`.
-- `--write` refuses a break whose major did not move (unless it is the erratum of section 5) and an
-  addition whose revision did not; `--check` refuses a baseline whose major or revision is not the
+- **A major binds once it ships.** The majors a release has shipped are one record,
+  `WZ_CAPI_PICO_RELEASED_MAJORS` beside the major in `revision.rs`, read by the package script's
+  `released_majors`, whose `--release` refuses a package of a major the commit does not record. A
+  break of a major not recorded there moves the revision alone, with its reason, since no program
+  can have been built against it; from the commit that records the major, its breaks move it.
+- `--write` refuses a break of a shipped major whose major did not move (unless it is the erratum of
+  section 5), any break without a reason or a revision move, and an addition whose revision did not
+  move; `--check` refuses a baseline whose major or revision is not the
   source's, one that holds a key `--write` does not write, and a committed baseline change that
   `--write` would have refused, judged at the major and revision that baseline records.
 

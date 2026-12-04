@@ -41,9 +41,10 @@ major accepts as it accepts any break).
 BREAKS: everything else that differs.
 
 --write refuses additions unless WZ_CAPI_PICO_ABI_REVISION has moved past the revision the baseline
-records, and refuses breaks unless WZ_CAPI_PICO_ABI_MAJOR has moved past the major the baseline
-belongs to, the revision has moved too and --reason names why (kept in the baseline's changes
-list): section The ABI major. Within a major a break is refused unless it is an erratum. --check
+records, and refuses breaks unless the revision has moved too and --reason names why (kept in the
+baseline's changes list); a break of a major a release has shipped is refused too unless
+WZ_CAPI_PICO_ABI_MAJOR has moved past it: section The ABI major. Within a shipped major a break is
+refused unless it is an erratum. --check
 refuses a baseline that no longer matches the headers, a baseline whose major or revision is not
 the source's or that holds a key --write does not write, and a committed baseline change that
 --write would have refused.
@@ -77,14 +78,14 @@ hold, which --write checks and --check checks again in a committed baseline:
      declaration is not in those headers preprocessed with that config.h for that target;
   3. --reason names why.
 The change is recorded in the baseline's changes as {"erratum": ERRATUM, "functions": [...]} with its
-reason, and "types": [...] when types left with the functions. Any other break within a major is
-refused: it moves the major.
+reason, and "types": [...] when types left with the functions. Any other break within a major a
+release has shipped is refused: it moves the major.
 
 ## The ABI major (design section 10; rule R0 of docs/design/zext-conventions.md)
 
-No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one ABI major the surface only
-grows, by the additions above, each moving the revision. A break is made whenever a better
-structure is found, and it moves the major: WZ_CAPI_PICO_ABI_MAJOR in
+No baseline is frozen, ever (owner's ruling, 2026-12-04). Within one ABI major a release has
+shipped the surface only grows, by the additions above, each moving the revision. A break is made
+whenever a better structure is found, and it moves the major: WZ_CAPI_PICO_ABI_MAJOR in
 crates/wz-capi-pico/src/revision.rs, the one constant the Windows package names the DLL with
 (<library>-<major>.dll), which this gate reads with the package script's own reader
 (pico_windows_package.abi_major) and zext/version.h states as ZEXT_ABI_MAJOR. A library of a new
@@ -92,6 +93,15 @@ major is a new file, so no program built against the old major loads it. The maj
 back. Each baseline records the major it belongs to ("major"; one written before baselines
 recorded it belongs to the ZEXT_ABI_MAJOR its own macros state), and a break is recorded in its
 changes as {"major": M, "revision": N, "reason": R, "breaks": [...]}.
+
+A major binds a program only once a library of it has shipped. The majors a release has shipped
+are recorded in one place, WZ_CAPI_PICO_RELEASED_MAJORS beside the major in revision.rs, read by
+the package script's own reader (pico_windows_package.released_majors), whose --release refuses a
+package of a major the commit does not record, so the record cannot lag a release. A baseline whose
+major is not recorded there belongs to a major no program can have been built against: a break of
+it moves the revision alone, as an addition does, with --reason, and is recorded under that same
+major. This is no freeze and no exemption: from the commit that records a major as released, its
+breaks move the major.
 
 The revision does not restart when the major moves. It stays one monotone integer (rule V1), so a
 "since revision N" note names one surface across majors and a program's #if ZEXT_ABI_REVISION >= N
@@ -138,7 +148,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
@@ -1293,15 +1303,16 @@ def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], lis
     return adds, breaks
 
 
-def source_version() -> tuple[int, int]:
-    """The ABI major and the revision the ABI crate states (WZ_CAPI_PICO_ABI_MAJOR,
-    WZ_CAPI_PICO_ABI_REVISION in revision.rs), read by the package script's own readers, so the
-    major this gate judges a break by is the one the DLL is named with."""
+def source_version() -> tuple[int, int, tuple[int, ...]]:
+    """The ABI major, the revision and the released majors the ABI crate states
+    (WZ_CAPI_PICO_ABI_MAJOR, WZ_CAPI_PICO_ABI_REVISION, WZ_CAPI_PICO_RELEASED_MAJORS in
+    revision.rs), read by the package script's own readers, so the major this gate judges a break by
+    is the one the DLL is named with and the released majors are the ones its --release holds."""
     import pico_windows_package as pk
 
     text = pk.REVISION_RS.read_text(encoding="utf-8")
     try:
-        return pk.abi_major(text), pk.abi_revision(text)
+        return pk.abi_major(text), pk.abi_revision(text), pk.released_majors(text)
     except pk.Refusal as err:
         raise Refusal(f"{pk.REVISION_RS.relative_to(ROOT)}: {err}") from err
 
@@ -1411,10 +1422,12 @@ def erratum_of(breaks: list[str], reason: str | None,
 
 
 def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str | None,
-                prove=None) -> tuple[dict, list[str]]:
+                prove=None, *, released: Collection[int]) -> tuple[dict, list[str]]:
     """The baseline --write makes from 'facts' (a probe's) at the source's ABI major 'major' and
-    revision 'rev', and the refusals that keep it from writing (section The ABI major). 'prove'
-    reads the guards of removed functions for an erratum (guard_prover)."""
+    revision 'rev', and the refusals that keep it from writing (section The ABI major). 'released'
+    is the majors a release has shipped: a break of one of them moves the major, a break of any
+    other the revision alone. 'prove' reads the guards of removed functions for an erratum
+    (guard_prover)."""
     if old is None:
         return document(major, rev, sorted(OPEN_ENUMS), [], facts), []
     was = major_of(old)
@@ -1432,11 +1445,18 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
                             f"baseline records: a break moves it too; first: {breaks[0]}")
         if not reason:
             refusals.append(f"{len(breaks)} break(s) need --reason; first: {breaks[0]}")
+    elif breaks and was not in released:
+        if rev <= old["revision"]:
+            refusals.append(f"{len(breaks)} break(s) but WZ_CAPI_PICO_ABI_REVISION is {rev}, as the "
+                            f"baseline records: a break moves it; first: {breaks[0]}")
+        if not reason:
+            refusals.append(f"{len(breaks)} break(s) need --reason; first: {breaks[0]}")
     elif breaks:
         erratum, held, why_not = erratum_of(breaks, reason, prove)
         if not erratum:
-            refusals.append(f"{len(breaks)} break(s) within ABI major {was}, not an erratum "
-                            f"({why_not}): a break moves WZ_CAPI_PICO_ABI_MAJOR; first: {breaks[0]}")
+            refusals.append(f"{len(breaks)} break(s) within ABI major {was}, which a release has "
+                            f"shipped, not an erratum ({why_not}): a break moves "
+                            f"WZ_CAPI_PICO_ABI_MAJOR; first: {breaks[0]}")
     changes = list(old.get("changes", []))
     if old.get("version") != FORMAT_VERSION:
         changes.append({"revision": rev, "reason": NOTATION_CHANGE})
@@ -1452,7 +1472,7 @@ def judge_write(old: dict | None, facts: dict, major: int, rev: int, reason: str
 
 
 def judge_history(before: dict | None, after: dict, facts: dict | None = None,
-                  prove=None) -> list[str]:
+                  prove=None, *, released: Collection[int]) -> list[str]:
     """A committed baseline's own change, judged as --write judges one at the major and revision
     the baseline records. A change of format is judged against 'facts', the probe of the headers
     the baseline is for (Unjudged without it), since only that reading holds both notations;
@@ -1479,7 +1499,8 @@ def judge_history(before: dict | None, after: dict, facts: dict | None = None,
         return [f"rewritten in format {FORMAT_VERSION} without {NOTATION_CHANGE!r} in its changes"]
     else:
         read = facts
-    return judge_write(before, read, major_of(after), after.get("revision", 0), reason, prove)[1]
+    return judge_write(before, read, major_of(after), after.get("revision", 0), reason, prove,
+                       released=released)[1]
 
 
 def committed(path: pathlib.Path, rev: str) -> dict | None:
@@ -1549,7 +1570,7 @@ def undeclared_enums(base: dict, declared: frozenset) -> list[str]:
 
 
 def cmd_check(against: str | None) -> int:
-    major, rev = source_version()
+    major, rev, released = source_version()
     findings, deferred, expected = [], [], set()
     why_not = compiler()
     since = against or merge_base()
@@ -1582,7 +1603,7 @@ def cmd_check(against: str | None) -> int:
                              for r in judge_history(committed(path, since), base,
                                                     facts.get((arm, target)),
                                                     guard_prover(spec["headers"][target], target,
-                                                                 why_not))]
+                                                                 why_not), released=released)]
             except Unjudged as err:
                 deferred.append(f"{arm} on {target}: its change since {since[:10]} is not "
                                 f"judged: {err}")
@@ -1634,7 +1655,7 @@ def cxx_findings(every: list, facts: dict, deferred: list[str]) -> list[str]:
 
 
 def cmd_write(reason: str | None) -> int:
-    major, rev = source_version()
+    major, rev, released = source_version()
     BASELINES.mkdir(parents=True, exist_ok=True)
     refusals, written = [], 0
     why_not = compiler()
@@ -1651,7 +1672,7 @@ def cmd_write(reason: str | None) -> int:
             continue
         path = baseline_path(arm, target)
         doc, why = judge_write(load(path), facts[(arm, target)], major, rev, reason,
-                               guard_prover(spec["headers"][target], target, None))
+                               guard_prover(spec["headers"][target], target, None), released=released)
         if why:
             refusals += [f"{path.name}: {w}" for w in why]
             continue
@@ -1842,6 +1863,8 @@ def selftest_linkage(header: str) -> list[str]:
 
 def cmd_selftest() -> int:
     failures = []
+    # The fixtures' major 1 has shipped, so a break of it moves the major or is an erratum.
+    shipped = (1,)
 
     def expect(label: str, ok: bool) -> None:
         if not ok:
@@ -1925,29 +1948,29 @@ def cmd_selftest() -> int:
            "struct z_named_t" in old_spelling["types"] and "struct <z_named_t>" in spelled["types"])
     v1 = {"format": FORMAT, "version": 1, "major": 1, "revision": 1,
           "open_enums": sorted(OPEN_ENUMS), "changes": [], **old_spelling}
-    migrated, why = judge_write(v1, spelled, 1, 1, None)
+    migrated, why = judge_write(v1, spelled, 1, 1, None, released=shipped)
     expect("a format 1 baseline of the same headers holds without a revision move", not why)
     expect("a format 1 baseline is rewritten as the format 2 facts of the same headers",
            current(v1) != current(spelled) and current(migrated) == current(spelled)
            and migrated["version"] == FORMAT_VERSION
            and migrated["changes"] == [{"revision": 1, "reason": NOTATION_CHANGE}])
     expect("a committed change of format is judged against the headers' reading",
-           judge_history(v1, migrated, spelled) == []
-           and judge_history(v1, dict(migrated, changes=[]), spelled) != []
-           and judge_history(v1, dict(migrated, functions={}), spelled) != [])
+           judge_history(v1, migrated, spelled, released=shipped) == []
+           and judge_history(v1, dict(migrated, changes=[]), spelled, released=shipped) != []
+           and judge_history(v1, dict(migrated, functions={}), spelled, released=shipped) != [])
     try:
-        judge_history(v1, migrated)
+        judge_history(v1, migrated, released=shipped)
         expect("a change of format with no reading of the headers is not judged", False)
     except Unjudged:
         pass
     broken = dict(v1, functions=dict(v1["functions"],
                                      z_time_now_as_str="const char * z_time_now_as_str(void)"))
     expect("a format 1 baseline the headers break is refused as before",
-           bool(judge_write(broken, spelled, 1, 1, "fixture")[1]))
+           bool(judge_write(broken, spelled, 1, 1, "fixture", released=shipped)[1]))
     guarded = GATED_OFF + SELFTEST_GUARDED
-    gated, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_GUARDED)), 1, 1, None)
+    gated, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_GUARDED)), 1, 1, None, released=shipped)
     gated_off = selftest_facts(guarded)
-    dropped, why = judge_write(gated, gated_off, 1, 1, "fixture", selftest_prover(guarded))
+    dropped, why = judge_write(gated, gated_off, 1, 1, "fixture", selftest_prover(guarded), released=shipped)
     expect("a function declared under a guard the arm turns off is dropped within the major as an "
            "erratum",
            not why and "z_gated" in gated["functions"] and "z_gated" not in dropped["functions"]
@@ -1955,15 +1978,15 @@ def cmd_selftest() -> int:
                                        "functions": ["z_gated"]}])
     expect("an erratum whose guard the arm turns on is refused",
            bool(judge_write(gated, gated_off, 1, 1, "fixture",
-                            selftest_prover(GATED_ON + SELFTEST_GUARDED))[1]))
+                            selftest_prover(GATED_ON + SELFTEST_GUARDED), released=shipped)[1]))
     resigned = selftest_facts(guarded.replace("int z_kept(int32_t a);", "int z_kept(int64_t a);"))
     expect("an erratum beside a changed prototype is refused",
-           bool(judge_write(gated, resigned, 1, 1, "fixture", selftest_prover(guarded))[1]))
+           bool(judge_write(gated, resigned, 1, 1, "fixture", selftest_prover(guarded), released=shipped)[1]))
     expect("an erratum without a reason is refused",
-           bool(judge_write(gated, gated_off, 1, 1, None, selftest_prover(guarded))[1]))
+           bool(judge_write(gated, gated_off, 1, 1, None, selftest_prover(guarded), released=shipped)[1]))
     expect("a committed erratum is judged by the same guards",
-           judge_history(gated, dropped, prove=selftest_prover(guarded)) == []
-           and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED)) != [])
+           judge_history(gated, dropped, prove=selftest_prover(guarded), released=shipped) == []
+           and judge_history(gated, dropped, prove=selftest_prover(GATED_ON + SELFTEST_GUARDED), released=shipped) != [])
     split = {"zext/doors.h": "#ifndef INCLUDE_ZEXT_DOORS_H\n#define INCLUDE_ZEXT_DOORS_H\n"
                              + SELFTEST_GUARDED.removeprefix(SELFTEST_INCLUDES) + "#endif\n"}
     umbrella = SELFTEST_INCLUDES + '#include "zext/doors.h"\n'
@@ -1982,9 +2005,9 @@ def cmd_selftest() -> int:
            and turned.get("ZEXT_FEATURE_GATED") == "= 1" and turned.get("ZEXT_HAS_GATED") == "= 1"
            and "WZ_OTHER_GATED" not in turned)
     held_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD)), 1, 1,
-                                   None)
+                                   None, released=shipped)
     held_off, why = judge_write(held_before, selftest_facts(GATED_OFF + SELFTEST_HELD), 1, 1, "fixture",
-                                selftest_prover(GATED_OFF + SELFTEST_HELD))
+                                selftest_prover(GATED_OFF + SELFTEST_HELD), released=shipped)
     left = held_off["changes"][-1].get("types", []) if held_off["changes"] else []
     expect("a function's non-public types leave with it as part of its erratum",
            not why and {"_wz_held_t", "double"} <= set(held_before["types"])
@@ -1993,11 +2016,11 @@ def cmd_selftest() -> int:
            and not any(public_type(t) for t in left)
            and held_off["changes"][-1].get("functions") == ["z_gated"])
     public_before, why = judge_write(None, selftest_facts(GATED_OFF + unguarded(SELFTEST_HELD_PUBLIC)),
-                                     1, 1, None)
+                                     1, 1, None, released=shipped)
     expect("a public type that leaves with an erratum's function is refused",
            "z_held_t" in public_before["types"]
            and bool(judge_write(public_before, selftest_facts(GATED_OFF + SELFTEST_HELD_PUBLIC), 1, 1,
-                                "fixture", selftest_prover(GATED_OFF + SELFTEST_HELD_PUBLIC))[1]))
+                                "fixture", selftest_prover(GATED_OFF + SELFTEST_HELD_PUBLIC), released=shipped)[1]))
     rules = selftest_facts(SELFTEST_RULES)[RULES]
     line_of = {key: n for n, text in enumerate(SELFTEST_RULES.splitlines(), 1)
                for key in ("zext_guarded_t {", "ZEXT_GUARDED_LIMIT", "/* zext_ruled") if key in text}
@@ -2084,13 +2107,13 @@ def cmd_selftest() -> int:
     expect("the struct passed by value was held", "z_plain_t" in first["types"])
     expect("the integer macro was read as a value", first["macros"].get("Z_LIMIT") == "= 16")
     expect("the text macro was kept by its text", first["macros"].get("Z_NAME") == 'text "name"')
-    base, why = judge_write(None, first, 1, 1, None)
+    base, why = judge_write(None, first, 1, 1, None, released=shipped)
     expect("a first baseline is written under the source's major, with the keys --write writes",
            not why and base["major"] == 1 and tuple(base) == DOC_KEYS)
     base["open_enums"] = ["z_open_e"]
 
     def refused(header: str, rev: int = 2, reason: str | None = None, major: int = 1) -> bool:
-        return bool(judge_write(base, selftest_facts(header), major, rev, reason)[1])
+        return bool(judge_write(base, selftest_facts(header), major, rev, reason, released=shipped)[1])
 
     def swap(old: str, new: str) -> str:
         assert old in SELFTEST_HEADER, old
@@ -2109,23 +2132,42 @@ def cmd_selftest() -> int:
     plain_facts = selftest_facts(plain)
     plain_breaks = classify(base, current(plain_facts), set(base["open_enums"]))[1]
     expect("a break within the major is refused, with a reason too", refused(plain, reason="fixture"))
-    moved, why = judge_write(base, plain_facts, 2, 2, "fixture")
+    moved, why = judge_write(base, plain_facts, 2, 2, "fixture", released=shipped)
     expect("a break with the major and the revision moved is accepted, recorded under the new major",
            not why and plain_breaks and moved["major"] == 2 and current(moved) == current(plain_facts)
            and moved["changes"] == [{"major": 2, "revision": 2, "reason": "fixture",
                                      "breaks": plain_breaks}])
+    unshipped, why = judge_write(base, plain_facts, 1, 2, "fixture", released=())
+    expect("a break within a major no release has shipped moves the revision alone, recorded under it",
+           not why and unshipped["major"] == 1 and current(unshipped) == current(plain_facts)
+           and unshipped["changes"] == [{"major": 1, "revision": 2, "reason": "fixture",
+                                         "breaks": plain_breaks}])
+    expect("a break within a major no release has shipped still moves the revision and states why",
+           bool(judge_write(base, plain_facts, 1, 1, "fixture", released=())[1])
+           and bool(judge_write(base, plain_facts, 1, 2, None, released=())[1]))
+    expect("a break within a shipped major is refused unless the major moves, whatever else ships",
+           bool(judge_write(base, plain_facts, 1, 2, "fixture", released=(1, 2))[1])
+           and not judge_write(base, plain_facts, 2, 2, "fixture", released=(1,))[1])
+    added_facts = selftest_facts(added)
+    expect("an addition within a shipped major moves the revision alone",
+           not judge_write(base, added_facts, 1, 2, None, released=(1,))[1]
+           and bool(judge_write(base, added_facts, 1, 1, None, released=(1,))[1]))
+    expect("a committed break within a major no release has shipped is judged by that record",
+           judge_history(base, unshipped, released=()) == []
+           and judge_history(base, unshipped, released=shipped) != []
+           and judge_history(base, dict(unshipped, changes=[]), released=()) != [])
     expect("a break with the major moved needs a reason", refused(plain, major=2))
     expect("a break with the major moved moves the revision too", refused(plain, 1, "fixture", major=2))
     expect("an addition under a moved major moves the revision too",
            refused(added, 1, "fixture", major=2))
-    expect("the major never moves back", bool(judge_write(dict(base, major=2), first, 1, 1, None)[1]))
+    expect("the major never moves back", bool(judge_write(dict(base, major=2), first, 1, 1, None, released=shipped)[1]))
     majored = swap("#define ZEXT_ABI_MAJOR 1", "#define ZEXT_ABI_MAJOR 2")
     expect("the header's ZEXT_ABI_MAJOR moved is a break, accepted with the major moved",
            refused(majored, reason="fixture") and not refused(majored, reason="fixture", major=2))
     expect("a committed break is judged by the major its baseline records",
-           judge_history(base, moved) == []
-           and judge_history(base, dict(moved, major=1)) != []
-           and judge_history(base, dict(moved, changes=[])) != [])
+           judge_history(base, moved, released=shipped) == []
+           and judge_history(base, dict(moved, major=1), released=shipped) != []
+           and judge_history(base, dict(moved, changes=[]), released=shipped) != [])
     expect("a changed prototype is a break",
            refused(swap("z_plain_t out);", "z_plain_t *out);")))
     gone = swap("int z_take(const z_sized_t *in, z_plain_t out);", "")
@@ -2150,11 +2192,11 @@ def cmd_selftest() -> int:
     expect("the interface major moved is a break",
            refused(swap("#define ZEXT_INTERFACE_MAJOR 1", "#define ZEXT_INTERFACE_MAJOR 2")))
     edited = dict(base, revision=2, **current(selftest_facts(gone)))
-    expect("a hand-edited baseline that dropped a function is refused", judge_history(base, edited) != [])
+    expect("a hand-edited baseline that dropped a function is refused", judge_history(base, edited, released=shipped) != [])
     reasoned = dict(edited, changes=[{"major": 2, "revision": 2, "reason": "fixture", "breaks": []}])
     expect("a committed break with its reason is refused within the major, accepted with it moved",
-           judge_history(base, reasoned) != [] and judge_history(base, dict(reasoned, major=2)) == [])
-    expect("closing an open enum is refused", judge_history(base, dict(base, open_enums=[])) != [])
+           judge_history(base, reasoned, released=shipped) != [] and judge_history(base, dict(reasoned, major=2), released=shipped) == [])
+    expect("closing an open enum is refused", judge_history(base, dict(base, open_enums=[]), released=shipped) != [])
     enum_keys = [k for k, v in base["types"].items() if v.startswith("enum ")]
     expect("the fixture declares two enums", len(enum_keys) == 2)
     expect("an enum the gate does not declare is a finding",

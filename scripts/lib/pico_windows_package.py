@@ -167,9 +167,9 @@ exit, so a run passes as a run of `--test` does. It holds nothing else of the pa
 `.zip.sha256` files in `DIR`) to the release cut at `TAG` from the checkout's `HEAD`, on any host:
 exactly one package of every library a release ships (`RELEASE_PROFILES`: the release library of each
 of zenoh-pico's two threading arms), every width and every form a release carries (`RELEASE_FORMS`),
-and none of another, each zip matching its `.zip.sha256` and its manifest, each package of the arm its
-profile is, each built from `HEAD` with no change uncommitted and named as `--build` names it, all of
-one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`). Then
+and none of another, each zip matching its `.zip.sha256` and its manifest, each of an ABI major the
+commit records as released (`released_majors`), each package of the arm its profile is, each built
+from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`). Then
 it writes `DIR/SHA256SUMS`, the `.zip.sha256` lines of every zip in name order; nothing is written
 on a finding.
 
@@ -258,6 +258,10 @@ REVISION_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_REVISION: u32 = ([0-9]+);
 # Where the ABI crate states its ABI major (`WZ_CAPI_PICO_ABI_MAJOR`), read by `abi_major`: the
 # one library's DLL is named with it (`dll_file`).
 MAJOR_RE = re.compile(r"^pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = ([0-9]+);$", re.MULTILINE)
+# Where the ABI crate records the ABI majors a release has shipped (`WZ_CAPI_PICO_RELEASED_MAJORS`),
+# read by `released_majors`: `--release` refuses a package of a major it does not record, and the
+# ABI baseline gate asks a break to move the major only within a major it records.
+RELEASED_RE = re.compile(r"^pub const WZ_CAPI_PICO_RELEASED_MAJORS: &\[u32\] = &\[([0-9, ]*)\];$", re.MULTILINE)
 LIB_DEPENDENCY = "abi"
 LIBRARY = "wz_capi_pico"
 # The second form of the library: the core alone (`LIB_CRATE` with `APART_CFG` given to the ABI
@@ -801,6 +805,21 @@ def abi_major(text: str) -> int:
     if len(found) != 1 or int(found[0]) < 1:
         raise Refusal(f"the ABI crate states its ABI major {len(found)} time(s), not once as 1 or more")
     return int(found[0])
+
+
+def released_majors(text: str) -> tuple[int, ...]:
+    """The ABI majors the ABI crate's `revision.rs` (`text`) records as released, in ascending
+    order. A text that records them other than once, as the one constant, a major below 1, one
+    twice, one out of order, or one past the major it states (`abi_major`), is refused."""
+    found = RELEASED_RE.findall(text)
+    if len(found) != 1:
+        raise Refusal(f"the ABI crate records its released majors {len(found)} time(s), not once")
+    majors = tuple(int(word) for word in found[0].replace(" ", "").split(",") if word)
+    if any(major < 1 for major in majors) or list(majors) != sorted(set(majors)):
+        raise Refusal(f"the released majors {list(majors)} are not ascending, each once and 1 or more")
+    if majors and majors[-1] > abi_major(text):
+        raise Refusal(f"the released major {majors[-1]} is past the ABI major {abi_major(text)}")
+    return majors
 
 
 def dll_file(library: str, major: int | None) -> str:
@@ -3025,9 +3044,13 @@ def sha256_line(archive: pathlib.Path) -> str:
     return f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
 
 
-def release_findings(directory: pathlib.Path, commit: str, tag: str) -> tuple[list[str], str]:
+def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
+                     released: tuple[int, ...]) -> tuple[list[str], str]:
     """What keeps the packages in `directory` off the release cut at `tag` from `commit`, and the
-    text of the SHA256SUMS that names them (meant to be written only when there is no finding)."""
+    text of the SHA256SUMS that names them (meant to be written only when there is no finding).
+    `released` is the ABI majors the commit records as released (`released_majors`): a package of
+    another major is a finding, so a release is cut only from a commit that records its major, and
+    from that commit on a break of that major moves the major (capi_abi_baseline_gate.py)."""
     findings: list[str] = []
     sums: list[str] = []
     seen: dict[tuple[str, str, str], str] = {}
@@ -3061,10 +3084,13 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str) -> tuple[li
             form = form_of(manifest)
             stdlib_of(manifest)
             preset = manifest_preset(manifest)
-            manifest_major(manifest)
+            major = manifest_major(manifest)
         except Refusal as err:
             findings.append(f"{archive.name}: {err}")
             continue
+        if major is not None and major not in released:
+            findings.append(f"{archive.name}: ABI major {major}, which the release's commit does not record "
+                            "as released (WZ_CAPI_PICO_RELEASED_MAJORS in revision.rs)")
         if form not in RELEASE_FORMS:
             findings.append(f"{archive.name}: the {form} form, which no release carries "
                             f"({', '.join(RELEASE_FORMS)})")
@@ -3643,6 +3669,22 @@ def selftest() -> int:
         try:
             manifest_major(stated)
             expect(f"a manifest of the one library stating {stated.get('wz')} as its major is refused", False)
+        except Refusal:
+            pass
+    major_two = "pub const WZ_CAPI_PICO_ABI_MAJOR: u32 = 2;\n"
+    expect("the released majors are read from their one constant, none or ascending, and the ABI "
+           "crate's own record reads",
+           released_majors(major_two + "pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];\n") == ()
+           and released_majors(major_two + "pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[1, 2];\n")
+           == (1, 2)
+           and isinstance(released_majors(REVISION_RS.read_text(encoding="utf-8")), tuple))
+    for listed in ("", "pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = &[];\n" * 2, "&[2, 1]", "&[1, 1]",
+                   "&[0]", "&[3]"):
+        text = major_two + (listed if not listed.startswith("&[") else
+                            f"pub const WZ_CAPI_PICO_RELEASED_MAJORS: &[u32] = {listed};\n")
+        try:
+            released_majors(text)
+            expect(f"released majors recorded as {listed!r} are refused", False)
         except Refusal:
             pass
     expect("the ABI crate's revision is read from its one constant, which states it",
@@ -4617,6 +4659,9 @@ def selftest() -> int:
                    for rel in (STATEMENT, "include/zenoh-pico/config.h",
                                *(shipped_dll(where, LIBRARY, 1) for where, _ in NOSTD_BUILDS))])
 
+        def release_in_major(directory: pathlib.Path, at: str, tag: str) -> tuple[list[str], str]:
+            return release_findings(directory, at, tag, released=(1,))
+
         every = [(arch, form, {"profile": profile})
                  for profile in RELEASE_PROFILES for arch in ARCHES for form in RELEASE_FORMS]
         expect("a release is the one library without `std` alone, in each threading arm, one package per "
@@ -4627,24 +4672,30 @@ def selftest() -> int:
                and RELEASE_PROFILES[0] == wz_config.PACKAGE_PICO_PROFILE.stem
                and [THREAD_ARMS.get(profile) for profile in RELEASE_PROFILES] == [None, RELEASE_PROFILES[0]])
         good = release_dir(every)
-        findings, sums = release_findings(good, commit, "v0.1.0")
+        findings, sums = release_in_major(good, commit, "v0.1.0")
         expect(f"one package of every arm, width and released form, of the release's commit, is a release "
                f"({findings})",
                findings == [])
         expect("the sums are every zip's own .zip.sha256 line, in name order",
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
-        expect("a tag with a suffix names the version", release_findings(good, commit, "v0.1.0-rc1")[0] == [])
+        expect("a tag with a suffix names the version", release_in_major(good, commit, "v0.1.0-rc1")[0] == [])
+        unrecorded, _ = release_findings(good, commit, "v0.1.0", released=())
+        expect("a package of a major the release's commit does not record as released is a finding, "
+               "one for each package",
+               len(unrecorded) == len(every)
+               and all("ABI major 1, which the release's commit does not record as released" in f
+                       for f in unrecorded))
         expect("the packages of the two arms of a width are told apart by their names",
                len({p.name for p in good.glob("*.zip")}) == len(every)
                and sum(f"-{RELEASE_PROFILES[1]}-windows-" in p.name for p in good.glob("*.zip")) == len(ARCHES))
         renamed_release = release_dir([(arch, "single", {"libraries": ["pinned_pico"], "profile": profile})
                                        for profile in RELEASE_PROFILES for arch in ARCHES])
-        findings, _ = release_findings(renamed_release, commit, "v0.1.0")
+        findings, _ = release_in_major(renamed_release, commit, "v0.1.0")
         expect(f"a release of another library, each package named after it, is a release ({findings})",
                findings == [] and all(p.name.startswith("pinned-pico-0.1.0-host-peer-ext-admin")
                                       for p in renamed_release.glob("*.zip")))
-        findings, _ = release_findings(release_dir(
+        findings, _ = release_in_major(release_dir(
             [(arch, "single", {"libraries": ["pinned_pico"], "profile": profile,
                                "name": package_name("0.1.0", profile, arch, commit)})
              for profile in RELEASE_PROFILES for arch in ARCHES]), commit, "v0.1.0")
@@ -4653,30 +4704,30 @@ def selftest() -> int:
                len(findings) == 3 * len(every)
                and all(": its manifest makes it pinned-pico-0.1.0-host-peer-ext-admin" in f for f in findings))
         expect("a tag of another version is a finding",
-               release_findings(good, commit, "v0.2.0")[0]
+               release_in_major(good, commit, "v0.2.0")[0]
                == ["the tag `v0.2.0` does not name version 0.1.0 (v0.1.0 or v0.1.0-<suffix>)"])
-        expect("a tag that runs on past the version is a finding", len(release_findings(good, commit, "v0.1.00")[0]) == 1)
+        expect("a tag that runs on past the version is a finding", len(release_in_major(good, commit, "v0.1.00")[0]) == 1)
         last_arch, last_form, last = every[-1]
         # Beside every arm's good package, under a name of its own: a package refused on its manifest
         # is no package of its arm, so taking an arm's only package would add that arm's absence.
         no_major = package_name("0.1.0", last["profile"], last_arch, commit) + "-no-major"
-        findings, _ = release_findings(release_dir(every + [(last_arch, last_form,
+        findings, _ = release_in_major(release_dir(every + [(last_arch, last_form,
                                                              {**last, "major": None, "name": no_major})]),
                                        commit, "v0.1.0")
         expect(f"a package of the one library whose manifest states no ABI major is a finding ({findings})",
                findings == [f"{no_major}.zip: the manifest states no ABI major its library is named with (None)"])
         other = "f" * 40
-        findings, _ = release_findings(good, other, "v0.1.0")
+        findings, _ = release_in_major(good, other, "v0.1.0")
         expect("packages of another commit are each a finding",
                sum(f.endswith(f"the release is of {other}") for f in findings) == len(every))
-        findings, _ = release_findings(release_dir(every[:-1]), commit, "v0.1.0")
+        findings, _ = release_in_major(release_dir(every[:-1]), commit, "v0.1.0")
         expect("an arm, width and form with no package is named",
                findings == [f"no package of {last['profile']} {last_arch} {last_form}"])
-        findings, _ = release_findings(release_dir(every[:-1] + [(last_arch, last_form, {**last, "clean": False})]),
+        findings, _ = release_in_major(release_dir(every[:-1] + [(last_arch, last_form, {**last, "clean": False})]),
                                        commit, "v0.1.0")
         expect("a package built from a tree with changes is a finding",
                len(findings) == 1 and findings[0].endswith("built from a tree with changes not committed"))
-        findings, _ = release_findings(release_dir(every[:-1] + [(last_arch, last_form, {**last, "version": "0.2.0"})]),
+        findings, _ = release_in_major(release_dir(every[:-1] + [(last_arch, last_form, {**last, "version": "0.2.0"})]),
                                        commit, "v0.1.0")
         expect("packages of two versions are a finding, and the tag misses one of them",
                "the packages are of versions 0.1.0, 0.2.0, not one" in findings
@@ -4684,7 +4735,7 @@ def selftest() -> int:
         for differs, word in (({"exports_multi": True}, "exports zp_start_read_task"),
                               ({"arm_multi": True, "exports_multi": False}, "does not export zp_start_read_task"),
                               ({"arm_multi": True}, "its build statement states the multi-threaded arm")):
-            findings, _ = release_findings(release_dir(every[:-1] + [(last_arch, last_form, {**last, **differs})]),
+            findings, _ = release_in_major(release_dir(every[:-1] + [(last_arch, last_form, {**last, **differs})]),
                                            commit, "v0.1.0")
             expect(f"a package of the single-threaded library whose files say another arm is a finding, and "
                    f"its place in the release is missing ({word}: {findings})",
@@ -4693,24 +4744,24 @@ def selftest() -> int:
         tampered = release_dir(every)
         side = sorted(tampered.glob("*.zip.sha256"))[0]
         side.write_text("0" * 64 + side.read_text(encoding="ascii")[64:], encoding="ascii", newline="\n")
-        findings, _ = release_findings(tampered, commit, "v0.1.0")
+        findings, _ = release_in_major(tampered, commit, "v0.1.0")
         expect("a .zip.sha256 that states another digest is a finding",
                findings == [f"{side.name} does not state the sha256 of {side.name[: -len('.sha256')]}"])
         bare = release_dir(every)
         lone = sorted(bare.glob("*.zip"))[0]
         lone.with_name(lone.name + ".sha256").unlink()
         expect("a zip with no .zip.sha256 is a finding",
-               release_findings(bare, commit, "v0.1.0")[0] == [f"{lone.name}: no {lone.name}.sha256 beside it"])
+               release_in_major(bare, commit, "v0.1.0")[0] == [f"{lone.name}: no {lone.name}.sha256 beside it"])
         stray = release_dir(every)
         (stray / "gone.zip.sha256").write_text("0" * 64 + "  gone.zip\n", encoding="ascii")
         expect("a .zip.sha256 with no zip is a finding",
-               release_findings(stray, commit, "v0.1.0")[0] == ["gone.zip.sha256: no zip of that name beside it"])
+               release_in_major(stray, commit, "v0.1.0")[0] == ["gone.zip.sha256: no zip of that name beside it"])
         twice = release_dir(every)
         first = sorted(twice.glob("*.zip"))[0]
         copy_name = first.name[: -len(".zip")] + "-copy.zip"
         shutil.copyfile(first, twice / copy_name)
         (twice / f"{copy_name}.sha256").write_text(sha256_line(twice / copy_name), encoding="ascii", newline="\n")
-        findings, _ = release_findings(twice, commit, "v0.1.0")
+        findings, _ = release_in_major(twice, commit, "v0.1.0")
         expect("a second package of one arm, width and form, under another name, is a finding",
                any(f.startswith(f"{copy_name}: its manifest makes it") for f in findings)
                and any(": a second package of " in f for f in findings))
@@ -4724,10 +4775,10 @@ def selftest() -> int:
                  "zenoh-pico's preset, a build the performance matrix measures and no release carries"),
                 ("x64", "single", {"profile": "host-peer-ext"},
                  f"the profile host-peer-ext, the library of no release ({', '.join(RELEASE_PROFILES)})")):
-            findings, _ = release_findings(release_dir(every + [(arch, form, differs)]), commit, "v0.1.0")
+            findings, _ = release_in_major(release_dir(every + [(arch, form, differs)]), commit, "v0.1.0")
             expect(f"a package of {arch} {form} {differs} beside a full release is a finding ({findings})",
                    len(findings) == 1 and findings[0].endswith(word))
-        findings, _ = release_findings(release_dir([(arch, "split", {"profile": profile})
+        findings, _ = release_in_major(release_dir([(arch, "split", {"profile": profile})
                                                     for profile in RELEASE_PROFILES for arch in ARCHES]),
                                        commit, "v0.1.0")
         expect("the split packages alone are no release: each is a finding, and every released one is missing",
@@ -4735,7 +4786,7 @@ def selftest() -> int:
                == len(every)
                and "no package of " + ", ".join(f"{profile} {arch} single" for profile in RELEASE_PROFILES
                                                for arch in ARCHES) in findings)
-        expect("an empty directory names every arm, width and released form", release_findings(
+        expect("an empty directory names every arm, width and released form", release_in_major(
             pathlib.Path(tempfile.mkdtemp(dir=tmp)), commit, "v0.1.0")[0]
             == ["no package of " + ", ".join(f"{profile} {arch} {form}" for profile in RELEASE_PROFILES
                                             for arch in ARCHES for form in RELEASE_FORMS)])
@@ -4822,7 +4873,8 @@ def main(argv: list[str]) -> int:
             return test(pathlib.Path(argv[2]), argv[4])
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
-            findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3])
+            findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3],
+                                              released=released_majors(REVISION_RS.read_text(encoding="utf-8")))
             for finding in findings:
                 print(f"  pico-package release: {finding}", file=sys.stderr)
             if findings:
