@@ -445,7 +445,7 @@ impl ReplySink for NoReplies {
 /// `with_consolidation(Latest)` was a no-op. That was a live break on the
 /// zenoh-pico C API's DEFAULT path, not a corner case: `z_get_options_default`
 /// sets `Z_CONSOLIDATION_MODE_AUTO` (`vendor/zenoh-pico/src/api/api.c:1725` ->
-/// `:462` -> `:446`), and `wz-capi-pico`'s `get_options` resolves AUTO to LATEST
+/// `:462` -> `:446`), and `wz-capi-pico`'s `GetMoved::request` resolves AUTO to LATEST
 /// exactly as pico does and calls `with_consolidation(Latest)`. Every default
 /// `z_get()` through wz therefore delivered every reply where pico delivers one
 /// per keyexpr.

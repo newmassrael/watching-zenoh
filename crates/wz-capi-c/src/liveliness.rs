@@ -549,12 +549,13 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(this_: *mut z_liveline
 /// same `z_owned_closure_reply_t` and the same `crate::get::fire_reply` marshal
 /// `z_get` uses, rather than a parallel one.
 ///
-/// The walk is the registry's own
-/// ([`wz_capi_core::faces::SharedSession::liveliness_get_on_links`]): one leg for the tokens
-/// of the session itself, which upstream's get finds beside those of its peers and which this
-/// session answers because its ABI says so (`liveliness_to_self`), and one leg per
-/// connected face. The C thread holds its own clone of the closure across the walk, so a face
-/// that finalises early cannot complete the snapshot while later faces are still being issued.
+/// The get is the engine's one get of the tokens ([`wz_capi_port::GetOf::Tokens`]): the
+/// registry walks one leg for the tokens of the session itself, which upstream's get finds beside
+/// those of its peers and which this session answers because its ABI says so
+/// (`liveliness_to_self`), and one leg per connected face; a node answers from its own tables and
+/// asks a router above it. Each leg holds a count of the get's one callback, so a face that
+/// finalises early cannot complete the snapshot while later faces are still being issued, and a
+/// refused get answers as a refused `z_get` does ([`crate::get::get_answer`]).
 ///
 /// # Safety
 /// `session` must be a valid loaned session; `key_expr` must be a valid loaned
@@ -579,12 +580,6 @@ pub unsafe extern "C" fn z_liveliness_get(
         )
     }
 }
-
-/// One leg's reply callback, as the registry's walk mints it: the registry's own
-/// (`wz_capi_core::faces::ReplyCallback`), named here because this crate takes the port only with
-/// some of its features.
-#[cfg(feature = "liveliness-get")]
-type LegCallback = Box<dyn FnMut(&wz_runtime_tokio::reply_sink::ReplyRef<'_>) + Send>;
 
 /// The body of [`z_liveliness_get`], for a get that may be limited to some links. `links` is the
 /// restriction the get stated or the code its refusal answers; the closure and the options'
@@ -631,23 +626,6 @@ pub(crate) unsafe fn liveliness_get_on(
         if wz_runtime_tokio::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return crate::result::Z_EINVAL;
         }
-        // A build without `router-node` holds the registry alone, and the match has the one arm.
-        #[cfg_attr(
-            not(feature = "router-node"),
-            allow(clippy::infallible_destructuring_match)
-        )]
-        let state = match held {
-            crate::session::SessionHandle::Registry(state) => state,
-            #[cfg(feature = "router-node")]
-            crate::session::SessionHandle::Node(node) => {
-                // The node answers from its own tables, which read no restriction of links: it
-                // does not carry a get that states one, and asks nothing.
-                if links.is_restricted() {
-                    return Z_EUNAVAILABLE;
-                }
-                return liveliness_get_on_node(node, &ke, closure, token);
-            }
-        };
         // A NULL options pointer is upstream's "defaults", not an error.
         let timeout_ms = if options.is_null() {
             0
@@ -658,85 +636,29 @@ pub(crate) unsafe fn liveliness_get_on(
         // SATURATE rather than wrap: a wrapped huge timeout becomes a tiny one
         // and expires the snapshot immediately.
         let timeout_ms = timeout_ms.min(u32::MAX as u64) as u32;
-
-        // A liveliness reply's keyexpr is the TOKEN's, which intersects the
-        // interest by construction; the gate is carried anyway so this plane
-        // uses the same admission rule as `z_get` rather than a second one.
-        let gate = std::sync::Arc::new(crate::get::ReplyGate {
-            query_keyexpr: ke.clone(),
-            anyke: false,
-        });
-
-        // R2949 — registered BEFORE the first face is issued, as for `z_get`
-        // (`crate::get::issue_get`); a token whose cancel has started fails the
-        // snapshot with `Z_EGENERIC`, upstream's answer to the same refusal.
-        let fan = match crate::get::register_on(token.as_ref()) {
-            Ok(fan) => fan,
-            Err(refusal) => return refusal,
+        let ask = wz_capi_port::GetAsk {
+            keyexpr: &ke,
+            wire: &wz_capi_port::WireKey::literal(),
+            of: wz_capi_port::GetOf::Tokens {
+                timeout_ms,
+                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+            },
         };
-
-        // Each leg owns its share of the closure, the gate and the fan (the get's registration on
-        // its token), and its drop is that leg's end, which covers a real final, a timeout sweep
-        // and a face death alike.
-        let mut leg = || -> LegCallback {
-            let per_leg = crate::get::LegReply {
-                closure: closure.clone(),
-                gate: gate.clone(),
-                _fan: fan.clone(),
-            };
-            Box::new(move |view: &wz_runtime_tokio::reply_sink::ReplyRef<'_>| {
-                per_leg.fire(view);
-            })
+        let token = token.map(wz_capi_port::cancellation::TokenRef::shared);
+        let callback = crate::get::reply_callback(closure);
+        // A node answers from its own tables, which read no restriction of links: the engine
+        // refuses a get that states one, and asks nothing.
+        let issued = match held {
+            crate::session::SessionHandle::Registry(state) => {
+                SessionEngine::get_on_link_set(&*state.shared, ask, links, token, callback)
+            }
+            #[cfg(feature = "router-node")]
+            crate::session::SessionHandle::Node(node) => {
+                SessionEngine::get_on_link_set(&**node, ask, links, token, callback)
+            }
         };
-        state.shared.liveliness_get_on_links(
-            &ke,
-            timeout_ms,
-            wz_session_core::reply_sink::DeadlineTold::Reply,
-            links,
-            fan.as_deref(),
-            &mut leg,
-        );
-        // `closure` is the C thread's own clone, held across the walk; it goes before the
-        // fan for the reason `crate::get::issue_get` gives.
-        drop(closure);
-        drop(fan);
-        crate::result::Z_OK
+        crate::get::get_answer(issued)
     })
-}
-
-/// A liveliness get as the session of a node: the node's own face knows the tokens alive, its own
-/// among them, and answers the snapshot itself with one reply for each key that meets `keyexpr`.
-/// The snapshot is complete when this returns, and the C closure's `drop(context)` runs as the
-/// last reference to it is let go.
-///
-/// The snapshot is taken on the face's thread and handed over before this returns, so there is no
-/// leg a token could stop; one whose cancel has already started fails the get with `Z_EGENERIC`,
-/// as it does a registry's, and one that is live is registered for the snapshot's length.
-#[cfg(all(feature = "router-node", feature = "liveliness-get"))]
-fn liveliness_get_on_node(
-    node: &wz_capi_core::drive::RouterState,
-    keyexpr: &str,
-    closure: Arc<crate::get::CReplyClosure>,
-    token: Option<crate::get::CancelToken>,
-) -> ZResult {
-    let _registration = match crate::get::register_on(token.as_ref()) {
-        Ok(fan) => fan,
-        Err(refusal) => return refusal,
-    };
-    let gate = crate::get::ReplyGate {
-        query_keyexpr: keyexpr.to_owned(),
-        anyke: false,
-    };
-    for alive in node.liveliness().alive(keyexpr) {
-        let reply = wz_session_core::reply_sink::ReplyRef::new(
-            0,
-            &alive,
-            wz_runtime_tokio::reply_sink::ReplyKind::Put,
-            &[],
-        );
-        crate::get::fire_reply(&closure, &gate, &reply);
-    }
-    Z_OK
 }
 
 #[cfg(test)]

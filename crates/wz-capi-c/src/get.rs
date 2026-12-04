@@ -20,12 +20,13 @@
 //! the NEXT face's query is issued would otherwise take the refcount to zero and
 //! complete the get while it was still being issued.
 //!
-//! ## Replies are admitted by the `reply ⊆ query` gate on RECEIVE too
+//! ## Replies are admitted by the get's own row
 //!
 //! A foreign peer is free to answer under a key the query does not cover, and
 //! upstream drops such a reply BEFORE building it — the callback never sees it.
-//! The gate is `crate::reply_keyexpr::reply_keyexpr_is_covered`, the same SSOT the
-//! responder side enforces, so the two halves cannot drift apart.
+//! The engine's row of the get judges each reply by the acceptance it reads off
+//! the query's selector (`ReplyAcceptance::for_query`, `_anyke` among it), the
+//! registry's and a node's alike, so the door judges none again.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::Arc;
@@ -49,9 +50,10 @@ use crate::sample::{sample_kind_of, SampleMarshal};
 use crate::session::{session_handle, SessionHandle};
 use crate::statement::QueryStatement;
 
-use wz_capi_core::cancellation::{register_fan, CancellableFan, CancellationToken};
-use wz_capi_core::faces::SharedSession;
+use wz_capi_core::cancellation::CancellationToken;
+use wz_capi_port::cancellation::TokenRef;
 use wz_capi_port::lodge::Strong;
+use wz_capi_port::{Refusal, ReplyCallback, SessionEngine};
 
 /// The Rust-side wrapper a get's per-face reply callbacks share.
 pub(crate) type CReplyClosure = FfiClosure<z_closure_reply_callback_t>;
@@ -484,28 +486,11 @@ pub(crate) unsafe fn escape_reply(src: *const z_loaned_reply_t) -> Handle {
     Box::into_raw(boxed) as Handle
 }
 
-/// The admission gate one get applies to every inbound reply.
-pub(crate) struct ReplyGate {
-    /// The keyexpr the get asked under.
-    pub(crate) query_keyexpr: String,
-    /// Whether the selector waives the coverage check.
-    pub(crate) anyke: bool,
-}
-
-/// Fire the C reply callback for one inbound reply on one face.
-pub(crate) fn fire_reply(closure: &CReplyClosure, gate: &ReplyGate, view: &ReplyRef<'_>) {
+/// Fire the C reply callback for one reply the get's row admitted.
+pub(crate) fn fire_reply(closure: &CReplyClosure, view: &ReplyRef<'_>) {
     let Some(call) = closure.callback() else {
         return;
     };
-    // Dropped BEFORE the marshal is built — upstream's callback never sees a
-    // reply the query does not accept.
-    if !crate::reply_keyexpr::reply_keyexpr_is_covered(
-        &gate.query_keyexpr,
-        view.keyexpr,
-        gate.anyke,
-    ) {
-        return;
-    }
     let mut marshal = ReplyMarshal::new(view);
     // Bind AFTER the move out of `new` — final address only here.
     marshal.bind();
@@ -1053,115 +1038,108 @@ pub unsafe extern "C" fn z_reply_drop(this_: *mut z_moved_reply_t) {
 
 // --- z_get ------------------------------------------------------------------
 
-/// Issue one get on an already-resolved registry, fanned across every face.
+/// Issue one get through the engine's one get ([`wz_capi_port::SessionEngine::get`]), a
+/// registry's or a node's: the registry fans it across every face and, where its destination
+/// admits it, the session's own queryables; a node asks it by its own face, which routes it. Each
+/// leg holds a count of the get's one callback.
 ///
 /// Shared with [`crate::querier`], which differs only in where the keyexpr and
-/// options come from. Duplicating this would put the receive-side [`ReplyGate`]
-/// in two places, and the gate must agree with what was transmitted or a reply
-/// is silently dropped.
+/// options come from.
+///
+/// The token is the engine's to register, before any leg is asked, as upstream registers a
+/// query's cancellation before it sends it; a token whose cancel has started refuses the get,
+/// which upstream fails with "Query was cancelled" (`zenoh/src/api/session.rs` @
+/// `bail!("Query was cancelled")`), `Z_EGENERIC` in zenoh-c. A refused get lets its callback go
+/// within the call, so the C `drop(context)` still reports it over; one that reached nobody is
+/// over the same way, with `Z_OK`.
 pub(crate) fn issue_get(
-    shared: &Arc<SharedSession>,
+    engine: &impl SessionEngine,
     keyexpr: String,
     parameters: Option<Vec<u8>>,
     opts: QueryOptions,
     value: crate::bytes::ValueChunk,
-    closure: Arc<CReplyClosure>,
+    callback: ReplyCallback,
     token: Option<CancelToken>,
 ) -> ZResult {
-    // R2949 — the cancellation is registered BEFORE any leg is issued, which is
-    // upstream's ordering (`register_query_cancellation` runs before the query
-    // is sent). A token whose cancel has already started refuses the
-    // registration, and upstream then fails the get with "Query was cancelled"
-    // (`zenoh/src/api/session.rs` @ `bail!("Query was cancelled")`), which
-    // zenoh-c reports as `Z_EGENERIC`. `closure` drops on that return, so the C
-    // `drop(context)` still reports the get over.
-    let fan = match register_on(token.as_ref()) {
-        Ok(fan) => fan,
-        Err(refusal) => return refusal,
-    };
-    let anyke = parameters
-        .as_deref()
-        .is_some_and(crate::reply_keyexpr::parameters_has_anyke);
-    let gate = Arc::new(ReplyGate {
-        query_keyexpr: keyexpr.clone(),
-        anyke,
-    });
     let opts = match parameters {
         Some(params) if !params.is_empty() => opts.with_parameters(params),
         _ => opts,
     };
-
-    // R311y554 / R311y557 — the same two-legs-are-disjoint split as the fan-out
-    // publish: each face takes `Remote` and only `Remote`, and the LOCAL leg is
-    // issued exactly once, on the session-scope plane, whether or not a face
-    // exists. The split is `SharedSession::fan_query`'s, shared with the pico ABI.
-    //
-    // The C thread's own clone, held across the whole fan — see the module doc
-    // for why a face that finalises early must not be able to complete the get
-    // while later faces are still being issued.
-    let guard = closure.clone();
-    shared.fan_query(
-        opts.allowed_destination,
-        wz_capi_core::faces::QueryReach::of(&opts),
-        fan.as_deref(),
-        |query| {
-            let leg = LegReply {
-                closure: closure.clone(),
-                gate: gate.clone(),
-                _fan: fan.clone(),
-            };
-            // Only `on_reply` carries the `Arc`. Completion is signalled by the
-            // pending entry's sink being DROPPED, which covers a real final, a
-            // timeout sweep and a face death alike — whereas a counter
-            // incremented in `on_final` would never be reached by the face-death
-            // path. An issue error (a face mid-teardown) is swallowed, matching
-            // the fan-out publish's best-effort discipline; its clone was already
-            // dropped with the rolled-back sink.
-            query_leg(
-                query,
-                &keyexpr,
-                opts.clone(),
-                &value,
-                move |view: &ReplyRef<'_>| leg.fire(view),
-            )
-            .ok()
-            .map(|handle| handle.rid())
-        },
-    );
-    drop(guard);
-    // After `guard`, explicitly: locals drop in REVERSE declaration order, so
-    // left implicit the fan, which is the registration, would go first and a
-    // concurrent `cancel` could return before a zero-leg get's C
-    // `drop(context)` had run.
-    drop(fan);
-    Z_OK
+    #[cfg(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    if let Some(buffer) = value {
+        return issue_shm_get(engine, &keyexpr, opts, buffer, callback, token);
+    }
+    #[cfg(not(all(
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api")
+    )))]
+    if let Some(never) = value {
+        match never {}
+    }
+    let ask = wz_capi_port::GetAsk {
+        keyexpr: &keyexpr,
+        wire: &wz_capi_port::WireKey::literal(),
+        of: wz_capi_port::GetOf::Query(&opts),
+    };
+    let issued = engine.get(ask, token.map(TokenRef::shared), callback);
+    get_answer(issued)
 }
 
-/// Issue one leg of a get: the ordinary query, or the query whose VALUE is sent from a buffer
-/// of shared memory (R3059, and the session's copy of a large value), which the leg sends as a
-/// descriptor where its face negotiated shared memory and as the buffer's bytes everywhere
-/// else, the local leg included. The one place a get decides which of the two it is, so the
-/// legs cannot decide it differently.
-fn query_leg(
-    leg: wz_capi_core::faces::QueryLeg<'_>,
+/// The get's one callback, made of its C closure: each reply the get's row admitted is handed to
+/// the C function through [`fire_reply`], and the engine's letting go of it, the get's end, runs
+/// the closure's `drop(context)`.
+pub(crate) fn reply_callback(closure: Arc<CReplyClosure>) -> ReplyCallback {
+    ReplyCallback::shared(move |view: &ReplyRef<'_>| fire_reply(&closure, view))
+}
+
+/// The code a get answers for what the engine made of it: `Z_OK` for a get it took, a zero-leg
+/// one among them; for a refusal, upstream's code for the same cause. A query the codec cannot
+/// build is `Z_EINVAL`. A token whose cancel had
+/// started is "Query was cancelled", `Z_EGENERIC`; a closed session is `Z_ESESSION_CLOSED`, as
+/// upstream's query on a session whose primitives are gone fails
+/// (`zenoh/src/api/session.rs` @ `let primitives = state.primitives()?;`); a session with no room
+/// for the get, or none for its registration on its token, or that does not carry what the get
+/// states, is `Z_EUNAVAILABLE`; anything else is `Z_EGENERIC`.
+pub(crate) fn get_answer(issued: Result<usize, Refusal>) -> ZResult {
+    match issued {
+        Ok(_) => Z_OK,
+        Err(Refusal::Closed) => crate::result::Z_ESESSION_CLOSED,
+        Err(Refusal::ExceedsCapacity) => Z_EINVAL,
+        Err(Refusal::TableFull | Refusal::NoRoom | Refusal::NotHonoured(_) | Refusal::NotBuilt) => {
+            Z_EUNAVAILABLE
+        }
+        Err(_) => crate::result::Z_EGENERIC,
+    }
+}
+
+/// The get of a query whose value is a chunk of shared memory, through the engine's get of one
+/// ([`wz_capi_port::SessionEngine::get_shm_on_wire`]): a face that negotiated shared memory is
+/// sent the chunk's descriptor and every other leg its bytes, the local leg included, the token
+/// and the answer as [`issue_get`]'s.
+#[cfg(all(
+    feature = "zenoh-c-shared-memory",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+fn issue_shm_get(
+    engine: &impl SessionEngine,
     keyexpr: &str,
     opts: QueryOptions,
-    value: &crate::bytes::ValueChunk,
-    on_reply: impl FnMut(&ReplyRef<'_>) + Send + 'static,
-) -> Result<wz_runtime_tokio::reply::ReplyHandle, wz_runtime_tokio::session::QueryAliasError> {
-    match value {
-        None => leg.query(keyexpr, opts, on_reply),
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        Some(buffer) => leg.query_shm(keyexpr, opts, buffer, on_reply),
-        #[cfg(not(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        )))]
-        Some(never) => match *never {},
-    }
+    value: wz_session_core::extshm::ShmSendHandle,
+    callback: ReplyCallback,
+    token: Option<CancelToken>,
+) -> ZResult {
+    let issued = engine.get_shm_on_wire(
+        keyexpr,
+        &wz_capi_port::WireKey::literal(),
+        &opts,
+        value,
+        token.map(TokenRef::shared),
+        callback,
+    );
+    get_answer(issued)
 }
 
 /// The options and the value buffer of a get once its session has decided whether to copy the
@@ -1191,45 +1169,6 @@ pub(crate) fn with_promoted_value(
 
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
-
-/// A get's registration on `token`, made before any of its legs is issued: none without a token,
-/// the fan its legs share with one. A token whose cancel has started fails the get with
-/// `Z_EGENERIC`, upstream's "Query was cancelled", and a heap with no room for the fan with
-/// `Z_EUNAVAILABLE`.
-pub(crate) fn register_on(
-    token: Option<&CancelToken>,
-) -> Result<Option<Strong<CancellableFan>>, ZResult> {
-    let Some(token) = token else {
-        return Ok(None);
-    };
-    match register_fan(token) {
-        Ok(Some(fan)) => Ok(Some(fan)),
-        Ok(None) => Err(crate::result::Z_EGENERIC),
-        Err(_) => Err(Z_EUNAVAILABLE),
-    }
-}
-
-/// R2949 — what one leg's reply callback owns: the C closure, the reply gate,
-/// and the get's fan, which is its registration on its token, dropped in that
-/// order (fields drop in declaration order, so a `cancel` waiting on the fan
-/// cannot return while this leg's share of the C `drop(context)` is pending).
-///
-/// ⚠ The callback must name the WHOLE struct, which [`Self::fire`] taking
-/// `&self` guarantees. A closure writing `leg.closure` and `leg.gate` captures
-/// only those two fields (Rust 2021 disjoint capture) and drops the
-/// registration at once — the defect the pico ABI's differential test measured
-/// when this shape was first built there.
-pub(crate) struct LegReply {
-    pub(crate) closure: Arc<CReplyClosure>,
-    pub(crate) gate: Arc<ReplyGate>,
-    pub(crate) _fan: Option<Strong<CancellableFan>>,
-}
-
-impl LegReply {
-    pub(crate) fn fire(&self, view: &ReplyRef<'_>) {
-        fire_reply(&self.closure, &self.gate, view);
-    }
-}
 
 /// Turn a `z_get_options_t` into wz [`QueryOptions`].
 ///
@@ -1516,7 +1455,8 @@ pub(crate) unsafe fn get_with_selector(
                         bytes,
                     )
                 });
-                return issue_get_on_node(node, ke, params, opts, value, closure, token);
+                let callback = reply_callback(closure);
+                return issue_get(&**node, ke, params, opts, value, callback, token);
             }
         };
         let opts = stated.apply(opts);
@@ -1533,82 +1473,37 @@ pub(crate) unsafe fn get_with_selector(
                 bytes,
             )
         });
-        issue_get(&state.shared, ke, params, opts, value, closure, token)
+        let callback = reply_callback(closure);
+        issue_get(&*state.shared, ke, params, opts, value, callback, token)
     })
-}
-
-/// Issue one get as the session of a node: the node routes it to the queryables of every face
-/// that holds one on the key and to its own, and hands each reply to the callback of the leg.
-///
-/// The get is over, and the C closure's `drop(context)` runs, when the node lets go of the
-/// callback it was handed: at the end of the query, at its timeout, when the node closes, or when
-/// the token the get was made with is cancelled, which ends the one query the node holds for it
-/// (`RouterState::cancel_get`). The token is registered before the query is asked, as a
-/// registry's is, and a token whose cancel has started fails the get with `Z_EGENERIC`.
-#[cfg(feature = "router-node")]
-pub(crate) fn issue_get_on_node(
-    node: &Arc<wz_capi_core::drive::RouterState>,
-    keyexpr: String,
-    parameters: Option<Vec<u8>>,
-    opts: QueryOptions,
-    value: crate::bytes::ValueChunk,
-    closure: Arc<CReplyClosure>,
-    token: Option<CancelToken>,
-) -> ZResult {
-    let fan = match register_on(token.as_ref()) {
-        Ok(fan) => fan,
-        Err(refusal) => return refusal,
-    };
-    let anyke = parameters
-        .as_deref()
-        .is_some_and(crate::reply_keyexpr::parameters_has_anyke);
-    let gate = Arc::new(ReplyGate {
-        query_keyexpr: keyexpr.clone(),
-        anyke,
-    });
-    let opts = match parameters {
-        Some(params) if !params.is_empty() => opts.with_parameters(params),
-        _ => opts,
-    };
-    let leg = LegReply {
-        closure,
-        gate,
-        _fan: fan.clone(),
-    };
-    let on_reply = Box::new(move |view: &ReplyRef<'_>| leg.fire(view));
-    // A value sent from shared memory goes as the buffer: its descriptor to a face that
-    // negotiated shared memory, its bytes to any other, as a registry's get sends it
-    // (`query_leg`).
-    let asked = match value {
-        None => node.get_numbered(&keyexpr, &opts, None, on_reply, Box::new(|| {})),
-        #[cfg(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
-        Some(buffer) => {
-            node.get_numbered_shm(&keyexpr, &opts, buffer, None, on_reply, Box::new(|| {}))
-        }
-        #[cfg(not(all(
-            feature = "zenoh-c-shared-memory",
-            not(feature = "zenoh-c-no-unstable-api")
-        )))]
-        Some(never) => match never {},
-    };
-    let Ok(id) = asked else {
-        return Z_EINVAL;
-    };
-    // The cancellation names the query by the id it was asked under. A token cancelled while
-    // the query was being asked ends it here.
-    if let Some(fan) = &fan {
-        let node = Arc::clone(node);
-        wz_capi_core::fan_undo::record(fan, Box::new(move || node.cancel_get(id)));
-    }
-    Z_OK
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A get the engine took answers `Z_OK`, one that reached nobody among them; each refusal
+    /// answers upstream's code for its cause: a token cancelled before the call
+    /// `Z_EGENERIC`, a closed session `Z_ESESSION_CLOSED`, no room or a call the engine does not
+    /// carry `Z_EUNAVAILABLE`. Turned red by a refusal answered `Z_OK`, or one answered another
+    /// cause's code (`get_answer`).
+    #[test]
+    fn a_gets_answer_is_upstreams_code_for_what_the_engine_made_of_it() {
+        use crate::result::{Z_EGENERIC, Z_EINVAL, Z_ESESSION_CLOSED};
+        assert_eq!(get_answer(Ok(0)), Z_OK, "a get that reached nobody is over");
+        assert_eq!(get_answer(Ok(3)), Z_OK);
+        assert_eq!(get_answer(Err(Refusal::Cancelled)), Z_EGENERIC);
+        assert_eq!(get_answer(Err(Refusal::Closed)), Z_ESESSION_CLOSED);
+        for refused in [Refusal::TableFull, Refusal::NoRoom, Refusal::NotBuilt] {
+            assert_eq!(get_answer(Err(refused)), Z_EUNAVAILABLE, "{refused:?}");
+        }
+        assert_eq!(
+            get_answer(Err(Refusal::ExceedsCapacity)),
+            Z_EINVAL,
+            "no query to build"
+        );
+        assert_eq!(get_answer(Err(Refusal::GroupsPastBound)), Z_EGENERIC);
+    }
 
     /// R3059 -- a query's value that is a chunk of shared memory stays a chunk: the options
     /// carry no bytes for it and the chunk rides beside them, so the fan-out can send its

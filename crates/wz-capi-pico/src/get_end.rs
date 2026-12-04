@@ -75,7 +75,7 @@ pub const ZEXT_GET_CLOSED: zext_get_end_t = 3;
 #[cfg(feature = "get-options")]
 pub const ZEXT_GET_REFUSED: zext_get_end_t = 4;
 
-/// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_door_told`):
+/// What a wz door adds to its upstream twin's one body of a get (`crate::get::get_family`):
 /// where the get's end is told (`get-options`), and a refusal of the door's own read before the get
 /// is asked. Nothing in a build without `zext_get`, where every door is a twin.
 #[derive(Clone, Copy)]
@@ -491,7 +491,7 @@ pub unsafe extern "C" fn zext_get(
         };
         let links = links_of(zs, read.as_ref());
         told_door(callback, ended, refused, |door| {
-            crate::get::get_door_told(
+            crate::get::get_family(
                 crate::get::GetFrom::Session {
                     zs,
                     keyexpr,
@@ -597,7 +597,7 @@ pub unsafe extern "C" fn zext_liveliness_get(
             }
         };
         told_door(callback, ended, refused, |door| {
-            crate::get::get_door_told(
+            crate::get::get_family(
                 crate::get::GetFrom::Liveliness {
                     zs,
                     keyexpr,
