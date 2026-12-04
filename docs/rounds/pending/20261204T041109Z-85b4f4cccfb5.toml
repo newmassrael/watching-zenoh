@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Fill an identity slot once across threads. Under host-lock the slot was Sync while its fill checked and set a OnceCell in two steps, so two threads filling at once could both make an identity. A fill now claims the slot atomically before it makes the identity and gives the claim back when the make fails; each form states its own reason for Sync.
+'''
+changes = '''
+- tls-mbedtls: an identity slot is claimed atomically before its fill
+'''
+verification = '''
+On main, the two slot tests ran by name with vendored and host-lock and passed (ran 2): a refused second fill, and two threads racing to fill one slot. Every other lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
