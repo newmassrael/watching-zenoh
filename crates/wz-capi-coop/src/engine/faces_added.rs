@@ -501,7 +501,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             core.dial_named(
                 named,
                 |core, at| self.make_row(core, at),
-                |at| self.direct.hold_face(at, true),
+                |at| self.hold_dialled(at),
             )
         }
     }
@@ -516,8 +516,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         };
         live.0.dial_besides(
             |core, at| self.make_row(core, at),
-            |at| self.direct.hold_face(at, true),
+            |at| self.hold_dialled(at),
         );
+    }
+
+    /// Have the read turn the face at `at`, whose dial was just begun under the session's lock,
+    /// from its next turn on, its life looked at once: the dial holds the session's lock and not
+    /// the face's read slot, so only a look notes when the dial is next asked and given up, and
+    /// a look comes only when the life's entry is armed (`Self::arm_life`).
+    fn hold_dialled(&self, at: usize) {
+        self.direct.hold_face(at, true);
+        if let Some(face) = self.direct.get(at) {
+            self.arm_life(face, 0);
+        }
     }
 
     /// Whether the session would refuse a face now for holding as many as `max_faces` admits

@@ -63,7 +63,7 @@
 
 use alloc::sync::Arc;
 
-use wz_capi_port::{QueryHolder, QueryableSink, SessionEngine};
+use wz_capi_port::{QueryRow, QueryableSink, SessionEngine};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::face::FaceSnapshot;
 use wz_session_core::keyexpr_match::keyexpr_intersects_text;
@@ -177,11 +177,9 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
             session: crate::session::EngineHold::downgrade(engine_held(handle)),
             identity,
         });
-        let sink = QueryableSink::shared(
-            move |query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
-                answerer.answer(query, out)
-            },
-        );
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+            answerer.answer(query, row)
+        });
         let pico = match PlainQueryable::declare(
             PicoSession::of(handle),
             &key,
@@ -220,18 +218,22 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
 fn declare_snapshot(handle: &PicoSessionHandle, zid: &str) -> Result<PlainQueryable, ZResult> {
     let key = wz_session_core::wz_root::snapshot_key(zid);
     let declared = key.clone();
-    let sink = QueryableSink::shared(
-        move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut, _face: &dyn QueryHolder| {
-            // The queryable is declared on this one key, so every query it is handed reaches it.
-            if let Some(body) = crate::snapshot::latest_json() {
-                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                    &key,
-                    body.as_bytes(),
-                    Some((&EncodingHint::APPLICATION_JSON).into()),
-                ));
-            }
-        },
-    );
+    // Weak, as the admin space's own queryable holds its session.
+    let session = crate::session::EngineHold::downgrade(engine_held(handle));
+    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        // A session that is gone answers nothing, and nothing before the first snapshot.
+        let (Some(engine), Some(body)) = (session.upgrade(), crate::snapshot::latest_json()) else {
+            return;
+        };
+        // The queryable is declared on this one key, so every query it is handed reaches it.
+        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+                &key,
+                body.as_bytes(),
+                Some((&EncodingHint::APPLICATION_JSON).into()),
+            ));
+        });
+    });
     PlainQueryable::declare(
         PicoSession::of(handle),
         &declared,
@@ -304,7 +306,8 @@ struct Answerer {
 }
 
 impl Answerer {
-    fn answer(&self, query: &QueryRef<'_>, out: &mut dyn ReplyOut) {
+    /// Answer `query`, whose call's row is `row`, with every document it asks for.
+    fn answer(&self, query: &QueryRef<'_>, row: QueryRow) {
         // A session that is gone answers nothing, as pico drops the query of a
         // closed session.
         let Some(engine) = self.session.upgrade() else {
@@ -316,15 +319,23 @@ impl Answerer {
             .into_iter()
             .filter(|face| !face.is_multicast)
             .collect();
-        for (key, body) in replies(&self.identity, &faces, query.keyexpr) {
-            // Every key intersects the query, so a refusal is a full reply
-            // stage, which pico logs and moves past to the next reply.
-            let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
-                &key,
-                body.as_bytes(),
-                Some((&EncodingHint::APPLICATION_JSON).into()),
-            ));
-        }
+        let replies = replies(&self.identity, &faces, query.keyexpr);
+        let _ = SessionEngine::answer_query(&*engine, row, query.keyexpr, &mut |out| {
+            write_replies(out, &replies);
+        });
+    }
+}
+
+/// Write each `(key, document)` of `replies` into `out`, in order.
+fn write_replies(out: &mut dyn ReplyOut, replies: &[(String, String)]) {
+    for (key, body) in replies {
+        // Every key intersects the query, so a refusal is a full reply
+        // stage, which pico logs and moves past to the next reply.
+        let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed_encoded(
+            key,
+            body.as_bytes(),
+            Some((&EncodingHint::APPLICATION_JSON).into()),
+        ));
     }
 }
 

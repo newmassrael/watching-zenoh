@@ -86,7 +86,7 @@ impl<X: RecordActions> QueryFace for RecordsLent<'_, X> {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> {
-    /// The hand-off of a lent Request (`DirectSink::hand_request`) for one the lent form does not
+    /// The hand-off of a lent Request (`DirectSink::request`) for one the lent form does not
     /// represent: its owned projection, read under `held`, handed as a lent one is. Out of line, so the lent walk's frame does not hold the projection's.
     #[inline(never)]
     pub(super) fn hand_projected_query(
@@ -204,7 +204,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| loop {
             // Pinned in the table's order, and taken in it.
-            let mut drained = false;
             while let Some(call) = calls.take() {
                 let record = query.record();
                 #[cfg(feature = "link-peer")]
@@ -215,10 +214,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 self.run_queryable(&call, &record, generation);
                 #[cfg(test)]
                 self.takes.pinned_queries.fetch_add(1, Ordering::Relaxed);
-                drained |= call.end();
-            }
-            if drained {
-                self.let_go_of_drained_rows(DeclaredTable::Queryables);
+                // A row undeclared while this call ran is let go of as its last call ends.
+                self.entity_call_ended(call.end());
             }
             if whole {
                 break;
