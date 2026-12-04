@@ -75,7 +75,7 @@ use crate::reply_stage::ReplyStaging;
 use crate::response_sink::{DeclareReplySink, LivelinessGetPrune, ResponseSink};
 #[cfg(feature = "alloc")]
 use crate::session_tables::TableRows;
-use crate::session_tables::{RowCallbacks, SessionTables};
+use crate::session_tables::{Presence, RowCallbacks, SessionTables};
 use crate::sink::{SampleDelivery, SampleSink};
 #[cfg(all(feature = "alloc", feature = "switchboard"))]
 use crate::switchboard::{EventInjector, SwitchboardRegistry};
@@ -2210,13 +2210,30 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         // is ended as one no queryable answers (`QueryTables::queries_mut`).
         let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
+        // Tables that keep no stage (`Storage::PeerStages`) hand the plane stages of no rows,
+        // which refuse what they are handed.
+        let (mut no_replies, mut no_finals);
+        let replies = match <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
+            Some(replies) => replies,
+            None => {
+                no_replies = crate::reply_stage::ReplyStage::<T>::default();
+                &mut no_replies
+            }
+        };
+        let finals = match <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
+            Some(finals) => finals,
+            None => {
+                no_finals = crate::query_rows::FinalHolds::<T>::default();
+                &mut no_finals
+            }
+        };
         peers.queries.dispatch_record(
             &mut queryables,
             cx,
             record,
             spaces,
-            &mut peers.replies,
-            &mut peers.finals.of_link(crate::peer_tables::PEER_LINK, 0),
+            replies,
+            &mut finals.of_link(crate::peer_tables::PEER_LINK, 0),
         );
     }
 
@@ -2233,14 +2250,19 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) {
         let (own, mut queryables) = self.tables.queries_mut();
         let spaces = peers.subscribers.mapping_spaces_over(own);
-        peers.queries.dispatch_record(
-            &mut queryables,
-            cx,
-            record,
-            spaces,
-            &mut peers.replies,
-            finals,
-        );
+        // Tables that keep no stage of replies (`Storage::PeerStages`) hand the plane one of no
+        // rows, which refuses what it is handed.
+        let mut no_replies;
+        let replies = match <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
+            Some(replies) => replies,
+            None => {
+                no_replies = crate::reply_stage::ReplyStage::<T>::default();
+                &mut no_replies
+            }
+        };
+        peers
+            .queries
+            .dispatch_record(&mut queryables, cx, record, spaces, replies, finals);
     }
 
     /// The planes of a Declare lent where its frame lies, in the order the planes of an event take
@@ -2410,7 +2432,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
     ) where
         S: ResponseSink + DeclareReplySink + LivelinessGetPrune,
     {
-        if peers.finals.is_empty() && !stages_replies(peers, requesters) {
+        let owes_finals = <T::PeerStages as Presence>::get(&peers.finals)
+            .is_some_and(|finals| !finals.is_empty());
+        if !owes_finals && !stages_replies(peers, requesters) {
             return;
         }
         // One burst: the replies and the `Final` that ends them leave as one frame, where each
@@ -2668,9 +2692,9 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         sink: &S,
     ) {
         #[cfg(feature = "query-queryable")]
-        peers
-            .replies
-            .drain_parts(|parts| sink.send_reply_parts(parts));
+        if let Some(replies) = <T::PeerStages as Presence>::get_mut(&mut peers.replies) {
+            replies.drain_parts(|parts| sink.send_reply_parts(parts));
+        }
         #[cfg(not(feature = "query-queryable"))]
         let _ = (peers, sink);
     }
@@ -2683,15 +2707,15 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         sink: &S,
     ) {
         #[cfg(all(feature = "query-queryable", feature = "codec-response-final"))]
-        peers
-            .finals
-            .end_owed(crate::peer_tables::PEER_LINK, |rid, qos| {
+        if let Some(finals) = <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
+            finals.end_owed(crate::peer_tables::PEER_LINK, |rid, qos| {
                 sink.send_response_final(rid, qos)
             });
+        }
         #[cfg(all(feature = "query-queryable", not(feature = "codec-response-final")))]
-        peers
-            .finals
-            .end_owed(crate::peer_tables::PEER_LINK, |_, _| ());
+        if let Some(finals) = <T::PeerStages as Presence>::get_mut(&mut peers.finals) {
+            finals.end_owed(crate::peer_tables::PEER_LINK, |_, _| ());
+        }
         #[cfg(not(all(feature = "query-queryable", feature = "codec-response-final")))]
         let _ = (peers, sink);
     }
@@ -2819,7 +2843,8 @@ fn stages_replies<Q: RequesterTables, T: Storage>(peers: &PeerTables<T>, request
     let mut staged = false;
     #[cfg(feature = "query-queryable")]
     {
-        staged |= !peers.replies.is_empty();
+        staged |= <T::PeerStages as Presence>::get(&peers.replies)
+            .is_some_and(|replies| !replies.is_empty());
     }
     #[cfg(all(
         feature = "interest-answer",

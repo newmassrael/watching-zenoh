@@ -249,6 +249,14 @@ pub trait Storage: 'static {
     /// every key as a table at its limit refuses a row.
     type Keys: KeyMaker<Self::Key>;
 
+    /// Whether a peer's tables of this policy keep a stage of the replies the session's queryables
+    /// answer the peer with and of the Finals its queries owe
+    /// ([`PeerTables::replies`](crate::peer_tables::PeerTables::replies),
+    /// [`PeerTables::finals`](crate::peer_tables::PeerTables::finals)): every policy but the
+    /// region's, whose session answers its peer's queries into a stage of its own and owes their
+    /// Finals in the queryables' plane, so a face's tables there keep neither, in no byte.
+    type PeerStages: crate::session_tables::Presence;
+
     /// The integer a table of this policy addresses its own bytes with (a span
     /// into an arena). A policy that fixes its capacity in the type needs only as
     /// many bits as the capacity, and its rows are that much smaller; one that
@@ -841,6 +849,7 @@ impl Storage for Heap {
     type Key = String;
     type KeyLen = u32;
     type Keys = InlineKeys;
+    type PeerStages = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::GrowableIdMap<V>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Heap>;
@@ -886,6 +895,7 @@ impl Storage for Static {
     type Key = heapless::String<{ crate::caps::MAX_KEYEXPR_BYTES }>;
     type KeyLen = crate::caps::KeyLen;
     type Keys = InlineKeys;
+    type PeerStages = crate::session_tables::Present;
     type Offset = u16;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -935,6 +945,7 @@ impl Storage for Lent {
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
+    type PeerStages = crate::session_tables::Present;
     // A span of a lent table addresses rows of an arena a host session may size past 64 KiB.
     type Offset = u32;
     #[cfg(feature = "peer-row-pools")]
@@ -988,6 +999,7 @@ impl Storage for Region {
     type Key = crate::key_arena::KeyRef;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::key_arena::LentKeys;
+    type PeerStages = crate::session_tables::Absent;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::FixedIdMap<V, N>;
     type Pooled<T, const N: usize> = BoundedVec<T, N, Static>;
@@ -1102,6 +1114,7 @@ impl Storage for OnUse {
     type Key = crate::on_use::HeapKey;
     type KeyLen = crate::caps::KeyLen;
     type Keys = crate::on_use::BudgetKeys;
+    type PeerStages = crate::session_tables::Present;
     type Offset = u32;
     type Ids<V, const N: usize> = crate::id_map::CountedIdMap<V, N>;
     type Pooled<T, const N: usize> = crate::row_pool::CountedSeq<T, N>;
