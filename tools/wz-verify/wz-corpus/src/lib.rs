@@ -18,7 +18,8 @@
 //! The Python semantics a ported gate's output depends on live here too, once: `re` ([`pyre`]),
 //! `str`, `os.path`, `json.dumps` and `textwrap.wrap` ([`py`]), `argparse` over a declared table
 //! ([`argparse`]), a Python 3.12 parser ([`pytok`], [`pyparse`],
-//! [`ast`]), PyYAML's `safe_load` ([`yaml`]) and the shell reader of `lane_digest` ([`shell`]).
+//! [`ast`]), PyYAML's `safe_load` ([`yaml`]), the shell reader of `lane_digest` ([`shell`]) and
+//! `xml.etree.ElementTree` over expat ([`xml`]).
 
 pub mod argparse;
 pub mod ast;
@@ -35,6 +36,7 @@ pub mod shell;
 mod strip;
 mod syntax;
 mod tree;
+pub mod xml;
 pub mod yaml;
 
 pub use lines::LineIndex;
