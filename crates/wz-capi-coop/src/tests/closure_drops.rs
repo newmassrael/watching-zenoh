@@ -802,3 +802,59 @@ fn a_listener_gone_during_its_call_leaves_the_next_one_told_once() {
     assert_eq!(first_calls.load(Ordering::SeqCst), 1, "the first told once");
     assert_eq!(*told.lock().unwrap(), [true], "the second told once");
 }
+
+/// A declaration made once the close has begun is refused as on a closed session, its callback let
+/// go of with the refusal, though the close still waits for the read task to stop: a subscriber's
+/// callback on the read task waits until the close has begun on another thread, then declares. The
+/// CONTROL is the declaration made before the close, which stands. Turned red by a close that
+/// takes declarations until it marks the session closed.
+#[cfg(feature = "threads")]
+#[test]
+fn a_declaration_made_once_the_close_has_begun_is_refused_closed() {
+    use std::sync::mpsc;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let late = Counts::default();
+    let late_answer: Arc<Mutex<Option<Result<(), Refusal>>>> = Arc::new(Mutex::new(None));
+    let (entered_tx, entered) = mpsc::channel::<()>();
+    let sink = {
+        // Taken by the one call that declares, and let go of as that call returns.
+        let held = Mutex::new(Some(engine.clone()));
+        let late_sink = Mutex::new(Some(late.subscriber_sink()));
+        let late_answer = Arc::clone(&late_answer);
+        let entered_tx = Mutex::new(entered_tx);
+        SubscriberSink::shared(move |_sample: &dyn SampleView| {
+            let Some(engine) = held.lock().unwrap().take() else {
+                return;
+            };
+            let _ = entered_tx.lock().unwrap().send(());
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !engine.is_closing() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let sink = late_sink.lock().unwrap().take().expect("one late sink");
+            let answer = declare(&engine, "demo/closing/late", sink).map(|_| ());
+            *late_answer.lock().unwrap() = Some(answer);
+        })
+    };
+    declare(&engine, "demo/closing/**", sink).expect("CONTROL: declared before the close");
+    SessionDrive::start_read_task(&*engine).expect("the read task starts");
+    router.send(super::Command::Push("demo/closing/a", b"p"));
+    entered
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the callback is called on the read task");
+    SessionDrive::close(&*engine);
+    assert_eq!(
+        *late_answer.lock().unwrap(),
+        Some(Err(Refusal::Closed)),
+        "a declaration made once the close began is refused closed"
+    );
+    assert_eq!(
+        late.callbacks_dropped(),
+        1,
+        "its callback was let go of with the refusal"
+    );
+}

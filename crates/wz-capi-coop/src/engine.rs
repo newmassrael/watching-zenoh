@@ -2006,6 +2006,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// it, kept apart from the state so a declaration refuses a longer key without the lock.
     longest_key: wz_session_core::limit_binding::Quota,
     closed: AtomicBool,
+    /// Whether the program's close has begun: a declaration or a get made from then on is refused
+    /// as one on a closed session, while the close may still wait for the read task to stop
+    /// before it marks the session closed (`closed`), which ends what the session reads.
+    closing: AtomicBool,
     /// The ids of what the session holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     #[cfg(feature = "ticker")]
@@ -10445,6 +10449,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).zid).write(wire);
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -10552,6 +10557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 zid: _,
                 longest_key: _,
                 closed: _,
+                closing: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
@@ -10856,6 +10862,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             faces_up: self.links_up(),
             writes_not_sent: self.take_writes_not_sent(),
         })
+    }
+
+    /// Whether the program's close has begun ([`SessionDrive::close`]): what it refuses from
+    /// then on is refused as on a closed session.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     /// End the session where a move of its links ended it: a handle reads it closed from its row
@@ -14029,6 +14041,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // keep.
         mut unmade: Option<RowOrder<'_>>,
     ) -> Result<Declared<EntityRow>, Declined> {
+        // A close that has begun takes no new row, though the session is not marked closed until
+        // the read task has stopped: the order goes back with the refusal, before anything of the
+        // session is taken.
+        if self.is_closing() {
+            return Err(Declined::Closed);
+        }
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
@@ -14534,6 +14552,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
+        // As a declaration: a close that has begun asks nothing more, the callback let go of with
+        // the refusal.
+        if self.is_closing() {
+            return Err(Declined::Closed);
+        }
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
@@ -17492,6 +17515,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 
     fn close(&self) {
+        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
+        // still waits for.
+        self.closing.store(true, Ordering::Release);
         // A hold of the links' places this thread keeps goes first: the read task may wait on a
         // held place, and the close waits for the read task. A hold of another thread is that
         // thread's to let go of.
