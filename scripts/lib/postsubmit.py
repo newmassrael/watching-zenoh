@@ -29,6 +29,25 @@ landing that moved three lanes costs three runs.
     close    each lane's outcome at the tip, read from the store, written as the tip's record
              under `postsubmit/<tip>/`; a tip that has a record is not judged again unless asked.
     show     the newest record of a tip.
+    culprit  for a lane red at the tip, the landing that turned it red (below).
+
+## Finding the culprit
+
+A lane red at tip T is walked back along main's first parents, one landing a step (the queue
+merges each item, so a first parent is the tip before a landing), to the newest tip S whose digest
+for the lane holds a pass. Between S and T only the landings that moved the lane's digest can have
+turned it red (RFC 0001, 6.3): when one did, it is the culprit and nothing runs. When several did,
+they are bisected, the lane alone run at each midpoint and recorded like any other receipt (mode
+`bisect`), so a step whose digest was already judged is a lookup. The bisection assumes the lane
+stays red once a landing turned it red; RFC 0001, 6.3 says when that holds, and a later landing
+that touched the same inputs and repaired it would hide an earlier culprit.
+
+The finding becomes a round the way every round does, through `scripts/land.sh`'s append-round
+arguments: `culprit` writes the round's decision, verification and carry files under
+`postsubmit/repay/<lane>/<tip>/` of the store and prints the `land.sh` line that files them with
+the fix, whose changes file and impact ids are the fixer's. The verification file is the receipts
+that decided it, by address. Nothing is written into the tree: a red found after a landing is not
+the landing's, and the round that pays it is the fix's.
 
 Everything a run decides is a function of the receipts at each lane's digest, so a second run of
 the same tip, from any worktree of the clone, decides the same and runs nothing that was judged.
@@ -40,10 +59,11 @@ It moves no branch and reverts nothing: a red on main is a debt paid in a round 
 
 Usage:
     python3 scripts/lib/postsubmit.py plan --head <tip> [--ids-out <file>]
-    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit \\
+    python3 scripts/lib/postsubmit.py record --head <commit> --mode postsubmit|bisect \\
         --results <results.jsonl> --ids <ids> [--log <file>] [--started <time>]
-    python3 scripts/lib/postsubmit.py close --head <tip>
+    python3 scripts/lib/postsubmit.py close --head <tip> [--red-out <file>]
     python3 scripts/lib/postsubmit.py show --head <tip>
+    python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py --selftest
 """
 
@@ -62,12 +82,18 @@ REPO_ROOT = ledger.REPO_ROOT
 #: The tips' records and the kept logs, beside the lanes' directories of the store.
 TIPS_DIR = "postsubmit"
 LOGS_DIR = "logs"
-#: The mode a receipt of a tip's run carries.
-RECORD_MODES = ("postsubmit",)
+#: The mode a receipt carries: a tip's run, or one lane run on a landing between two tips.
+RECORD_MODES = ("postsubmit", "bisect")
 TIP_SCHEMA = 1
 #: Exit codes of `close` and `show`: every lane passed; a lane is red or unmeasured; usage or a
 #: store that cannot be read; the tip has no record (`show`).
 GREEN, RED, USAGE, NO_RECORD = 0, 1, 2, 4
+#: Exit codes of `culprit`: the culprit is named (0); a landing is to be judged first, its commit
+#: in `--next-out`; no culprit can be named from what the store and the history hold.
+NAMED, JUDGE, UNNAMED = 0, 5, 6
+REPAY_DIR = "repay"
+#: How many landings `culprit` walks back from the tip for the lane's last pass.
+DEPTH = 40
 #: The outcomes that make a tip red.
 NOT_GREEN = ("red", "unmeasured")
 
@@ -143,6 +169,56 @@ def tip_lines(record: dict) -> list[str]:
             continue
         out.append(f"  {str(lane.get('outcome')):10} {lane_id}  digest {str(lane.get('digest'))[:12]}")
     return out
+
+
+def bisect_step(candidates: list[str], verdicts: dict[str, str | None]) -> tuple[str, str]:
+    """The next step of the culprit search: ("judge", c) for the landing to run the lane at next,
+    or ("culprit", c). `candidates` are the landings after the last green tip that moved the lane's
+    digest, oldest first; the newest shares the red tip's digest, so it is red. `verdicts` holds
+    what the store says at each one's digest (None: no verdict there yet)."""
+    if not candidates:
+        raise ValueError("no landing moved the lane's digest, so none can have turned it red")
+    lo, hi = -1, len(candidates) - 1
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        verdict = verdicts.get(candidates[mid])
+        if verdict is None:
+            return ("judge", candidates[mid])
+        if verdict == "pass":
+            lo = mid
+        else:
+            hi = mid
+    return ("culprit", candidates[hi])
+
+
+def repay_texts(lane_id: str, tip: str, good: str, landings: int, culprit: str, subject: str,
+                candidates: list[str], judged: int, rows: list[tuple[str, str, str]],
+                commits: list[str]) -> dict[str, str]:
+    """The decision, verification and carry of the round that repays a red found after a landing.
+    `rows` are (commit, digest, verdict) of the receipts that decided it, oldest first; `commits`
+    the culprit landing's own commits, one `<sha> <subject>` a line."""
+    if len(candidates) == 1:
+        how = ("named by its digest alone: no other landing between the two moved the lane's "
+               "inputs, and nothing was run to find it")
+    else:
+        how = (f"found by bisecting the {len(candidates)} landings between the two that moved "
+               f"the lane's inputs, the lane alone judged at {judged} of them")
+    decision = (
+        f"Lane {lane_id} is red on main at {tip[:12]} and passed at {good[:12]}, {landings} "
+        f"landing(s) before it. The first landing that turns it red is {culprit[:12]} "
+        f"({subject}), {how}. The fix lands in this round; nothing was reverted, as a red found "
+        f"after a landing is a debt paid in a round of its own "
+        f"(docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, section 7).\n"
+    )
+    lines = [f"The receipts of lane {lane_id} that name the culprit (commit, digest, verdict):"]
+    lines += [f"- {c[:12]} {d} {v}" for c, d, v in rows]
+    lines.append(f"The commits of landing {culprit[:12]}:")
+    lines += [f"- {c}" for c in commits] or ["- (the landing is a single commit)"]
+    return {
+        "decision.txt": decision,
+        "verification.txt": "\n".join(lines) + "\n",
+        "carry.txt": "None.\n",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +307,90 @@ def newest_record(root: Path, tip: str) -> dict | None:
     return found[-1] if found else None
 
 
-def close(root: Path, provider, head: str) -> int:
+def first_parents(root: Path, tip: str, depth: int) -> list[str]:
+    """The tip and the `depth` tips of main before it, newest first."""
+    return ledger.git(root, "rev-list", "--first-parent", f"--max-count={depth + 1}", tip).split()
+
+
+def lane_at(root: Path, provider, commit: str, lane_id: str, tip: str) -> tuple[str, str | None]:
+    """D(L, commit), read with the tip's declaration where the commit has none, and the newest
+    measured verdict the store holds there."""
+    digest = provider.digest(commit, lane_id, decls_from=tip)
+    last = ledger.latest_verdict(root, lane_id, digest)
+    return digest, (str(last.get("verdict")) if last else None)
+
+
+def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: Path | None) -> int:
+    tip_sha = ledger.resolve(root, tip)
+    tip_digest, tip_verdict = lane_at(root, provider, tip_sha, lane_id, tip_sha)
+    if tip_verdict != "fail":
+        print(f"postsubmit: {lane_id} is not red at {tip_sha[:12]} (its verdict there: {tip_verdict})")
+        return UNNAMED
+    chain = first_parents(root, tip_sha, depth)
+    digests = {tip_sha: tip_digest}
+    good = None
+    for commit in chain[1:]:
+        try:
+            digest, verdict = lane_at(root, provider, commit, lane_id, tip_sha)
+        except ledger.LedgerError as exc:
+            print(f"postsubmit: {lane_id} cannot be read at {commit[:12]} ({exc}); the walk stops there")
+            break
+        digests[commit] = digest
+        if verdict == "pass":
+            good = commit
+            break
+    if good is None:
+        print(f"postsubmit: no tip of the {len(digests) - 1} before {tip_sha[:12]} holds a pass of "
+              f"{lane_id}; the culprit cannot be named (--depth walks further)")
+        return UNNAMED
+    span = list(reversed(chain[: chain.index(good)]))
+    candidates: list[str] = []
+    previous = digests[good]
+    for commit in span:
+        if digests[commit] != previous:
+            candidates.append(commit)
+        previous = digests[commit]
+    if not candidates:
+        print(f"postsubmit: no landing between {good[:12]} and {tip_sha[:12]} moved the inputs of "
+              f"{lane_id}, yet it passed at one and failed at the other: a flake, the machine, or "
+              f"an input its key does not hold")
+        return UNNAMED
+    verdicts = {c: lane_at(root, provider, c, lane_id, tip_sha)[1] for c in candidates}
+    step, commit = bisect_step(candidates, verdicts)
+    if step == "judge":
+        print(f"postsubmit: {lane_id}: {len(candidates)} landing(s) between {good[:12]} and "
+              f"{tip_sha[:12]} moved its inputs; judging it at {commit[:12]} next")
+        if next_out is not None:
+            next_out.write_text(commit, encoding="utf-8")
+        return JUDGE
+    judged = sum(1 for c in candidates[:-1] if verdicts[c] is not None)
+    rows = [(good, digests[good], "pass")]
+    rows += [(c, digests[c], str(verdicts[c])) for c in candidates if verdicts[c] is not None]
+    if rows[-1][0] != tip_sha:
+        rows.append((tip_sha, tip_digest, "fail"))
+    subject = ledger.git(root, "log", "-1", "--format=%s", commit).strip()
+    first = ledger.git(root, "rev-parse", f"{commit}^1", check=False).strip()
+    commits = ledger.git(root, "log", "--no-merges", "--format=%h %s", f"{first}..{commit}").splitlines() \
+        if first else []
+    texts = repay_texts(lane_id, tip_sha, good, len(span), commit, subject, candidates, judged, rows,
+                        commits)
+    here = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(lane_id) / tip_sha
+    here.mkdir(parents=True, exist_ok=True)
+    for name, text in texts.items():
+        (here / name).write_text(text, encoding="utf-8")
+    (here / "culprit.json").write_text(json.dumps({
+        "lane_id": lane_id, "tip": tip_sha, "good": good, "culprit": commit,
+        "candidates": candidates, "verdicts": verdicts}, indent=1, sort_keys=True) + "\n",
+        encoding="utf-8")
+    print(texts["decision.txt"].rstrip())
+    print(f"postsubmit: the round's files are in {here}; land the fix with")
+    print(f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
+          f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
+          f"--changes-file <the fix's changes> --impact <store section ids>")
+    return NAMED
+
+
+def close(root: Path, provider, head: str, red_out: Path | None = None) -> int:
     head_sha = ledger.resolve(root, head)
     lanes: dict[str, dict] = {}
     for lane, digest, recs in lane_facts(root, provider, head_sha):
@@ -249,6 +408,9 @@ def close(root: Path, provider, head: str) -> int:
     ledger.publish(tips_dir(root, head_sha) / (hashlib.sha256(data).hexdigest() + ".json"), data)
     for line in tip_lines(rec):
         print(line)
+    if red_out is not None:
+        red_out.write_text(",".join(i for i in rec["red"] if lanes[i].get("outcome") == "red"),
+                           encoding="utf-8")
     return tip_code(rec)
 
 
@@ -317,6 +479,46 @@ def selftest() -> int:
            "1 pass" in lines[0] and "1 red" in lines[0] and len(lines) == 3
            and lines[1].split() == ["unmeasured", "B", "digest", "None"], lines)
 
+    # Red when the search judges a landing it already has a verdict for, or names a culprit
+    # before the verdicts bound it: candidates a..e, e the red tip's own digest.
+    marks = ["a", "b", "c", "d", "e"]
+    got = bisect_step(marks, {"e": "fail"})
+    expect("the first step judges the middle of the span before the red tip", got == ("judge", "b"), got)
+    got = bisect_step(marks, {"b": "pass", "e": "fail"})
+    expect("a pass in the middle moves the search after it", got == ("judge", "c"), got)
+    got = bisect_step(marks, {"b": "pass", "c": "fail", "e": "fail"})
+    expect("the first red after the last pass is the culprit", got == ("culprit", "c"), got)
+    got = bisect_step(marks, {"b": "fail", "e": "fail"})
+    expect("a fail in the middle moves the search before it", got == ("judge", "a"), got)
+    got = bisect_step(marks, {"a": "fail", "b": "fail", "e": "fail"})
+    expect("the oldest landing can be the culprit", got == ("culprit", "a"), got)
+    got = bisect_step(["e"], {"e": "fail"})
+    expect("a single landing that moved the digest is named without a run", got == ("culprit", "e"), got)
+    try:
+        bisect_step([], {})
+        refused = False
+    except ValueError:
+        refused = True
+    expect("no landing that moved the digest names no culprit", refused)
+
+    # Red when the round's files lose the culprit, the receipts or the landing's commits, or
+    # when a culprit named by its digest alone is said to have been bisected.
+    texts = repay_texts("C1x", "t" * 40, "g" * 40, 3, "c" * 40, "Merge commit x", ["c" * 40], 0,
+                        [("g" * 40, "1" * 64, "pass"), ("c" * 40, "2" * 64, "fail")],
+                        ["abc1234 fix(x): y"])
+    expect("the round's files are the three append-round takes besides changes",
+           sorted(texts) == ["carry.txt", "decision.txt", "verification.txt"], sorted(texts))
+    expect("the decision names the lane, the culprit and how it was found",
+           "C1x" in texts["decision.txt"] and "cccccccccccc" in texts["decision.txt"]
+           and "digest alone" in texts["decision.txt"], texts["decision.txt"])
+    expect("the verification lists the receipts by digest and the landing's commits",
+           f"- gggggggggggg {'1' * 64} pass" in texts["verification.txt"]
+           and "- abc1234 fix(x): y" in texts["verification.txt"], texts["verification.txt"])
+    texts = repay_texts("C1x", "t" * 40, "g" * 40, 9, "c" * 40, "s", ["b" * 40, "c" * 40], 1, [], [])
+    expect("a bisected culprit says how many landings were judged",
+           "bisecting the 2 landings" in texts["decision.txt"] and "at 1 of them" in texts["decision.txt"],
+           texts["decision.txt"])
+
     # Red when a receipt's name in the tip record is not the name the store gives it.
     r = receipt("pass")
     expect("a receipt is named by the SHA-256 of its bytes",
@@ -347,6 +549,12 @@ def main() -> int:
     p.add_argument("--started", default="")
     p = sub.add_parser("close")
     p.add_argument("--head", default="HEAD")
+    p.add_argument("--red-out", type=Path, help="write the ids of the red lanes here, comma-separated")
+    p = sub.add_parser("culprit")
+    p.add_argument("--lane", required=True)
+    p.add_argument("--tip", default="HEAD")
+    p.add_argument("--depth", type=int, default=DEPTH)
+    p.add_argument("--next-out", type=Path, help="write the commit to judge next here")
     p = sub.add_parser("show")
     p.add_argument("--head", default="HEAD")
     args = parser.parse_args()
@@ -365,7 +573,9 @@ def main() -> int:
             ids = [i for i in args.ids.split(",") if i]
             return record(REPO_ROOT, provider, args.mode, args.head, args.results, ids, args.log,
                           args.started or ledger.now())
-        return close(REPO_ROOT, provider, args.head)
+        if args.cmd == "culprit":
+            return culprit(REPO_ROOT, provider, args.lane, args.tip, args.depth, args.next_out)
+        return close(REPO_ROOT, provider, args.head, args.red_out)
     except ledger.LedgerError as exc:
         print(f"postsubmit: {exc}", file=sys.stderr)
         return USAGE
