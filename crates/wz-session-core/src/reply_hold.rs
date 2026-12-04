@@ -876,7 +876,8 @@ mod tests {
         assert_eq!((owner, is_a), (Some(1), true));
         let mut room = HeldReply::room();
         assert!(hold.lend(lend).take_into(1, &mut room));
-        assert_eq!((room.keyexpr(), room.payload()), ("a", b"one".as_slice()));
+        let held = room.record();
+        assert_eq!((held.keyexpr, held.payload), ("a", b"one".as_slice()));
         // SAFETY: the lend is the hold's, and its rows are reached by nothing after; the block goes
         // back with the layout it was given with.
         unsafe {

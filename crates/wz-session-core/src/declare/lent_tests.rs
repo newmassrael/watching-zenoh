@@ -346,7 +346,7 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
                     replies
                         .lock()
                         .expect("not poisoned")
-                        .push(format!("reply {}", reply.keyexpr()));
+                        .push(format!("reply {}", reply.keyexpr));
                 },
                 move |id| {
                     finals

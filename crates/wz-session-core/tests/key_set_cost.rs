@@ -140,7 +140,7 @@ fn measure(
     let run = |table: &mut SubscriberTable<Count>| {
         for number in 0..messages {
             let sample = &samples[order[number % order.len()]];
-            table.dispatch_borrowed(sample, true);
+            table.dispatch_borrowed(&sample.record(), true);
         }
     };
     // Warm: the match memory remembers what it is going to remember.
