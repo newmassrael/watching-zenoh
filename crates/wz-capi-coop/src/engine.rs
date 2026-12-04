@@ -2006,6 +2006,10 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// it, kept apart from the state so a declaration refuses a longer key without the lock.
     longest_key: wz_session_core::limit_binding::Quota,
     closed: AtomicBool,
+    /// Whether the program's close has begun: a declaration or a get made from then on is refused
+    /// as one on a closed session, while the close may still wait for the read task to stop
+    /// before it marks the session closed (`closed`), which ends what the session reads.
+    closing: AtomicBool,
     /// The ids of what the session holds for the program and never names to a peer: its periodic
     /// jobs. A space of their own, so they are not refused when the entity ids are spent.
     #[cfg(feature = "ticker")]
@@ -10428,6 +10432,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).zid).write(wire);
             addr_of_mut!((*at).longest_key).write(longest_key);
             addr_of_mut!((*at).closed).write(AtomicBool::new(false));
+            addr_of_mut!((*at).closing).write(AtomicBool::new(false));
             #[cfg(feature = "ticker")]
             addr_of_mut!((*at).next_local).write(AtomicU64::new(1));
             #[cfg(feature = "threads")]
@@ -10535,6 +10540,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 zid: _,
                 longest_key: _,
                 closed: _,
+                closing: _,
                 #[cfg(feature = "ticker")]
                     next_local: _,
                 #[cfg(feature = "threads")]
@@ -10839,6 +10845,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             faces_up: self.links_up(),
             writes_not_sent: self.take_writes_not_sent(),
         })
+    }
+
+    /// Whether the program's close has begun ([`SessionDrive::close`]): what it refuses from
+    /// then on is refused as on a closed session.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     /// End the session where a move of its links ended it: a handle reads it closed from its row
@@ -13999,6 +14011,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         // keep.
         mut unmade: Option<RowOrder<'_>>,
     ) -> Result<Declared<EntityRow>, Declined> {
+        // A close that has begun takes no new row, though the session is not marked closed until
+        // the read task has stopped: the order goes back with the refusal, before anything of the
+        // session is taken.
+        if self.is_closing() {
+            return Err(Declined::Closed);
+        }
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
@@ -14262,10 +14280,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
     /// subscriber alone returns at a failed send before it unregisters
     /// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_Z_ERROR_RETURN(_Z_ERR_TRANSPORT_TX_FAILED);`),
     /// leaving its closure to the close; here it goes as every other kind's does.
+    ///
+    /// A row the close let go of, or is letting go of, is waited for as one undeclared here: the
+    /// call returns once the row's last call has returned and its callback was let go of, and
+    /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
     // Out of line: the port's undeclarations of every kind are this one call.
     #[inline(never)]
-    fn undeclare_row(&self, row: DeclaredRow) {
-        let undeclared = match self.planned(|core, legs| {
+    fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        // What the tables found of the row, `None` for no row: on an open session, or on one a
+        // step ended, which the program's close has not let go of yet. `None` whole once it has.
+        let found = match self.planned(|core, legs| {
             let removed = core.remove_row(row, true, legs);
             // A row that stood in no slot changed nothing more.
             if removed.is_some() {
@@ -14285,24 +14309,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             }
             removed
         }) {
-            Some(undeclared) => undeclared,
+            Some(undeclared) => Some(undeclared),
             // On a session a step ended the row goes all the same, with nothing told.
-            None => self.unreleased().and_then(|mut core| {
+            None => self.unreleased().map(|mut core| {
                 tables_mut(&mut core.0.session.app)
                     .undeclare_row(row)
                     .map(|undeclared| undeclared.taken)
             }),
         };
-        match undeclared {
-            Some(Some(taken)) => drop(taken),
-            Some(None) => {
-                self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
+        let held = |tables: &CoopTables| tables.holds_row(row);
+        let retraction = match found {
+            Some(Some(Some(taken))) => {
+                drop(taken);
+                wz_capi_port::Retraction::Retracted
             }
-            None => {}
-        }
+            Some(Some(None)) => {
+                self.wait_until_let_go(&held);
+                wz_capi_port::Retraction::Retracted
+            }
+            Some(None) => wz_capi_port::Retraction::Unknown,
+            // The close took the session's rows: this one is out of its table once the close's walk
+            // reached it, and let go of once its last call ended.
+            None => {
+                self.wait_until_let_go(&held);
+                wz_capi_port::Retraction::Closed
+            }
+        };
         if self.counted_locally(row.table) {
             self.deliver();
         }
+        retraction
     }
 
     /// Whether an operation's hold says now, before any send, that no send through it reaches a
@@ -14388,12 +14424,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                         break;
                     };
                     let row = DeclaredRow { table, row };
-                    tables
-                        .undeclare_row(row)
-                        .map(|undeclared| (row, undeclared.taken))
+                    // A row taken now is counted as under way until it is dropped, after the
+                    // lock: an undeclaration of it that waits reads it out of its table then.
+                    tables.undeclare_row(row).map(|undeclared| {
+                        let taken = undeclared
+                            .taken
+                            .map(|taken| (taken, self.releases().releasing()));
+                        (row, taken)
+                    })
                 };
                 match undeclared {
-                    Some((_, Some(taken))) => drop(taken),
+                    Some((_, Some((taken, releasing)))) => {
+                        drop(taken);
+                        drop(releasing);
+                        #[cfg(feature = "threads")]
+                        self.deliveries.tell_let_go();
+                    }
                     Some((row, None)) => {
                         self.wait_until_let_go(&|tables: &CoopTables| tables.holds_row(row));
                     }
@@ -14504,6 +14550,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         fan: Option<&CancellableFan>,
         callback: ReplyCallback,
     ) -> Result<usize, Declined> {
+        // As a declaration: a close that has begun asks nothing more, the callback let go of with
+        // the refusal.
+        if self.is_closing() {
+            return Err(Declined::Closed);
+        }
         let asked_for = match ask.of {
             wz_capi_port::GetOf::Query(opts) => GetAsked {
                 filtered,
@@ -16627,11 +16678,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionEngine for
         self.get_on(ask, link_sets::of_set(links), None, fan, callback)
     }
 
-    fn undeclare_entity(&self, row: EntityRow) {
+    fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
         // Every kind is a row of the one table of entities, whose kind `undeclare_row` reads off
         // the row: a write filter's row, or a word no row writes, is let be.
-        if let Some(row) = DeclaredRow::from_bits(row.bits()) {
-            self.undeclare_row(row);
+        match DeclaredRow::from_bits(row.bits()) {
+            Some(row) => self.undeclare_row(row),
+            None => wz_capi_port::Retraction::Unknown,
         }
     }
 
@@ -17474,6 +17526,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> SessionDrive for 
     }
 
     fn close(&self) {
+        // From here on nothing new is declared or asked (`Self::is_closing`), whatever the close
+        // still waits for.
+        self.closing.store(true, Ordering::Release);
         // A hold of the links' places this thread keeps goes first: the read task may wait on a
         // held place, and the close waits for the read task. A hold of another thread is that
         // thread's to let go of.

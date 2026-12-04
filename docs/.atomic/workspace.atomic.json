@@ -13117,6 +13117,58 @@
       "carry_forward_bullets": [
         "Not yet decided in code: Python json's exact integers and NaN against serde_json, strict UTF-8 of cargo metadata output, and a format check that reaches the gate files build.rs declares (cargo fmt does not follow them). The wiring still calls the Python gates and planner; it switches gate by gate as parity holds."
       ]
+    },
+    "Round 4923": {
+      "decision_summary": "Repay the red of wz-session-core's all-features test build. The shared-memory query tests called accessor methods on QueryRef, which is a plain record of public fields; the tests now read the fields, and QueryRef gains no methods.",
+      "changes_bullets": [
+        "session-core: the shm query tests read the query record's fields"
+      ],
+      "verification_bullets": [
+        "The six shm_value_tests passed by name with every feature of wz-session-core; its all-features library tests and integration targets compiled. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4924": {
+      "decision_summary": "Land lane D6's lifecycle answers. A declaration refused on a closing session answers Closed; an undeclaration of a row the close took waits for that row's call and drop and answers Closed; pico answers ENTITY_UNKNOWN for a gravestone and SESSION_CLOSED after the close where pico does, the advanced subscriber included; a callback that ends its own entity does not wait.",
+      "changes_bullets": [
+        "coop: a closing session refuses declarations and waits out its rows",
+        "pico: undeclarations answer as pico does after a close or a gravestone",
+        "design: an end inside a callback does not wait; the last release drops"
+      ],
+      "verification_bullets": [
+        "Coop, core and ext-pubsub checked clean; the close tests passed by name in both lock forms (coop 2 and 1, pico 4 and 5, advanced subscriber 1 each), the host undeclaration test with the gate leg's features, and the closure-drop test in pico's tokio-engine form. Clippy and the C1cs size run once after the landing with every other lane."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
+    },
+    "Round 4925": {
+      "decision_summary": "Land lane SMALL's link folding (icf-1203). The MCU images link with identical code folding, and the footprint rows move to the folded Layer Q reading of the merged tree. The multicast rows had stayed at the 11-22 reading while main shrank by about 23.6 KB, which held Layer Q red; the admin nodes' slot record moves to the measured 39088 and 39080 bytes, the +64 of a pending-final row that now carries its link generation, place, holds and arrival.",
+      "changes_bullets": [
+        "footprint: the MCU images link with identical code folding",
+        "footprint: the multicast and v8m rows hold the folded Layer Q reading",
+        "deploy: the admin nodes' slot record holds the measured bytes"
+      ],
+      "verification_bullets": [
+        "Layer Q ran once on the lane merged onto main: the qemu-demo rows read within band, the multicast rows read 60976 and 60948 against the stale 84576 and 84600, and the slot record differed by 56 bytes on both admin nodes; session_slot_bytes.py --write then wrote 39088 and 39080. The +64 of the peer tables was read by size_of at the record's commit and at the tip. Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

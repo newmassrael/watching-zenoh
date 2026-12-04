@@ -63,6 +63,34 @@ pub enum RedeclareRefusal {
     Undeclared,
 }
 
+/// What an undeclaration found of the entity it was asked to retract
+/// ([`SessionEngine::undeclare_entity`]), which an ABI answers its caller with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retraction {
+    /// The entity stood, and this undeclaration ended it.
+    Retracted,
+    /// A close of the session had ended it: the call returns as one that ended it does, once its
+    /// last call has returned and its callback has been let go of.
+    Closed,
+    /// The session holds no such entity on an open session: one already retracted, or never
+    /// declared.
+    Unknown,
+}
+
+impl Retraction {
+    /// The answer of an undeclaration that ended the entity (`ended`), or found none of it: on a
+    /// session `closed` says is closed, one a close let go of ([`Self::Closed`]).
+    pub fn found(ended: bool, closed: impl FnOnce() -> bool) -> Self {
+        if ended {
+            Self::Retracted
+        } else if closed() {
+            Self::Closed
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
 /// What a hold on a key expression declaration asks of its session ([`crate::KeyHold`]): the
 /// engine's own count of the declaration's holders. Apart from [`SessionEngine`], so a hold names
 /// its session by these two operations alone, and a build whose doors reach the engine as its own
@@ -552,8 +580,11 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// returns at once and leaves the callback to the call that ends last. From inside a callback of
     /// another session it waits. The engine keeps this, so every ABI over it means the same. A
     /// token's retraction tells the peers' liveliness subscribers it is gone. Retracting one
-    /// already retracted, or one never declared, does nothing.
-    fn undeclare_entity(&self, row: EntityRow);
+    /// already retracted, or one never declared, does nothing. What it found of the entity is
+    /// answered: [`Retraction::Closed`] for one a close ended, which an undeclaration made outside
+    /// any callback returns from as it does from one it ended, after the entity's last call and
+    /// its callback's drop.
+    fn undeclare_entity(&self, row: EntityRow) -> Retraction;
 
     /// Let go of what `node` names once no delivery of this engine in flight can still reach it:
     /// the session's own list of deferred let-goes, for what a retraction made inside a callback
@@ -580,7 +611,7 @@ pub trait SessionEngine: KeyHolds + Tickers + Send + Sync + 'static {
     /// waits on its own. The provided answer is [`Self::undeclare_entity`]'s, which is this one
     /// for an engine whose callbacks run on no thread but the one that retracts them.
     fn undeclare_entity_detached(&self, row: EntityRow) {
-        self.undeclare_entity(row);
+        let _ = self.undeclare_entity(row);
     }
 
     /// The key of the entity `row` names as its declaration lent it ([`Declared::key`]): its text

@@ -103,16 +103,20 @@ called.
 
 P11. **A callback's lifetime is a property of its row.** A row holds its callback in an
 `Fn`-shaped form (a C `(call, context, drop)` triple, or a shared Rust `Fn`), so a call is a
-shared borrow and reentrance is sound, as zenoh-pico's is. Undeclaring a row returns after the
-last running call of it has returned and its `drop` has run, as zenoh-pico's does: its undeclaration
-waits on the entity's callback-drop group until no notifier is alive, and the notifier goes with the
-subscription's last count, after the closure's dropper
+shared borrow and reentrance is sound, as zenoh-pico's is. Undeclaring a row outside every
+callback of its session returns after the last running call of it has returned and its `drop` has
+run, as zenoh-pico's does: its undeclaration waits on the entity's callback-drop group until no
+notifier is alive, and the notifier goes with the subscription's last count, after the closure's
+dropper
 (`vendor/zenoh-pico/src/net/primitives.c` @
 `z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`). It holds in every
-build, with no switch. An undeclaration from the row's own callback returns rather than waiting for
-itself (zenoh-pico's deadlocks with threads and errs without), also in every build; the build chooses
-only how a thread's own call is known (`docs/design/d3-one-call-path.md` 11.2). The row, not each
-entity's door, carries that protocol, so no entity can lack it. Measured why: the matching listener was the one entity whose
+build, with no switch. From inside a callback of its session an undeclaration returns at once
+rather than waiting for itself (zenoh-pico's deadlocks with threads and errs without), and the row's
+last running call lets the `drop` run as it returns (8.5); the build chooses only how a thread's own
+call is known (`docs/design/d3-one-call-path.md` 11.2). After the session's close an undeclaration
+still waits for that call and its `drop`, and a subscriber's, a queryable's or a token's answers the
+session closed, as zenoh-pico's does. The row, not each entity's door, carries that protocol,
+so no entity can lack it. Measured why: the matching listener was the one entity whose
 door did not wait, and zenoh-pico's own test of drop-on-undeclare found it.
 
 P12. **zenoh-pico's programs are the behavioural specification.** Its API tests and examples run
@@ -458,9 +462,22 @@ read slot  ->  send place  ->  session (Core)  ->  a row's latch
 - **A read from inside a callback** reads nothing: the slot is held, and the slot's owner word (the
   thread that holds it) tells a read on the same thread to return at once rather than wait for
   itself. A read on another thread reads the other faces.
-- **An undeclare** waits for the calls of the row in flight on other threads (the row's latch) and
-  not for the call of its own thread, so an undeclare inside the row's own callback returns, and the
-  row is told gone once: the latch's last release lets the callback go.
+- **An undeclare** made outside every callback of the session waits for the calls of the row in
+  flight (the row's latch), and returns once the last of them has returned and the callback has been
+  let go of. Made from inside a callback of the session, the row's own or another row's, on whatever
+  thread that row's calls run, it does not wait: the row is told gone at once and leaves its table,
+  and the latch's last release, the return of its last running call, lets the callback go. Whether a
+  thread is inside a callback is read per thread (`EngineDeliveries::delivers_here`). A wait there
+  is a deadlock: two callbacks on two threads, each undeclaring the other's row, would each wait for
+  the other to return, which the entity lifecycle model finds (TLC, the configuration whose inside
+  undeclare waits).
+- **An undeclare after a close** waits, from outside a callback, for the call of the row the close
+  found running and for its callback's drop, and answers the session closed (zenoh-pico
+  `_Z_ERR_SESSION_CLOSED`). At a C door a gravestone, the null handle a drop, a move or an
+  undeclaration leaves, answers the entity unknown before the close and after it, as zenoh-pico's
+  does.
+- **A declaration on a closing session** is refused closed from the moment the close begins, before
+  its reads have stopped, so no row is added that the close's let-go of the rows could miss.
 - **A close** ends every face's life under the session's lock and asks each read to stop. A face's
   read sees the end once its step returns, lets the pump go, and its task ends; the close does not
   wait for a read on its own thread.

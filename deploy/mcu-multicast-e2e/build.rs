@@ -28,6 +28,11 @@ fn main() {
     fs::write(out_dir.join("memory.x"), memory_x).expect("write memory.x to OUT_DIR");
     println!("cargo:rustc-link-search={}", out_dir.display());
     println!("cargo:rustc-link-arg=-Tlink.x");
+    // Identical code folding by rust-lld: nothing linked here compares two functions by address
+    // and expects them to differ, and the gain is Layer Q's text reading
+    // (docs/design/icf-link-folding.md, section 10). Here and not in `.cargo/config.toml`,
+    // whose `rustflags` the `RUSTFLAGS` Layer Q exports replaces.
+    println!("cargo:rustc-link-arg=--icf=all");
     println!("cargo:rerun-if-changed=memory-mps2.x");
     println!("cargo:rerun-if-changed=build.rs");
 
