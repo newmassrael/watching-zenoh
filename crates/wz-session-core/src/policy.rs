@@ -551,6 +551,7 @@ mod tests {
         );
         carried!(ScoutGroupSocket, "carries-scout-group-socket");
         carried!(ScoutRxVerdicts, "carries-scout-rx-verdicts");
+        carried!(ScoutWildcardAsk, "carries-scout-wildcard-ask");
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxProbe, "carries-tx-probe");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");

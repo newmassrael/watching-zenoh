@@ -1152,7 +1152,8 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         policy-selection,carries-multicast-declarations,carries-local-subscriber,\
         carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
-        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
+        carries-scout-group-socket,carries-scout-rx-verdicts,carries-scout-wildcard-ask,\
+        carries-scouting-ext-read-past,\
         carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
         carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
