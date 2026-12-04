@@ -30,3 +30,14 @@ mod programs;
 ))]
 #[path = "../link_roundtrip/mod.rs"]
 mod link_roundtrip;
+
+// The program's references to its transports, which the files that play a program over the
+// transport doors call through; loaded here once, as `link_roundtrip` is.
+#[cfg(all(
+    feature = "app-transport",
+    feature = "peer",
+    feature = "query",
+    feature = "queryable"
+))]
+#[path = "../support/program_transports.rs"]
+mod program_transports;
