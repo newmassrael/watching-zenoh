@@ -20,6 +20,7 @@ mod decl;
 mod gate;
 mod gates;
 mod parity;
+mod pylib;
 mod text;
 
 use std::io::Write;
