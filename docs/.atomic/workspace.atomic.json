@@ -12873,6 +12873,22 @@
       "carry_forward_bullets": [
         "The pass-over of a cargo checkout that cannot name the pin was not run on a machine whose store lacks the sealed clone; bx placement decides that machine, and pinning one is not permitted for this reason."
       ]
+    },
+    "Round 4909": {
+      "decision_summary": "Keep the one test of the abandoned cut-hang branch. Its fix belonged to the round form of the group sink, which main removed; on main no sink holds a record past its call, so a put longer than the group batch crosses whole in both lock forms, and this test holds that.",
+      "changes_bullets": [
+        "capi-coop: a put longer than the group batch is heard whole"
+      ],
+      "verification_bullets": [
+        "The test ran by name in the group form and in the one-lock form and passed in both (ran 1 each). Every other lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
