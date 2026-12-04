@@ -313,7 +313,7 @@ pub(crate) use registry::placed::{RegistryRegion, REGISTRY_REGION_LINES};
 mod state_places;
 #[cfg(wz_face_spans)]
 pub(crate) use registry::set_peer_bytes;
-#[cfg(feature = "group")]
+#[cfg(all(feature = "group", wz_face_spans))]
 use registry::FacePeerRows;
 #[cfg(all(feature = "group", wz_face_spans))]
 pub(crate) use registry::FACE_PEER_ROW_BYTES;
@@ -1454,10 +1454,6 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         entities: places,
         abi_value,
     } = plan.places().lent_from(&mut lend, plan.entities());
-    // Where the tables take their memory on use the ABI's places are laid out in no row: each is
-    // an allocation of its own, taken as it is claimed or lent, the handle's at the open.
-    #[cfg(wz_on_use)]
-    let places = EntityPlaces::counted(plan.places(), plan.entities());
     #[cfg(not(wz_on_use))]
     lend.finish().map_err(ArenaRefused::Lend)?;
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
@@ -1558,23 +1554,11 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     let runtime = arena
         .runtime_place(from.runtime_bytes())
         .map_err(ArenaRefused::Lend)?;
-    // The session's table of its faces, with what makes each face's row: where the open lends the
-    // tables, the parts' maker lends it below; an allocation of each place's own made at its first
-    // face where the tables take their memory on use; or the region's places.
+    // What makes each face's row where the tables take their memory on use: the table of faces is
+    // written where the session keeps it below, each of its places an allocation of its own made at
+    // its first face, the groups' members' rows taken at the first member.
     #[cfg(wz_on_use)]
-    let face_places = registry::FacePlaceStore::<FaceRec<C, L>>::counted(plan.peers().sets());
-    // The groups' members take their rows at the first member, as many as the plan counts.
-    #[cfg(all(wz_on_use, feature = "group"))]
-    let faces = FaceTable::made_with(
-        face_places,
-        registry::Sets::counted(keys, &plan.peers(), resolve_limits(config)),
-        FacePeerRows::counted(plan.face_peer_rows()),
-    );
-    #[cfg(all(wz_on_use, not(feature = "group")))]
-    let faces = FaceTable::made_by(
-        face_places,
-        registry::Sets::counted(keys, &plan.peers(), resolve_limits(config)),
-    );
+    let sets = registry::Sets::counted(keys, &plan.peers(), resolve_limits(config));
     // A region whose faces come and go lends, after its head, the pools of what the peers write,
     // which each face's tables find through the key arena's directory, and a block for each place
     // of the face table, the place then the span its set is lent its rows from, so a face's bytes
@@ -1689,15 +1673,22 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         #[cfg(feature = "listen")]
         addr_of_mut!((*transport).tx_pool_short).write(plan.tx_pool_short());
         addr_of_mut!((*session).keys).write(keys);
-        #[cfg(not(wz_face_spans))]
+        #[cfg(not(any(wz_face_spans, wz_on_use)))]
         addr_of_mut!((*session).faces).write(faces);
-        // Where faces come and go the table is written where the session keeps it, never in this
-        // frame.
+        // Where faces come and go, and where the tables take their memory on use, the table is
+        // written where the session keeps it, never in this frame.
         #[cfg(wz_face_spans)]
         sets.write_face_table(
             NonNull::new_unchecked(addr_of_mut!((*session).faces)),
             #[cfg(feature = "group")]
             members,
+        );
+        #[cfg(wz_on_use)]
+        sets.write_face_table(
+            NonNull::new_unchecked(addr_of_mut!((*session).faces)),
+            plan.peers().sets(),
+            #[cfg(feature = "group")]
+            plan.face_peer_rows(),
         );
         #[cfg(not(wz_on_use))]
         addr_of_mut!((*session).app).write(app);
@@ -1710,7 +1701,13 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
         addr_of_mut!((*engine_at).handle_place).write(handle_place);
         #[cfg(wz_on_use)]
         addr_of_mut!((*core)._handle).write(handle_block);
+        #[cfg(not(wz_on_use))]
         addr_of_mut!((*core).engine.places).write(places);
+        // The ABI's places are laid out in no row: each is an allocation of its own, taken as it
+        // is claimed or lent. Counted where the table lies, which the image's zero bytes hold
+        // naming no place (`EntityPlaces: ZeroEmpty`).
+        #[cfg(wz_on_use)]
+        (*addr_of_mut!((*core).engine.places)).count_to(plan.places(), plan.entities());
         addr_of_mut!((*engine_at).abi_value).write(abi_value);
         // As the handed table's: a lock made where it stays around the ring.
         #[cfg(feature = "advanced-cache")]

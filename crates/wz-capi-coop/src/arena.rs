@@ -4069,23 +4069,36 @@ pub(crate) struct EntityPlaces {
     kinds: [OwnKind; ENTITY_KINDS],
 }
 
+// SAFETY: each kind is two counts and a `Cell` of one, whose zero is a kind of no place and no
+// row, as `Default` makes it; a table that names no place lends none, so holds nothing to give back.
+#[cfg(wz_on_use)]
+unsafe impl wz_session_core::bounded::ZeroEmpty for EntityPlaces {}
+
 #[cfg(wz_on_use)]
 impl EntityPlaces {
-    /// The places the plan names (`places`), as many of a kind as `rows` counts of it. Nothing is
-    /// taken now.
+    /// The places the plan names (`places`), as many of a kind as `rows` counts of it, made by
+    /// value as [`Self::count_to`] counts a table where it lies.
+    #[cfg(test)]
     pub(crate) fn counted(places: &PlaceRows, rows: EntityRows) -> Self {
         let mut made = Self::default();
-        for (own, kind) in made.kinds.iter_mut().zip(EntityKind::ALL) {
+        made.count_to(places, rows);
+        made
+    }
+
+    /// Count a table that names no place (all zero bytes, as the image the open took holds it, or
+    /// `Default`) where it lies: the places the plan names (`places`), as many of a kind as `rows`
+    /// counts of it. Nothing is taken now.
+    pub(crate) fn count_to(&mut self, places: &PlaceRows, rows: EntityRows) {
+        for (own, kind) in self.kinds.iter_mut().zip(EntityKind::ALL) {
             own.rows = rows.of_kind(kind);
         }
         for at in places.held.places() {
             if let (Some(kind), Some(&bytes)) =
-                (made.kinds.get_mut(at), places.entity_bytes.get(at))
+                (self.kinds.get_mut(at), places.entity_bytes.get(at))
             {
                 kind.bytes = bytes;
             }
         }
-        made
     }
 
     /// The allocation of a place of `bytes`, with the owner's address before it.
@@ -4829,6 +4842,15 @@ mod tests {
         rows.kinds[EntityKind::Querier as usize] = 1;
         let lowered = naming_each(EntityPlaces::counted(&PlaceRows::default(), rows));
         assert_eq!(lowered.counts(EntityKind::Querier), (0, 1));
+        // SAFETY: as above.
+        let mut in_place: EntityPlaces = unsafe { core::mem::zeroed() };
+        in_place.count_to(&PlaceRows::default(), rows);
+        let in_place = naming_each(in_place);
+        assert_eq!(
+            in_place.counts(EntityKind::Querier),
+            (0, 1),
+            "a zeroed table counted where it lies"
+        );
         assert_eq!(
             lowered.counts(EntityKind::Publisher),
             (0, 0),

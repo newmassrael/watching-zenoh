@@ -2489,8 +2489,19 @@ pub(super) mod test_faces {
     /// an on-use face that went keeping its place builds its state over (`counted`).
     #[cfg(all(wz_on_use, feature = "std", feature = "liveliness", feature = "listen"))]
     pub(in crate::engine) fn faces_of(sets: Sets) -> FaceTable<()> {
-        let store = FacePlaceStore::counted(sets.face_places());
-        FaceTable::made_by(store, sets)
+        let places = sets.face_places();
+        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
+        // whole, it is read out once.
+        unsafe {
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                places,
+                #[cfg(feature = "group")]
+                GROUP_PEERS,
+            );
+            table.assume_init()
+        }
     }
 
     /// Face `id` at the free place `at` of `state`'s table of faces, its row made by `state`'s sets
