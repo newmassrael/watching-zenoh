@@ -35,8 +35,15 @@ tokenizes it (quotes, `$(...)`, `${...}`, heredocs, comments, a function defined
 evaluated in the order it is written, with the values the text itself gives:
 
   * a variable bound to literal words (`x=a`, `local -a xs=(a b)`, `xs+=(c)`) holds them, and a `for`
-    over literal words gives one call per word; `read`, `mapfile` and every other binding make
-    the variable unknown;
+    over literal words gives one call per word; `read` and `mapfile` hold what they read when the
+    text gives it (a here-string, `< <(cmd)`; `read` splits it at `IFS`), and every other binding
+    makes the variable unknown;
+  * a variable no text binds is unset where the lane runs, under the environment of its hosted job:
+    `${X:-d}` is `d` and `${X:+w}` is empty;
+  * `$(python3 x.py ...)` of a program of the tree, with words the text gives, is what it prints:
+    the plan runs it (`Queries`, in the root, the root's path read back as the root), as
+    `pico_tokio_args` and the footprint lane's `RUSTFLAGS` read `wz_config.py` and
+    `build_normalization.py`;
   * a call of a function the dispatch script defines is followed into its body when that body
     builds; a function that runs its arguments (`"$@"`, as `_runci_guarded_test` does inside its
     `cd crates`) is read for the directory it runs them in; `$(f ...)` of a function that echoes
@@ -46,14 +53,22 @@ evaluated in the order it is written, with the values the text itself gives:
     unit resolves it where it runs, `{host}`), and `wz_test_args` (`scripts/lib/test_target.sh`)
     is the target its file is in, read from the tree by the rule that file states.
 
-A branch is read as if both arms ran, which is what a gate that runs either arm on some machine
-asks of the compiler.
+A test this reader decides (`[[ -z w ]]`, `-n`, `==`, `!=`, `-f` of a file the tree holds, of
+values it has) decides its `if`, `elif` and `else`, the command or `{ ...; }` behind an `&&` or
+`||`, and a `return` or `exit` it reaches for certain ends the function. Any other branch is read
+as if both arms ran, which is what a gate that runs either arm on some machine asks of the compiler;
+a variable bound in such an arm decides no test. A call in the first arm of an `if` whose arm fails
+the lane is one the lane wants to fail (a lane that proves a combination is refused): it is said as
+NEGATIVE and makes no shape. The code outside the lanes runs before each, every function it calls
+followed.
 
 A value the text does not give stops a call only where it decides the build: a package, a feature,
 the target, the profile, a `--config`, the directory, a lint argument, or a variable of the
 environment the compile reads (`RUSTFLAGS`, `CARGO_*`, a name an `env!` or `option_env!` of the tree
 names, or one a build script names). A test filter, a target directory, a label and a variable only
-the test reads may be anything.
+the test reads may be anything; a `--test` (`--bin`, `--example`, `--bench`) the text computes is
+checked as every target of its kind, and `RUSTFLAGS` is read without its `--remap-path-prefix`
+maps, which move no compile.
 
 ## What is not derived is said
 
@@ -64,9 +79,10 @@ makes none). `plan` prints every shape and every UNDERIVED line; `check` fails w
 lane whose builds a planner of its own decides is read through that planner (`PROVIDERS`): the LEGS
 rows of `nondefault-tests-gate.sh`, and the configurations `allfeat_clippy_plan.py` gives Layer C1bf.
 
-    preflight_shapes.py plan                the shapes, each lane's reading, the UNDERIVED lines
-    preflight_shapes.py units               the plan of [checks.preflight] (JSON Lines, bx reads it)
-    preflight_shapes.py check               the plan; exit 1 while a lane is PARTIAL or UNDERIVED
+    preflight_shapes.py plan [--lanes L,M]  the shapes, each lane's reading, the programs run, the
+                                            NEGATIVE and UNDERIVED lines
+    preflight_shapes.py units [--lanes L,M] the plan of [checks.preflight] (JSON Lines, bx reads it)
+    preflight_shapes.py check [--lanes L,M] the plan; exit 1 while a lane is PARTIAL or UNDERIVED
     preflight_shapes.py run-shape --cwd D [--env K=V]... -- cargo ...
                                             one unit: build one shape, print PASS, or FAIL with its
                                             first error lines; exit 0, 1, or 3 when the machine has
@@ -131,6 +147,8 @@ CARGO_ENV_NOT_COMPILE = re.compile(
     r"^CARGO_(TARGET_DIR|TERM_\w+|INCREMENTAL|BUILD_JOBS|LOG|HOME|HTTP_\w+|NET_\w+|REGISTRIES_\w+)$")
 #: At most this many calls one command line gives (the product of its `for` words).
 MAX_EXPANSIONS = 512
+#: The longest a program the plan runs for a value a lane captures may take (`Queries`).
+QUERY_SECONDS = 120
 #: How deep a function call is followed.
 MAX_DEPTH = 8
 #: The exit status of a unit whose machine has no standard library for its target: bx reads it as
@@ -173,12 +191,20 @@ class ShellSyntax(ValueError):
 
 @dataclass
 class Cmd:
-    """One simple command: its words as written (quotes kept), whether it writes to stderr, and the
-    line it starts on."""
+    """One simple command: its words as written (quotes kept), the line it starts on, whether it
+    writes to stderr, what it reads, and what decides that it runs."""
 
     words: list[str]
     line: int
     to_stderr: bool = False
+    #: the word of a here-string (`<<< word`), as written
+    stdin: str | None = None
+    #: the command of a process substitution it reads (`< <(cmd)`)
+    feed: str | None = None
+    #: the operator before it in its list (`&&`, `||`, `|`), "" at the start of one
+    after: str = ""
+    #: whether something before it decides that it runs (an `&&`, an `||`, a group behind one)
+    guarded: bool = False
 
 
 @dataclass
@@ -190,7 +216,17 @@ class Func:
     text: str
 
 
-#: A read text is a list of `Cmd`, `Func` and the subshell markers "(" and ")".
+@dataclass
+class Block:
+    """Where a `{ ...; }` group (`kind` "group", closed by the item "}") or a `case` (closed by
+    "esac") opens, and the operator before it."""
+
+    kind: str
+    after: str = ""
+
+
+#: A read text is a list of `Cmd`, `Func`, `Block`, the subshell markers "(" and ")" and the
+#: ends of blocks "}" and "esac".
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")
 _ARRAY_HEAD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^\]]*\])?\+?=")
@@ -397,10 +433,14 @@ class _Lexer:
         word: list[str] | None = None
         start = i
         stderr = False
+        stdin: str | None = None
+        feed: str | None = None
+        #: the operator before the command being read, in its list
+        after = ""
         #: the `case` statements open here: whether a pattern comes next
         cases: list[bool] = []
-        #: the `{ ...; }` groups open here, whose `}` closes no function body
-        groups = 0
+        #: the `{ ...; }` groups open here, each with whether an `&&` or `||` decides that it runs
+        groups: list[bool] = []
 
         def end_word() -> None:
             nonlocal word, words
@@ -410,14 +450,23 @@ class _Lexer:
                 if len(words) == 3 and words[0] == "case" and words[2] == "in":
                     words = []
                     cases.append(True)
+                    items.append(Block("case", after))
+                elif words == ["esac"] and cases:
+                    # The last arm may end without `;;`.
+                    words = []
+                    cases.pop()
+                    items.append("esac")
 
         def end_cmd() -> None:
-            nonlocal words, stderr
+            nonlocal words, stderr, stdin, feed
             end_word()
             if words:
-                items.append(Cmd(words, self.line(start), stderr))
+                items.append(Cmd(words, self.line(start), stderr, stdin, feed, after,
+                                 after in ("&&", "||") or any(groups)))
             words = []
             stderr = False
+            stdin = None
+            feed = None
 
         while i < self.n:
             c = self.s[i]
@@ -432,6 +481,7 @@ class _Lexer:
                     break
                 if self.s.startswith("esac", i) and (i + 4 >= self.n or not (self.s[i + 4].isalnum() or self.s[i + 4] == "_")):
                     cases.pop()
+                    items.append("esac")
                     i += 4
                     start = i
                     continue
@@ -452,6 +502,7 @@ class _Lexer:
                 if j >= self.n:
                     raise self.fail(i, "a case pattern has no ')'")
                 cases[-1] = False
+                after = ""
                 i = j + 1
                 start = i
                 continue
@@ -470,6 +521,7 @@ class _Lexer:
                 continue
             if c == "\n":
                 end_cmd()
+                after = ""
                 if self.heredocs:
                     i = self.heredoc_bodies(i)
                 i += 1
@@ -481,7 +533,8 @@ class _Lexer:
                 continue
             if c == "}" and at_start:
                 if groups:
-                    groups -= 1
+                    groups.pop()
+                    items.append("}")
                 elif stop == "}":
                     return items, i + 1
                 i += 1
@@ -503,9 +556,17 @@ class _Lexer:
                     start = i
                     continue
                 if at_command:
-                    groups += 1
+                    end_cmd()
+                    items.append(Block("group", after))
+                    groups.append(after in ("&&", "||") or any(groups))
+                    after = ""
                     i += 1
+                    start = i
                     continue
+            # A name right before `()` is a function's (`f() {`), not a word that goes on.
+            if c == "(" and word is not None and _NAME.fullmatch("".join(word)) and \
+                    (not words or words == ["function"]) and _FUNC_PARENS.match(self.s, i):
+                end_word()
             if c == "(" and word is None:
                 m = _FUNC_PARENS.match(self.s, i)
                 if m and len(words) in (1, 2) and _NAME.fullmatch(words[-1]) and \
@@ -530,18 +591,29 @@ class _Lexer:
                 items.append(")")
                 start = i
                 continue
-            if word is None and c in "&|;" and not self.s.startswith("&>", i):
+            # An operator ends the word before it as it ends the command (`for x in a b; do`).
+            if c in "&|;" and not self.s.startswith("&>", i):
                 op = next(o for o in _OPS if self.s.startswith(o, i))
                 end_cmd()
                 if cases and op in (";;", ";&", ";;&"):
                     cases[-1] = True
+                after = op if op in ("&&", "||", "|", "|&") else ""
                 i += len(op)
                 start = i
                 continue
-            if c in "<>&" and (word is None or (c in "<>" and "".join(word).isdigit())):
+            if c in "<>&" and (word is None or c in "<>"):
+                digits = "".join(word) if word is not None else ""
+                if word is not None and not digits.isdigit():
+                    # `cmd>file`: the word before the operator is a word of the command.
+                    end_word()
+                    digits = ""
                 if c == "<" and self.s.startswith("<<<", i):
                     word = None
-                    i = self.skip_word(i + 3)
+                    j = i + 3
+                    while j < self.n and self.s[j] in " \t":
+                        j += 1
+                    i = self.skip_word(j)
+                    stdin = self.s[j:i]
                     continue
                 if c == "<" and self.s.startswith("<<", i):
                     m = _HEREDOC.match(self.s, i)
@@ -556,7 +628,6 @@ class _Lexer:
                     words.append("$" + self.s[i + 1:end])
                     i = end
                     continue
-                digits = "".join(word) if word is not None else ""
                 m = _REDIRECT.match(self.s, i)
                 if m and m.group(0):
                     word = None
@@ -565,7 +636,16 @@ class _Lexer:
                     if op in (">&2", "1>&2") or (digits in ("", "1") and op == ">&2"):
                         stderr = True
                     if not m.group(1):
-                        i = self.skip_word(i)
+                        j = i
+                        while j < self.n and self.s[j] in " \t":
+                            j += 1
+                        if op == "<" and self.s.startswith("<(", j):
+                            # `< <(cmd)`: what the command reads is what `cmd` prints.
+                            end = self.parens(j + 1)
+                            feed = self.s[j + 2:end - 1]
+                            i = end
+                        else:
+                            i = self.skip_word(i)
                     continue
             if word is None:
                 word = []
@@ -604,10 +684,12 @@ def read_shell(text: str) -> list:
 
 @dataclass(frozen=True)
 class Unknown:
-    """A value the text does not give: what it is called, and whether it is a list of words."""
+    """A value the text does not give: what it is called, whether it is a list of words, and
+    whether it is a variable the text never binds (unset where the lane runs it)."""
 
     name: str
     array: bool = False
+    unset: bool = False
 
 
 #: A variable's value: each alternative it may hold (a word, or the words of an array), or
@@ -792,6 +874,8 @@ class Call:
     env: list[str]
     argv: list[str]
     exported: dict[str, str] = field(default_factory=dict)
+    #: a build the lane wants to fail (`_then_fails`): no shape compiles it
+    negative: bool = False
 
 
 @dataclass
@@ -806,6 +890,108 @@ class Unread:
 class Frame:
     vars: dict[str, Value]
     exported: set[str] = field(default_factory=set)
+    #: how many commands were being read when the frame was made (`Evaluator.sure`)
+    level: int = 0
+    #: the names assigned where this reader does not know that the assignment runs: their value
+    #: is one of the values they may have, and no test is decided on it
+    doubtful: set[str] = field(default_factory=set)
+
+    def copy(self) -> "Frame":
+        return Frame(dict(self.vars), set(self.exported), self.level, set(self.doubtful))
+
+
+class _Return(Exception):
+    """A `return` or `exit` every decision before it reaches: the rest of the body does not run."""
+
+
+def _or3(a: bool | None, b: bool | None) -> bool | None:
+    if a is True or b is True:
+        return True
+    return False if a is False and b is False else None
+
+
+def _not3(a: bool | None) -> bool | None:
+    return None if a is None else not a
+
+
+@dataclass
+class _Block:
+    """An open `if`, group or `case` as the walk reads it: whether the code around it runs
+    (`parent`) and does for certain (`sure`), and whether the part being read runs (`arm`: True,
+    False, None when this reader does not decide it)."""
+
+    kind: str
+    parent: bool
+    sure: bool
+    arm: bool | None = None
+    #: an `if`: "cond" while its test is read, "arm" in an arm
+    phase: str = ""
+    cond: bool | None = None
+    #: an `if`: whether an arm before the one being read ran
+    taken: bool | None = False
+    #: the walk's `negative` before the `if`, given back at its `then` and `fi`
+    negative: bool = False
+
+    def live(self) -> bool:
+        if not self.parent:
+            return False
+        if self.phase == "cond":
+            return self.taken is not True
+        return self.arm is not False
+
+    def certain(self) -> bool:
+        return self.sure and self.live() and (self.arm is True if self.phase != "cond" else self.taken is False)
+
+    def open_arm(self) -> None:
+        self.arm = False if self.taken is True else (self.cond if self.taken is False else
+                                                      (False if self.cond is False else None))
+        self.phase = "arm"
+
+    def next_condition(self) -> None:
+        self.taken = _or3(self.taken, self.arm)
+        self.cond = None
+        self.phase = "cond"
+
+    def else_arm(self) -> None:
+        self.taken = _or3(self.taken, self.arm)
+        self.arm = _not3(self.taken)
+        self.phase = "arm"
+
+
+_FAILS = re.compile(r"^[A-Za-z_]*fail[A-Za-z_]*(=1|\+=\()", re.I)
+
+
+def _then_fails(items: list, k: int) -> bool:
+    """Whether the first arm of the `if` at `items[k]` fails the lane (sets a `fail` variable,
+    adds to a list of failures, or returns or exits non-zero): the success of its test is then
+    what the lane refuses."""
+    depth = 0
+    in_arm = False
+    for item in items[k + 1:]:
+        if not isinstance(item, Cmd):
+            continue
+        if not in_arm and depth == 0 and item.after in ("|", "|&"):
+            # The test is a pipeline's last command (`cargo ... | grep -q`), not the build.
+            return False
+        words = list(item.words)
+        while words and words[0] in KEYWORDS:
+            head = words.pop(0)
+            if head == "if":
+                depth += 1
+            elif head == "fi":
+                if depth == 0:
+                    return False
+                depth -= 1
+            elif depth == 0 and head == "then":
+                in_arm = True
+            elif depth == 0 and head in ("elif", "else"):
+                return False
+        if in_arm and depth == 0 and words:
+            if _FAILS.match(words[0]):
+                return True
+            if words[0] in ("return", "exit") and len(words) > 1 and re.fullmatch(r"[1-9][0-9]*", words[1]):
+                return True
+    return False
 
 
 class Evaluator:
@@ -839,13 +1025,27 @@ class Evaluator:
         self.python: list[tuple] = []
         self.running: frozenset[str] = frozenset()
         self.zero: str | None = None
+        #: the test of the last command, when it was one this reader decides
+        self.last_test: bool | None = None
+        #: whether the calls being read are ones the lane wants to fail (`_then_fails`)
+        self.negative = False
+        #: runs a python program of the tree whose output a lane captures (`Queries`); None reads
+        #: none
+        self.query: Callable[[str, list[str], list[str]], str | int] | None = None
+        #: whether every function the text calls is followed (the code outside the lanes), not only
+        #: those that build or whose output is captured
+        self.follow = False
+        #: for each command being read, outermost first, whether it runs for certain where the
+        #: walk that reads it runs (`command`)
+        self.sure: list[bool] = []
 
     def fork(self) -> "Evaluator":
         """A copy that starts where this one stands: its globals, functions and directory."""
         ev = Evaluator(self.texts, self.tree, self.primitives_for_scripts, self.providers)
+        ev.query = self.query
         ev.read = self.read
         ev.local = dict(self.local)
-        ev.frames = [Frame(dict(self.frames[0].vars), set(self.frames[0].exported))]
+        ev.frames = [self.frames[0].copy()]
         ev.cwd = self.cwd
         return ev
 
@@ -864,7 +1064,12 @@ class Evaluator:
         for frame in reversed(self.frames):
             if name in frame.vars:
                 return frame.vars[name]
-        return [Unknown(name)]
+        return [Unknown(name, unset=True)]
+
+    def doubtful(self, name: str) -> bool:
+        """Whether the value of `name` was given where this reader does not know that it runs."""
+        frame = next((f for f in reversed(self.frames) if name in f.vars), None)
+        return frame is not None and name in frame.doubtful
 
     def assign(self, name: str, value: Value, local: bool = False, export: bool = False) -> None:
         if name in ROOT_NAMES or name in self.pinned:
@@ -872,6 +1077,10 @@ class Evaluator:
         target = self.frames[-1] if local else next(
             (f for f in reversed(self.frames) if name in f.vars), self.frames[0])
         target.vars[name] = value
+        if all(self.sure[target.level:]):
+            target.doubtful.discard(name)
+        else:
+            target.doubtful.add(name)
         if export:
             target.exported.add(name)
 
@@ -980,17 +1189,21 @@ class Evaluator:
             if op.startswith((":-", "-")) or op.startswith((":+", "+")):
                 colon = op.startswith(":")
                 word = op[2:] if colon else op[1:]
+                unset = isinstance(b, Unknown) and b.unset
                 if op[1 if colon else 0] == "-":
-                    if not known:
-                        # A variable the text never gives is unset where the lane runs it: the
-                        # default stands.
+                    if unset or (empty and colon):
+                        # A variable the text never gives is unset where the lane runs it (the
+                        # lane's environment is the hosted job's, seeded where a lane is read):
+                        # the default stands.
                         out.extend(self._word_value(word))
-                    elif empty and colon:
-                        out.extend(self._word_value(word))
+                    elif not known:
+                        out.append(Unknown(name, b.array))
                     else:
                         out.append(b)
                 else:
-                    if not known:
+                    if unset:
+                        out.append("")
+                    elif not known:
                         out.append(Unknown(name, isinstance(b, Unknown) and b.array))
                     elif empty and colon or (b == () and not colon):
                         out.append("")
@@ -1000,7 +1213,7 @@ class Evaluator:
             if not known or isinstance(b, tuple):
                 out.append(Unknown(name, isinstance(b, tuple)))
                 continue
-            sub = re.fullmatch(r"(//?)([^/]*)/(.*)", op, re.S)
+            sub = re.fullmatch(r"(//?)((?:\\.|[^/])*)/(.*)", op, re.S)
             cut = re.fullmatch(r"(%%?|##?)(.*)", op, re.S)
             if sub and not re.search(r"[*?\[]", sub.group(2)):
                 old = sub.group(2).replace("\\", "")
@@ -1040,20 +1253,27 @@ class Evaluator:
             self.unread.append(Unread(self.where, f"a command substitution does not read: {err}"))
             return [Unknown("$(" + inner.strip()[:40] + ")")]
         cmds = [it for it in items if isinstance(it, Cmd)]
+        if not cmds:
+            # `# a note` in a continued command: a substitution that runs nothing prints nothing.
+            return [""]
         if len(items) == 1 and len(cmds) == 1 and cmds[0].words:
             head = cmds[0].words[0]
             if head in MACHINE_FUNCTIONS:
                 return [MACHINE_FUNCTIONS[head]]
-        saved = (self.cwd, [Frame(dict(f.vars), set(f.exported)) for f in self.frames], self.capture)
+        saved = (self.cwd, [f.copy() for f in self.frames], self.capture, self.args)
         self.capture = []
         try:
-            self.run(items)
+            try:
+                self.run(items)
+            except _Return:
+                pass
             got = self.capture
         finally:
-            self.cwd, self.frames, self.capture = saved[0], saved[1], saved[2]
-        if got and all(not isinstance(g, Unknown) for g in got) and len(got) == 1:
-            return got
-        return [Unknown("$(" + inner.strip()[:40] + ")")]
+            self.cwd, self.frames, self.capture, self.args = saved
+        if got and all(isinstance(g, str) for g in got):
+            return ["\n".join(g.rstrip("\n") for g in got)]
+        named = next((g for g in got if isinstance(g, Unknown)), None)
+        return [named or Unknown("$(" + inner.strip()[:40] + ")")]
 
     # -- functions
 
@@ -1114,17 +1334,17 @@ class Evaluator:
         caller's (`@CALLER@`) or to the root."""
         if name not in self._wrapper:
             saved = (self.cwd, self.frames, self.args, self.probe, self.calls, self.unread,
-                     self.loops, self.probe_dirs, self.capture)
+                     self.loops, self.probe_dirs, self.capture, self.negative, self.last_test, self.sure)
             self.cwd, self.frames, self.args = CALLER, [Frame(dict(self.frames[0].vars))], None
             self.probe, self.calls, self.unread, self.loops, self.probe_dirs = [PROBE], [], [], [], []
-            self.capture = None
+            self.capture, self.negative, self.sure = None, False, []
             self._wrapper[name] = []
             try:
                 self.call(name, [], depth=1)
                 self._wrapper[name] = sorted({d for d in self.probe_dirs}, key=str)
             finally:
                 (self.cwd, self.frames, self.args, self.probe, self.calls, self.unread,
-                 self.loops, self.probe_dirs, self.capture) = saved
+                 self.loops, self.probe_dirs, self.capture, self.negative, self.last_test, self.sure) = saved
         return self._wrapper[name]
 
     def call(self, name: str, args: list, depth: int) -> None:
@@ -1135,11 +1355,13 @@ class Evaluator:
             return
         saved = (self.args, self.where)
         self.stack.append(name)
-        self.frames.append(Frame({}))
+        self.frames.append(Frame({}, level=len(self.sure)))
         self.args = list(args)
         self.where = name
         try:
             self.run(items, depth)
+        except _Return:
+            pass
         finally:
             self.frames.pop()
             self.stack.pop()
@@ -1148,31 +1370,169 @@ class Evaluator:
     # -- the walk
 
     def run(self, items: list, depth: int = 0) -> None:
-        stack: list = []
-        for item in items:
+        """Evaluate `items` in order. An `if` whose test this reader decides runs its arm alone, a
+        command behind `&&` or `||` of a decided test runs as bash would run it, and a `return` or
+        `exit` every decision before it reaches ends the body (raises _Return); what this reader
+        does not decide runs every way at once."""
+        subshells: list = []
+        blocks: list[_Block] = []
+        loops_at = len(self.loops)
+        self.last_test = None
+        for k, item in enumerate(items):
+            live = not blocks or blocks[-1].live()
             if item == "(":
-                stack.append((self.cwd, [Frame(dict(f.vars), set(f.exported)) for f in self.frames]))
+                subshells.append((self.cwd, [f.copy() for f in self.frames]))
             elif item == ")":
-                if stack:
-                    self.cwd, self.frames = stack.pop()
+                if subshells:
+                    self.cwd, self.frames = subshells.pop()
+                self.last_test = None
+            elif isinstance(item, Block):
+                decided = self.guard(item.after)
+                blocks.append(_Block(item.kind, live, not blocks or blocks[-1].certain(),
+                                     arm=None if item.kind == "case" else decided))
+            elif item in ("}", "esac"):
+                if blocks and blocks[-1].kind == ("group" if item == "}" else "case"):
+                    blocks.pop()
+                self.last_test = None
             elif isinstance(item, Func):
-                if item.name != "cargo":
+                if live and item.name != "cargo":
                     self.local[item.name] = item
                     self._builds.clear()
                     self._wrapper.pop(item.name, None)
             else:
-                self.command(item, depth)
+                self.command(item, depth, blocks, items, k, bool(subshells), loops_at)
 
-    def command(self, cmd: Cmd, depth: int) -> None:
+    def guard(self, after: str) -> bool | None:
+        """Whether a command behind `after` runs: decided by the test before it, None when that
+        test is not decided."""
+        if after == "&&":
+            return self.last_test
+        if after == "||":
+            return None if self.last_test is None else not self.last_test
+        return True
+
+    def command(self, cmd: Cmd, depth: int, blocks: list | None = None, items: list | None = None,
+                k: int = 0, in_subshell: bool = False, loops_at: int = 0) -> None:
+        blocks = [] if blocks is None else blocks
         words = list(cmd.words)
+        condition = False
         while words and words[0] in KEYWORDS:
             head = words.pop(0)
-            if head in ("while", "until"):
+            condition = head in ("if", "elif")
+            live = not blocks or blocks[-1].live()
+            if head == "if":
+                block = _Block("if", live, not blocks or blocks[-1].certain(), phase="cond",
+                               negative=self.negative)
+                blocks.append(block)
+                if live and not (words and words[0] == "!") and items is not None and _then_fails(items, k):
+                    # The lane wants this build to fail: its success is what the arm reports.
+                    self.negative = True
+            elif head == "elif" and blocks and blocks[-1].kind == "if":
+                blocks[-1].next_condition()
+            elif head == "then" and blocks and blocks[-1].kind == "if":
+                blocks[-1].open_arm()
+                self.negative = blocks[-1].negative
+            elif head == "else" and blocks and blocks[-1].kind == "if":
+                blocks[-1].else_arm()
+            elif head == "fi" and blocks and blocks[-1].kind == "if":
+                self.negative = blocks[-1].negative
+                blocks.pop()
+            elif head in ("while", "until"):
                 self.loops.append(None)
             elif head == "done":
                 self.end_loop()
+        live = not blocks or blocks[-1].live()
         if not words:
             return
+        head = words[0]
+        runs = self.guard(cmd.after) if live else False
+        if runs is False:
+            # A `for` that does not run still closes with its `done`.
+            if head == "for":
+                self.loops.append(None)
+            return
+        test = self.test_value(words)
+        if blocks and blocks[-1].kind == "if" and blocks[-1].phase == "cond":
+            # A test of more than one command (`if [[ a ]] && b; then`) is not this reader's to decide.
+            blocks[-1].cond = test if condition else None
+        self.last_test = test
+        if words[0] == "!":
+            words = words[1:]
+            if not words:
+                return
+        here = runs is True and (not blocks or blocks[-1].certain()) and len(self.loops) == loops_at
+        if words[0] in ("return", "exit"):
+            if here and not in_subshell and self.probe is None:
+                raise _Return()
+            return
+        self.sure.append(here)
+        try:
+            self.simple(cmd, words, depth)
+        finally:
+            self.sure.pop()
+        # A function or substitution the command ran read commands of its own.
+        self.last_test = test
+
+    def test_value(self, words: list[str]) -> bool | None:
+        """The value of a test command (`[[ ... ]]`, `! [[ ... ]]`) when this reader decides it."""
+        negate = False
+        if words and words[0] == "!":
+            negate, words = True, words[1:]
+        if self.probe is not None or len(words) != 1 or not (words[0].startswith("[[") and words[0].endswith("]]")):
+            return None
+        got = self.condition(words[0][2:-2])
+        return None if got is None else (not got if negate else got)
+
+    def condition(self, inner: str) -> bool | None:
+        """`-z w`, `-n w`, `w`, `a == b`, `a != b` and `-f/-e/-d path` of a path the tree holds; None
+        for anything else, a value this reader does not have, or a path it does not hold (the
+        machine may have made it)."""
+        lx = _Lexer(inner)
+        raws: list[str] = []
+        i = 0
+        while i < lx.n:
+            while i < lx.n and inner[i] in " \t\n":
+                i += 1
+            if i >= lx.n:
+                break
+            j = lx.skip_word(i)
+            if j == i:
+                return None  # an operator of its own: `&&`, `||`, `(`, `<`
+            raws.append(inner[i:j])
+            i = j
+        values: list[str] = []
+        for raw in raws:
+            if raw in ("==", "=", "!=", "-z", "-n", "-f", "-e", "-d"):
+                values.append(raw)
+                continue
+            if any(self.doubtful(name) for name in _REFERENCES.findall(raw)):
+                return None
+            forms = self.expand(raw, split=False)
+            if len(forms) != 1 or len(forms[0]) > 1:
+                return None
+            value = forms[0][0] if forms[0] else ""
+            if unknowns(value):
+                return None
+            values.append(value)
+        if len(values) == 1:
+            return values[0] != ""
+        if len(values) == 2 and values[0] in ("-z", "-n"):
+            return (values[1] == "") == (values[0] == "-z")
+        if len(values) == 2 and values[0] in ("-f", "-e", "-d"):
+            rel = _join_dir(self.cwd, values[1]) if not values[1].startswith("/") else None
+            if rel is None:
+                return None
+            is_file = rel in self.tree.entries
+            is_dir = rel == "" or any(p.startswith(rel + "/") for p in self.tree.entries)
+            held = is_file if values[0] == "-f" else (is_dir if values[0] == "-d" else is_file or is_dir)
+            return True if held else None
+        if len(values) == 3 and values[1] in ("==", "=", "!="):
+            same = fnmatch.fnmatchcase(values[0], values[2]) if re.search(r"[*?\[]", values[2]) \
+                else values[0] == values[2]
+            return same if values[1] != "!=" else not same
+        return None
+
+    def simple(self, cmd: Cmd, words: list[str], depth: int) -> None:
         head = words[0]
         if head == "for":
             self.start_for(words)
@@ -1191,14 +1551,14 @@ class Evaluator:
             self.declare(head, words[1:])
             return
         if head in ("read", "mapfile", "readarray"):
-            self.reading(head, words[1:])
+            self.reading(head, words[1:], cmd, env_words)
             return
         if head == "unset":
             for raw in words[1:]:
                 if not raw.startswith("-"):
                     self.forget(raw)
             return
-        if head in ("return", "exit", "break", "continue", ":", "true", "false", "trap", "wait"):
+        if head in ("break", "continue", ":", "true", "false", "trap", "wait"):
             return
         if head == "shift":
             n = int(words[1]) if len(words) > 1 and words[1].isdigit() else 1
@@ -1218,7 +1578,8 @@ class Evaluator:
         if head in ("source", "."):
             self.source(forms)
             return
-        if head in ("pwd", "dirname", "basename") and self.capture is not None and not cmd.to_stderr:
+        if head in ("pwd", "dirname", "basename", "realpath", "readlink") and self.capture is not None \
+                and not cmd.to_stderr:
             for fields in forms:
                 self.capture.append(_path_word(fields, self.cwd))
             return
@@ -1245,21 +1606,21 @@ class Evaluator:
         prog, rest = fields[i], fields[i + 1:]
         here = f"{self.where}:{cmd.line}"
         if prog == "cargo":
-            self.calls.append(Call(here, cwd, env, rest, self.exported_words()))
+            self.calls.append(Call(here, cwd, env, rest, self.exported_words(), self.negative))
         elif prog in self.primitives:
             self.primitives[prog](rest)
         elif prog in ("bash", "sh"):
             self.shell_script(here, cwd, env, rest, depth)
         elif prog in INTERPRETERS:
-            self.python_script(here, cwd, rest)
+            self.python_script(here, cwd, rest, [prog, *rest], env)
         elif _SCRIPT_PATH.search(prog) and not self.defined(prog):
             if prog.endswith(".py"):
-                self.python_script(here, cwd, [prog, *rest])
+                self.python_script(here, cwd, [prog, *rest], [prog, *rest], env)
             else:
                 self.shell_script(here, cwd, env, [prog, *rest], depth)
         elif prog in MACHINE_FUNCTIONS:
             return
-        elif self.defined(prog) and (self.builds(prog) or self.capture is not None):
+        elif self.defined(prog) and (self.builds(prog) or self.capture is not None or self.follow):
             saved = self.cwd
             self.cwd = cwd
             try:
@@ -1291,7 +1652,9 @@ class Evaluator:
             path = _join_dir(cwd if not word.startswith(ROOT) else "", word)
             if path is None:
                 if _SCRIPT_PATH.search(shown(word)):
-                    self.unread.append(Unread(here, f"runs the script {shown(word)}, whose path is computed"))
+                    why = "whose path is computed" if unknowns(word) else \
+                        "from a directory the text does not give"
+                    self.unread.append(Unread(here, f"runs the script {shown(word)}, {why}"))
                 return
             args, text = rest[i + 1:], self.tree.text(path)
             if text is None:
@@ -1306,6 +1669,8 @@ class Evaluator:
         if depth > MAX_DEPTH or path in self.running:
             return
         sub = Evaluator({}, self.tree, self.primitives_for_scripts, self.providers)
+        sub.query = self.query
+        sub.negative = self.negative
         sub.running = self.running | {path}
         for name, value in self.exported().items():
             sub.frames[0].vars[name] = value
@@ -1319,14 +1684,20 @@ class Evaluator:
         except ShellSyntax as err:
             self.unread.append(Unread(here, f"{path} does not read as shell: {err}"))
             return
-        sub.run(items, depth + 1)
+        try:
+            sub.run(items, depth + 1)
+        except _Return:
+            pass
         self.calls.extend(sub.calls)
         self.unread.extend(sub.unread)
         self.python.extend(sub.python)
         self.scripts.extend(sub.scripts)
 
-    def python_script(self, here: str, cwd: str | None, rest: list[str]) -> None:
-        """A python program: what it spawns is read from its code after the lanes are read."""
+    def python_script(self, here: str, cwd: str | None, rest: list[str], argv: list[str],
+                      env: list[str]) -> None:
+        """A python program: what it spawns is read from its code after the lanes are read, and what
+        it prints, where a lane captures it, is what it prints when the plan runs it (`ask`)."""
+        name = "$(" + " ".join(shown(w) for w in argv)[:60] + ")"
         i = 0
         while i < len(rest) and rest[i].startswith("-") and rest[i] != "-":
             if rest[i] in ("-c", "-m"):
@@ -1334,6 +1705,8 @@ class Evaluator:
                     self.python.append((here, "<python -c>", rest[i + 1], rest[i + 2:]))
                 elif i + 1 < len(rest):
                     self.python.append((here, f"<python -m {shown(rest[i + 1])}>", None, rest[i + 2:]))
+                if self.capture is not None:
+                    self.capture.append(Unknown(name))
                 return
             i += 2 if rest[i] in ("-W", "-X") else 1
         if i >= len(rest) or rest[i] == "-":
@@ -1342,6 +1715,8 @@ class Evaluator:
         path = _join_dir(cwd if not word.startswith(ROOT) else "", word)
         if path is None:
             self.unread.append(Unread(here, f"runs the python script {shown(word)}, whose path is computed"))
+            if self.capture is not None:
+                self.capture.append(Unknown(name))
             return
         if path in self.providers:
             calls, unread = self.providers[path](self.tree, rest[i + 1:], here)
@@ -1349,6 +1724,23 @@ class Evaluator:
             self.unread.extend(unread)
             return
         self.python.append((here, path, None, rest[i + 1:]))
+        if self.capture is not None:
+            self.capture.append(self.ask(cwd, env, argv, path, name))
+
+    def ask(self, cwd: str | None, env: list[str], argv: list[str], path: str, name: str) -> str | Unknown:
+        """What a python program of the tree prints, run by `query` with the words the lane gives it;
+        unknown when a word is one the text does not give, or the program fails."""
+        if self.query is None or cwd is None or cwd.startswith(CALLER) or self.tree.text(path) is None:
+            return Unknown(name)
+        if any(unknowns(w) for w in argv) or any(unknowns(e) or not _ASSIGN.match(e) for e in env):
+            return Unknown(name)
+        # What the lane exports reaches the program as it reaches a build; a value the text does
+        # not give is left as the plan's own environment has it.
+        given = [f"{k}={v}" for k, v in self.exported_words().items() if not unknowns(v)]
+        got = self.query(cwd, given + list(env), list(argv))
+        if isinstance(got, str):
+            return got
+        return Unknown(f"{name}, which exited {got}")
 
     def exported_words(self) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -1461,11 +1853,15 @@ class Evaluator:
                     if export:
                         self.assign(raw, self.lookup(raw), False, True)
                     continue
-                self.assign(raw, [()] if is_array else [Unknown(raw)], local, export)
+                # A name declared without a value is empty, as bash makes it.
+                self.assign(raw, [()] if is_array else [""], local, export)
 
-    def reading(self, head: str, raws: list[str]) -> None:
+    def reading(self, head: str, raws: list[str], cmd: Cmd, env_words: list[str]) -> None:
+        """`read`, `mapfile`: what they read when the command says (a here-string, `< <(cmd)`
+        of a value this reader has), else unknown."""
         names: list[str] = []
         skip = False
+        array = head != "read"
         for r in raws:
             if skip:
                 skip = False
@@ -1476,12 +1872,51 @@ class Evaluator:
             if head != "read" and r in ("-d", "-n", "-O", "-s", "-u", "-C", "-c"):
                 skip = True
                 continue
+            if r == "-a":
+                array = True
+                continue
             if r.startswith("-"):
                 continue
             if _NAME.fullmatch(r):
                 names.append(r)
-        for name in names:
-            self.forget(name)
+        if head != "read" and not names:
+            names = ["MAPFILE"]
+        text = self.input_of(cmd)
+        if text is None:
+            for name in names:
+                self.forget(name)
+            return
+        lines = text.split("\n")
+        if text.endswith("\n"):
+            lines.pop()
+        if head != "read":
+            self.assign(names[-1], [tuple(lines)])
+            return
+        ifs = " \t\n"
+        for raw in env_words:
+            if raw.startswith("IFS="):
+                got = self.scalar(raw[len("IFS="):])
+                ifs = got[0] if len(got) == 1 and isinstance(got[0], str) else ifs
+        line = lines[0] if lines else ""
+        fields = _ifs_split(line, ifs, None if array else len(names))
+        if array:
+            self.assign(names[-1] if names else "REPLY", [tuple(fields)])
+            return
+        for k, name in enumerate(names):
+            self.assign(name, [fields[k] if k < len(fields) else ""])
+
+    def input_of(self, cmd: Cmd) -> str | None:
+        """What a command reads, when its text gives it: the word of a here-string with the newline
+        bash adds, or what the command of `< <(cmd)` prints."""
+        if cmd.feed is not None:
+            got = self.substitution(cmd.feed)
+            return got[0] + "\n" if len(got) == 1 and isinstance(got[0], str) else None
+        if cmd.stdin is not None:
+            forms = self.expand(cmd.stdin, split=False)
+            if len(forms) == 1 and len(forms[0]) <= 1:
+                word = forms[0][0] if forms[0] else ""
+                return None if unknowns(word) else word + "\n"
+        return None
 
     def start_for(self, words: list[str]) -> None:
         name = words[1] if len(words) > 1 else ""
@@ -1522,16 +1957,32 @@ class Evaluator:
         except ShellSyntax as err:
             self.unread.append(Unread(path, f"a file the text sources does not read: {err}"))
             return
-        self.run(items)
+        try:
+            self.run(items)
+        except _Return:
+            pass
 
     def _wz_test_args(self, args: list[str]) -> None:
         """`wz_test_args <crate> <file> [test]`, by the rule `scripts/lib/test_target.sh` states."""
         names = ("WZ_TEST_ARGS", "WZ_TEST_TARGET", "WZ_TEST_PREFIX")
-        target = None if len(args) < 2 or any(unknowns(a) for a in args[:3]) else \
-            test_target(self.tree, args[0], args[1])
-        if target is None:
+        if len(args) < 2 or unknowns(args[0]):
             for name in names:
                 self.assign(name, [Unknown(name, name != "WZ_TEST_PREFIX")])
+            return
+        if unknowns(args[1]):
+            # A target the text computes is still a test target: `--test` of a value it does not give.
+            unknown = ("--test", mark("Q", f"the test target of {shown(args[1])}"))
+            self.assign("WZ_TEST_TARGET", [unknown])
+            self.assign("WZ_TEST_ARGS", [unknown])
+            self.assign("WZ_TEST_PREFIX", [Unknown("WZ_TEST_PREFIX")])
+            return
+        target = test_target(self.tree, args[0], args[1])
+        if target is None:
+            # As test_target.sh does: a target cargo refuses, never the whole crate.
+            refused = ("--test", f"wz_test_args_found_no_file_{args[1]}")
+            self.assign("WZ_TEST_TARGET", [refused])
+            self.assign("WZ_TEST_ARGS", [refused])
+            self.assign("WZ_TEST_PREFIX", [""])
             return
         within = args[2] if len(args) > 2 else ""
         self.assign("WZ_TEST_TARGET", [("--test", target)])
@@ -1547,7 +1998,7 @@ class Evaluator:
 INTERPRETERS = frozenset({"bash", "sh", "python", "python3"})
 _SCRIPT_PATH = re.compile(r"\.(?:sh|py)$")
 #: The words a command may start with that are no program.
-KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!",
+KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "do", "done", "while", "until",
                       "{", "}", "esac", "time", "coproc"})
 #: What a wrapper's probe argument is.
 PROBE = "\x00PROBE\x00"
@@ -1560,17 +2011,48 @@ _RUNS_ARGS = re.compile(r"(?:^|[\s;&|(])\"\$(?:@|\{@\})\"")
 
 
 def _path_word(fields: list[str], cwd: str | None):
-    """What `pwd`, `dirname p` or `basename p` prints."""
+    """What `pwd`, `dirname p`, `basename p`, `realpath p` or `readlink -f p` prints: a path
+    of the tree as the root's (`@ROOT@/...`)."""
     if fields[0] == "pwd":
         if cwd is None or cwd.startswith(CALLER):
             return Unknown("pwd")
         return ROOT if cwd == "" else f"{ROOT}/{cwd}"
+    if fields[0] in ("realpath", "readlink"):
+        paths = [f for f in fields[1:] if not f.startswith("-")]
+        if len(paths) != 1 or unknowns(paths[0]) or (fields[0] == "readlink" and "-f" not in fields):
+            return Unknown(fields[0])
+        if paths[0].startswith("/"):
+            return posixpath.normpath(paths[0])
+        rel = _join_dir(cwd, paths[0])
+        if rel is None:
+            return Unknown(fields[0])
+        return ROOT if rel == "" else f"{ROOT}/{rel}"
     if len(fields) < 2 or unknowns(fields[1]):
         return Unknown(fields[0])
     if fields[0] == "dirname":
         return posixpath.dirname(fields[1].rstrip("/")) or "."
     base = posixpath.basename(fields[1].rstrip("/"))
     return base[:-len(fields[2])] if len(fields) > 2 and base.endswith(fields[2]) else base
+
+
+#: The variables a word names (`$x`, `${x...}`).
+_REFERENCES = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _ifs_split(line: str, ifs: str, count: int | None) -> list[str]:
+    """The fields `read` makes of a line: at most `count` (the last keeps the rest), split at any
+    character of `ifs`; blanks of it around a field are no field."""
+    blanks = "".join(c for c in ifs if c in " \t\n")
+    hard = "".join(c for c in ifs if c not in " \t\n")
+    if not ifs:
+        return [line]
+    pattern = (f"[{re.escape(blanks)}]*[{re.escape(hard)}][{re.escape(blanks)}]*|[{re.escape(blanks)}]+"
+               if hard and blanks else (f"[{re.escape(hard)}]" if hard else f"[{re.escape(blanks)}]+"))
+    text = line.strip(blanks) if blanks else line
+    if count is not None and count <= 1:
+        return [text]
+    parts = re.split(pattern, text, maxsplit=0 if count is None else max(count - 1, 0))
+    return parts if text else []
 
 
 def _only_arrays(word: str) -> bool:
@@ -1746,16 +2228,40 @@ def compile_reads(name: str, names: frozenset[str]) -> bool:
     return name.startswith("CARGO_") and not CARGO_ENV_NOT_COMPILE.match(name)
 
 
-def shape_of(call: Call, names: frozenset[str], base_env: dict[str, str] | None = None
-             ) -> Shape | str | None:
+#: The rustc flags that change the paths a compile writes and never what it accepts.
+_PATH_MAPS = ("--remap-path-prefix",)
+
+
+def without_path_maps(name: str, value: str) -> str:
+    """`RUSTFLAGS` (or `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`) without its path maps: a shape is
+    the same compile wherever its paths are mapped, so a value that names a machine's directories
+    only there is the same value on every machine. Any other variable is returned as it is."""
+    if name not in COMPILE_ENV or name == "RUSTC_BOOTSTRAP":
+        return value
+    sep = "\x1f" if name == "CARGO_ENCODED_RUSTFLAGS" else None
+    words = value.split(sep) if sep else value.split()
+    kept: list[str] = []
+    skip = False
+    for w in words:
+        if skip:
+            skip = False
+            continue
+        if w in _PATH_MAPS:
+            skip = True
+            continue
+        if any(w.startswith(f + "=") for f in _PATH_MAPS):
+            continue
+        kept.append(w)
+    return (sep or " ").join(kept)
+
+
+def shape_of(call: Call, names: frozenset[str]) -> Shape | str | None:
     """The shape a call builds; None for a call that builds nothing (`cargo metadata`), or the
     reason it cannot be read."""
     argv = list(call.argv)
     toolchain = None
     if argv and argv[0].startswith("+"):
         toolchain = argv.pop(0)
-        if unknowns(toolchain):
-            return f"the toolchain {shown(toolchain)} is computed"
     if not argv:
         return "cargo with no subcommand"
     sub = argv.pop(0)
@@ -1763,16 +2269,18 @@ def shape_of(call: Call, names: frozenset[str], base_env: dict[str, str] | None 
         return f"the subcommand {shown(sub)} is computed"
     if sub in READS:
         return None
+    if toolchain is not None and unknowns(toolchain):
+        return f"the toolchain {shown(toolchain)} is computed"
     if sub not in BUILDS:
         return f"cargo {sub} is not a build this reader maps"
     if call.cwd is None:
         return "the directory it runs in is not given by the text"
     env: dict[str, str] = {}
-    for name, value in sorted({**(base_env or {}), **call.exported}.items()):
+    for name, value in sorted(call.exported.items()):
         if compile_reads(name, names):
             if unknowns(value):
                 return f"the exported {name} the compile reads is computed"
-            env[name] = value
+            env[name] = without_path_maps(name, value)
     for word in call.env:
         if _only_arrays(word):
             return (f"the words of {shown(word)} before cargo are computed, and may set what the "
@@ -1782,7 +2290,7 @@ def shape_of(call: Call, names: frozenset[str], base_env: dict[str, str] | None 
             continue
         if unknowns(value):
             return f"{name}, which the compile reads, is {shown(value)}"
-        env[name] = value
+        env[name] = without_path_maps(name, value)
     opts = argv
     tail: list[str] = []
     if "--" in opts:
@@ -1804,6 +2312,11 @@ def shape_of(call: Call, names: frozenset[str], base_env: dict[str, str] | None 
                 i += 1
             else:
                 return f"{opt} has no value"
+            if unknowns(value) and opt in NAMED_SELECTORS:
+                # A target the text computes is one of its kind: the check builds them all.
+                s["selectors"].add(opt + "s" if opt != "--bench" else "--benches")
+                i += 1
+                continue
             if unknowns(value) and opt not in FREE_VALUES:
                 return f"the value of {opt} is {shown(value)}"
             if opt in ("-p", "--package"):
@@ -2044,11 +2557,19 @@ def python_findings(tree: Tree, runs: list[tuple]) -> list[Unread]:
 
 @dataclass
 class Reading:
-    """What one lane builds: its shapes with the call site of each, and what was not derived."""
+    """What one lane builds: its shapes with the call site of each, the builds it wants to fail,
+    and what was not derived."""
 
     lane: str
     shapes: list[tuple[Shape, str]] = field(default_factory=list)
     unread: list[Unread] = field(default_factory=list)
+    #: (where, the command as the lane spells it) of each build the lane wants to fail
+    negative: list[tuple[str, str]] = field(default_factory=list)
+
+    def say(self, u: Unread) -> None:
+        """Note a part not derived, once however many evaluations reach it."""
+        if all((x.where, x.why) != (u.where, u.why) for x in self.unread):
+            self.unread.append(u)
 
     def status(self) -> str:
         if self.unread:
@@ -2061,25 +2582,41 @@ Provider = Callable[[Tree, list, str], tuple[list, list]]
 
 def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
                pins: dict[str, list] | None = None, providers: dict[str, Provider] | None = None,
-               names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None
+               names: frozenset[str] = frozenset(), hosted_env: dict[str, dict[str, str]] | None = None,
+               query: Callable[[str, list[str], list[str]], str | int] | None = None
                ) -> tuple[dict[str, Reading], list[Unread]]:
-    """Every lane of the dispatch table `text`, read (see the module docstring). `pins` gives a
-    lane the values of variables its text computes, one evaluation each (`PROVIDERS`); a value
-    that is an exception says why there are none."""
+    """The lanes of the dispatch table `text` (`only`: those named), read (see the module
+    docstring). `pins` gives a lane the values of variables its text computes, one evaluation each
+    (`PROVIDERS`); a value that is an exception says why there are none. `hosted_env` is the
+    environment each lane runs under; `query` runs the python programs whose output a lane
+    captures. Raises ValueError for a name in `only` the table does not hold."""
     import lane_digest
 
+    table = runci_plan.lanes(text)
+    missing = sorted(set(only or ()) - set(table))
+    if missing:
+        raise ValueError(f"{RUNCI} runs no lane {', '.join(missing)}")
     defs = lane_digest.parse_shell(text)
     dispatch = {m.group(1): m.group(2) for m in runci_plan.DISPATCH.finditer(text)}
     top: list[Unread] = []
     base = Evaluator(defs.funcs, tree, providers=providers)
+    # The code outside the lanes is what every lane runs first: every function it calls is read,
+    # as what sets the values the lanes read (the artifact root, the logs). It holds no dispatch
+    # table (`parse_shell` leaves it out; each lane is read on its own below), and no program is
+    # run for it: what it captures is the run's bookkeeping, never a value a build reads.
+    base.follow = True
     try:
         base.run(read_shell(defs.top))
     except ShellSyntax as err:
         top.append(Unread("<top>", f"the code outside the functions does not read: {err}"))
+    except _Return:
+        pass
+    base.follow = False
+    base.query = query
     for call in base.calls:
         top.append(Unread(call.where, "the code outside the lanes runs cargo, in every lane"))
     out: dict[str, Reading] = {}
-    for lane in runci_plan.lanes(text):
+    for lane in table:
         if only is not None and lane not in only:
             continue
         fn = dispatch[lane]
@@ -2089,25 +2626,32 @@ def read_lanes(text: str, tree: Tree, *, only: list[str] | None = None,
         python: list[tuple] = []
         for world in worlds:
             if isinstance(world, Exception):
-                reading.unread.append(Unread(fn, f"the values of its computed calls: {world}"))
+                reading.say(Unread(fn, f"the values of its computed calls: {world}"))
                 continue
             ev = base.fork()
             ev.pinned = dict(world or {})
+            # The environment the lane runs under: the hosted job's, which a unit of [checks.ci]
+            # carries; a value the runner fills in is not the text's to give.
+            for name, value in sorted((hosted_env or {}).get(lane, {}).items()):
+                ev.frames[0].vars[name] = [Unknown(name) if "${{" in value else value]
+                ev.frames[0].exported.add(name)
             if fn not in ev.texts:
-                reading.unread.append(Unread(fn, "the dispatch table names a function this reader did not find"))
+                reading.say(Unread(fn, "the dispatch table names a function this reader did not find"))
                 continue
             ev.call(fn, [], 0)
             for call in ev.calls:
-                got = shape_of(call, names, (hosted_env or {}).get(lane))
-                if isinstance(got, Shape):
+                got = shape_of(call, names)
+                if call.negative and got is not None:
+                    reading.negative.append((call.where, "cargo " + " ".join(shown(w) for w in call.argv)))
+                elif isinstance(got, Shape):
                     reading.shapes.append((got, f"{lane} {call.where}"))
                 elif isinstance(got, str):
-                    reading.unread.append(Unread(call.where, got))
+                    reading.say(Unread(call.where, got))
             for u in ev.unread:
-                if (u.where, u.why) not in {(x.where, x.why) for x in reading.unread}:
-                    reading.unread.append(u)
+                reading.say(u)
             python.extend(r for r in ev.python if r not in python)
-        reading.unread.extend(python_findings(tree, python))
+        for u in python_findings(tree, python):
+            reading.say(u)
     return out, top
 
 
@@ -2257,6 +2801,8 @@ class Plan:
     shapes: dict[Shape, list[str]]
     readings: dict[str, Reading]
     top: list[Unread]
+    #: each program the plan ran for a value a lane captures: (its command, its exit)
+    queries: list[tuple[str, int]] = field(default_factory=list)
 
     def underived(self) -> list[tuple[str, Unread]]:
         out = [("<top>", u) for u in self.top]
@@ -2265,9 +2811,10 @@ class Plan:
         return out
 
 
-def make_plan(readings: dict[str, Reading], top: list[Unread]) -> Plan:
+def make_plan(readings: dict[str, Reading], top: list[Unread],
+              queries: list[tuple[str, int]] | None = None) -> Plan:
     found = [(s, site) for r in readings.values() for s, site in r.shapes]
-    return Plan(reduce(found), readings, top)
+    return Plan(reduce(found), readings, top, list(queries or []))
 
 
 def plan_lines(plan: Plan) -> list[str]:
@@ -2276,11 +2823,16 @@ def plan_lines(plan: Plan) -> list[str]:
         counts[r.status()] = counts.get(r.status(), 0) + 1
     out = [f"{SAY} {len(plan.shapes)} shape(s) from {len(plan.readings)} lane(s) of {RUNCI}: "
            + ", ".join(f"{counts.get(k, 0)} {k}" for k in ("DERIVED", "PARTIAL", "UNDERIVED", "NO-BUILD"))]
+    for command, rc in plan.queries:
+        out.append(f"QUERY exit {rc}: {command}")
     for shape in order(plan.shapes):
         lanes = sorted({site.split()[0] for site in plan.shapes[shape]})
         out.append(f"SHAPE {shape.name()}  {shape.shown()}  [{', '.join(lanes)}]")
     for lane, r in plan.readings.items():
         out.append(f"LANE {lane} {r.status()} {len({s for s, _ in r.shapes})} shape(s)")
+    for lane, r in plan.readings.items():
+        for where, command in r.negative:
+            out.append(f"NEGATIVE {lane} {where}: {command} (the lane wants it to fail; no shape)")
     for lane, u in plan.underived():
         out.append(f"UNDERIVED {lane} {u.where}: {u.why}")
     return out
@@ -2315,8 +2867,48 @@ def read_compile_env(root: Path, tree: Tree) -> frozenset[str]:
     return compile_env_names(texts)
 
 
-def read_plan(root: Path) -> Plan:
-    """The plan of the tree at HEAD (runs git, cargo metadata and the planners the lanes use)."""
+class Queries:
+    """The python programs of the tree whose output a lane captures (`$(python3 x.py ...)`,
+    `< <(python3 x.py ...)`), run while the plan is made: each once, in the directory of the root the
+    lane runs it in, with the words the lane passes. The root's path in what one prints is read
+    back as the root, so the plan says the same on every checkout."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.ran: dict[tuple, str | int] = {}
+
+    def __call__(self, cwd: str, env: list[str], argv: list[str]) -> str | int:
+        key = (cwd, tuple(env), tuple(argv))
+        if key not in self.ran:
+            real = str(self.root)
+            words = [w.replace(ROOT, real) for w in argv]
+            extra = dict(e.replace(ROOT, real).split("=", 1) for e in env)
+            try:
+                done = subprocess.run(words, cwd=self.root / cwd, env={**os.environ, **extra},
+                                      stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=QUERY_SECONDS, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                self.ran[key] = -1
+            else:
+                out = done.stdout
+                for path in sorted({real, str(self.root.resolve())}, key=len, reverse=True):
+                    out = out.replace(path, ROOT)
+                self.ran[key] = out if done.returncode == 0 else done.returncode
+        return self.ran[key]
+
+    def report(self) -> list[tuple[str, int]]:
+        """Each program run, once whatever environment it was run under, with its exit."""
+        out: list[tuple[str, int]] = []
+        for (cwd, _, argv), got in self.ran.items():
+            line = (f"cd {cwd or '.'} && " + " ".join(argv), got if isinstance(got, int) else 0)
+            if line not in out:
+                out.append(line)
+        return out
+
+
+def read_plan(root: Path, only: list[str] | None = None) -> Plan:
+    """The plan of the tree at HEAD, of the lanes `only` names or of every lane (runs git, cargo
+    metadata, the planners the lanes use and the programs whose output a lane captures)."""
     from git_tree import GitTree
 
     tree = GitTree(root, "HEAD")
@@ -2332,9 +2924,7 @@ def read_plan(root: Path) -> Plan:
         raise RuntimeError("; ".join(problems))
     names = read_compile_env(root, tree)
     hosted = runci_plan.hosted_runs(runci_plan.read_workflows())
-    # A value the runner fills in (`${{ ... }}`) is not the text's to give.
-    hosted_env = {lane: {k: (mark("Q", k) if "${{" in v else v) for k, v in h.env.items()}
-                  for lane, h in hosted.items()}
+    hosted_env = {lane: dict(h.env) for lane, h in hosted.items()}
     providers: dict[str, Provider] = {LEGS_GATE: legs_provider}
     pins: dict[str, list] = {}
     try:
@@ -2343,9 +2933,10 @@ def read_plan(root: Path) -> Plan:
         pins["C1bf"] = c1bf_worlds(ws)
     except RuntimeError as err:
         pins["C1bf"] = [err]
-    readings, top = read_lanes(text, tree, pins=pins, providers=providers, names=names,
-                               hosted_env=hosted_env)
-    return make_plan(readings, top)
+    queries = Queries(root)
+    readings, top = read_lanes(text, tree, only=only, pins=pins, providers=providers, names=names,
+                               hosted_env=hosted_env, query=queries)
+    return make_plan(readings, top, queries.report())
 
 
 # -- a unit ------------------------------------------------------------------------------------
@@ -2509,9 +3100,37 @@ layer_c() {
     python3 scripts/lib/tool.py --apply
     python3 scripts/lib/tool.py --selftest
 }
+layer_d() {
+    local mode
+    if [[ -z "${WZ_FIXTURE_UNSET:-}" ]]; then
+        mode=one
+    else
+        mode=two
+    fi
+    (cd crates && cargo build -p "wz-$mode")
+    [[ -z "${WZ_FIXTURE_UNSET:-}" ]] || { cargo build -p never-either; }
+    [[ -n "${WZ_FIXTURE_UNSET:-}" ]] || return 0
+    cargo build -p never-reached
+}
+layer_e() {
+    local plane="m3:cortex:thumbv7m-none-eabi" pm pc pt port flags
+    IFS=':' read -r pm pc pt <<< "$plane"
+    local -a vals=()
+    mapfile -t vals < <(python3 -I scripts/lib/q.py --values "$pt")
+    flags="$(python3 -I scripts/lib/q.py --flags)"
+    port="$(realpath crates/wz-e/port)"
+    (cd crates && env "${vals[@]}" RUSTFLAGS="$flags" WZ_PORT="$port" cargo build -p wz-e --target "$pt" `# a note` --quiet)
+    for t in one two; do cargo test -p wz-e --test "$t" --no-run; done
+    if cargo check -p wz-refused --features both; then
+        echo "FAIL: it built" >&2
+        fail=1
+    fi
+}
 run_layer A layer_a || overall=1
 run_layer B layer_b || overall=1
 run_layer C layer_c || overall=1
+run_layer D layer_d || overall=1
+run_layer E layer_e || overall=1
 '''
 
 _FIXTURE_FILES = {
@@ -2530,6 +3149,7 @@ _FIXTURE_FILES = {
         "    ap.add_argument(\"--selftest\", action=\"store_true\")\n"
         "    args = ap.parse_args()\n    if args.apply:\n        build()\n\n\nmain()\n"
     ),
+    "scripts/lib/q.py": "print()\n",
     "crates/Cargo.lock": "",
     "crates/wz-a/tests/it/files/merged_file.rs": "",
     "crates/wz-a/tests/own.rs": "",
@@ -2551,9 +3171,13 @@ def selftest() -> int:
         "a=1 # c\nf() {\n  g() { cargo build; }\n  (cd x && y \"$(z)\")\n}\n"
         "cat <<EOF\ncargo test\nEOF\n[[ $a =~ ^(1|2)$ ]] && echo ok\n"
         "case $a in\n  1|2) echo one ;;\n  *) echo other ;;\nesac\nxs=(a \"b c\")\n")
-    heads = [it.words[0] if isinstance(it, Cmd) else (it.name if isinstance(it, Func) else it) for it in items]
-    expect("lexer items", heads == ["a=1", "f", "cat", "[[ $a =~ ^(1|2)$ ]]", "echo", "echo", "echo",
-                                    "xs=(a \"b c\")"], heads)
+    def heads_of(items: list) -> list:
+        return [it.words[0] if isinstance(it, Cmd) else
+                (it.name if isinstance(it, Func) else (it.kind if isinstance(it, Block) else it)) for it in items]
+
+    heads = heads_of(items)
+    expect("lexer items", heads == ["a=1", "f", "cat", "[[ $a =~ ^(1|2)$ ]]", "echo", "case", "echo", "echo",
+                                    "esac", "xs=(a \"b c\")"], heads)
     inner = items[1].body
     expect("nested function and subshell", isinstance(inner[0], Func) and inner[1] == "(" and
            inner[-1] == ")", inner)
@@ -2563,11 +3187,26 @@ def selftest() -> int:
         cases += 1
     else:
         raise AssertionError("an unclosed quote was read")
+    loop = read_shell("for x in a b; do echo $x; done\n")
+    expect("an operator ends the word before it", [c.words for c in loop] == [
+        ["for", "x", "in", "a", "b"], ["do", "echo", "$x"], ["done"]], loop)
+    group = read_shell("[[ -n x ]] || { echo no; return 1; }\nread -r a <<< \"$b\"\nmapfile -t c < <(d e)\n")
+    expect("a group behind an operator, a here-string, a process substitution read",
+           heads_of(group) == ["[[ -n x ]]", "group", "echo", "return", "}", "read", "mapfile"]
+           and group[1].after == "||" and group[2].guarded and group[5].stdin == '"$b"'
+           and group[6].feed == "d e", group)
 
     tree = DictTree({**_FIXTURE_FILES, RUNCI: _FIXTURE_RUNCI})
-    names = frozenset({"WZ_LIMIT_X"})
-    readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={})
-    expect("lanes in the table's order, a commented line none", list(readings) == ["A", "B", "C"], list(readings))
+    names = frozenset({"WZ_LIMIT_X", "WZ_PORT"})
+    answers = {("scripts/lib/q.py", "--values", "thumbv7m-none-eabi"): "WZ_LIMIT_X=4\nOTHER=1\n",
+               ("scripts/lib/q.py", "--flags"): "--remap-path-prefix=@ROOT@=/wz --remap-path-prefix /x=/y\n"}
+
+    def query(cwd: str, env: list[str], argv: list[str]) -> str | int:
+        return answers.get(tuple(argv[2:]), 1) if cwd == "" and argv[:2] == ["python3", "-I"] else 1
+
+    readings, top = read_lanes(_FIXTURE_RUNCI, tree, names=names, providers={}, query=query)
+    expect("lanes in the table's order, a commented line none", list(readings) == ["A", "B", "C", "D", "E"],
+           list(readings))
     expect("no top finding", top == [], top)
 
     a = readings["A"]
@@ -2601,6 +3240,35 @@ def selftest() -> int:
     expect("lane C: an echo is no call, a python mode that spawns cargo is said once",
            c.status() == "UNDERIVED" and len(c.unread) == 1 and "tool.py spawns cargo build" in c.unread[0].why,
            [(u.where, u.why) for u in c.unread])
+    d = readings["D"]
+    shown_d = [s.shown() for s, _ in d.shapes]
+    expect("lane D: a decided test runs one arm, skips a group, and a return it reaches ends the lane",
+           shown_d == ["cd crates && cargo check -p wz-one --keep-going --message-format=short"]
+           and d.status() == "DERIVED", (shown_d, d.unread))
+    e = readings["E"]
+    shown_e = sorted(s.shown() for s, _ in e.shapes)
+    want_e = sorted([
+        "cd . && cargo check -p wz-e --test one --keep-going --message-format=short",
+        "cd . && cargo check -p wz-e --test two --keep-going --message-format=short",
+        "cd crates && env RUSTFLAGS= WZ_LIMIT_X=4 WZ_PORT=@ROOT@/crates/wz-e/port cargo check -p wz-e "
+        "--target thumbv7m-none-eabi --keep-going --message-format=short",
+    ])
+    expect("lane E: a here-string read at an IFS, a query's lines, its flags without the path maps, "
+           "a path, a note in backquotes, a for on one line", shown_e == want_e and e.unread == [],
+           (shown_e, e.unread))
+    expect("lane E: a build whose success the lane refuses is no shape, and is said",
+           [command for _, command in e.negative] == ["cargo check -p wz-refused --features both"], e.negative)
+    try:
+        read_lanes(_FIXTURE_RUNCI, tree, only=["Z"], providers={})
+    except ValueError:
+        cases += 1
+    else:
+        raise AssertionError("a lane the table does not run was read")
+    ev = Evaluator({}, tree)
+    ev.frames[0].vars["w"] = ["abi/a,abi/b"]
+    word = r'"${w//abi\//}"'
+    expect("a substitution whose pattern holds an escaped slash", ev.expand(word, split=False) == [["a,b"]],
+           ev.expand(word, split=False))
 
     # A value given to a computed call, one evaluation a value, as a lane's own planner gives it.
     pinned, _ = read_lanes(_FIXTURE_RUNCI, tree, only=["B"], names=names, providers={},
@@ -2640,6 +3308,10 @@ def selftest() -> int:
            isinstance(call(["build", "-p", "x"], env=[mark("A", "wrap")]), str))
     expect("a computed word where an option may stand",
            isinstance(call(["build", "-p", "x", mark("S", "args")]), str))
+    s = call(["test", "-p", "x", "--test", mark("Q", "target")])
+    expect("a test target the text computes is checked with every test target", isinstance(s, Shape)
+           and s.selectors == ("--tests",), s)
+    expect("a computed toolchain of a read is no finding", call(["+" + mark("Q", "c"), "fmt", "--all"]) is None)
 
     clip = call(["clippy", "-p", "x", "--all-targets", "--", "-D", "warnings"])
     t1 = call(["test", "-p", "x", "--test", "one"])
@@ -2727,9 +3399,11 @@ def main(argv: list[str] | None = None) -> int:
         return run_shape(root, cwd, env, command)
     ap = argparse.ArgumentParser(description="the cargo build shapes of the lanes (see the docstring)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("plan")
-    sub.add_parser("units")
-    sub.add_parser("check")
+    for name in ("plan", "units", "check"):
+        sp = sub.add_parser(name)
+        sp.add_argument("--lanes", default=None,
+                        help="the lanes to read, comma-separated, a part (`C1h:2`) as its lane "
+                             "(default: every lane)")
     rp = sub.add_parser("report")
     rp.add_argument("--units", required=True)
     rp.add_argument("--results", required=True)
@@ -2739,8 +3413,11 @@ def main(argv: list[str] | None = None) -> int:
                            Path(ns.results).read_text(encoding="utf-8") if Path(ns.results).is_file() else "")
         print("\n".join(lines))
         return rc
+    # A part of a lane (`gate_ledger.py plan --ids-out` names one as `lane:part`) is read as its
+    # lane: the shapes of every part compile it.
+    only = None if ns.lanes is None else sorted({x.split(":")[0] for x in ns.lanes.split(",") if x})
     try:
-        plan = read_plan(root)
+        plan = read_plan(root, only)
     except (RuntimeError, ValueError, OSError) as err:
         print(f"{SAY} no plan: {err}", file=sys.stderr)
         return 2
