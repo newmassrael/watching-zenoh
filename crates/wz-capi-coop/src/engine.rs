@@ -18083,59 +18083,45 @@ pub trait ComposedLinks {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial>;
     /// The links `with_groups` makes.
     type WithGroups<J>;
-    /// The links `closed` makes, which their sessions read as the one type they are: what an ABI
-    /// names where its build adds no links of its own beside these. Where the engine joins groups
-    /// the set is closed over the group's driver too, as the one kind the engine adds
-    /// (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
+    /// The links `closed` makes, which their sessions read as the one type they are, every link
+    /// of the build with no table between: the stacks wrapping them (a WebSocket, serial or
+    /// unixpipe link's) place each link they make as the links' own stream variant. Where the
+    /// engine joins groups the set is closed over the group's driver too, as the one kind the
+    /// engine adds (`CoopLinks::hold_group`), so a group's stage sends through the links' own type.
     type Closed;
-    /// The links `closed` makes where the build wraps them in stacks of its own that add the kinds
-    /// `K` (`wz_runtime_coop::ip_link::Kinds`, of WebSocket, serial and unixpipe links): each link
-    /// a wrapping stack makes is placed as a variant of the same one type, so the sessions read
-    /// every link of the build with no table between. [`Self::Closed`] is these over no kind.
-    type ClosedOver<K>;
     /// The place every link of these holds its socket in (`wz_runtime_coop::erased_socket`).
     type Place;
     /// The links `placed_in` makes, holding their sockets in the place `Q` the ABI states for
-    /// these and the links beside them, so the drivers of all are one body.
+    /// these, the links beside them and the streams the stacks wrapping them place, so the drivers
+    /// of all are one body.
     type PlacedIn<Q>;
 }
 
-impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, F, P> ComposedLinks
-    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F, P>
+impl<U, D, L, G, N: wz_runtime_coop::link_cells::CountKind, X, P> ComposedLinks
+    for wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, P>
 where
     U: wz_runtime_coop::udp_link::DatagramSocket,
     D: wz_runtime_coop::stream_link::StreamDial,
     G: wz_runtime_coop::group_transport::GroupJoiner,
 {
     type WithTls<S: wz_runtime_coop::stream_link::StreamDial> =
-        wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, F>;
-    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, F, P>;
-    type Closed = <Self as ComposedLinks>::ClosedOver<wz_runtime_coop::ip_link::NoKinds>;
+        wz_runtime_coop::ip_stack::IpLinks<U, D, S, G, N, X>;
+    type WithGroups<J> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, J, N, X, P>;
     #[cfg(not(feature = "group"))]
-    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
-        U,
-        D,
-        L,
-        G,
-        N,
-        wz_runtime_coop::ip_link::ClosedSet<wz_runtime_coop::ip_link::NoLink, K>,
-        P,
-    >;
+    type Closed =
+        wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, wz_runtime_coop::ip_link::NoLink, P>;
     #[cfg(feature = "group")]
-    type ClosedOver<K> = wz_runtime_coop::ip_stack::IpLinks<
+    type Closed = wz_runtime_coop::ip_stack::IpLinks<
         U,
         D,
         L,
         G,
         N,
-        wz_runtime_coop::ip_link::ClosedSet<
-            group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
-            K,
-        >,
+        group::FaceDriver<<G as wz_runtime_coop::group_transport::GroupJoiner>::Transport>,
         P,
     >;
     type Place = P;
-    type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, F, Q>;
+    type PlacedIn<Q> = wz_runtime_coop::ip_stack::IpLinks<U, D, L, G, N, X, Q>;
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Drop for CoopEngine<L, C> {

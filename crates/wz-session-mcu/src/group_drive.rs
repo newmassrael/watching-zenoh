@@ -322,8 +322,11 @@ mod driver;
     feature = "codec-push"
 ))]
 pub use driver::GroupDriver;
+#[cfg(feature = "alloc")]
+pub use driver::HeapBytes;
 pub use driver::{
-    FixedTx, GroupLinkDriver, GroupPort, HeldFrame, LentPort, FIXED_DATAGRAM_BYTES, FIXED_TX_BYTES,
+    FixedBytes, GroupLinkDriver, GroupPort, GroupSlots, HeldFrame, LentPort, FIXED_DATAGRAM_BYTES,
+    FIXED_TX_BYTES,
 };
 // The transmit state a group's pump keeps by value, the socket lent to its driver for each send.
 mod lent_tx;

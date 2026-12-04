@@ -39,11 +39,6 @@ wz_runtime_coop::with_heap_link_seams! {
     /// what a cooperative engine on this host dials and listens on `ws/` locators with
     /// (`PosixWsLinks::<S>::new(links, PosixWsOpen, handshakes)`).
     pub type PosixWsLinks<S, N = wz_runtime_coop::link_cells::OneTask> = WsLinks<S, PosixWsOpen, N>;
-
-    /// The `ws/` link [`PosixWsLinks`] make, for sessions that count its handles as `N` does:
-    /// the kind a closed set of links they wrap places as one of its own.
-    pub type PosixWsLink<N = wz_runtime_coop::link_cells::OneTask> =
-        wz_runtime_coop::ws_link::WsDriverOf<PosixWsOpen, N>;
 }
 
 wz_runtime_coop::with_heap_link_seams! {
@@ -55,7 +50,7 @@ wz_runtime_coop::with_heap_link_seams! {
         use wz_runtime_coop::session_drive::{
             LinkListener, Locator, PendingDial, SessionDatagramLink, SessionLinks,
         };
-        use wz_session_core::link::{LinkEndsText, LinkSendOutcome};
+        use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
 
         use crate::links::PosixLinks;

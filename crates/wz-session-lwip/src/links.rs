@@ -25,7 +25,7 @@ use wz_link_lwip::rx_sockets::bind_session_rx;
 use wz_link_lwip::rx_sockets::SessionRxSocket;
 #[cfg(feature = "static-link-storage")]
 use wz_link_lwip::rx_sockets::SessionSocketSource;
-use wz_link_lwip::{ipv4_addr_from_octets, LwipLink};
+use wz_link_lwip::{ipv4_addr_from_octets, LinkError, LwipLink};
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use wz_runtime_coop::ip_link::{owned_behind_tables, OwnedLink, OwnedOpenLink};
@@ -76,6 +76,10 @@ pub type LwipLinkParts<C> = OwnedLinkParts<C, dyn BoxedLinkDriver, Shared, LwipP
 /// for the same reason: what a link needs of the stack is a reference to it, and
 /// who owns the stack is the image's business (`Rc` where there is a heap, a
 /// `&'static` where there is not).
+///
+/// `Copy` when its handle is: a stack of the slot profile holds it as the network its sockets
+/// are bound in (`crate::datagram::LwipDatagram`), and that stack is copied.
+#[derive(Clone, Copy)]
 pub struct LwipLinks<L: Deref<Target = LwipLink> + Clone = StackHandle> {
     link: L,
     /// Round 3277 (`static-link-storage`) -- where the session sockets this opens
@@ -157,18 +161,26 @@ impl<L: Deref<Target = LwipLink> + Clone> LwipLinks<L> {
     }
 
     /// Bind a session socket on `port` (0 asks lwIP for a free one) and hand it over
-    /// bare: what a listener takes (`SessionListener::listen`), which reads and sends
-    /// for every session it accepts through the one socket, and what
-    /// [`Self::bind_driver`] wraps for a session that owns its own.
+    /// bare: what a listener's socket is made of (`Self::bind_listener`), which reads
+    /// and sends for every session it accepts, and what [`Self::bind_driver`] wraps for a
+    /// session that owns its own.
     pub fn bind_socket(&self, port: u16) -> Result<SessionRxSocket, LinkOpenError> {
-        // Round 3277 (`static-link-storage`): the socket's state is a cell of the
-        // pool the image handed to `new`, and a full pool is the same
-        // `Exhausted` a port lwIP refuses is.
+        // A full pool is the same `Exhausted` a port lwIP refuses is.
+        self.bind_rx(port).map_err(|_| LinkOpenError::Exhausted)
+    }
+
+    /// [`Self::bind_socket`], with lwIP's own word for a refusal.
+    pub(crate) fn bind_rx(&self, port: u16) -> Result<SessionRxSocket, LinkError> {
         #[cfg(not(feature = "static-link-storage"))]
-        let socket = bind_session_rx(&self.link, port);
+        {
+            bind_session_rx(&self.link, port)
+        }
+        // Round 3277 (`static-link-storage`): the socket's state is a cell of the
+        // pool the image handed to `new`.
         #[cfg(feature = "static-link-storage")]
-        let socket = self.sockets.bind_session_rx(&self.link, port);
-        socket.map_err(|_| LinkOpenError::Exhausted)
+        {
+            self.sockets.bind_session_rx(&self.link, port)
+        }
     }
 
     /// The pump the drive loop services for a session whose driver is `driver`.

@@ -154,6 +154,10 @@ pub mod admin_host;
 // and named lwIP's driver, pump link and socket pool for what it needs of a stack.
 #[cfg(feature = "session-slot")]
 pub mod slot_host;
+// The acceptor of the slot profile over that host: one socket, read by the sessions it admitted
+// each through its peer's lane, and the claim made before an `InitSyn` is answered.
+#[cfg(feature = "session-slot")]
+pub mod slot_listener;
 // The dialler of the slot profile, over that host: a written endpoint becomes an initiator session.
 #[cfg(all(feature = "session-slot", feature = "dial"))]
 pub mod slot_dial;
