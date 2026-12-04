@@ -3860,6 +3860,7 @@ mod wake_budget_tests {
                 .expect(">=32-byte key")
                 .into(),
             region: None,
+            key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
         }
     }
 
@@ -4480,13 +4481,13 @@ mod wake_budget_tests {
         );
     }
 
-    /// The engine's shape of a session: a runtime reserved when the session opens and sealed, the
-    /// session's task on a local set, its pump holding a handle of the runtime. Letting go of every
+    /// A session on a runtime reserved when it opens: the session's task on a local set, its pump
+    /// holding a handle of the runtime. Letting go of every
     /// handle outside the table lets go of the runtime, and its clock with it: the table keeps no
     /// task past its set, so a task's handle does not keep the runtime that keeps the task.
     #[cfg(feature = "reassembly")]
     #[test]
-    fn a_sealed_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
+    fn a_reserved_runtime_whose_session_task_holds_it_is_let_go_with_its_local_set() {
         use core::sync::atomic::{AtomicU32, Ordering};
         static RELEASED: AtomicU32 = AtomicU32::new(0);
         /// A clock that counts its drops: the runtime that holds it is gone when it is.
@@ -4513,17 +4514,15 @@ mod wake_budget_tests {
             crate::sync::Shared,
             dyn BoxedLinkDriver,
         >();
-        let runtime = CoopRuntime::try_opening(
+        let runtime = CoopRuntime::try_reserved(
             Released,
             crate::RuntimeRows {
                 tasks: 1,
                 task_bytes,
                 timers: 1,
             },
-            0,
         )
         .expect("the heap has room");
-        runtime.seal();
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let clock = CoopTime::new(&runtime);
         let (actions, hold, _key) = held(Null, clock.clone());

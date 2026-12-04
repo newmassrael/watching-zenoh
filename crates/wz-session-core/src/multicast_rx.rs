@@ -128,7 +128,10 @@ fn multicast_message_len(msg: &[u8]) -> Option<usize> {
 /// the owned decode's `0` too.
 #[cfg(all(feature = "alloc", feature = "session-unicast"))]
 fn control_message_len(msg: &[u8]) -> Option<usize> {
-    crate::inbound::read_control(msg).ok().map(|(_, used)| used)
+    // Only the extent is asked; the verdict on the message's chain is not read.
+    crate::inbound::read_control(crate::ext_admit::ChainRules::BUILD, msg)
+        .ok()
+        .map(|(_, used)| used)
 }
 
 /// `control_message_len` of a build without the session's reader of a control message: a Close,
@@ -792,7 +795,9 @@ where
         #[cfg(feature = "reassembly")]
         stopped_at: None,
     };
-    let Some(Ok((head, payload_at))) = crate::inbound::parse_frame_in_place(bytes) else {
+    let Some(Ok((head, payload_at))) =
+        crate::inbound::parse_frame_in_place(dispatcher.get().chain_rules(), bytes)
+    else {
         return done(MulticastRxNext::Done);
     };
     let (reliable, sn, priority) = (head.reliable, head.sn, head.priority());
@@ -897,6 +902,7 @@ where
         }
     };
     let walk = crate::driver_loop::LentWalk::new(
+        dispatcher.get().chain_rules(),
         records,
         reliable,
         sn,
@@ -1231,7 +1237,9 @@ fn reassembling_tail<
             // A walk that lends stages the fragment from where its datagram lies and lends the
             // records of a completed chain (`ingest_multicast_fragment_in_place`).
             if LENT {
-                if let Some(Ok((head, payload_at))) = crate::inbound::parse_fragment_in_place(msg) {
+                if let Some(Ok((head, payload_at))) =
+                    crate::inbound::parse_fragment_in_place(dispatcher.get().chain_rules(), msg)
+                {
                     let jumped = ingest_multicast_fragment_in_place(
                         dispatcher,
                         reasm,

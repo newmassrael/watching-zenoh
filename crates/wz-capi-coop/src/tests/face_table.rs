@@ -20,7 +20,7 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::query_mode::ConsolidationMode;
-use wz_session_core::query_sink::{QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyKind;
 use wz_session_core::sink::SampleView;
 
@@ -275,11 +275,11 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
                 complete: false,
                 allowed_origin: Locality::Remote,
                 sink: QueryableSink::shared(
-                    move |query: &dyn QueryView,
+                    move |query: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                            query.keyexpr(),
+                            query.keyexpr,
                             b"mine",
                         ))
                         .expect("a reply on the query's own key");

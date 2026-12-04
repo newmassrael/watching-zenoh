@@ -38,7 +38,7 @@ use wz_session_core::named_key::NamedKey;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::pubsub::SubscriberTable;
 use wz_session_core::query::QueryableRegistry;
-use wz_session_core::query_sink::{QuerySinkOf, QueryView, ReplyOut};
+use wz_session_core::query_sink::{QueryRef, QuerySinkOf, ReplyOut};
 use wz_session_core::registry_error::RegisterError;
 use wz_session_core::replay_cursor::ReplayCursor;
 use wz_session_core::replay_pacing::{RefusalStep, ReplayPacing};
@@ -864,25 +864,8 @@ mod tests {
     }
 
     /// A query asked under `demo/doc`, with nothing else.
-    struct Asked;
-
-    impl QueryView for Asked {
-        fn keyexpr(&self) -> &str {
-            "demo/doc"
-        }
-        fn parameters(&self) -> Option<&[u8]> {
-            None
-        }
-        fn attachment(&self) -> Option<&[u8]> {
-            None
-        }
-        fn rid(&self) -> wz_session_core::wire_id::RequestId {
-            1
-        }
-        fn qos(&self) -> wz_session_core::sample::QosLevel {
-            wz_session_core::sample::QosLevel::DEFAULT
-        }
-    }
+    const ASKED: QueryRef<'static> =
+        QueryRef::new(1, "demo/doc", wz_session_core::sample::QosLevel::DEFAULT);
 
     /// The client's queryable, called with the query and the responder as their own types: a
     /// document is answered as JSON under the key the query asked; a cell answers its put under
@@ -893,7 +876,7 @@ mod tests {
 
         let mut document = Answer::Document("{\"t\":1}");
         let mut out = Staged::default();
-        document.handle_typed(&Asked, &mut out);
+        document.handle_typed(&ASKED, &mut out);
         assert_eq!(
             out.0,
             [(
@@ -910,13 +893,13 @@ mod tests {
             index: 0,
         });
         let mut out = Staged::default();
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a cell nothing reached answers nothing");
         cells.put(0, 8, "demo/in", b"9.5", SampleKind::Del);
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert!(out.0.is_empty(), "a delete is no value to answer with");
         cells.put(0, 8, "demo/in", b"21.5", SampleKind::Put);
-        latest.handle_typed(&Asked, &mut out);
+        latest.handle_typed(&ASKED, &mut out);
         assert_eq!(
             out.0,
             [(
@@ -986,13 +969,13 @@ impl ObserverSinks for DocumentSinks {
     type Undeclared = NoSink;
 }
 
-impl<V: QueryView, O: ReplyOut> QuerySinkOf<V, O> for Answer {
-    fn handle_typed(&mut self, query: &V, out: &mut O) {
+impl<O: ReplyOut> QuerySinkOf<O> for Answer {
+    fn handle_typed(&mut self, query: &QueryRef<'_>, out: &mut O) {
         match *self {
             Answer::Document(body) => {
                 let _ = out.send(
                     wz_session_core::query_sink::AnswerParts::keyed_encoded_parts(
-                        query.keyexpr(),
+                        query.keyexpr,
                         body.as_bytes(),
                         PACKED_APPLICATION_JSON,
                         None,
@@ -1003,7 +986,7 @@ impl<V: QueryView, O: ReplyOut> QuerySinkOf<V, O> for Answer {
                 // A delete is not a value to answer with.
                 if let Some(latest) = latest.filter(|l| l.kind == SampleKind::Put) {
                     let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                        query.keyexpr(),
+                        query.keyexpr,
                         latest.payload,
                     ));
                 }

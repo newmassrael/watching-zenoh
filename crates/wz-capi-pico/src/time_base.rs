@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_time_base_*` and `zext_config_time_base`: a time base the program supplies, which
+//! `zext_time_base_*` and `zext_config_set_time_base`: a time base the program supplies, which
 //! the timers of a session opened from a config naming it run on in place of the system's
 //! monotonic clock.
 //!
@@ -148,7 +148,7 @@ pub unsafe extern "C" fn zext_time_base_new(
 /// # Safety
 /// `config` is null or a loaned config; `time_base` is null or a loan of a live time base.
 #[no_mangle]
-pub unsafe extern "C" fn zext_config_time_base(
+pub unsafe extern "C" fn zext_config_set_time_base(
     config: *mut z_loaned_config_t,
     time_base: *const zext_loaned_time_base_t,
 ) -> ZResult {
@@ -248,6 +248,65 @@ pub unsafe extern "C" fn zext_internal_time_base_check(
     this_: *const zext_owned_time_base_t,
 ) -> bool {
     guard_val(|| !this_.is_null() && !(*this_).handle.is_null())
+}
+
+/// Another hold of the time base `time_base` lends, written to `out`: the extension interface's
+/// `zext_interface_time_base_hold`, for a door of the additional features that reads the time
+/// for as long as it lives. `out` holds the gravestone on every error.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
+pub(crate) unsafe fn hold_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut zext_owned_time_base_t,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    *out = zext_owned_time_base_t::null_value();
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = zext_owned_time_base_t {
+        handle: Box::into_raw(Box::new(hold.clone())) as *mut c_void,
+    };
+    Z_OK
+}
+
+/// The time of `time_base` in wrapping 32-bit milliseconds, written to `out`: the extension
+/// interface's `zext_interface_time_base_now_ms32`, the form a door that keeps its deadlines in
+/// 32 bits reads, derived here so that every reader of one time base judges one time.
+///
+/// # Safety
+/// `time_base` is null or a loan of a live time base; `out` is null or writable.
+#[cfg(any(
+    feature = "e2e-sender",
+    feature = "e2e-receiver",
+    feature = "e2e-supervision",
+    feature = "instance-key",
+    feature = "message-catalog",
+    feature = "replay-cache"
+))]
+pub(crate) unsafe fn now_ms32_into(
+    time_base: *const zext_loaned_time_base_t,
+    out: *mut u32,
+) -> ZResult {
+    if out.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(hold) = hold_of(time_base) else {
+        return Z_ERR_NULL;
+    };
+    *out = hold.now_ms32();
+    Z_OK
 }
 
 /// The clock a session of the cooperative engine runs on: the host's, or the time base the
@@ -507,11 +566,11 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
+                zext_config_set_time_base(z_config_loan_mut(&mut config), core::ptr::null()),
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&gravestone)
                 ),
@@ -537,7 +596,7 @@ mod tests {
             let mut config: z_owned_config_t = core::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(&time_base)
                 ),
@@ -589,7 +648,7 @@ mod tests {
         );
         if let Some(time_base) = time_base {
             assert_eq!(
-                zext_config_time_base(
+                zext_config_set_time_base(
                     z_config_loan_mut(&mut config),
                     zext_time_base_loan(time_base)
                 ),

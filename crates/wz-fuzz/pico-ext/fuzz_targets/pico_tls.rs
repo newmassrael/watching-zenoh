@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use libfuzzer_sys::fuzz_target;
-use wz_capi_pico::link_facts::{zext_session_links, zext_session_links_t};
+use wz_capi_pico::link_facts::{zext_session_get_links, zext_session_links_t};
 use wz_capi_pico::{
     z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
     z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
@@ -157,6 +157,7 @@ fn client(bytes: &[u8]) {
     send_and_drain(stream, bytes);
     let mut links = zext_session_links_t {
         struct_size: core::mem::size_of::<zext_session_links_t>(),
+        reserved_size: [0; 8 - core::mem::size_of::<usize>()],
         dialled: usize::MAX,
         accepted: usize::MAX,
         dialled_synced: usize::MAX,
@@ -164,7 +165,7 @@ fn client(bytes: &[u8]) {
         lost_frames: u64::MAX,
     };
     // SAFETY: the listening session is live until it is dropped below; `links` is writable.
-    let rc = unsafe { zext_session_links(z_session_loan(&session), &mut links) };
+    let rc = unsafe { zext_session_get_links(z_session_loan(&session), &mut links) };
     // SAFETY: the session this input opened, closed and dropped once.
     unsafe {
         z_close(z_session_loan_mut(&mut session), core::ptr::null());

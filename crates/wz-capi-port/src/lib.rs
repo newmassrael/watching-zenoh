@@ -729,7 +729,7 @@ pub enum LivelinessSink {
     #[cfg(feature = "shared-sinks")]
     Shared(ManuallyDrop<Arc<dyn SharedLiveliness>>),
     /// A side subscription of a subscriber whose callbacks share a machine: each change is walked
-    /// through the column of the row as a token ([`column::Entry::Token`]), by the route its
+    /// through the column of the row as a token (`column::Entry::Token`), by the route its
     /// engine's form has, and no callback is called.
     #[cfg(feature = "column-sides")]
     Column(EntityRow),
@@ -3126,7 +3126,7 @@ mod tests {
     /// go twice, or a taken anchor go again, reds the counts after it.
     #[cfg(feature = "key-anchors")]
     #[test]
-    fn a_key_lets_what_it_keeps_go_once_with_it() {
+    fn a_kept_object_goes_once_with_its_key() {
         let anchor: Arc<dyn Send + Sync> = Arc::new(());
         let key = WireKey::aliased(7, Some(String::from("/rest")))
             .keeping(crate::lodge::Kept::shared(anchor.clone()));
@@ -3160,7 +3160,7 @@ mod tests {
     /// Taking the `Drop` of `WireKey` off a build with `owned-key-rests` reds the assertion.
     #[cfg(feature = "owned-key-rests")]
     #[test]
-    fn a_key_with_a_rest_of_its_own_lets_it_go() {
+    fn an_owned_rest_goes_with_its_key() {
         assert!(core::mem::needs_drop::<WireKey>());
         let key = WireKey::aliased(7, Some(String::from("/rest")));
         assert_eq!(key.names_in("demo/x"), (7, Some("/rest")));

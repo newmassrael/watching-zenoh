@@ -279,7 +279,7 @@ pub(crate) struct QuerierState {
     /// gave that get a token of its own. It lies in the querier's place, and each get's fan is
     /// registered on it there.
     cancel: CancellationToken,
-    /// The links every get through it is limited to (`zext_declare_querier_on_links`), which its
+    /// The links every get through it is limited to (`zext_declare_querier`'s `links`), which its
     /// door admitted by the session's policy: every link for a querier `z_declare_querier` made.
     #[cfg(feature = "switch-doors")]
     links: wz_session_core::link_restriction::LinkRestriction,

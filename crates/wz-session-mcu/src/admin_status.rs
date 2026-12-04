@@ -318,7 +318,7 @@ pub fn host_admin_queryable(
     let config_key = alloc::format!("{root_key}/config");
     let answer = BoxedQuerySink::new(move |query, out| {
         // The GET's keyexpr is looked at once for the three keys this closure asks about.
-        let asked = wz_admin::adminspace::PreparedQuery::new(query.keyexpr());
+        let asked = wz_admin::adminspace::PreparedQuery::new(query.keyexpr);
         let wants_root = asked.intersects(&root_key);
         let wants_config = asked.intersects(&config_key);
         let (read, sessions) = if wants_root {
@@ -544,6 +544,7 @@ mod tests {
                 limits: wz_session_core::limits::SessionLimits::BUILD,
                 cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
                 region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
             },
             clock,
         )
@@ -689,6 +690,7 @@ mod tests {
                 limits: wz_session_core::limits::SessionLimits::BUILD,
                 cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
                 region: None,
+                key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
             },
             clock,
         )

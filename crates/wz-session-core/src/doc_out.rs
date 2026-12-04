@@ -65,6 +65,20 @@ pub trait DocOut: Default {
     /// The encoded bytes, and the writer let go.
     fn finish(self) -> Self::Done;
 
+    /// A writer for a whole document, finished by [`Self::finish_document`].
+    /// A piece of a document written apart and spliced into it is written
+    /// through [`Default::default`] instead: an encoding may write a
+    /// document's own top level differently from a piece's.
+    fn document() -> Self {
+        Self::default()
+    }
+
+    /// [`Self::finish`] of a writer made by [`Self::document`], once its
+    /// top-level map is closed.
+    fn finish_document(self) -> Self::Done {
+        self.finish()
+    }
+
     /// Opens a map (a JSON object).
     fn open_map(&mut self);
     /// Closes the innermost open map.
@@ -410,6 +424,14 @@ impl CborOut {
         cbor::head(cbor::MAJOR_TEXT, bytes.len() as u64, &mut self.out);
         self.out.extend_from_slice(bytes);
     }
+
+    /// Counts the member whose key is about to be written in the innermost
+    /// map.
+    fn member(&mut self) {
+        if let Some(top) = self.open.last_mut() {
+            top.members = top.members.saturating_add(1);
+        }
+    }
 }
 
 impl DocOut for CborOut {
@@ -437,9 +459,7 @@ impl DocOut for CborOut {
     }
 
     fn key(&mut self, key: &str) {
-        if let Some(top) = self.open.last_mut() {
-            top.members = top.members.saturating_add(1);
-        }
+        self.member();
         self.text_bytes(key.as_bytes());
     }
 
@@ -542,6 +562,328 @@ impl DocOut for CborOut {
         self.element();
         self.out.extend_from_slice(item);
     }
+}
+
+/// The member of a numbered-key document's top-level map that holds its key
+/// table ([`NumberedCborOut`]).
+pub const KEY_TABLE_MEMBER: &str = "keys";
+
+/// The key texts a [`NumberedCborOut`] writes as numbers, a key's number
+/// being its place in [`Self::KEYS`].
+pub trait KeyTable {
+    /// The name of the encoding a writer numbering by this table writes
+    /// ([`DocOut::ENCODING`]).
+    const ENCODING: &'static str;
+    /// The key texts, each once.
+    const KEYS: &'static [&'static str];
+    /// The place of `key` in [`Self::KEYS`], or `None` for a key the table
+    /// does not hold.
+    fn number(key: &str) -> Option<u32>;
+}
+
+/// THE CBOR ENCODING WITH NUMBERED KEYS: [`CborOut`]'s document, in which a
+/// key [`KeyTable`] `K` holds is written as its number (an unsigned
+/// integer) instead of its text when an array is open around it (the
+/// document's top-level map and the maps reached from it through maps alone
+/// keep their text, so a reader names the document before it reads the
+/// table), and the top-level map ends with one member more,
+/// [`KEY_TABLE_MEMBER`]: a map from each number the document uses, in
+/// ascending order, to its text.
+///
+/// A reader that writes each integer key back as the text its entry holds and
+/// drops the table has [`CborOut`]'s document byte for byte: nothing else is
+/// written differently. A key the table does not hold (a name a capture
+/// supplied) is written as its text, which reads as itself.
+///
+/// The numbers are written as the writer goes and the table once at the end,
+/// so a document costs one pass. A piece written apart ([`Default::default`])
+/// is spliced into an array of the document, so it numbers every key it
+/// holds, and carries the numbers it used ([`Numbered`]) to the writer it is
+/// spliced into. Numbers are `K`'s own, so every piece and every document
+/// numbers a key alike, and a digest of a piece's bytes is the same from one
+/// document to the next.
+pub struct NumberedCborOut<K> {
+    cbor: CborOut,
+    /// Made by [`DocOut::document`]: a key with no array open around it
+    /// keeps its text, and [`DocOut::finish_document`] writes the table.
+    document: bool,
+    /// The arrays open.
+    arrays: usize,
+    /// The numbers written, one bit each.
+    used: Vec<u64>,
+    /// The keys met lately, by where their text is: a key a writer spells as
+    /// a literal is met at one place every time, and is then found without
+    /// [`KeyTable::number`]'s lookup. Empty until the first numbered key.
+    seen: Vec<Seen>,
+    table: core::marker::PhantomData<fn() -> K>,
+}
+
+/// One key [`NumberedCborOut`] met: where its text was, its length, its
+/// number. `at` 0 is an empty slot (no text is at address 0).
+#[derive(Debug, Clone, Copy, Default)]
+struct Seen {
+    at: usize,
+    len: usize,
+    number: u32,
+}
+
+/// The slots of [`NumberedCborOut::seen`], a power of two, and the mask
+/// that picks one.
+const SEEN_SLOTS: usize = 128;
+const SEEN_MASK: usize = SEEN_SLOTS - 1;
+
+/// What a [`NumberedCborOut`] finished: its bytes and the numbers they use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Numbered {
+    bytes: Vec<u8>,
+    used: Vec<u64>,
+}
+
+impl Numbered {
+    /// The encoded bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The encoded bytes, and the rest let go.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+}
+
+impl<K> Default for NumberedCborOut<K> {
+    fn default() -> Self {
+        Self {
+            cbor: CborOut::default(),
+            document: false,
+            arrays: 0,
+            used: Vec::new(),
+            seen: Vec::new(),
+            table: core::marker::PhantomData,
+        }
+    }
+}
+
+impl<K> core::fmt::Debug for NumberedCborOut<K> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NumberedCborOut")
+            .field("cbor", &self.cbor)
+            .field("document", &self.document)
+            .field("used", &self.used)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<K: KeyTable> NumberedCborOut<K> {
+    /// The number of `key`, when `K` holds it.
+    fn number_of(&mut self, key: &str) -> Option<u32> {
+        let at = key.as_ptr() as usize;
+        if self.seen.is_empty() {
+            self.seen = alloc::vec![Seen::default(); SEEN_SLOTS];
+        }
+        let slot = (at.wrapping_shr(3) ^ key.len()) & SEEN_MASK;
+        if let Some(seen) = self.seen.get(slot) {
+            // The text is compared as well: a key built at run time can be
+            // met where another one was.
+            if seen.at == at
+                && seen.len == key.len()
+                && K::KEYS.get(seen.number as usize) == Some(&key)
+            {
+                return Some(seen.number);
+            }
+        }
+        let number = K::number(key)?;
+        if let Some(seen) = self.seen.get_mut(slot) {
+            *seen = Seen {
+                at,
+                len: key.len(),
+                number,
+            };
+        }
+        Some(number)
+    }
+
+    /// Records that `number` was written.
+    fn mark(&mut self, number: u32) {
+        let word = number.wrapping_shr(6) as usize;
+        if self.used.len() <= word {
+            self.used.resize(word.saturating_add(1), 0);
+        }
+        if let Some(bits) = self.used.get_mut(word) {
+            *bits |= 1u64.wrapping_shl(number & 63);
+        }
+    }
+}
+
+impl<K: KeyTable> DocOut for NumberedCborOut<K> {
+    type Done = Numbered;
+    const ENCODING: &'static str = K::ENCODING;
+
+    fn finish(self) -> Numbered {
+        Numbered {
+            bytes: self.cbor.out,
+            used: self.used,
+        }
+    }
+
+    fn document() -> Self {
+        Self {
+            document: true,
+            ..Self::default()
+        }
+    }
+
+    fn finish_document(self) -> Numbered {
+        let mut bytes = self.cbor.out;
+        let used = self.used;
+        // The top-level map's head, which the document opened first: its
+        // count grows by the table.
+        let Some((members, width)) = map_head(&bytes) else {
+            return Numbered { bytes, used };
+        };
+        let mut wide = [0u8; 9];
+        let len = cbor::head_into(cbor::MAJOR_MAP, members.saturating_add(1), &mut wide);
+        bytes.splice(..width, wide.get(..len).unwrap_or(&wide).iter().copied());
+        let numbers = used.iter().fold(0u64, |n, bits| {
+            n.saturating_add(u64::from(bits.count_ones()))
+        });
+        cbor::head(cbor::MAJOR_TEXT, KEY_TABLE_MEMBER.len() as u64, &mut bytes);
+        bytes.extend_from_slice(KEY_TABLE_MEMBER.as_bytes());
+        cbor::head(cbor::MAJOR_MAP, numbers, &mut bytes);
+        for (word, bits) in used.iter().enumerate() {
+            let mut rest = *bits;
+            while rest != 0 {
+                let number = word
+                    .saturating_mul(64)
+                    .saturating_add(rest.trailing_zeros() as usize);
+                rest &= rest.wrapping_sub(1);
+                let text = K::KEYS.get(number).copied().unwrap_or_default();
+                cbor::head(cbor::MAJOR_UNSIGNED, number as u64, &mut bytes);
+                cbor::head(cbor::MAJOR_TEXT, text.len() as u64, &mut bytes);
+                bytes.extend_from_slice(text.as_bytes());
+            }
+        }
+        Numbered { bytes, used }
+    }
+
+    fn open_map(&mut self) {
+        self.cbor.open_map();
+    }
+
+    fn close_map(&mut self) {
+        self.cbor.close_map();
+    }
+
+    fn open_array(&mut self) {
+        self.arrays = self.arrays.saturating_add(1);
+        self.cbor.open_array();
+    }
+
+    fn close_array(&mut self) {
+        self.arrays = self.arrays.saturating_sub(1);
+        self.cbor.close_array();
+    }
+
+    fn key(&mut self, key: &str) {
+        let plain = self.document && self.arrays == 0;
+        match (!plain).then(|| self.number_of(key)).flatten() {
+            Some(number) => {
+                self.cbor.member();
+                cbor::head(cbor::MAJOR_UNSIGNED, u64::from(number), &mut self.cbor.out);
+                self.mark(number);
+            }
+            None => self.cbor.key(key),
+        }
+    }
+
+    fn text(&mut self, s: &str) {
+        self.cbor.text(s);
+    }
+
+    fn text_fmt(&mut self, args: fmt::Arguments<'_>) {
+        self.cbor.text_fmt(args);
+    }
+
+    fn hex(&mut self, bytes: &[u8]) {
+        self.cbor.hex(bytes);
+    }
+
+    fn uint(&mut self, v: u64) {
+        self.cbor.uint(v);
+    }
+
+    fn int(&mut self, v: i64) {
+        self.cbor.int(v);
+    }
+
+    fn int_wide(&mut self, v: i128) {
+        self.cbor.int_wide(v);
+    }
+
+    fn number(&mut self, spelled: &str) {
+        self.cbor.number(spelled);
+    }
+
+    fn number_fmt(&mut self, args: fmt::Arguments<'_>) {
+        self.cbor.number_fmt(args);
+    }
+
+    fn json_value(&mut self, text: &str) {
+        self.cbor.json_value(text);
+    }
+
+    fn bool(&mut self, v: bool) {
+        self.cbor.bool(v);
+    }
+
+    fn null(&mut self) {
+        self.cbor.null();
+    }
+
+    fn begin_item(&mut self) -> usize {
+        self.cbor.begin_item()
+    }
+
+    fn written_since(&self, mark: usize) -> &[u8] {
+        self.cbor.written_since(mark)
+    }
+
+    fn splice(&mut self, item: &Numbered) {
+        for (word, bits) in item.used.iter().enumerate() {
+            if *bits == 0 {
+                continue;
+            }
+            if self.used.len() <= word {
+                self.used.resize(word.saturating_add(1), 0);
+            }
+            if let Some(held) = self.used.get_mut(word) {
+                *held |= *bits;
+            }
+        }
+        self.cbor.splice(&item.bytes);
+    }
+}
+
+/// The member count of the map whose head begins `bytes`, and the head's
+/// width; `None` when `bytes` does not begin with a definite map head.
+fn map_head(bytes: &[u8]) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    if first & 0xe0 != cbor::MAJOR_MAP {
+        return None;
+    }
+    let width: usize = match first & 0x1f {
+        info @ 0..=23 => return Some((u64::from(info), 1)),
+        24 => 1,
+        25 => 2,
+        26 => 4,
+        27 => 8,
+        _ => return None,
+    };
+    let argument = bytes
+        .get(1..width.saturating_add(1))?
+        .iter()
+        .fold(0u64, |n, b| n.wrapping_shl(8) | u64::from(*b));
+    Some((argument, width.saturating_add(1)))
 }
 
 /// The CBOR primitives both [`CborOut`] and `wz-capture`'s JSON-to-CBOR

@@ -20,12 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wz_capi_pico::result::{
-    ZResult, ZEXT_ERR_READ_TASK_RUNS, Z_EINVAL, Z_ERR_NULL, Z_ERR_SESSION_CLOSED,
-};
-use wz_capi_pico::session_step::{
-    zext_session_step, zext_session_step_report, zext_session_step_report_t,
-};
+use wz_capi_pico::result::{ZResult, ZEXT_ERR_READ_TASK_RUNS, Z_EINVAL, Z_ERR_SESSION_CLOSED};
+use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
 use wz_capi_pico::{
     z_bytes_copy_from_str, z_close, z_closure_sample, z_config_default, z_config_loan_mut,
     z_config_move, z_declare_subscriber, z_loaned_sample_t, z_open, z_open_options_default,
@@ -59,7 +55,7 @@ unsafe fn config_of(key: u8, locator: &std::ffi::CStr) -> z_owned_config_t {
 
 /// One step of `session`, waiting for input at most 10 ms.
 unsafe fn step(session: &z_owned_session_t) -> ZResult {
-    zext_session_step(z_session_loan(session), 10)
+    zext_session_step(z_session_loan(session), 10, core::ptr::null_mut())
 }
 
 /// Put `demo/a` on `session` once.
@@ -156,7 +152,7 @@ fn a_session_opened_without_its_read_task_is_stepped_by_the_program() {
         wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
         z_close(z_session_loan_mut(&mut dialer), std::ptr::null());
         assert_eq!(
-            zext_session_step(z_session_loan(&dialer), 0),
+            zext_session_step(z_session_loan(&dialer), 0, core::ptr::null_mut()),
             Z_ERR_SESSION_CLOSED
         );
         z_session_drop(z_session_move(&mut dialer));
@@ -198,7 +194,7 @@ fn a_step_report_is_written_no_further_than_its_struct_size() {
         short[..std::mem::size_of::<usize>()].copy_from_slice(&(OWN - 1).to_ne_bytes());
         let before = short;
         assert_eq!(
-            zext_session_step_report(loaned, 0, short.as_mut_ptr().cast()),
+            zext_session_step(loaned, 0, short.as_mut_ptr().cast()),
             Z_EINVAL
         );
         assert_eq!(short, before, "a short report is left as it was");
@@ -212,7 +208,7 @@ fn a_step_report_is_written_no_further_than_its_struct_size() {
             added: 0xA5A5_A5A5,
         };
         assert_eq!(
-            zext_session_step_report(loaned, 0, std::ptr::addr_of_mut!(later).cast()),
+            zext_session_step(loaned, 0, std::ptr::addr_of_mut!(later).cast()),
             Z_OK
         );
         assert_eq!(later.report.struct_size, OWN, "the bytes the library wrote");
@@ -231,11 +227,12 @@ fn a_step_report_is_written_no_further_than_its_struct_size() {
             faces_up: 9,
             ..Default::default()
         };
-        assert_eq!(zext_session_step_report(loaned, 0, &mut own), Z_OK);
+        assert_eq!(zext_session_step(loaned, 0, &mut own), Z_OK);
         assert_eq!((own.struct_size, own.faces_up), (OWN, 0), "written whole");
         assert_eq!(
-            zext_session_step_report(loaned, 0, std::ptr::null_mut()),
-            Z_ERR_NULL
+            zext_session_step(loaned, 0, std::ptr::null_mut()),
+            Z_OK,
+            "a NULL report asks for none"
         );
 
         z_close(z_session_loan_mut(&mut session), std::ptr::null());

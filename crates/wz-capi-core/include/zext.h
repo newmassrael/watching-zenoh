@@ -47,6 +47,7 @@
 #ifndef ZEXT_H
 #define ZEXT_H
 
+#include "zext/api.h"
 #include "zext/errors.h"
 #include "zext/version.h"
 #include "zext/handles.h"
@@ -59,6 +60,7 @@
 #include "zext/memory.h"
 #include "zext/node.h"
 #include "zext/e2e.h"
+#include "zext/transfer.h"
 #include "zext/replay.h"
 #include "zext/catalog.h"
 #include "zext/payload.h"

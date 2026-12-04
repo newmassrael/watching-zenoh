@@ -181,7 +181,7 @@ that end, no later delta may reach the destination.
   `DeclareFinal` of the initial interest, or of the Interest answered, or none), and mark the
   destination synced. It is called by a face coming up (filter: everything, end: Final(0) where
   the peer hat applies, as now), by a group member's or a linked peer's Interest (filter: the
-  Interest's kinds and key, end: Final(id)), and by `zext_redeclare` (every destination). It
+  Interest's kinds and key, end: Final(id)), and by `zext_session_redeclare` (every destination). It
   replaces `tell_lap`, `emit`, `declared_at`, `redeclare_on` and the group stage's answer to
   a CURRENT Interest. Under a reachable `declaration-sync-pacing` the transfer runs in turns, its
   place kept by the destination's `ReplayCursor` (as now, and only there).
@@ -236,7 +236,7 @@ it.
 | K8 | per-entity link sets | no | `link-sets` | one factor | `link-sets` + `entity-link-restriction` (exist), off |
 | K9 | a declaration made while a destination's transfer is owed is told once, by the transfer | n/a (the push runs at once) | `lap_owed` | `synced`, only where the transfer is deferred | none (a correctness rule) |
 | K10 | a retraction goes only where the declaration went | no (sent to all; unknown ids are ignored) | yes | yes, the same predicate | none (no peer can tell the two apart) |
-| K11 | `zext_redeclare` | no | `redeclare` | `transfer` to every destination | `redeclare` (exists), off |
+| K11 | `zext_session_redeclare` | no | `redeclare` | `transfer` to every destination | `redeclare` (exists), off |
 | K12 | an undeclaration joins the calls in flight (P11) | yes | yes | unchanged; not this lane's | none |
 
 **Ruling R1 (2026-12-02).** The standing rule decides it: a preset matches what it replaces, and

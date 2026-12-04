@@ -138,6 +138,7 @@ fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessa
     let mut host = HostSink::new(&mut on_event, &mut intake);
     fwd.read_unit(face, &mut host, &mut |hand| {
         wz_session_core::driver_loop::lend_batch(
+            wz_session_core::ext_admit::ChainRules::BUILD,
             &batch,
             true,
             0,
@@ -232,6 +233,7 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
         let mut host = HostSink::new(&mut on_event, &mut intake);
         fwd.read_unit(publisher, &mut host, &mut |hand| {
             wz_session_core::driver_loop::lend_batch(
+                wz_session_core::ext_admit::ChainRules::BUILD,
                 batch,
                 true,
                 0,

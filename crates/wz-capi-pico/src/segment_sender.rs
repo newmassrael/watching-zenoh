@@ -17,7 +17,9 @@
 //! # Ownership
 //!
 //! `zext_segment_sender_new` makes a `zext_owned_segment_sender_t`, and every door that uses it
-//! takes the loan (`zext_segment_sender_loan`). `zext_segment_sender_drop` releases it through
+//! takes the loan (`zext_segment_sender_loan`), but for `zext_segment_sender_set_next`, which
+//! changes the number the next message carries and so takes the mutable loan
+//! (`zext_segment_sender_loan_mut`). `zext_segment_sender_drop` releases it through
 //! the moved form (`zext_segment_sender_move`) and leaves the gravestone, so a second drop does
 //! nothing; `zext_internal_segment_sender_null` writes the gravestone and
 //! `zext_internal_segment_sender_check` tells it from a sender, as pico's own owned types do.
@@ -86,6 +88,8 @@ pub struct zext_segment_result_t {
     /// The bytes of the struct the program was compiled with; the door sets it to the bytes it
     /// wrote.
     pub struct_size: usize,
+    /// Zero; `struct_size` takes 8 bytes on every target (none where a word is 8 bytes).
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// The transfer number every piece carried; 0 when the message was refused before any piece.
     pub transfer: u64,
     /// How many pieces the message was cut into; 0 when it was refused.
@@ -99,12 +103,22 @@ impl Default for zext_segment_result_t {
     fn default() -> Self {
         Self {
             struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
             transfer: 0,
             pieces: 0,
             sent: 0,
         }
     }
 }
+
+// `transfer` at one offset on every target, and no byte the C struct leaves to padding.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_segment_result_t, reserved_size) == size_of::<usize>());
+    assert!(offset_of!(zext_segment_result_t, transfer) == 8);
+    assert!(offset_of!(zext_segment_result_t, pieces) == 16);
+    assert!(size_of::<zext_segment_result_t>() == if size_of::<usize>() == 8 { 32 } else { 24 });
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_segment_result_t {
@@ -149,10 +163,11 @@ unsafe impl crate::sized_in::SizedIn for zext_segment_put_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-/// What [`zext_segment_sender_split`] hands each piece to, with the caller's context. A return
-/// other than `Z_OK` stops the split, which returns it. The piece is valid only during the call.
+/// What [`zext_segment_sender_split`] hands each piece to, with the caller's context last, as a
+/// visitor takes it. A return other than `Z_OK` stops the split, which returns it. The piece is
+/// valid only during the call.
 pub type zext_segment_piece_fn =
-    unsafe extern "C" fn(context: *mut c_void, piece: *const u8, len: usize) -> ZResult;
+    unsafe extern "C" fn(piece: *const u8, len: usize, context: *mut c_void) -> ZResult;
 
 impl zext_owned_segment_sender_t {
     fn null_value() -> Self {
@@ -335,6 +350,7 @@ unsafe fn split_reporting(
                 transfer,
                 pieces,
                 sent: pieces,
+                ..zext_segment_result_t::default()
             },
         ),
         Err(SplitError::Refused(why)) => {
@@ -362,6 +378,7 @@ unsafe fn split_reporting(
                     transfer,
                     pieces,
                     sent,
+                    ..zext_segment_result_t::default()
                 },
             )
         }
@@ -502,7 +519,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
             return Z_ERR_NULL;
         };
         let hand = |piece: &[u8]| -> Result<(), ZResult> {
-            match emit(context, piece.as_ptr(), piece.len()) {
+            match emit(piece.as_ptr(), piece.len(), context) {
                 Z_OK => Ok(()),
                 code => Err(code),
             }
@@ -525,7 +542,7 @@ pub unsafe extern "C" fn zext_segment_sender_split(
 /// # Safety
 /// `this_` is null or a loaned sender; `out` is null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn zext_segment_sender_next(
+pub unsafe extern "C" fn zext_segment_sender_get_next(
     this_: *const zext_loaned_segment_sender_t,
     out: *mut u64,
 ) -> bool {
@@ -550,10 +567,10 @@ pub unsafe extern "C" fn zext_segment_sender_next(
 /// Returns `Z_ERR_NULL` for a null sender or the gravestone and `Z_OK` otherwise.
 ///
 /// # Safety
-/// `this_` is null or a loaned sender.
+/// `this_` is null or a mutably loaned sender.
 #[no_mangle]
-pub unsafe extern "C" fn zext_segment_sender_set(
-    this_: *const zext_loaned_segment_sender_t,
+pub unsafe extern "C" fn zext_segment_sender_set_next(
+    this_: *mut zext_loaned_segment_sender_t,
     value: u64,
 ) -> ZResult {
     guarded(|| {
@@ -573,6 +590,18 @@ pub unsafe extern "C" fn zext_segment_sender_set(
 pub unsafe extern "C" fn zext_segment_sender_loan(
     this_: *const zext_owned_segment_sender_t,
 ) -> *const zext_loaned_segment_sender_t {
+    this_.cast::<zext_loaned_segment_sender_t>()
+}
+
+/// Borrow a sender mutably, for the door that changes the number the next message carries. A
+/// pointer cast, as the loan is.
+///
+/// # Safety
+/// `this_` is null or an owned sender.
+#[no_mangle]
+pub unsafe extern "C" fn zext_segment_sender_loan_mut(
+    this_: *mut zext_owned_segment_sender_t,
+) -> *mut zext_loaned_segment_sender_t {
     this_.cast::<zext_loaned_segment_sender_t>()
 }
 

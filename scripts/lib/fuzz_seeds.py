@@ -39,7 +39,8 @@ Each seed is the input layout its target's header comment states:
   stand for a capture that holds none.
 - `pico_config`, `pico_e2e`, `pico_instance_key`, `pico_catalog`,
   `pico_payload`, `pico_stream_supervisor`, `pico_node`, `pico_statements`,
-  `pico_session`, `pico_replies`, `pico_tls`, `pico_links`: the pico C ABI's own doors, with
+  `pico_session`, `pico_replies`, `pico_tls`, `pico_links`, `pico_transfer`: the pico C ABI's
+  own doors, with
   the documents, profiles,
   schemas and catalogs the crate's own tests use (`crates/wz-capi-pico/tests`,
   `crates/wz-app-frame/catalog/synthetic.json5`), written here in the target's
@@ -79,7 +80,7 @@ INGRESS = ("ingress_frames", "codec_roundtrip", "session_unicast", "slot_session
 # reads its input as an ingress target does.
 PICO_EXT = ("pico_transport", "pico_config", "pico_e2e", "pico_instance_key", "pico_catalog", "pico_payload",
             "pico_stream_supervisor", "pico_node", "pico_statements", "pico_session", "pico_replies", "pico_tls",
-            "pico_links")
+            "pico_links", "pico_transfer")
 
 TARGETS = ("pcap", "live", "transport", "text", "proto", "e2e", "replay", "config", "sender", "selector_term",
            *INGRESS, *PICO_EXT)
@@ -583,6 +584,30 @@ SEGMENT_PROFILE = (b'{"name":"fuzz-pieces","segments":{"fields":['
 SEGMENT_VALUES = b'{"source": 9}'
 
 
+# The protection and the segments of the `pico_transfer` seeds, as
+# `crates/wz-capi-pico/tests/it/files/transfer_doors.rs` writes them: a CRC-16
+# over a one-byte counter, a two-byte length and the payload; a mark, a
+# one-byte number, a two-byte size, an offset counted in segments of 4 bytes
+# and a last flag, each big-endian.
+TRANSFER_PROTECTION = (b'{"name":"syn-transfer","fields":[{"name":"crc","bytes":2},{"name":"counter","bytes":1},'
+                       b'{"name":"length","bytes":2}],"crc":{"field":"crc","width":16,"poly":"0x8005",'
+                       b'"init":"0x0000","refin":true,"refout":true,"xorout":"0x0000",'
+                       b'"cover":["counter","length","@payload"]},"length":{"field":"length","counts":"frame"},'
+                       b'"counter":{"field":"counter","max_gap":2,"timeout_ms":0}}')
+TRANSFER_SEGMENTS = (b'{"name":"t","segments":{"fields":[{"name":"mark","bytes":1,"equals":"0x5A"},'
+                     b'{"name":"number","bytes":1},{"name":"size","bytes":2},{"name":"at","bytes":2},'
+                     b'{"name":"end","bytes":1}],"transfer":"number","total":"size","offset":"at","last":"end",'
+                     b'"offset_unit":"segments","segment_bytes":4,"total_max":64}}')
+TRANSFER_SEGMENT_BYTES = 4
+
+
+def transfer_segments(number: int, message: bytes) -> list[bytes]:
+    """`message` cut into the `pico_transfer` seeds' segments as transfer `number`."""
+    pieces = [message[at:at + TRANSFER_SEGMENT_BYTES] for at in range(0, len(message), TRANSFER_SEGMENT_BYTES)]
+    return [bytes([0x5A, number]) + struct.pack(">HH", len(message), place) + bytes([place == len(pieces) - 1])
+            + piece for place, piece in enumerate(pieces)]
+
+
 def pico_ext_seeds(target: str) -> list[bytes]:
     if target == "pico_config":
         return [unit_stream(list(CONFIG_OPS)), unit_stream(list(CONFIG_OPS[6:])),
@@ -700,6 +725,30 @@ def pico_ext_seeds(target: str) -> list[bytes]:
             b"\x0a\x03\x00"]
         return [unit_stream(ops), unit_stream(ops[::-1]), unit_stream(list(SYNTHETIC_UNITS) + ops[:12]),
                 unit_stream([b"\x0b\x00" + bytes([1, 0, 0x16, 0, 1, 0]), b"\x0b\x02" + bytes([1, 0, 0x04, 0, 0])])]
+    if target == "pico_transfer":
+        def transfer(choices: int, silence_ms: int, whole_ms: int, ops: list[bytes]) -> bytes:
+            return (bytes([choices]) + struct.pack("<HBHH", 64, TRANSFER_SEGMENT_BYTES, silence_ms, whole_ms)
+                    + TRANSFER_PROTECTION + b"\0" + TRANSFER_SEGMENTS + b"\0" + unit_stream(ops))
+
+        def op(kind: int, stream: int) -> bytes:
+            """The op byte of `kind` (op % 7: 0 a frame as written, 1 a payload protected first, 2
+            poll, 3 reset, 4 read, 5 a message the transfer sender cuts, 6 its next number) on
+            `stream` (op >> 3)."""
+            return bytes([next(b for b in range(stream * 8, stream * 8 + 8) if b % 7 == kind)])
+        # Choices: bits 0 to 2 the streams, bit 3 a closure, bit 4 the storage one byte short,
+        # bits 5 and 6 the transfer sender's rollover.
+        first, second = transfer_segments(0, b"0123456789"), transfer_segments(1, b"abcdefgh")
+        ops = ([op(1, 0) + s for s in first] + [op(4, 0), op(1, 0) + second[1], op(1, 0) + second[0], op(2, 0),
+               op(0, 0) + bytes(8), op(3, 0), op(4, 0), op(1, 1) + first[0], op(4, 1)])
+        cut = [op(5, 0) + b"0123456789", op(4, 0), op(5, 0) + b"abc", op(6, 0) + struct.pack("<Q", 255),
+               op(5, 0) + b"x", op(6, 0) + struct.pack("<Q", 7), op(5, 0) + bytes(65), op(5, 0), op(2, 0), op(4, 0),
+               op(5, 1) + b"past the last"]
+        on_two = [op(1, 0) + first[0], op(1, 1) + second[0], op(1, 0) + first[1], op(1, 1) + second[1],
+                  op(1, 0) + first[2], op(5, 1) + b"0123456789", op(2, 0), op(4, 1)]
+        return [transfer(1, 0, 0, ops), transfer(1 | 8, 100, 1000, ops), transfer(1 | 16, 0, 0, ops),
+                transfer(2 | 8, 0, 0, on_two), transfer(0, 0, 0, ops[:2]), transfer(1 | 8, 0, 0, cut),
+                transfer(1 | (1 << 5), 0, 0, cut), transfer(1 | (2 << 5), 0, 0, cut),
+                bytes([1]) + struct.pack("<HBHH", 64, 4, 0, 0) + b"{}\0" + TRANSFER_SEGMENTS + b"\0"]
     raise SystemExit(f"fuzz_seeds: no seeds of `{target}`")
 
 

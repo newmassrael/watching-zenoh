@@ -32,7 +32,7 @@ was wrong, read from the struct names and not from their members, and is correct
   of the library's layout, so a member past the program's size reads as zero (a call as NULL, an
   option as its default where zero is the default, as each struct states); a `struct_size` under the
   struct's base is refused with `Z_EINVAL`; a larger one is taken only when every byte past the
-  library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-3), since a program that sets a
+  library's struct is zero, else refused with `ZEXT_ERR_UNSUPPORTED` (-10), since a program that sets a
   member expects it to act.
 - **An options struct's `*_default`** writes the library's defaults up to `min(struct_size, sizeof)`,
   leaving `struct_size` and the program's bytes past the library's struct as they were: the program
@@ -62,7 +62,7 @@ the optional calls is a whole table.
 | `zext_message_payload_options_t` | read, `*_default` | the whole struct |
 | `zext_replay_shape_t` | read | the whole struct |
 | `zext_stream_loss_t` | handed to a callback | the whole struct |
-| `zext_decl_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
+| `zext_declaration_event_t` | handed to a callback (and its mirror in `wz-capi-pico-ext`) | the whole struct |
 | `zext_session_step_report_t` | written by its door | the whole struct |
 | `zext_replay_sample_t` | handed to a callback | the whole struct |
 | `zext_object_pool_counts_t` | read (sized already) | unchanged; its reading moves onto `In`, which adds the refusal of a non-zero tail |
@@ -80,7 +80,7 @@ new type). A layout pin holds each size.
 the freeze, their other members kept in their order (ABI revision 7,
 `crates/wz-capi-pico/src/revision.rs`): `zext_session_step_report_t` had no size, and is a result
 struct written through `sized.rs`'s `Out` (`Z_EINVAL` for a short one, the session not stepped);
-`zext_decl_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
+`zext_declaration_event_t` and `zext_stream_loss_t` carried a `uint32_t struct_size` in a word they had
 reserved, after their first members, so the library's own size now heads them. A struct also has no
 tail padding: the step report names its last two bytes `reserved` (zero), since a member a later
 header appended in a compiler's padding would lie under the `struct_size` an older library writes.
@@ -144,7 +144,7 @@ other → `OTHER`), the number kept as `native_code`; one table in the host runt
 reach the session alike.
 
 **To the application.** zenoh-pico's link event (`z_loaned_link_event_t`) has a fixed layout with
-no room for it, so the cause travels beside the event: `zext_link_event_cause(const
+no room for it, so the cause travels beside the event: `zext_link_event_get_cause(const
 z_loaned_link_event_t *event, zext_link_cause_t *out)` answers the cause of the `DELETE` event the
 link events listener is being handed, read inside the callback (a `PUT` event and a copy kept past
 the callback answer `UNSTATED`). A dial that never opened produces no link event in zenoh-pico; its

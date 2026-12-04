@@ -375,21 +375,14 @@ impl QueryPeer {
         #[cfg(all(feature = "alloc", feature = "query-value"))]
         let plain = projection.plain_value;
         #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let (payload, encoding, lent_encoding) = match plain {
-            Some(parts) => (
-                Some(parts.payload),
-                Some(crate::sample::EncodingHint {
-                    packed_id: parts.packed_id,
-                    schema: parts.schema.map(<[u8]>::to_vec),
-                }),
-                Some((parts.packed_id, parts.schema)),
-            ),
-            None => (None, None, None),
+        let (payload, encoding) = match plain {
+            Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
+            None => (None, None),
         };
         #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        let (payload, encoding, lent_encoding) = (None, None, None);
+        let (payload, encoding) = (None, None);
         #[cfg(not(feature = "alloc"))]
-        let lent_encoding = None;
+        let encoding = None;
         // The walk of the query owes its Final once it is over.
         arrival.hand_on();
         Ok(Some(PinnedQuery {
@@ -404,9 +397,7 @@ impl QueryPeer {
             source_info: projection.source_info,
             #[cfg(feature = "alloc")]
             payload,
-            #[cfg(feature = "alloc")]
             encoding,
-            lent_encoding,
             #[cfg(feature = "alloc")]
             value: None,
             #[cfg(feature = "alloc")]
@@ -558,7 +549,7 @@ fn lent_form_refused<'q, S: RequestFinals>(
 }
 
 // The lent dispatch against the owned one on the same wire record: every field
-// a queryable can read through `QueryView` must be the same, the replies it
+// a queryable can read off its `QueryRef` must be the same, the replies it
 // stages and the Final the query is owed must be the same, for a query that
 // matches, one that matches nobody (still owed its Final), one whose keyexpr
 // routing cannot place (owed nothing), a keyexpr through the peer's space, and
@@ -632,19 +623,7 @@ mod tests {
         let into = log.clone();
         registry
             .register("demo/**", move |view, out| {
-                into.lock().expect("not poisoned").push(Seen {
-                    keyexpr: String::from(view.keyexpr()),
-                    parameters: view.parameters().map(<[u8]>::to_vec),
-                    attachment: view.attachment().map(<[u8]>::to_vec),
-                    payload: view.payload().map(<[u8]>::to_vec),
-                    encoding: view.encoding().cloned(),
-                    source_info: view.source_info().cloned(),
-                    rid: view.rid(),
-                    is_local: view.is_local(),
-                    qos: view.qos(),
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    ts_stack: view.ts_stack().cloned(),
-                });
+                into.lock().expect("not poisoned").push(seen_of(view));
                 let _ = out.send(crate::query_sink::AnswerParts::put(b"answer"));
             })
             .expect("no quota is stated on this table");
@@ -918,7 +897,7 @@ mod tests {
             registry
                 .register("demo/**", move |view, _out| {
                     *into.lock().expect("not poisoned") =
-                        Some((held(view.payload_shared()), held(view.attachment_shared())));
+                        Some((held(view.payload_shared), held(view.attachment_shared)));
                 })
                 .expect("no quota is stated on this table");
             let decoded = read_of(frame.as_slice());
@@ -1069,19 +1048,19 @@ mod tests {
     }
 
     /// What a queryable is shown of `view`, as owned values: what `recording` notes.
-    fn seen_of(view: &dyn crate::query_sink::QueryView) -> Seen {
+    fn seen_of(view: &crate::query_sink::QueryRef<'_>) -> Seen {
         Seen {
-            keyexpr: String::from(view.keyexpr()),
-            parameters: view.parameters().map(<[u8]>::to_vec),
-            attachment: view.attachment().map(<[u8]>::to_vec),
-            payload: view.payload().map(<[u8]>::to_vec),
-            encoding: view.encoding().cloned(),
-            source_info: view.source_info().cloned(),
-            rid: view.rid(),
-            is_local: view.is_local(),
-            qos: view.qos(),
+            keyexpr: String::from(view.keyexpr),
+            parameters: view.parameters.map(<[u8]>::to_vec),
+            attachment: view.attachment.map(<[u8]>::to_vec),
+            payload: view.payload.map(<[u8]>::to_vec),
+            encoding: view.encoding.map(crate::sample::EncodingHint::of),
+            source_info: view.source_info.cloned(),
+            rid: view.rid,
+            is_local: view.is_local,
+            qos: view.qos,
             #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: view.ts_stack().cloned(),
+            ts_stack: view.ts_stack.cloned(),
         }
     }
 
@@ -1173,7 +1152,7 @@ mod tests {
                         "case {i}: the Final the walk owes is the dispatch's"
                     );
                     let first = lent.0.first().expect("the dispatch reached its queryable");
-                    assert_eq!(&query.hand(seen_of), first, "case {i}");
+                    assert_eq!(&seen_of(&query.record()), first, "case {i}");
                     shown += 1;
                 }
                 Ok(None) => assert_eq!(staged, lent.2, "case {i}"),
@@ -1277,7 +1256,7 @@ mod tests {
                         "case {i}: the Final the walk owes is the dispatch's"
                     );
                     if let Some(first) = owned.0.first() {
-                        assert_eq!(&query.hand(seen_of), first, "case {i}");
+                        assert_eq!(&seen_of(&query.record()), first, "case {i}");
                     }
                     pinned += 1;
                 }
@@ -1525,7 +1504,7 @@ mod tests {
             )
             .expect("the lent form holds it")
             .expect("an M=0 alias resolves in our space");
-        assert_eq!(query.hand(seen_of).keyexpr, "demo/ours");
+        assert_eq!(seen_of(&query.record()).keyexpr, "demo/ours");
     }
 
     /// ANTI-VACUITY twin: with the peer's space alone the same record pins no query, so the

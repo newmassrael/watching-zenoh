@@ -1298,6 +1298,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     });
     let verdicts = FilterVerdicts::new();
     let turns = AtomicU32::new(0);
+    let read = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let first = tables
         .declare_write_filter(Plane::Subscribers, "held", false)
@@ -1307,7 +1308,10 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
-            while !done.load(Ordering::Acquire) {
+            loop {
+                // One read more once the last walk is published: a reader scheduled late still
+                // reads past every turn.
+                let last = done.load(Ordering::Acquire);
                 match verdicts.holds_back(first) {
                     Some(true) => own += 1,
                     Some(false) => panic!("a later row's verdict was read through the first"),
@@ -1319,9 +1323,17 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                         none += 1;
                     }
                 }
+                read.store(true, Ordering::Release);
+                if last {
+                    break;
+                }
             }
             (own, none)
         });
+        // The turns begin once the reader has read the row, so its reads overlap them.
+        while !read.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
         let mut row = first;
         for turn in 1..=2_000u32 {
             assert!(tables.undeclare_write_filter_quietly(row).is_some());
@@ -1333,9 +1345,13 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
             verdicts.publish(tables.kept_write_filters(), |_| false);
         }
         done.store(true, Ordering::Release);
-        let (_, none) = reader
+        let (own, none) = reader
             .join()
             .expect("the reader read every verdict it was owed");
+        assert!(
+            own > 0,
+            "CONTROL: the reader read the row's own verdict first"
+        );
         assert!(none > 0, "CONTROL: the reader read the row gone at last");
     });
     assert_eq!(verdicts.holds_back(first), None);
@@ -4555,13 +4571,22 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
     let admitted = tables.tokens().get(admitted.handle).unwrap().key();
     let named = tables.named(admitted).unwrap();
     assert!(named.is_proven());
-    assert!(named.check_outbound().is_ok());
+    assert!(named
+        .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+        .is_ok());
     let refused = tables.tokens().get(refused.handle).unwrap().key();
     let named = tables.named(refused).unwrap();
     assert!(!named.is_proven());
     assert!(
-        named.check_outbound().is_err(),
+        named
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon)
+            .is_err(),
         "each send judges it and refuses it"
+    );
+    assert_eq!(
+        named.check_outbound(crate::session_init_params::OutboundKeyGate::AsHeld),
+        Ok(()),
+        "a session that sends keys as held sends it"
     );
     assert!(!tables.named_by("demo/y", 0).unwrap().is_proven());
 }
@@ -4580,7 +4605,13 @@ fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
     };
     let declared = tables.declare_token("**/c/*", form).unwrap();
     let key = tables.tokens().get(declared.handle).unwrap().key();
-    assert_eq!(tables.named(key).unwrap().check_outbound(), Ok(()));
+    assert_eq!(
+        tables
+            .named(key)
+            .unwrap()
+            .check_outbound(crate::session_init_params::OutboundKeyGate::Canon),
+        Ok(())
+    );
 }
 
 #[test]
@@ -6763,7 +6794,8 @@ const ONE_SESSION: RegionLines<SESSION_TABLE_LINES> = SessionTables::<Calls, Reg
 /// Tables of the region policy of all zero bytes are empty and refuse nothing they are asked to
 /// read; placed by their description, each holds its build's bound of rows and keeps its keys in
 /// the region's key arena. Turned red by a table left out of `SessionTables::places`, by the key
-/// handle's line left out, or by a zero field that is not an empty one.
+/// handle's line left out, by a zero field that is not an empty one, or, under AddressSanitizer,
+/// by a key the tables handed out still held when the block goes back.
 #[test]
 fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare() {
     let layout = std::alloc::Layout::new::<OneSession>();
@@ -6814,10 +6846,18 @@ fn region_tables_of_zero_bytes_placed_by_their_description_declare_and_undeclare
     assert_eq!(refused.why, RegisterError::TableFull);
     let undeclared = tables.undeclare_subscriber(first.handle).unwrap();
     assert_eq!(undeclared.taken.unwrap(), 1);
+    // The retraction holds the subscriber's key past its row, in the block's key arena: it is let
+    // go of while that arena is still there, not after the block went back below.
+    let retraction = undeclared
+        .retraction
+        .expect("the handle named a subscriber's row");
+    assert_eq!(retraction.key(), "a/b");
+    drop(retraction);
     let declared = tables.declare_keyexpr("k/one").unwrap();
     assert_eq!(declared.id, 1, "a zero expression id mints 1 first");
-    // SAFETY: the tables are dropped once, in place, while the key arena their keys lie in is still
-    // in the block; then the block goes back with its layout.
+    // SAFETY: no key the tables handed out is held any more; the tables are dropped once, in place,
+    // while the key arena their keys lie in is still in the block; then the block goes back with
+    // its layout.
     unsafe {
         core::ptr::drop_in_place(core::ptr::addr_of_mut!((*session).tables));
         std::alloc::dealloc(block, layout);

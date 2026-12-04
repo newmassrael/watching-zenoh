@@ -2057,20 +2057,30 @@ def package_library(archive: pathlib.Path, scratch: pathlib.Path) -> tuple[Libra
     if findings:
         raise Refusal(f"{archive.name} does not match its manifest: {'; '.join(findings)}")
     manifest = json.loads((top / pwp.MANIFEST).read_text(encoding="utf-8"))
+    return packaged_library(top, manifest, archive.name)
+
+
+def packaged_library(top: pathlib.Path, manifest: dict, name: str) -> tuple[Library, list[str], str]:
+    """The release build of the library of the package `name` extracted to `top`, by the names its
+    manifest states (a package built under another library's name carries that name's files): each
+    library's import library `<library>.lib` and its DLL under the ABI major (`pwp.shipped_dll`),
+    the features it was built with and its width. A file of them missing, or a manifest that lists
+    no features, is refused."""
     arch = pwp.arch_of_target(manifest.get("target", ""))
-    libraries = pwp.FORMS[pwp.form_of(manifest)]
+    libraries = pwp.manifest_libraries(manifest)
+    major = pwp.manifest_major(manifest)
     features = manifest.get("features")
     if not isinstance(features, list) or not features:
-        raise Refusal(f"{archive.name}'s manifest lists no features of the build")
+        raise Refusal(f"{name}'s manifest lists no features of the build")
     lib = Library(LIBRARY, f"{top.name} (release)", [top / "include"],
-                  [str(top / "release" / "lib" / f"{name}.lib") for name in libraries],
-                  [top / "release" / "bin" / f"{name}.dll" for name in libraries])
+                  [str(top / "release" / "lib" / f"{library}.lib") for library in libraries],
+                  [top / pwp.shipped_dll("release", library, major) for library in libraries])
     header = top / "include" / "zenoh-pico" / "config.h"
     for path in [pathlib.Path(x) for x in lib.link] + lib.runtime + [header]:
         if not path.is_file():
-            raise Refusal(f"{archive.name} has no {path.relative_to(top).as_posix()}")
+            raise Refusal(f"{name} has no {path.relative_to(top).as_posix()}")
     lib.tls = header_tls(header.read_text(encoding="utf-8"))
-    lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{archive.name}'s config.h")
+    lib.multi = header_multi_thread(header.read_text(encoding="utf-8"), f"{name}'s config.h")
     return lib, features, arch
 
 
@@ -3515,6 +3525,34 @@ def selftest() -> int:
     expect("dumpbin's imports by name", dumpbin_imports(listing) == {"z_open", "z_open_options_default", "Sleep"},
            dumpbin_imports(listing))
     expect("a longer name is not z_open", "z_open" not in dumpbin_imports("                  2B z_open_x\n"))
+    with tempfile.TemporaryDirectory() as tmp:
+        top = pathlib.Path(tmp) / "pinned"
+        (top / "include" / "zenoh-pico").mkdir(parents=True)
+        (top / "include" / "zenoh-pico" / "config.h").write_text(
+            "#define Z_FEATURE_MULTI_THREAD 1\n#define Z_FEATURE_LINK_TLS 0\n", encoding="utf-8")
+        (top / "release" / "lib").mkdir(parents=True)
+        (top / "release" / "bin").mkdir(parents=True)
+        (top / "release" / "lib" / "pinned_pico.lib").write_bytes(b"lib")
+        (top / "release" / "bin" / "pinned_pico-2.dll").write_bytes(b"dll")
+        named = {"target": pwp.ARCHES["x64"][0], "form": "single", "libraries": ["pinned_pico"],
+                 "wz": {"abi_major": 2}, "features": ["f"]}
+        lib, features, arch = packaged_library(top, named, "pinned.zip")
+        expect("a package built under another library's name is read by the names its manifest states, "
+               "the import library as `<library>.lib` and the DLL under the ABI major",
+               lib.link == [str(top / "release" / "lib" / "pinned_pico.lib")]
+               and lib.runtime == [top / "release" / "bin" / "pinned_pico-2.dll"]
+               and features == ["f"] and arch == "x64" and lib.multi and not lib.tls, (lib, features, arch))
+        for manifest, missing in (({k: v for k, v in named.items() if k != "libraries"},
+                                   f"release/lib/{pwp.LIBRARY}.lib"),
+                                  ({**named, "wz": {"abi_major": 3}}, "release/bin/pinned_pico-3.dll")):
+            try:
+                packaged_library(top, manifest, "pinned.zip")
+                expect(f"a package that has no {missing} is refused", False)
+            except Refusal as err:
+                expect(f"a package that has no {missing} is refused by that file ({err})",
+                       str(err) == f"pinned.zip has no {missing}")
+        expect("a manifest that lists no features is refused",
+               refused(lambda: packaged_library(top, {**named, "features": []}, "pinned.zip")))
     expect("the reference's switches in name order",
            reference_flags({"Z_FEATURE_B": 0, "Z_FEATURE_A": 1}) == ["-DZ_FEATURE_A=1", "-DZ_FEATURE_B=0"])
     header = "#define Z_FEATURE_A 1\n#define Z_FEATURE_B 0\n"

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The reception supervisor of periodic streams (`zext_stream_supervisor_*`), stepped as a C
-//! program steps it: a table in the program's storage, a model clock the program gives it, streams
+//! program steps it: a table in the program's storage, a model time base the program gives it, streams
 //! added, received with payloads, their senders marked absent and present, the condition turned,
 //! and polls at times the fuzzer moves the clock to.
 //!
@@ -17,8 +17,8 @@
 //! | 1       | receive stream `arg` (one byte, modulo one past the streams added) carrying the rest |
 //! | 2       | the condition holds or not (bit 0 of the next byte) |
 //! | 3       | sender `arg` (modulo 5) present or absent (bit 0 of the byte after) |
-//! | 4       | the clock moves on by the next two bytes of milliseconds, wrapping at 2^32 |
-//! | 5       | the clock can say the time or not (bit 0 of the next byte) |
+//! | 4       | the clock moves on by the next two bytes of milliseconds |
+//! | 5       | the clock moves on by the next four bytes of milliseconds |
 //! | 6       | poll |
 //! | 7       | read stream `arg`'s error count |
 //! | 8       | read the node's error count, the phase and the notification |
@@ -42,24 +42,28 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 
 use libfuzzer_sys::fuzz_target;
-use wz_capi_pico::result::{ZResult, Z_ERR_INVALID, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
+use wz_capi_pico::closures::{
+    zext_closure_stream_loss, zext_closure_stream_loss_move, zext_owned_closure_stream_loss_t,
+    zext_stream_loss_t as LossEvent,
+};
+use wz_capi_pico::result::{ZResult, Z_EINVAL, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::stream_supervision::*;
+use wz_capi_pico::time_base::{
+    zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
+    zext_time_base_new, zext_time_base_t,
+};
 use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
 
-/// The program's model clock: the time it reads and whether it can say it.
+/// The program's model clock: the milliseconds it sets, which its time base hands the library
+/// as nanoseconds.
 struct ModelClock {
-    now: Cell<u32>,
-    known: Cell<bool>,
+    now: Cell<u64>,
 }
 
-unsafe extern "C" fn read_clock(context: *mut c_void, now_ms: *mut u32) -> i8 {
+unsafe extern "C" fn read_ns(context: *mut c_void) -> u64 {
     let clock = &*(context as *const ModelClock);
-    if !clock.known.get() {
-        return 1;
-    }
-    *now_ms = clock.now.get();
-    0
+    clock.now.get().wrapping_mul(1_000_000)
 }
 
 /// One loss as the callback was told it.
@@ -80,10 +84,10 @@ struct Watch {
     told: RefCell<Vec<Told>>,
 }
 
-unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss_t) {
+unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
     let watch = &*(context as *const Watch);
     assert!(!loss.is_null(), "the callback was told a null loss");
-    let loss = &*loss;
+    let loss = &*loss.cast::<zext_stream_loss_t>();
     assert_eq!(
         loss.struct_size,
         core::mem::size_of::<zext_stream_loss_t>(),
@@ -99,7 +103,10 @@ unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss
     );
     assert!(loss.errors >= 1, "a loss counts no error of its stream");
     assert!(loss.node_errors >= 1, "a loss counts no error of the node");
-    assert_eq!(loss.reserved, 0, "a loss's reserved bytes are not zero");
+    assert!(
+        loss.reserved.iter().all(|&byte| byte == 0),
+        "a loss's reserved bytes are not zero"
+    );
     if loss.value.is_null() {
         assert_eq!(loss.value_len, 0, "a loss with no value states a length");
     } else {
@@ -134,7 +141,6 @@ fuzz_target!(|data: &[u8]| {
 
     let clock = Box::new(ModelClock {
         now: Cell::new(0xFFFF_F000),
-        known: Cell::new(true),
     });
     let watch = Box::new(Watch {
         senders: RefCell::new(HashMap::new()),
@@ -150,21 +156,33 @@ fuzz_target!(|data: &[u8]| {
         ];
     let mut values = vec![0x3Cu8; (rows * cell).max(1)];
 
+    let calls = zext_time_base_t {
+        struct_size: core::mem::size_of::<zext_time_base_t>(),
+        context: &*clock as *const ModelClock as *mut c_void,
+        now_ns: Some(read_ns),
+        drop: None,
+    };
+    let mut time_base: zext_owned_time_base_t = unsafe { core::mem::zeroed() };
+    // SAFETY: a local owned time base the door fills, over a clock that outlives it.
+    let made = unsafe { zext_time_base_new(&mut time_base, &calls) };
+    assert_eq!(made, Z_OK, "time_base_new");
     let mut owned: zext_owned_stream_supervisor_t = unsafe { core::mem::zeroed() };
-    // SAFETY: the storage and the clock outlive the supervisor, which is dropped below.
+    // SAFETY: the storage and the clock outlive the supervisor, which is dropped below; the
+    // supervisor holds the time base it is lent, so the program's is let go after.
     let rc = unsafe {
-        zext_stream_supervisor_new(
+        let rc = zext_stream_supervisor_new(
             &mut owned,
             slots.as_mut_ptr(),
             rows,
             values.as_mut_ptr(),
             cell,
             start_delay_ms,
-            Some(read_clock),
-            &*clock as *const ModelClock as *mut c_void,
-        )
+            zext_time_base_loan(&time_base),
+        );
+        zext_time_base_drop(zext_time_base_move(&mut time_base));
+        rc
     };
-    stated("stream_supervisor_new", rc, &[Z_OK, Z_ERR_INVALID]);
+    stated("stream_supervisor_new", rc, &[Z_OK, Z_EINVAL]);
     let held = unsafe { zext_internal_stream_supervisor_check(&owned) };
     assert_eq!(
         held,
@@ -173,7 +191,7 @@ fuzz_target!(|data: &[u8]| {
     );
     if rows == 0 {
         assert_eq!(
-            rc, Z_ERR_INVALID,
+            rc, Z_EINVAL,
             "stream_supervisor_new: a table of no row was taken"
         );
     }
@@ -186,8 +204,8 @@ fuzz_target!(|data: &[u8]| {
         );
         return;
     }
-    let this = unsafe { zext_stream_supervisor_loan(&owned) };
-    let notify = unsafe { zext_stream_supervisor_notify(this) };
+    let this = unsafe { zext_stream_supervisor_loan_mut(&mut owned) };
+    let notify = unsafe { zext_stream_supervisor_get_notify(this) };
     assert!(
         notify == ZEXT_STREAM_NOTIFY_STATUS_ONLY || notify == ZEXT_STREAM_NOTIFY_LAST_VALUE,
         "stream_supervisor_notify: {notify} is no notification the header names"
@@ -216,12 +234,12 @@ fuzz_target!(|data: &[u8]| {
                 stated(
                     "stream_supervisor_received",
                     rc,
-                    &[Z_OK, Z_ERR_INVALID, Z_ERR_OVERFLOW],
+                    &[Z_OK, Z_EINVAL, Z_ERR_OVERFLOW],
                 );
                 let known = watch.senders.borrow().contains_key(&stream);
                 let overflows = watch.last_value.get() && payload.len() > cell;
                 let wanted = if !known {
-                    Z_ERR_INVALID
+                    Z_EINVAL
                 } else if overflows {
                     Z_ERR_OVERFLOW
                 } else {
@@ -246,30 +264,33 @@ fuzz_target!(|data: &[u8]| {
                 let known = watch.senders.borrow().values().any(|&s| s == sender);
                 assert_eq!(
                     rc,
-                    if known { Z_OK } else { Z_ERR_INVALID },
+                    if known { Z_OK } else { Z_EINVAL },
                     "stream_supervisor_set_sender_present: sender {sender} (a stream added with it: {known})"
                 );
             }
             4 => clock
                 .now
-                .set(clock.now.get().wrapping_add(u32::from(a.u16()))),
-            5 => clock.known.set(a.u8() & 1 == 1),
+                .set(clock.now.get().wrapping_add(u64::from(a.u16()))),
+            5 => clock
+                .now
+                .set(clock.now.get().wrapping_add(u64::from(a.u32()))),
             6 => poll(this, &watch, called),
             7 => {
                 let streams = watch.senders.borrow().len() as u32;
                 let stream = u32::from(a.u8()) % (streams + 1);
                 let mut errors = 0u8;
-                let rc = unsafe { zext_stream_supervisor_stream_errors(this, stream, &mut errors) };
+                let rc =
+                    unsafe { zext_stream_supervisor_get_stream_errors(this, stream, &mut errors) };
                 let known = watch.senders.borrow().contains_key(&stream);
                 assert_eq!(
                     rc,
-                    if known { Z_OK } else { Z_ERR_INVALID },
+                    if known { Z_OK } else { Z_EINVAL },
                     "stream_supervisor_stream_errors: stream {stream} (added: {known})"
                 );
             }
             8 => {
-                let _ = unsafe { zext_stream_supervisor_node_errors(this) };
-                let phase = unsafe { zext_stream_supervisor_phase(this) };
+                let _ = unsafe { zext_stream_supervisor_get_node_errors(this) };
+                let phase = unsafe { zext_stream_supervisor_get_phase(this) };
                 assert!(
                     matches!(
                         phase,
@@ -281,7 +302,7 @@ fuzz_target!(|data: &[u8]| {
                     "stream_supervisor_phase: {phase} is no phase the header names"
                 );
                 assert_eq!(
-                    unsafe { zext_stream_supervisor_notify(this) },
+                    unsafe { zext_stream_supervisor_get_notify(this) },
                     notify,
                     "stream_supervisor_notify: the notification changed after the making"
                 );
@@ -302,7 +323,7 @@ fuzz_target!(|data: &[u8]| {
         );
         let gone = zext_stream_supervisor_loan(&owned);
         assert_eq!(
-            zext_stream_supervisor_phase(gone),
+            zext_stream_supervisor_get_phase(gone),
             ZEXT_STREAM_NO_SUPERVISOR
         );
         assert_eq!(
@@ -317,21 +338,34 @@ fuzz_target!(|data: &[u8]| {
     drop(clock);
 });
 
-fn set_callback(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, on: bool) {
-    let (call, context): (Option<zext_stream_loss_fn>, *mut c_void) = if on {
-        (
-            Some(on_loss as zext_stream_loss_fn),
-            watch as *const Watch as *mut c_void,
-        )
-    } else {
-        (None, core::ptr::null_mut())
+fn set_callback(this: *mut zext_loaned_stream_supervisor_t, watch: &Watch, on: bool) {
+    let mut closure = zext_owned_closure_stream_loss_t {
+        context: core::ptr::null_mut(),
+        call: None,
+        drop: None,
     };
-    // SAFETY: a live supervisor; `watch` outlives it.
-    let rc = unsafe { zext_stream_supervisor_set_callback(this, call, context) };
+    // SAFETY: a live supervisor; `watch` outlives it; a null closure clears the callback.
+    let rc = unsafe {
+        if on {
+            assert_eq!(
+                zext_closure_stream_loss(
+                    &mut closure,
+                    Some(on_loss),
+                    None,
+                    watch as *const Watch as *mut c_void,
+                ),
+                Z_OK,
+                "closure_stream_loss"
+            );
+            zext_stream_supervisor_set_callback(this, zext_closure_stream_loss_move(&mut closure))
+        } else {
+            zext_stream_supervisor_set_callback(this, core::ptr::null_mut())
+        }
+    };
     assert_eq!(rc, Z_OK, "stream_supervisor_set_callback");
 }
 
-fn add(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, rows: usize, a: &mut Reader) {
+fn add(this: *mut zext_loaned_stream_supervisor_t, watch: &Watch, rows: usize, a: &mut Reader) {
     let period = u32::from(a.u16());
     let factor = u16::from(a.u8());
     let sender = u32::from(a.u8() % 4);
@@ -343,11 +377,11 @@ fn add(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, rows: usize,
     stated(
         "stream_supervisor_add",
         rc,
-        &[Z_OK, Z_ERR_INVALID, Z_ERR_OVERFLOW],
+        &[Z_OK, Z_EINVAL, Z_ERR_OVERFLOW],
     );
     if period == 0 || factor == 0 {
         assert_eq!(
-            rc, Z_ERR_INVALID,
+            rc, Z_EINVAL,
             "stream_supervisor_add: a period or a factor of 0 was taken"
         );
     }
@@ -400,7 +434,7 @@ fn poll(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, called: boo
         return;
     };
     assert_eq!(
-        unsafe { zext_stream_supervisor_node_errors(this) },
+        unsafe { zext_stream_supervisor_get_node_errors(this) },
         last.node_errors,
         "the node's error count after the poll is not the one its last loss carried"
     );
@@ -411,7 +445,8 @@ fn poll(this: *const zext_loaned_stream_supervisor_t, watch: &Watch, called: boo
             .find(|l| l.stream == loss.stream)
             .expect("the loss itself");
         let mut errors = 0u8;
-        let rc = unsafe { zext_stream_supervisor_stream_errors(this, loss.stream, &mut errors) };
+        let rc =
+            unsafe { zext_stream_supervisor_get_stream_errors(this, loss.stream, &mut errors) };
         assert_eq!(
             rc, Z_OK,
             "stream_supervisor_stream_errors of a stream that lost"

@@ -17,9 +17,9 @@ use std::ffi::{CStr, CString};
 
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::object_pool::{
-    zext_object_pool_bytes, zext_object_pool_class, zext_object_pool_class_t,
-    zext_object_pool_counts_t, zext_object_pool_kind, zext_object_pool_kind_t,
-    zext_object_pool_release, zext_object_pool_reserve, ZEXT_OBJECT_POOL_CLASSES,
+    zext_object_pool_class_t, zext_object_pool_counts_t, zext_object_pool_get_class,
+    zext_object_pool_get_kind, zext_object_pool_kind_t, zext_object_pool_release,
+    zext_object_pool_reserve, zext_object_pool_storage_size, ZEXT_OBJECT_POOL_CLASSES,
     ZEXT_OBJECT_POOL_KINDS, ZEXT_OBJECT_POOL_KIND_KEYEXPR,
     ZEXT_OBJECT_POOL_KIND_LARGE_PAYLOAD_BLOCK, ZEXT_OBJECT_POOL_KIND_MEDIUM_PAYLOAD_BLOCK,
     ZEXT_OBJECT_POOL_KIND_SAMPLE, ZEXT_OBJECT_POOL_KIND_SESSION,
@@ -39,13 +39,13 @@ use wz_capi_pico::{
 };
 use wz_runtime_tokio_test_support::free_port;
 
-/// Every pool as `zext_object_pool_class` reports it.
+/// Every pool as `zext_object_pool_get_class` reports it.
 fn classes() -> Vec<zext_object_pool_class_t> {
     (0..ZEXT_OBJECT_POOL_CLASSES)
         .map(|class| {
             let mut out = zext_object_pool_class_t::default();
             // SAFETY: `out` is a live struct.
-            assert_eq!(unsafe { zext_object_pool_class(class, &mut out) }, Z_OK);
+            assert_eq!(unsafe { zext_object_pool_get_class(class, &mut out) }, Z_OK);
             out
         })
         .collect()
@@ -63,11 +63,11 @@ fn refused() -> usize {
     classes().iter().map(|class| class.refused).sum()
 }
 
-/// The pool of one kind as `zext_object_pool_kind` reports it.
+/// The pool of one kind as `zext_object_pool_get_kind` reports it.
 fn kind(number: usize) -> zext_object_pool_kind_t {
     let mut out = zext_object_pool_kind_t::default();
     // SAFETY: `out` is a live struct.
-    assert_eq!(unsafe { zext_object_pool_kind(number, &mut out) }, Z_OK);
+    assert_eq!(unsafe { zext_object_pool_get_kind(number, &mut out) }, Z_OK);
     out
 }
 
@@ -190,9 +190,9 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             ..Default::default()
         };
         for number in [1, ZEXT_OBJECT_POOL_KINDS] {
-            assert_eq!(zext_object_pool_kind(number, &mut untouched), Z_EINVAL);
+            assert_eq!(zext_object_pool_get_kind(number, &mut untouched), Z_EINVAL);
         }
-        let session_kind = zext_object_pool_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched);
+        let session_kind = zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_SESSION, &mut untouched);
         if cfg!(feature = "engine-tokio") {
             assert_eq!(
                 session_kind, Z_OK,
@@ -243,12 +243,12 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         if limits.max_declared_keyexprs().most().is_none() {
             // A limit with no bound leaves a key expression count left at zero with none.
             assert_eq!(
-                zext_object_pool_bytes(&unstated, &mut needed),
+                zext_object_pool_storage_size(&unstated, &mut needed),
                 Z_ERR_CONFIG_INVALID_VALUE
             );
             assert_eq!(needed, 0);
         } else {
-            assert_eq!(zext_object_pool_bytes(&unstated, &mut needed), Z_OK);
+            assert_eq!(zext_object_pool_storage_size(&unstated, &mut needed), Z_OK);
             assert!(needed > 0);
         }
         assert_eq!(slots(), 0, "a refused plan reserves nothing");
@@ -272,7 +272,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             ..Default::default()
         };
         let mut bytes = 0usize;
-        assert_eq!(zext_object_pool_bytes(&counts, &mut bytes), Z_OK);
+        assert_eq!(zext_object_pool_storage_size(&counts, &mut bytes), Z_OK);
         // The payload blocks lie beside the kinds' slots, each a whole block of the small pool.
         let without_blocks = zext_object_pool_counts_t {
             small_payload_blocks: 0,
@@ -280,7 +280,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         };
         let mut slots_only = 0usize;
         assert_eq!(
-            zext_object_pool_bytes(&without_blocks, &mut slots_only),
+            zext_object_pool_storage_size(&without_blocks, &mut slots_only),
             Z_OK
         );
         let blocks = bytes - slots_only;
@@ -295,7 +295,7 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
         };
         let mut refused_bytes = 7usize;
         assert_eq!(
-            zext_object_pool_bytes(&stating_bytes, &mut refused_bytes),
+            zext_object_pool_storage_size(&stating_bytes, &mut refused_bytes),
             Z_EINVAL
         );
         assert_eq!(refused_bytes, 0);
@@ -306,7 +306,10 @@ fn reserved_pools_give_each_object_a_slot_refuse_the_one_more_and_are_given_up_w
             ..counts
         };
         let mut bare = 0usize;
-        assert_eq!(zext_object_pool_bytes(&without_configs, &mut bare), Z_OK);
+        assert_eq!(
+            zext_object_pool_storage_size(&without_configs, &mut bare),
+            Z_OK
+        );
         let config_slot = bytes - bare;
         let largest = classes()[ZEXT_OBJECT_POOL_CLASSES - 1].slot_bytes;
         let configs_reported = usize::from(config_slot <= largest);
@@ -617,7 +620,7 @@ unsafe fn region_arms() {
         ..Default::default()
     };
     let mut needed = 0usize;
-    assert_eq!(zext_object_pool_bytes(&counts, &mut needed), Z_OK);
+    assert_eq!(zext_object_pool_storage_size(&counts, &mut needed), Z_OK);
     assert!((1..=region.0.len() - 16).contains(&needed), "{needed}");
 
     // ARM R1: a refused placement takes nothing.

@@ -485,7 +485,7 @@ impl InCallback {
 /// build, which marks every thread and so runs every callback.
 #[cfg(feature = "callbacks-refused")]
 #[no_mangle]
-pub extern "C" fn zext_callbacks_refused() -> usize {
+pub extern "C" fn zext_callbacks_get_refused() -> usize {
     callback_depth::refused()
 }
 
@@ -785,9 +785,9 @@ mod tests {
             entered.iter().all(Option::is_some),
             "every callback entered"
         );
-        assert_eq!(super::zext_callbacks_refused(), 0);
+        assert_eq!(super::zext_callbacks_get_refused(), 0);
         drop(entered);
-        assert_eq!(super::zext_callbacks_refused(), 0);
+        assert_eq!(super::zext_callbacks_get_refused(), 0);
     }
 
     #[test]

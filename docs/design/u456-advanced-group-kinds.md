@@ -144,7 +144,7 @@ verdict:
 | row | zenoh-pico 1.10.2 | pico door now | verdict |
 |---|---|---|---|
 | publisher options' defaults | `pub.c` 101-125 | `advanced.rs` 300-381 | same |
-| a heartbeat mode with period 0 | refused, `pub.c` 234-240 | `ze_declare_advanced_publisher` gives `Z_ERR_INVALID` | same |
+| a heartbeat mode with period 0 | refused, `pub.c` 234-240 | `ze_declare_advanced_publisher` gives `Z_EINVAL` | same |
 | the publisher's key | `<ke>/@adv/pub/<zid>/<eid or uhlc>/<meta or _>`, `pub.c` 135-167 | `write_entity_adv_ke` | same but the zid's text (U4-17) |
 | the zid's text in every `@adv` key | 32 lowercase hex digits, the bytes reversed, leading zeros written (`z_id_to_string`; `src/utils/uuid.c` 38-40), in the publisher's key (`pub.c` 142-150), the subscriber's per-source query key (`sub.c` 102-120) and its token (`sub.c` 1657-1659) | `write_zenoh_hex` (`wz-session-core/src/zid_hex.rs` 93), which drops leading zeros as zenoh does | **differs**: U4-17 |
 | the sporadic beacon's publisher | declared with `Z_CONGESTION_CONTROL_BLOCK`, `pub.c` 318-320 | declared with `PublisherQos::pico_default()` (drop) in both modes, `advanced_block.rs` `declare_rest` | **differs**: U4-14 |

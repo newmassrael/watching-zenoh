@@ -190,6 +190,7 @@ fn switch(
 ) -> usize {
     let mut fired = 0usize;
     wz_session_core::driver_loop::lend_batch(
+        wz_session_core::ext_admit::ChainRules::BUILD,
         frame,
         true,
         0,

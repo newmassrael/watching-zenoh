@@ -291,7 +291,7 @@ door's own modules and "rest" a lower bound for what lies elsewhere.
 | door | named x64 | by layer (x64) | rest x64 | named x86 | rest x86 |
 |---|---:|---|---:|---:|---:|
 | app-transport | 42,496 | L4 `wz_capi_pico::app_transport` 2,087; L2 link table and the program's port (`wz_session_core::app_link_table`, `app_transport`) 22,419; L0 the links over it (`wz_runtime_coop::app_link`, `either_links`) 17,990 | 27,476 | 44,568 | 21,652 |
-| config-document | 32,438 | L4 `config_policy::{zext_config_document, DocumentRows, next_member, zext_runtime_limits_document}` 15,631; L3 `json5_lex` and `json5` and the document's composition 16,807, of which the tree parser (`json5::Parser`, `parse`, `decode`, 5,095) is read by the catalog doors and is probably not in this row | 22,882 beyond config-policy's | 24,650 | 24,002 beyond |
+| config-document | 32,438 | L4 `config_policy::{zext_config_apply_document, DocumentRows, next_member, zext_runtime_limits_apply_document}` 15,631; L3 `json5_lex` and `json5` and the document's composition 16,807, of which the tree parser (`json5::Parser`, `parse`, `decode`, 5,095) is read by the catalog doors and is probably not in this row | 22,882 beyond config-policy's | 24,650 | 24,002 beyond |
 | device-requires | 17,472 | L4 `device_requires` 2,558; L3 `wz_session_core::facilities` 14,914 (`device_requires_of` 10,959) | 26,528 | 11,418 | 18,887 |
 | shared-key-ids | 15,094 | L4 `key_ids` 1,275; L3 `shared_key_ids` 13,819, of which `read_member_in` and `next_member_in` (5,569, the document's member) are config-document's too | 12,626 | 12,208 | 12,184 |
 | config-policy | 8,494 | L4 `config_policy` (the policy and profile doors) 2,734; L3 `policy_document`, `policy_binding` 5,760 | 16,106 | 8,019 | 15,993 |
@@ -381,7 +381,7 @@ Each lands alone, behind M0 for the estimates marked "per M0".
 Two candidates read from the bodies' names were dropped on reading their source: the five
 `AppTransport::with` closures are each the one table method a call of the program makes, inlined
 into its one locked call (`wz-session-core/src/app_transport.rs`), and the size of
-`zext_decl_watch_declare` is the engine's `declare_decl_watch` inlined through the port into its
+`zext_declare_declaration_listener` is the engine's `declare_decl_watch` inlined through the port into its
 one caller; neither is a fact held twice.
 
 Two steps of the table were dropped on reading their source, their premise false:

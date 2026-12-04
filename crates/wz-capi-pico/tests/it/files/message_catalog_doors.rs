@@ -18,7 +18,7 @@ use std::ffi::{CStr, CString};
 
 use wz_capi_pico::message_catalog::*;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_INVALID, Z_ERR_NULL, Z_OK,
+    ZResult, ZEXT_ERR_NOT_FOUND, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -82,7 +82,7 @@ fn release(this: &mut zext_owned_message_catalog_t) {
 fn entry(this: &zext_owned_message_catalog_t, index: usize) -> (ZResult, zext_message_entry_t) {
     unsafe {
         let mut out = zext_message_entry_t::default();
-        let rc = zext_message_catalog_entry(zext_message_catalog_loan(this), index, &mut out);
+        let rc = zext_message_catalog_get_entry(zext_message_catalog_loan(this), index, &mut out);
         (rc, out)
     }
 }
@@ -94,7 +94,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
     let this = unsafe { zext_message_catalog_loan(&owned) };
     unsafe {
         assert_eq!(zext_message_catalog_len(this), 2);
-        assert_eq!(zext_message_catalog_supervision_start_delay(this), 750);
+        assert_eq!(zext_message_catalog_get_supervision_start_delay(this), 750);
 
         let mut index = usize::MAX;
         let key = CString::new("demo/catalog/map").unwrap();
@@ -107,30 +107,30 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         assert_eq!(index, POSE);
         assert_eq!(
             zext_message_catalog_find_id(this, 999, &mut index),
-            Z_ERR_INVALID
+            ZEXT_ERR_NOT_FOUND
         );
         let name = CString::new("south").unwrap();
         assert_eq!(
-            zext_message_catalog_node(this, name.as_ptr(), &mut index),
+            zext_message_catalog_find_node(this, name.as_ptr(), &mut index),
             Z_OK
         );
         assert_eq!(index, SOUTH);
         let nobody = CString::new("east").unwrap();
         assert_eq!(
-            zext_message_catalog_node(this, nobody.as_ptr(), &mut index),
-            Z_ERR_INVALID
+            zext_message_catalog_find_node(this, nobody.as_ptr(), &mut index),
+            ZEXT_ERR_NOT_FOUND
         );
 
         assert_eq!(
-            zext_message_catalog_direction(this, POSE, NORTH),
+            zext_message_catalog_get_direction(this, POSE, NORTH),
             ZEXT_MESSAGE_PUBLISHES
         );
         assert_eq!(
-            zext_message_catalog_direction(this, POSE, SOUTH),
+            zext_message_catalog_get_direction(this, POSE, SOUTH),
             ZEXT_MESSAGE_SUBSCRIBES
         );
-        assert_eq!(zext_message_catalog_direction(this, POSE, 7), 0);
-        assert_eq!(zext_message_catalog_direction(this, 7, NORTH), 0);
+        assert_eq!(zext_message_catalog_get_direction(this, POSE, 7), 0);
+        assert_eq!(zext_message_catalog_get_direction(this, 7, NORTH), 0);
     }
 
     let (rc, pose) = entry(&owned, POSE);
@@ -143,7 +143,10 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
         ZEXT_MESSAGE_HAS_PERIOD | ZEXT_MESSAGE_HAS_PROTECTION | ZEXT_MESSAGE_HAS_SUPERVISION
     );
     assert_eq!(pose.period_ms, 40);
-    assert_eq!((pose.supervision_factor, pose.supervision_awaited), (4, 1));
+    assert_eq!(
+        (pose.supervision_factor, pose.supervision_awaited),
+        (4, true)
+    );
     assert_eq!((pose.replay_depth, pose.senders), (0, 0));
 
     let (rc, map) = entry(&owned, MAP);
@@ -160,7 +163,7 @@ fn each_entry_reads_back_as_the_catalog_states_it() {
     assert_eq!(map.supervision_factor, 0);
 
     let (rc, none) = entry(&owned, 2);
-    assert_eq!(rc, Z_ERR_INVALID);
+    assert_eq!(rc, Z_EINVAL);
     assert!(none.key_expr.is_null(), "a refused entry is zeroed");
     release(&mut owned);
     let (rc, _) = entry(&owned, POSE);
@@ -273,12 +276,12 @@ mod e2e {
         unsafe {
             let mut from_catalog: zext_owned_e2e_sender_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut from_catalog,
                     this,
                     POSE,
                     NORTH,
                     std::ptr::null(),
-                    &mut from_catalog,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -305,11 +308,11 @@ mod e2e {
 
             let mut rx_catalog: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(
+                zext_e2e_receiver_from_catalog(
+                    &mut rx_catalog,
                     this,
                     POSE,
                     SOUTH,
-                    &mut rx_catalog,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -354,14 +357,7 @@ mod e2e {
             let mut tx: zext_owned_e2e_sender_t = std::mem::zeroed();
             let mut refusal: z_owned_string_t = std::mem::zeroed();
             let mut sender = |index: usize, node: usize, refusal: &mut z_owned_string_t| {
-                zext_message_catalog_e2e_sender_new(
-                    this,
-                    index,
-                    node,
-                    std::ptr::null(),
-                    &mut tx,
-                    refusal,
-                )
+                zext_e2e_sender_from_catalog(&mut tx, this, index, node, std::ptr::null(), refusal)
             };
             assert_eq!(
                 sender(POSE, SOUTH, &mut refusal),
@@ -370,8 +366,8 @@ mod e2e {
             assert!(take(&mut refusal).contains("does not publish"));
             assert_eq!(sender(MAP, SOUTH, &mut refusal), Z_ERR_CONFIG_INVALID_VALUE);
             assert!(take(&mut refusal).contains("not protected"));
-            assert_eq!(sender(9, NORTH, &mut refusal), Z_ERR_INVALID);
-            assert_eq!(sender(POSE, 9, &mut refusal), Z_ERR_INVALID);
+            assert_eq!(sender(9, NORTH, &mut refusal), Z_EINVAL);
+            assert_eq!(sender(POSE, 9, &mut refusal), Z_EINVAL);
             assert!(
                 !zext_internal_e2e_sender_check(&tx),
                 "a refusal leaves the null state"
@@ -382,12 +378,12 @@ mod e2e {
             zext_e2e_sender_options_default(&mut options);
             options.rollover = 9;
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut tx,
                     this,
                     POSE,
                     NORTH,
                     &options,
-                    &mut tx,
                     std::ptr::null_mut()
                 ),
                 Z_EINVAL
@@ -395,16 +391,16 @@ mod e2e {
 
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, POSE, NORTH, &mut rx, &mut refusal),
+                zext_e2e_receiver_from_catalog(&mut rx, this, POSE, NORTH, &mut refusal),
                 Z_ERR_CONFIG_INVALID_VALUE
             );
             assert!(take(&mut refusal).contains("does not subscribe"));
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(
+                zext_e2e_receiver_from_catalog(
+                    &mut rx,
                     std::ptr::null(),
                     POSE,
                     SOUTH,
-                    &mut rx,
                     std::ptr::null_mut()
                 ),
                 Z_ERR_NULL
@@ -447,17 +443,17 @@ mod e2e {
         unsafe {
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, 0, 2, &mut rx, std::ptr::null_mut()),
+                zext_e2e_receiver_from_catalog(&mut rx, this, 0, 2, std::ptr::null_mut()),
                 Z_OK
             );
             let mut west: zext_owned_e2e_sender_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_sender_new(
+                zext_e2e_sender_from_catalog(
+                    &mut west,
                     this,
                     0,
                     1,
                     std::ptr::null(),
-                    &mut west,
                     std::ptr::null_mut()
                 ),
                 Z_OK
@@ -471,7 +467,7 @@ mod e2e {
                 "west's bound slot"
             );
             let mut slot_sender = 0u64;
-            assert!(zext_e2e_receiver_slot_sender(
+            assert!(zext_e2e_receiver_get_slot_sender(
                 zext_e2e_receiver_loan(&rx),
                 0,
                 &mut slot_sender
@@ -495,7 +491,7 @@ mod e2e {
         unsafe {
             let mut rx: zext_owned_e2e_receiver_t = std::mem::zeroed();
             assert_eq!(
-                zext_message_catalog_e2e_receiver_new(this, 0, 2, &mut rx, std::ptr::null_mut()),
+                zext_e2e_receiver_from_catalog(&mut rx, this, 0, 2, std::ptr::null_mut()),
                 wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED
             );
             assert!(!zext_internal_e2e_receiver_check(&rx));
@@ -504,7 +500,7 @@ mod e2e {
     }
 }
 
-#[cfg(feature = "e2e-supervision")]
+#[cfg(all(feature = "e2e-supervision", feature = "time-base"))]
 mod supervision {
     use super::*;
 
@@ -512,22 +508,45 @@ mod supervision {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Mutex;
 
+    use wz_capi_pico::closures::{
+        zext_closure_stream_loss, zext_closure_stream_loss_move, zext_owned_closure_stream_loss_t,
+        zext_stream_loss_t as LossEvent,
+    };
     use wz_capi_pico::result::Z_ERR_OVERFLOW;
     use wz_capi_pico::stream_supervision::*;
+    use wz_capi_pico::time_base::{
+        zext_loaned_time_base_t, zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan,
+        zext_time_base_move, zext_time_base_new, zext_time_base_t,
+    };
 
+    /// The program's model time in milliseconds, which its time base hands over as nanoseconds.
     struct ModelClock(AtomicU32);
 
-    unsafe extern "C" fn read_clock(context: *mut c_void, now_ms: *mut u32) -> i8 {
-        *now_ms = (*(context as *const ModelClock)).0.load(Ordering::SeqCst);
-        0
+    unsafe extern "C" fn read_ns(context: *mut c_void) -> u64 {
+        u64::from((*(context as *const ModelClock)).0.load(Ordering::SeqCst)) * 1_000_000
+    }
+
+    /// The program's time base over `clock`.
+    fn time_base(clock: &ModelClock) -> zext_owned_time_base_t {
+        let calls = zext_time_base_t {
+            struct_size: std::mem::size_of::<zext_time_base_t>(),
+            context: clock as *const ModelClock as *mut c_void,
+            now_ns: Some(read_ns),
+            drop: None,
+        };
+        unsafe {
+            let mut made: zext_owned_time_base_t = std::mem::zeroed();
+            assert_eq!(zext_time_base_new(&mut made, &calls), Z_OK);
+            made
+        }
     }
 
     #[derive(Default)]
     struct Losses(Mutex<Vec<(u32, u32, u8)>>);
 
-    unsafe extern "C" fn on_loss(context: *mut c_void, loss: *const zext_stream_loss_t) {
+    unsafe extern "C" fn on_loss(loss: *const LossEvent, context: *mut c_void) {
         let losses = &*(context as *const Losses);
-        let loss = &*loss;
+        let loss = &*loss.cast::<zext_stream_loss_t>();
         losses
             .0
             .lock()
@@ -541,7 +560,11 @@ mod supervision {
         _values: Box<[u8; 64]>,
     }
 
-    fn supervisor(start_delay_ms: u32, clock: &ModelClock, losses: &Losses) -> Supervisor {
+    fn supervisor(
+        start_delay_ms: u32,
+        time_base: *const zext_loaned_time_base_t,
+        losses: &Losses,
+    ) -> Supervisor {
         let mut slots: Box<[zext_stream_slot_t; 4]> = Box::new(unsafe { std::mem::zeroed() });
         let mut values = Box::new([0u8; 64]);
         unsafe {
@@ -554,16 +577,28 @@ mod supervision {
                     values.as_mut_ptr(),
                     16,
                     start_delay_ms,
-                    Some(read_clock),
-                    clock as *const ModelClock as *mut c_void,
+                    time_base,
+                ),
+                Z_OK
+            );
+            let mut closure = zext_owned_closure_stream_loss_t {
+                context: std::ptr::null_mut(),
+                call: None,
+                drop: None,
+            };
+            assert_eq!(
+                zext_closure_stream_loss(
+                    &mut closure,
+                    Some(on_loss),
+                    None,
+                    losses as *const Losses as *mut c_void,
                 ),
                 Z_OK
             );
             assert_eq!(
                 zext_stream_supervisor_set_callback(
-                    zext_stream_supervisor_loan(&owned),
-                    Some(on_loss),
-                    losses as *const Losses as *mut c_void,
+                    zext_stream_supervisor_loan_mut(&mut owned),
+                    zext_closure_stream_loss_move(&mut closure),
                 ),
                 Z_OK
             );
@@ -580,19 +615,22 @@ mod supervision {
         let _program = crate::programs::admit();
         let mut owned = catalog(SYNTHETIC).expect("read");
         let this = unsafe { zext_message_catalog_loan(&owned) };
-        let delay = unsafe { zext_message_catalog_supervision_start_delay(this) };
+        let delay = unsafe { zext_message_catalog_get_supervision_start_delay(this) };
         let clock = ModelClock(AtomicU32::new(1_000));
         let (by_catalog, by_hand) = (Losses::default(), Losses::default());
-        let mut a = supervisor(delay, &clock, &by_catalog);
-        let mut b = supervisor(delay, &clock, &by_hand);
+        let mut program_time = time_base(&clock);
+        let reading = unsafe { zext_time_base_loan(&program_time) };
+        let mut a = supervisor(delay, reading, &by_catalog);
+        let mut b = supervisor(delay, reading, &by_hand);
         unsafe {
+            zext_time_base_drop(zext_time_base_move(&mut program_time));
             let (sa, sb) = (
-                zext_stream_supervisor_loan(&a.owned),
-                zext_stream_supervisor_loan(&b.owned),
+                zext_stream_supervisor_loan_mut(&mut a.owned),
+                zext_stream_supervisor_loan_mut(&mut b.owned),
             );
             let mut rows = 0usize;
             assert_eq!(
-                zext_message_catalog_supervision_rows(
+                zext_message_catalog_get_supervision_rows(
                     this,
                     POSE,
                     SOUTH,
@@ -625,7 +663,7 @@ mod supervision {
             );
             assert_eq!(streams[0], by_hand_stream);
 
-            // The first clocked poll starts the delay, the delay's end activates, and a deadline
+            // The first poll starts the delay, the delay's end activates, and a deadline
             // of 40 x 4 ms after it the stream that never arrived is lost, on both.
             for (now, told) in [(1_000, 0), (1_750, 0), (1_910, 0), (1_911, 1)] {
                 clock.0.store(now, Ordering::SeqCst);

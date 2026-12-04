@@ -280,14 +280,14 @@ fn pem_of(source: Option<Source<'_>>) -> Result<Option<Vec<u8>>, crate::result::
     match source {
         None => Ok(None),
         Some(Source::File(path)) => {
-            let bytes = crate::os::read_file(path).ok_or(crate::result::Z_ERR_INVALID)?;
+            let bytes = crate::os::read_file(path).ok_or(crate::result::Z_EINVAL)?;
             wz_tls_pem::pem_of_file(bytes)
                 .map(Some)
-                .map_err(|_| crate::result::Z_ERR_INVALID)
+                .map_err(|_| crate::result::Z_EINVAL)
         }
         Some(Source::Base64(b64)) => wz_tls_pem::pem_of_base64(b64)
             .map(Some)
-            .map_err(|_| crate::result::Z_ERR_INVALID),
+            .map_err(|_| crate::result::Z_EINVAL),
     }
 }
 
@@ -445,7 +445,7 @@ pub(crate) fn resolve_session_tls(
 /// The files [`resolve_session_tls`] reads, each once, in the order it reads them: of the
 /// session's keys and then of each endpoint's merged ones, the roots' path, the listen chain's and
 /// key's when no base64 form wins over them, and the client's two the same way under mutual TLS.
-/// Read by `zext_config_device_requires` only.
+/// Read by `zext_config_get_device_requires` only.
 #[cfg(all(
     feature = "device-requires",
     any(
@@ -534,7 +534,7 @@ pub(crate) fn tls_files_named(
 mod tests {
     use super::*;
     use crate::config::{ConfigState, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY};
-    use crate::result::{Z_ERR_INVALID, Z_OK};
+    use crate::result::{Z_EINVAL, Z_OK};
     use wz_platform::tls_material::SessionTls;
 
     /// `SESSION`, base64-wrapped, padded.
@@ -658,7 +658,7 @@ mod tests {
         );
         assert_eq!(
             session_tls(&config(&[(Z_CONFIG_TLS_LISTEN_CERTIFICATE_KEY, NO_FILE)])).err(),
-            Some(Z_ERR_INVALID),
+            Some(Z_EINVAL),
             "a path alone is read, and one that names no file refuses"
         );
     }
@@ -775,7 +775,7 @@ mod tests {
         let endpoint = format!("tls/127.0.0.1:7447#root_ca_certificate={NO_FILE}");
         assert_eq!(
             session_tls(&config(&[(Z_CONFIG_CONNECT_KEY, endpoint.as_str())])).err(),
-            Some(Z_ERR_INVALID)
+            Some(Z_EINVAL)
         );
     }
 

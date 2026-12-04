@@ -137,14 +137,14 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 }
 
 /// [`stepped`] under the session's `tx-probe` policy on, whose blocking publish to a short pool
-/// probes the faces and waits for a slot with nothing of the session held: `None` in a build
-/// whose policy has only off (one that does not carry the capability, `carries-tx-probe`).
+/// probes the faces and waits for a slot with nothing of the session held. The module's build
+/// carries the probe stage, so its policy admits on.
 #[cfg(feature = "threads")]
-fn stepped_probing(config: CoopConfig) -> Option<EngineHold<Engine>> {
+fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_tx_probe(wz_session_core::policy::TxProbe::On)
-        .ok()?;
+        .expect("a build carrying tx-probe admits it on");
     let engine = Engine::open_with_policy(
         host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
         PosixClock,
@@ -154,7 +154,7 @@ fn stepped_probing(config: CoopConfig) -> Option<EngineHold<Engine>> {
     )
     .expect("the session opens");
     SessionDrive::start_read_task(&*engine).expect("the read task starts");
-    Some(engine)
+    engine
 }
 
 /// A listener of one outbound slot holds two faces: a good peer, which came first, and a slow one
@@ -175,7 +175,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         // A build that keeps the build's value alone has no pool of one slot to try.
         return;
     }
-    let Some(publisher) = stepped_probing(CoopConfig {
+    let publisher = stepped_probing(CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa1),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
@@ -188,10 +188,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
             ..client_config().tx_queue
         },
         ..client_config()
-    }) else {
-        // A build that does not carry the probe stage's policy has no probing publisher to try.
-        return;
-    };
+    });
     let endpoint = publisher.listening().pop().expect("one port is bound");
 
     let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));

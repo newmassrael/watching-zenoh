@@ -47,7 +47,7 @@ use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "query")]
-use wz_session_core::query_sink::{BoxedQuerySink, QueryView, ReplyOut};
+use wz_session_core::query_sink::{BoxedQuerySink, QueryRef, ReplyOut};
 use wz_session_core::reliability::Reliability;
 use wz_session_core::session_init_params::{
     KeepAliveConf, LinkRxConf, SessionInitParams, SessionZid, TxQueueConf,
@@ -140,6 +140,7 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![7u8; 32]).expect("key").into(),
         region: None,
+        key_gate: wz_session_core::session_init_params::OutboundKeyGate::Canon,
     }
 }
 
@@ -187,7 +188,7 @@ enum Command {
     Push(&'static str, &'static [u8]),
     /// [`Command::Push`] on the best-effort channel. Sent only by the tests of the faces' Routers
     /// (`tests::face_routers`), and compiled where they are.
-    #[cfg(all(not(wz_round), feature = "listen"))]
+    #[cfg(feature = "listen")]
     PushBestEffort(&'static str, &'static [u8]),
     /// Push `.1` samples on the key in one batch window, so that one frame carries them all; the
     /// payload of each is its index.
@@ -342,7 +343,6 @@ struct Seen {
     initial_finals: Vec<usize>,
     /// The id of each subscriber the router was told went, in the order the retractions arrived
     /// (the direct read's tests read it).
-    #[cfg(not(wz_round))]
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
     /// arrived (the link sets' tests read it).
@@ -350,7 +350,7 @@ struct Seen {
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(all(feature = "link-sets", not(wz_round)))]
+    #[cfg(feature = "link-sets")]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
@@ -840,20 +840,19 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
                             }
-                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(_) => {
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
+                                #[cfg(feature = "link-sets")]
+                                seen.keyexprs.push(key.id);
+                                #[cfg(not(feature = "link-sets"))]
+                                let _ = key;
                             }
-                            #[cfg(not(wz_round))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
                                 gone,
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
                             #[cfg(feature = "link-sets")]
-                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
-                                seen.keyexprs.push(key.id);
-                            }
-                            #[cfg(all(feature = "link-sets", not(wz_round)))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -1093,7 +1092,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::Push(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, true);
             }
-            #[cfg(all(not(wz_round), feature = "listen"))]
+            #[cfg(feature = "listen")]
             Command::PushBestEffort(key, value) => {
                 let _ = self.actions.send_push_literal(key, value, false);
             }
@@ -1249,8 +1248,8 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
-                                    let _ = out.send(AnswerParts::keyed(query.keyexpr(), value));
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                                    let _ = out.send(AnswerParts::keyed(query.keyexpr, value));
                                 },
                             ),
                         )
@@ -1269,9 +1268,9 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     let _ = out.send(AnswerParts::keyed_stamped(
-                                        query.keyexpr(),
+                                        query.keyexpr,
                                         value,
                                         None,
                                         (&stamp).into(),
@@ -1293,7 +1292,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     for answered in keys {
                                         let _ = out.send(AnswerParts::keyed(answered, value));
                                     }
@@ -1366,7 +1365,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             Locality::Any,
                             false,
                             BoxedQuerySink::new(
-                                move |query: &dyn QueryView, out: &mut dyn ReplyOut| {
+                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                                     asked.lock().unwrap().selectors.push(
                                         String::from_utf8_lossy(query.parameters().unwrap_or(&[]))
                                             .into_owned(),
@@ -1916,47 +1915,6 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
     );
 }
 
-/// A publish that finds nothing handed to the session takes the session's lock once and the queue
-/// of handed legs not at all, so a stream of puts pays no lock for what no other publish left
-/// behind. The CONTROL is a read step, which looks at the queue under its lock every time. A
-/// build of the dial face alone keeps no queue, nor does one that sends each face its own leg.
-#[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-#[test]
-fn a_publish_with_nothing_handed_takes_the_session_once_and_not_the_handed_queue() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    let takes = |engine: &Engine| {
-        (
-            engine.takes.core.load(Ordering::SeqCst),
-            engine.takes.handed.load(Ordering::SeqCst),
-        )
-    };
-    let (core_before, handed_before) = takes(&engine);
-    for _ in 0..10 {
-        engine
-            .publish_on_wire_all(
-                "demo/b",
-                &WireKey::literal(),
-                b"x",
-                &PublishOptions::put().with_locality(Locality::Remote),
-            )
-            .expect("a put the link carries");
-    }
-    let (core_after, handed_after) = takes(&engine);
-    assert_eq!(
-        core_after - core_before,
-        10,
-        "one take of the session a put"
-    );
-    assert_eq!(handed_after, handed_before, "no take of the handed queue");
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        takes(&engine).1,
-        handed_after + 1,
-        "CONTROL: a read step looks under the queue's lock"
-    );
-}
-
 /// A subscriber's undeclaration holds the session once: the one hold looks for its row in the
 /// liveliness subscribers' table, which the port's one id space numbers it in too, and then in the
 /// subscribers'. The CONTROL is its declaration, which holds the session once as well. Turned red
@@ -2015,9 +1973,9 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// A read step on a session with nothing due reads the session's clock once, before its tasks ran,
 /// and wakes their timers, moves every face, sweeps the gets and looks for a due job by that one
 /// reading, none for its tasks apart from it; its wait, with no deadline to work out, reads it not
-/// at all. A read that steps its one link itself keeps that link's deadlines (its keep-alive, its
-/// lease) with the session's, which a build whose links are tasks leaves to the tasks' timers: its
-/// wait has that deadline to work out, and reads the clock once for it. The session's lock is
+/// at all. The read steps its one link itself and keeps that link's deadlines (its keep-alive, its
+/// lease) with the session's: its wait has that deadline to work out, and reads the clock once for
+/// it. The session's lock is
 /// taken twice: for the wait and for the step. The counts are otherwise the same in every build,
 /// one with groups among them, the session having joined none: the sweep of the gets, each face
 /// and the look for a due job share the step's reading and its take. Turned red by a step that
@@ -2031,58 +1989,20 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     until(&engine, "the declarations to be told", || {
         engine.declarations_synced()
     });
-    let (reads, task_reads, takes) = (
+    let (reads, takes) = (
         engine.clock_reads(),
-        engine.task_clock_reads(),
         engine.takes.core.load(Ordering::SeqCst),
     );
     let _ = SessionDrive::read(&*engine, false);
-    let wait_reads = usize::from(cfg!(not(wz_round)));
     assert_eq!(
         engine.clock_reads() - reads,
-        1 + wait_reads,
+        2,
         "one reading for the step, and one for a wait bounded by the link's own deadlines"
-    );
-    assert_eq!(
-        engine.task_clock_reads() - task_reads,
-        0,
-        "the step's tasks ran on its one reading, with none of their own"
     );
     assert_eq!(
         engine.takes.core.load(Ordering::SeqCst) - takes,
         2,
         "one take for the wait and one for the step"
-    );
-}
-
-/// A read step that moves the session's links reads the clock once, as one that leaves them
-/// settled does: the ports listened on again and the connections taken off them, each group and
-/// each face are moved at the step's one reading, which a build that listens or joins groups
-/// shares with the rest of the step as any other does. The links are left unsettled before the
-/// read, as a step that left a face dialling leaves them, so the read's step moves them; the
-/// CONTROL is that one move. Turned red by a move that reads the clock again for the ports
-/// (`Core::accept_links` reading its own) or for the groups (`Core::poll_groups`, whose own
-/// reading no count sees but which the step's would replace).
-#[cfg(wz_round)]
-#[test]
-fn a_read_step_that_moves_the_links_reads_the_clock_once() {
-    let router = Router::start(CatchAll::None);
-    let engine = open(&router);
-    until(&engine, "the declarations to be told", || {
-        engine.declarations_synced()
-    });
-    engine.unsettle_links();
-    let (reads, polls) = (engine.clock_reads(), engine.link_polls());
-    let _ = SessionDrive::read(&*engine, false);
-    assert_eq!(
-        engine.link_polls() - polls,
-        1,
-        "CONTROL: the read's step moved the links"
-    );
-    assert_eq!(
-        engine.clock_reads() - reads,
-        1,
-        "one reading for the step and its move of the links"
     );
 }
 
@@ -2323,18 +2243,13 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
 }
 
 /// A Push and, after it in the same batch, the retraction of the router's subscriber that opened a
-/// write filter. A read that hands each record out where it lies, a read task's among them, and a
-/// round of one thread apply the retraction after the Push's callback returned, so the callback
-/// sees the filter still open, as zenoh-pico calls each callback while it reads the batch
-/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_handle_network_message`); only a round
-/// beside other threads (`wz_round` with a read task) reads the batch whole before its callbacks,
-/// which see the filter shut. Turned red by a round of one thread that takes the next record while
-/// it has room (`Round::has_room`), or a direct read that applies a record before the callbacks
-/// of the one before it returned.
+/// write filter. The read hands each record out where it lies, a read task's among them, and
+/// applies the retraction after the Push's callback returned, so the callback sees the filter
+/// still open, as zenoh-pico calls each callback while it reads the batch
+/// (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `_z_handle_network_message`). Turned red
+/// by a read that applies a record before the callbacks of the one before it returned.
 #[test]
 fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() {
-    use wz_session_core::row_callback::ThreadForm;
-
     let router = Router::start(CatchAll::None);
     let engine = open(&router);
     let ask = Some(InterestAsk {
@@ -2390,11 +2305,10 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
     until(&engine, "the push and the retraction after it", || {
         !seen.lock().unwrap().is_empty() && engine.write_filter_active(filter)
     });
-    let read_whole_first = cfg!(wz_round) && <crate::form::CoopForm as ThreadForm>::OTHER_THREADS;
     assert_eq!(
         *seen.lock().unwrap(),
-        [read_whole_first],
-        "the callback saw the filter shut only where the batch is read whole before it"
+        [false],
+        "the callback saw the filter still open"
     );
 }
 
@@ -2444,9 +2358,8 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
 /// A session whose links are all up and settled moves them on no more while nothing that moves
 /// them comes: the reads that hand samples look at no face's value. Once the link's session ends,
 /// a step moves them and finds the link lost, which ends a session that redials none. Turned red
-/// by a step that moves settled links at each receive (`Core::move_links` calling `poll_links`
-/// whatever it finds, or a read that steps its one link itself and looks at the link's life with
-/// nothing come and nothing due), or a settled session that misses its link's end.
+/// by a read that looks at the link's life with nothing come and nothing due, or a settled session
+/// that misses its link's end.
 #[test]
 fn settled_links_are_moved_only_once_a_link_ends() {
     const SAMPLES: u8 = 4;
@@ -2496,19 +2409,12 @@ fn settled_links_are_moved_only_once_a_link_ends() {
 
 /// The read that hands what the session's link took from its stack in one receive, eight samples
 /// of one datagram, hands every one of them and moves the session's links once at most, after
-/// the last (none while they are settled, `settled_links_are_moved_only_once_a_link_ends`), and
-/// looks at the queue of handed publishes once, in a build of one thread as in one of threads.
-/// A datagram link takes one datagram a receive, so the session's round is lowered below the
-/// datagram's samples: a step reads one record (one thread) or as many as the round has room for
-/// (threads) while the link keeps the rest, and leaves the links where they stood. Datagrams the
-/// stack still queues are not the link's input and each is a receive of its own. Its tasks read
-/// no clock of their own: the step that received the datagram wakes their timers by its one
-/// reading, and the steps that go on with it wake none until the last, by that step's own
-/// reading, so a timer is late by one receive's reading at most. Turned red by a step that moves the links each time it reads (the
-/// `Stepped::Read` return taken out of `CoopEngine::step`), which moves them once a step, a read
-/// that ends with that step while the link keeps the rest, or a step that goes on with the
-/// receive's input and reads the clock for its timers (`run_tasks` in place of
-/// `run_tasks_at(None)` there), once a step.
+/// the last (none while they are settled, `settled_links_are_moved_only_once_a_link_ends`), in a
+/// build of one thread as in one of threads. The session's delivery lane is lowered below the
+/// datagram's samples; the read hands each record out as it reads it, so the lane's bound does
+/// not end the read while the link keeps the rest. Datagrams the stack still queues are not the
+/// link's input and each is a receive of its own. Turned red by a read that moves the links each
+/// time it hands a record, or one that ends while the link keeps the rest.
 #[test]
 fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
     use entity_tables::lowered;
@@ -2546,9 +2452,6 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
     std::thread::sleep(Duration::from_millis(300));
     let samples = engine.samples_handed();
     let polls = engine.link_polls();
-    let task_clock_reads = engine.task_clock_reads();
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    let handed = engine.takes.handed.load(Ordering::SeqCst);
     let _ = SessionDrive::read(&*engine, false);
     let sent: Vec<Vec<u8>> = (0..SAMPLES).map(|index| vec![index]).collect();
     assert_eq!(
@@ -2564,17 +2467,6 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
     assert!(
         engine.link_polls() - polls <= 1,
         "one move of the links at most for what the receive took"
-    );
-    assert_eq!(
-        engine.task_clock_reads() - task_clock_reads,
-        0,
-        "the tasks' timers are woken by the steps' own readings, with none of their own"
-    );
-    #[cfg(all(wz_round, any(feature = "listen", feature = "group")))]
-    assert_eq!(
-        engine.takes.handed.load(Ordering::SeqCst) - handed,
-        1,
-        "one look at the handed publishes for what the receive took"
     );
 }
 
@@ -3675,14 +3567,12 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
     SessionDrive::close(&*engine);
 }
 
-/// A record the read task hands out reaches its callback with nothing of the session held but the
-/// face's read slot: a put another thread makes while the callback runs, and that the callback
-/// waits for, is sent and returns, and the callback returns after it. Turned red by a read that
-/// holds the session's lock or the face's send place across a record's callbacks (the put would
-/// wait for the callback, which waits for the put), and, as it does not build, by `threads` kept
-/// among the features that keep the round where the values are held under the face's locks
-/// (`build.rs`): the face count read below is the direct read's.
-#[cfg(all(feature = "threads", not(wz_round), not(feature = "group")))]
+/// A record the read task hands out reaches its callback with the session's lock let go of, and,
+/// under the face's locks, nothing held but the face's read slot: a put another thread makes
+/// while the callback runs, and that the callback waits for, is sent and returns, and the callback
+/// returns after it. Turned red by a read that holds the session's lock or the face's send place
+/// across a record's callbacks (the put would wait for the callback, which waits for the put).
+#[cfg(all(feature = "threads", not(feature = "group")))]
 #[test]
 fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_return() {
     let router = Router::start(CatchAll::Held);
@@ -5251,7 +5141,6 @@ mod ended_session;
 mod dial_set;
 mod direct_receive;
 // The runtime of a build whose read steps every face and every group itself, which runs no task.
-#[cfg(not(wz_round))]
 mod direct_runtime;
 mod entity_tables;
 // The mark the session's lock makes against a wait on a face is kept only in a debug build on
@@ -5260,7 +5149,7 @@ mod entity_tables;
 mod face_order;
 // Each face's Router, where the read steps each face's pump itself and takes faces beside the dial
 // role's.
-#[cfg(all(not(wz_round), feature = "listen"))]
+#[cfg(feature = "listen")]
 mod face_routers;
 #[cfg(all(
     feature = "listen",
@@ -5297,8 +5186,7 @@ mod get_target;
     feature = "listen",
     feature = "query",
     feature = "queryable",
-    feature = "threads",
-    not(wz_round)
+    feature = "threads"
 ))]
 mod link_peer;
 // Each member is stepped by its read task.
@@ -5333,9 +5221,9 @@ mod link_sets;
 ))]
 mod listen;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
-// a build whose read steps every face itself enters.
+// a build whose read steps every face itself enters, under the face's locks or, in the one-lock
+// form, under the session's.
 #[cfg(all(
-    not(wz_round),
     feature = "listen",
     feature = "query",
     feature = "queryable",
@@ -5376,16 +5264,19 @@ mod one_face;
 ))]
 mod one_thread;
 // The open's handshake, a turn of its own where the read steps each face itself (`direct`).
-#[cfg(not(wz_round))]
 mod open_turn;
+// A read task's step and its callbacks where the session's one lock keeps every value.
+#[cfg(wz_one_lock)]
+mod one_lock;
 // A link placed while the last link's parts are owed to the dial role's send place: the place is
-// held by the test's thread, which only the direct form with threads keeps apart from the
-// session's lock; a lost link dialled again at once needs no departure told (`connectivity`).
+// held by the test's thread, which only the face locks' form keeps apart from the session's lock
+// (not the one-lock form's); a lost link dialled again at once needs no departure told
+// (`connectivity`).
 #[cfg(all(
     feature = "std",
     feature = "threads",
     debug_assertions,
-    not(wz_round),
+    not(wz_one_lock),
     not(any(feature = "listen", feature = "group", feature = "connectivity"))
 ))]
 mod owed_placement;
@@ -5400,11 +5291,6 @@ mod redial_wait;
 #[cfg(not(wz_on_use))]
 mod region;
 mod replay;
-#[cfg(wz_round)]
-mod round;
-// The cells a link's task takes: a build whose read steps its one link itself runs none.
-#[cfg(wz_round)]
-mod runtime_tables;
 #[cfg(all(
     feature = "shared-key-ids",
     feature = "listen",
@@ -5442,19 +5328,16 @@ mod tx_expiry;
 ))]
 mod link_policies;
 
-/// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's
-/// build script): a build whose read task runs beside the program's calls with no face's locks to
-/// hold its values under (a host's lock on a target with 8- and 64-bit atomics). A group's
-/// read is no reason to keep it: the read task steps a group's session under the session's lock
-/// and hands its records out with that lock let go of. The read that hands each record out as it
-/// is read queues none, a get's reply included. A build that keeps none compiles no
-/// `crate::round`, so this is read here, where every build reads it. The environment withholds
-/// the face's locks (`WZ_COOP_VALUE_LOCKS=off`), read here as the compiler was handed it, so a
-/// host builds the form of a `threads` image with no host lock. Turned red by `group` put back
-/// in the script's predicate: the shipped host preset (`threads` and `group`) would read
-/// through the round again; and by a script that gives the locks the environment withholds.
+/// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose
+/// read task runs beside the program's calls with no face's locks to hold its values under: a
+/// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
+/// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
+/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
+/// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
+/// one-lock form plans or face places.
 #[test]
-fn the_round_is_kept_by_exactly_the_builds_that_queue_into_it() {
+fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
     let face_locks = !withheld
         && cfg!(all(
@@ -5462,5 +5345,12 @@ fn the_round_is_kept_by_exactly_the_builds_that_queue_into_it() {
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    assert_eq!(cfg!(wz_round), cfg!(feature = "threads") && !face_locks);
+    let one_lock = cfg!(feature = "threads") && !face_locks;
+    assert_eq!(cfg!(wz_one_lock), one_lock);
+    assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
+    assert!(!(one_lock && cfg!(wz_face_places)));
+    assert_eq!(
+        cfg!(any(wz_face_places, wz_one_send_place)),
+        cfg!(any(feature = "listen", feature = "group"))
+    );
 }

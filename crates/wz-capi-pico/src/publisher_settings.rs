@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A live publisher's settings, read and changed, and the encoding it was declared with, read as
-//! its parts: the doors `zext_publisher_settings`, `zext_publisher_set_settings` and
-//! `zext_publisher_encoding` of the `publisher-settings` capability
+//! its parts: the doors `zext_publisher_get_settings`, `zext_publisher_set_settings` and
+//! `zext_publisher_get_encoding` of the `publisher-settings` capability
 //! (`docs/design/zext-publication-options.md`, section 2).
 //!
 //! zenoh-pico keeps what `z_declare_publisher` stored and has no door that reads it back or
@@ -17,7 +17,9 @@ use crate::encoding_parts::{parts_of, zext_encoding_parts_t};
 use crate::locality::z_locality_t;
 use crate::publication::{QosBytes, StatedQos, QOS_KNOWN};
 use crate::pubsub::{publisher_at, z_loaned_publisher_t, QosLevels};
-use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_INVALID, Z_ERR_NULL, Z_OK};
+use crate::result::{
+    ZResult, ZEXT_ERR_NOT_FOUND, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_NULL, Z_OK,
+};
 use crate::sized::{Out, SizedOut};
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::CongestionControl;
@@ -29,7 +31,7 @@ pub const ZEXT_QOS_DESTINATION: u32 = 1 << 4;
 /// Every bit of `stated` this library has a member for.
 const SETTINGS_KNOWN: u32 = QOS_KNOWN | ZEXT_QOS_DESTINATION;
 
-/// A publisher's settings, as `zext_publisher_settings` writes them and
+/// A publisher's settings, as `zext_publisher_get_settings` writes them and
 /// `zext_publisher_set_settings` reads them, in a struct the program sized (`crate::sized`,
 /// `crate::sized_in`). The members are bytes holding the values of zenoh-pico's enums, as wide on
 /// every target, and `is_express` is a byte, since a byte of a program's `bool` that is neither 0
@@ -138,7 +140,7 @@ fn changed(settings: &zext_publisher_settings_t, levels: QosLevels) -> Result<Qo
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
 /// writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_publisher_settings(
+pub unsafe extern "C" fn zext_publisher_get_settings(
     publisher: *const z_loaned_publisher_t,
     out: *mut zext_publisher_settings_t,
 ) -> ZResult {
@@ -191,16 +193,16 @@ pub unsafe extern "C" fn zext_publisher_set_settings(
 }
 
 /// Write the parts of the encoding `publisher` was declared with into `out`, as
-/// `zext_encoding_parts` writes an encoding's: the text of its id in the library's table and its
-/// schema where the publisher keeps it, valid while the publisher stands. `Z_OK`; `Z_ERR_NULL`
+/// `zext_encoding_get_parts` writes an encoding's: the text of its id in the library's table and
+/// its schema where the publisher keeps it, valid while the publisher stands. `Z_OK`; `Z_ERR_NULL`
 /// for a null `publisher` or `out`; `Z_EINVAL` for a `struct_size` short of the struct;
-/// `Z_ERR_INVALID` for a publisher declared with no encoding. Nothing is written when refused.
+/// `ZEXT_ERR_NOT_FOUND` for a publisher declared with no encoding. Nothing is written when refused.
 ///
 /// # Safety
 /// `publisher` is null or a live loaned publisher; `out` is null or a struct of `struct_size`
 /// writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_publisher_encoding(
+pub unsafe extern "C" fn zext_publisher_get_encoding(
     publisher: *const z_loaned_publisher_t,
     out: *mut zext_encoding_parts_t,
 ) -> ZResult {
@@ -219,7 +221,7 @@ pub unsafe extern "C" fn zext_publisher_encoding(
                 out.put(&parts_of(encoding.packed_id, encoding.schema));
                 Z_OK
             }
-            None => Z_ERR_INVALID,
+            None => ZEXT_ERR_NOT_FOUND,
         }
     })
 }
@@ -383,7 +385,7 @@ mod tests {
         // SAFETY: a null publisher and live locals.
         unsafe {
             assert_eq!(
-                zext_publisher_settings(core::ptr::null(), &mut out),
+                zext_publisher_get_settings(core::ptr::null(), &mut out),
                 Z_ERR_NULL
             );
             assert_eq!(
@@ -391,7 +393,7 @@ mod tests {
                 Z_ERR_NULL
             );
             assert_eq!(
-                zext_publisher_encoding(core::ptr::null(), parts.as_mut_ptr()),
+                zext_publisher_get_encoding(core::ptr::null(), parts.as_mut_ptr()),
                 Z_ERR_NULL
             );
         }
@@ -502,7 +504,7 @@ mod sessions {
             ..zext_publisher_settings_t::default()
         };
         assert_eq!(
-            zext_publisher_settings(z_publisher_loan(publisher), &mut out),
+            zext_publisher_get_settings(z_publisher_loan(publisher), &mut out),
             Z_OK
         );
         out
@@ -512,6 +514,7 @@ mod sessions {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
+            reserved: [0xA5; 6],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),
@@ -523,7 +526,7 @@ mod sessions {
     /// 6 is heard with 6 on its next bare put, its other settings as they were; refused changes
     /// leave it as it is, and the settings read back are taken whole. A publisher declared with
     /// an encoding reads it as its parts, the schema where the publisher keeps it, and one
-    /// declared with none answers `Z_ERR_INVALID`, nothing written. The bare put goes the plain
+    /// declared with none answers `ZEXT_ERR_NOT_FOUND`, nothing written. The bare put goes the plain
     /// way the filter's row keeps, worked out from priority 3: turned red by a change that leaves
     /// that plain form standing (`PlainPublisher::change_levels`'s `keep_plain`), or one that
     /// stores nothing.
@@ -642,14 +645,17 @@ mod sessions {
                 |at| zext_publisher_set_settings(loaned, at),
             );
             crate::sized::a_short_struct_is_refused_untouched(
-                |at| zext_publisher_settings(loaned, at),
+                |at| zext_publisher_get_settings(loaned, at),
                 Z_EINVAL,
             );
             assert_eq!(read(&publisher), changed);
 
             // An encoding's parts, and none.
             let mut out = parts();
-            assert_eq!(zext_publisher_encoding(loaned, &mut out), Z_ERR_INVALID);
+            assert_eq!(
+                zext_publisher_get_encoding(loaned, &mut out),
+                ZEXT_ERR_NOT_FOUND
+            );
             assert_eq!(out, parts(), "nothing written");
             let mut encoding = z_owned_encoding_t::null_value();
             assert_eq!(
@@ -666,7 +672,7 @@ mod sessions {
                 Z_OK
             );
             assert_eq!(
-                zext_publisher_encoding(z_publisher_loan(&with_encoding), &mut out),
+                zext_publisher_get_encoding(z_publisher_loan(&with_encoding), &mut out),
                 Z_OK
             );
             let text = |at: *const u8, len: usize| core::slice::from_raw_parts(at, len);
@@ -684,7 +690,7 @@ mod sessions {
             );
             let mut again = parts();
             assert_eq!(
-                zext_publisher_encoding(z_publisher_loan(&with_encoding), &mut again),
+                zext_publisher_get_encoding(z_publisher_loan(&with_encoding), &mut again),
                 Z_OK
             );
             assert_eq!(again, out, "a change of its settings keeps its encoding");

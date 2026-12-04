@@ -79,6 +79,7 @@ pub fn fixture_session_init_params() -> SessionInitParams {
             .expect("32-byte test key satisfies >= 32 invariant")
             .into(),
         region: None,
+        key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
     }
 }
 
@@ -130,6 +131,7 @@ pub fn zenoh_interop_session_init_params(
             .expect("32-byte test key satisfies >= 32 invariant")
             .into(),
         region: None,
+        key_gate: wz_runtime_tokio::session_glue::OutboundKeyGate::Canon,
     }
 }
 

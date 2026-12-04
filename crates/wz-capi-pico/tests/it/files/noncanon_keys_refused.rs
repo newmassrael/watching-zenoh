@@ -4,9 +4,10 @@
 //! Every door that declares or sends a key a program hands it refuses a key not in canon form
 //! with `Z_EINVAL`, the code the checked view constructor answers, through the exported `z_*`
 //! symbols. Only an unchecked view can hold such a key; zenoh-pico declares and sends whatever
-//! text it holds, and wz does not follow that gap where the build has the outbound key gate
-//! (`outbound-key-canon`). A build without it, as the zenoh-pico preset builds the library, takes
-//! such a key at every door, as zenoh-pico does. The CONTROL of each door is the same key in canon
+//! text it holds, and wz does not follow that gap in a session whose `outbound-key-canon` policy
+//! is on, in a build with the gate. With the policy off, its default, and in a build without the
+//! gate, as the zenoh-pico preset builds the library, every door takes such a key, as zenoh-pico
+//! does. The CONTROL of each door is the same key in canon
 //! form, made the same way, so a refusal is the text's and not the view's.
 //!
 //! ```text
@@ -42,8 +43,10 @@ const NOT_CANON: [&CStr; 4] = [
 /// The control: a key in canon form.
 const CANON: &CStr = c"canon/door/a";
 
-/// A peer that listens on a port of its own and dials nobody.
-unsafe fn open_listening() -> z_owned_session_t {
+/// A peer that listens on a port of its own and dials nobody, under `outbound-key-canon =
+/// canon`: `None` when the build's domain of the policy does not hold the value. A build without
+/// the doors that state a policy opens its sessions under the build's default alone.
+unsafe fn open_listening(canon: bool) -> Option<z_owned_session_t> {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     assert_eq!(
@@ -63,12 +66,24 @@ unsafe fn open_listening() -> z_owned_session_t {
         ),
         Z_OK
     );
+    #[cfg(feature = "config-policy")]
+    let stated = wz_capi_pico::config_policy::zext_config_set_policy(
+        z_config_loan_mut(&mut cfg),
+        c"outbound-key-canon".as_ptr(),
+        if canon { c"on" } else { c"off" }.as_ptr(),
+    ) == Z_OK;
+    #[cfg(not(feature = "config-policy"))]
+    let stated = canon == wz_session_core::policy::SessionPolicy::defaults().outbound_key_canon();
+    if !stated {
+        wz_capi_pico::z_config_drop(z_config_move(&mut cfg));
+        return None;
+    }
     let mut session: z_owned_session_t = std::mem::zeroed();
     assert_eq!(
         z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
         Z_OK
     );
-    session
+    Some(session)
 }
 
 /// A view over `text` made without the check, as a program that asserts its key is canon makes
@@ -79,25 +94,44 @@ unsafe fn unchecked(text: &CStr) -> z_view_keyexpr_t {
     view
 }
 
-/// Each key of [`NOT_CANON`], which the checked view refuses, is refused by `door` with
-/// `Z_EINVAL`, and taken in a build without the outbound key gate; the CONTROL, [`CANON`] made
-/// the same way, is taken. `door` answers its code and lets go of whatever it made.
-unsafe fn refuses_unless_canon(name: &str, door: impl Fn(&z_view_keyexpr_t) -> ZResult) {
-    let refused = if wz_session_core::keyexpr_canon::OUTBOUND_KEY_GATE {
-        Z_EINVAL
-    } else {
-        Z_OK
-    };
-    for text in NOT_CANON {
-        let mut checked: z_view_keyexpr_t = std::mem::zeroed();
+/// On a session under each value of `outbound-key-canon` the build's domain holds: each key of
+/// [`NOT_CANON`], which the checked view refuses, is refused by `door` with `Z_EINVAL` where the
+/// session holds its keys to the gate (the policy on, in a build with the gate), and taken where
+/// it does not; the CONTROL, [`CANON`] made the same way, is taken by both. `door` answers its
+/// code and lets go of whatever it made.
+unsafe fn refuses_unless_canon(
+    name: &str,
+    door: impl Fn(&z_owned_session_t, &z_view_keyexpr_t) -> ZResult,
+) {
+    let mut opened = 0;
+    for canon in [false, true] {
+        let Some(mut session) = open_listening(canon) else {
+            continue;
+        };
+        opened += 1;
+        let gated = canon && cfg!(feature = "outbound-key-canon");
+        let refused = if gated { Z_EINVAL } else { Z_OK };
+        for text in NOT_CANON {
+            let mut checked: z_view_keyexpr_t = std::mem::zeroed();
+            assert_eq!(
+                z_view_keyexpr_from_str(&mut checked, text.as_ptr()),
+                Z_EINVAL,
+                "{text:?}: the checked view refuses it"
+            );
+            assert_eq!(
+                door(&session, &unchecked(text)),
+                refused,
+                "{name}: {text:?}, outbound-key-canon {canon}"
+            );
+        }
         assert_eq!(
-            z_view_keyexpr_from_str(&mut checked, text.as_ptr()),
-            Z_EINVAL,
-            "{text:?}: the checked view refuses it"
+            door(&session, &unchecked(CANON)),
+            Z_OK,
+            "{name}: CONTROL {CANON:?}, outbound-key-canon {canon}"
         );
-        assert_eq!(door(&unchecked(text)), refused, "{name}: {text:?}");
+        z_session_drop(z_session_move(&mut session));
     }
-    assert_eq!(door(&unchecked(CANON)), Z_OK, "{name}: CONTROL {CANON:?}");
+    assert!(opened >= 1, "the build's default opens");
 }
 
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, _context: *mut c_void) {}
@@ -119,11 +153,10 @@ fn a_keyexpr_declaration_refuses_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_declare_keyexpr", |key| {
+        refuses_unless_canon("z_declare_keyexpr", |session, key| {
             let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
             let code = z_declare_keyexpr(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut declared,
                 z_view_keyexpr_loan(key),
             );
@@ -134,7 +167,6 @@ fn a_keyexpr_declaration_refuses_a_key_not_in_canon_form() {
             }
             code
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }
 
@@ -145,25 +177,23 @@ fn a_put_and_a_delete_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_put", |key| {
+        refuses_unless_canon("z_put", |session, key| {
             let mut payload: z_owned_bytes_t = std::mem::zeroed();
             assert_eq!(z_bytes_copy_from_str(&mut payload, c"x".as_ptr()), Z_OK);
             z_put(
-                z_session_loan(&session),
+                z_session_loan(session),
                 z_view_keyexpr_loan(key),
                 z_bytes_move(&mut payload),
                 std::ptr::null(),
             )
         });
-        refuses_unless_canon("z_delete", |key| {
+        refuses_unless_canon("z_delete", |session, key| {
             z_delete(
-                z_session_loan(&session),
+                z_session_loan(session),
                 z_view_keyexpr_loan(key),
                 std::ptr::null(),
             )
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }
 
@@ -174,11 +204,10 @@ fn a_publisher_and_a_subscriber_refuse_a_key_not_in_canon_form() {
     let _program = crate::programs::admit();
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_declare_publisher", |key| {
+        refuses_unless_canon("z_declare_publisher", |session, key| {
             let mut publisher: z_owned_publisher_t = std::mem::zeroed();
             let code = z_declare_publisher(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut publisher,
                 z_view_keyexpr_loan(key),
                 std::ptr::null(),
@@ -188,11 +217,11 @@ fn a_publisher_and_a_subscriber_refuse_a_key_not_in_canon_form() {
             }
             code
         });
-        refuses_unless_canon("z_declare_subscriber", |key| {
+        refuses_unless_canon("z_declare_subscriber", |session, key| {
             let mut closure = sample_closure();
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             let code = z_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut subscriber,
                 z_view_keyexpr_loan(key),
                 z_closure_sample_move(&mut closure),
@@ -206,7 +235,6 @@ fn a_publisher_and_a_subscriber_refuse_a_key_not_in_canon_form() {
             }
             code
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }
 
@@ -224,8 +252,7 @@ fn a_queryable_refuses_a_key_not_in_canon_form() {
 
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_declare_queryable", |key| {
+        refuses_unless_canon("z_declare_queryable", |session, key| {
             let mut closure: z_owned_closure_query_t = std::mem::zeroed();
             assert_eq!(
                 z_closure_query(&mut closure, Some(on_query), None, std::ptr::null_mut()),
@@ -233,7 +260,7 @@ fn a_queryable_refuses_a_key_not_in_canon_form() {
             );
             let mut queryable: z_owned_queryable_t = std::mem::zeroed();
             let code = z_declare_queryable(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut queryable,
                 z_view_keyexpr_loan(key),
                 z_closure_query_move(&mut closure),
@@ -247,7 +274,6 @@ fn a_queryable_refuses_a_key_not_in_canon_form() {
             }
             code
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }
 
@@ -265,25 +291,24 @@ fn a_get_and_a_querier_refuse_a_key_not_in_canon_form() {
 
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_get", |key| {
+        refuses_unless_canon("z_get", |session, key| {
             let mut closure: z_owned_closure_reply_t = std::mem::zeroed();
             assert_eq!(
                 z_closure_reply(&mut closure, Some(on_reply), None, std::ptr::null_mut()),
                 Z_OK
             );
             z_get(
-                z_session_loan(&session),
+                z_session_loan(session),
                 z_view_keyexpr_loan(key),
                 std::ptr::null(),
                 z_closure_reply_move(&mut closure),
                 std::ptr::null_mut(),
             )
         });
-        refuses_unless_canon("z_declare_querier", |key| {
+        refuses_unless_canon("z_declare_querier", |session, key| {
             let mut querier: z_owned_querier_t = std::mem::zeroed();
             let code = z_declare_querier(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut querier,
                 z_view_keyexpr_loan(key),
                 std::ptr::null_mut(),
@@ -293,7 +318,6 @@ fn a_get_and_a_querier_refuse_a_key_not_in_canon_form() {
             }
             code
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }
 
@@ -310,11 +334,10 @@ fn a_liveliness_token_and_subscriber_refuse_a_key_not_in_canon_form() {
 
     // SAFETY: every handle is made here and let go of once.
     unsafe {
-        let mut session = open_listening();
-        refuses_unless_canon("z_liveliness_declare_token", |key| {
+        refuses_unless_canon("z_liveliness_declare_token", |session, key| {
             let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
             let code = z_liveliness_declare_token(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut token,
                 z_view_keyexpr_loan(key),
                 std::ptr::null(),
@@ -324,11 +347,11 @@ fn a_liveliness_token_and_subscriber_refuse_a_key_not_in_canon_form() {
             }
             code
         });
-        refuses_unless_canon("z_liveliness_declare_subscriber", |key| {
+        refuses_unless_canon("z_liveliness_declare_subscriber", |session, key| {
             let mut closure = sample_closure();
             let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
             let code = z_liveliness_declare_subscriber(
-                z_session_loan(&session),
+                z_session_loan(session),
                 &mut subscriber,
                 z_view_keyexpr_loan(key),
                 z_closure_sample_move(&mut closure),
@@ -342,6 +365,5 @@ fn a_liveliness_token_and_subscriber_refuse_a_key_not_in_canon_form() {
             }
             code
         });
-        z_session_drop(z_session_move(&mut session));
     }
 }

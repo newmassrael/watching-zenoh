@@ -205,6 +205,25 @@ fn holds(d: &Dissection, file: &[u8], declared: Option<&str>, trees_seen: &[&str
         crate::cbor_of_json::cbor_of_json(&full).expect("the document is JSON"),
         "the field CBOR the writer wrote differs from the mapping of {full}"
     );
+
+    // AND ITS NUMBERED-KEY FORM, which the same writer writes in the same
+    // pass, is that CBOR once each number is read back as its text.
+    let mut map = FormatMap::new();
+    if let Some(text) = declared {
+        map.declare_all(text).expect("the declarations install");
+    }
+    let numbered = crate::numbered_keys::tests::row_facts(
+        d,
+        file,
+        declared.map(|_| &map),
+        declared.unwrap_or(""),
+        crate::numbered_keys::Keys::Numbered,
+    );
+    assert_eq!(
+        crate::numbered_keys::tests::expand(&numbered, false).document,
+        cbor,
+        "the numbered-key form of {facts}"
+    );
 }
 
 #[test]

@@ -50,7 +50,7 @@ fn answer_with(session: &TokioSession, chunk: &Arc<IssuedBuffer>) -> Queryable {
         .declare_queryable(
             "home/**",
             QueryableOptions::default(),
-            move |_query: &dyn QueryView, out: &mut dyn ReplyOut| {
+            move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 out.send(wz_session_core::query_sink::AnswerParts::keyed_meta(
                     KEY,
                     shared.bytes(),

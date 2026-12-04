@@ -15,7 +15,7 @@ use crate::result::{ZResult, ZEXT_ERR_UNSUPPORTED, Z_ERR_NULL, Z_ERR_TRANSPORT_T
 use crate::session::EngineHold;
 use crate::sized::{Out, SizedOut};
 
-/// A liveliness token's phase, as `zext_liveliness_token_state` writes it. A later release may add
+/// A liveliness token's phase, as `zext_liveliness_token_get_state` writes it. A later release may add
 /// a phase: a program reads one it does not know as not `ZEXT_TOKEN_ACTIVE`.
 pub type zext_token_phase_t = u8;
 /// No link the token may use is up: no peer holds it.
@@ -28,15 +28,19 @@ pub const ZEXT_TOKEN_ACTIVE: zext_token_phase_t = 2;
 pub const ZEXT_TOKEN_CLOSED: zext_token_phase_t = 3;
 
 /// Where a liveliness token stands with the peers of the links it may use (its set, every link
-/// for a token declared with none), as `zext_liveliness_token_state` writes it. Sized by the
+/// for a token declared with none), as `zext_liveliness_token_get_state` writes it. Sized by the
 /// program (`struct_size` first); the whole struct is its base.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_liveliness_token_state_t {
     /// The bytes of the struct the program was compiled with; the bytes written, once written.
     pub struct_size: usize,
+    /// Zero; `struct_size` takes 8 bytes on every target (none where a word is 8 bytes).
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
     /// One of the `ZEXT_TOKEN_*` phases.
     pub phase: zext_token_phase_t,
+    /// Zero.
+    pub reserved: [u8; 7],
     /// The links whose peer holds the token.
     pub told: zext_link_set_t,
     /// Whether a link no slot names holds it.
@@ -44,12 +48,39 @@ pub struct zext_liveliness_token_state_t {
     /// Why a link that owes the token has not taken it: `Z_ERR_TRANSPORT_TX_FAILED` while the
     /// link's replay waits to send again a turn the link refused; `Z_OK` for nothing.
     pub last_error: ZResult,
+    /// Zero.
+    pub reserved_tail: [u8; 6],
 }
+
+// Every member at one offset on every target, and no byte the C struct leaves to padding.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved_size) == size_of::<usize>());
+    assert!(offset_of!(zext_liveliness_token_state_t, phase) == 8);
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved) == 9);
+    assert!(offset_of!(zext_liveliness_token_state_t, told) == 16);
+    assert!(offset_of!(zext_liveliness_token_state_t, told_unnamed) == 24);
+    assert!(offset_of!(zext_liveliness_token_state_t, last_error) == 25);
+    assert!(offset_of!(zext_liveliness_token_state_t, reserved_tail) == 26);
+    assert!(size_of::<zext_liveliness_token_state_t>() == 32);
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_liveliness_token_state_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
+
+/// A state of nothing told, its reserved bytes zero, which a door's answer is built on.
+const UNTOLD: zext_liveliness_token_state_t = zext_liveliness_token_state_t {
+    struct_size: 0,
+    reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+    phase: ZEXT_TOKEN_PENDING,
+    reserved: [0; 7],
+    told: zext_link_set_t { slots: 0 },
+    told_unnamed: false,
+    last_error: Z_OK,
+    reserved_tail: [0; 6],
+};
 
 /// The struct a door writes of the engine's answer: the phase the program branches on read off
 /// where the token stands. Owed somewhere is opening, whatever is told elsewhere; told nowhere and
@@ -63,7 +94,6 @@ fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_stat
         ZEXT_TOKEN_ACTIVE
     };
     zext_liveliness_token_state_t {
-        struct_size: 0,
         phase,
         told: zext_link_set_t { slots: state.told },
         told_unnamed: state.told_unnamed,
@@ -72,10 +102,11 @@ fn token_state_of(state: wz_capi_port::TokenState) -> zext_liveliness_token_stat
         } else {
             Z_OK
         },
+        ..UNTOLD
     }
 }
 
-/// The body of `zext_liveliness_token_state`: `out` judged first, then the token, then its
+/// The body of `zext_liveliness_token_get_state`: `out` judged first, then the token, then its
 /// session, whose close is a phase and not a refusal.
 ///
 /// # Safety
@@ -95,11 +126,8 @@ unsafe fn token_state(
     let engine = EngineHold::as_ref(token.engine());
     let state = if wz_capi_port::SessionEngine::is_closed(engine) {
         zext_liveliness_token_state_t {
-            struct_size: 0,
             phase: ZEXT_TOKEN_CLOSED,
-            told: zext_link_set_t { slots: 0 },
-            told_unnamed: false,
-            last_error: Z_OK,
+            ..UNTOLD
         }
     } else {
         match wz_capi_port::SessionEngine::token_state(engine, token.row()) {
@@ -129,7 +157,7 @@ unsafe fn token_state(
 /// `token` must be null or a live loaned token; `out` null or a struct of `struct_size` writable
 /// bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_liveliness_token_state(
+pub unsafe extern "C" fn zext_liveliness_token_get_state(
     token: *const crate::liveliness::z_loaned_liveliness_token_t,
     out: *mut zext_liveliness_token_state_t,
 ) -> ZResult {
@@ -185,7 +213,7 @@ mod tests {
     fn the_token_state_door_refuses_a_short_struct_or_no_token() {
         let door = |at: *mut zext_liveliness_token_state_t| {
             // SAFETY: a null token is the case under test; `at` is null or the test's struct.
-            unsafe { zext_liveliness_token_state(core::ptr::null(), at) }
+            unsafe { zext_liveliness_token_get_state(core::ptr::null(), at) }
         };
         a_short_struct_is_refused_untouched::<zext_liveliness_token_state_t, _>(door, Z_EINVAL);
         let mut out = zext_liveliness_token_state_t {
@@ -194,6 +222,7 @@ mod tests {
             told: zext_link_set_t { slots: 0xA5 },
             told_unnamed: true,
             last_error: 7,
+            ..UNTOLD
         };
         let before = out;
         assert_eq!(door(&mut out), Z_ERR_NULL, "no token");
@@ -214,7 +243,9 @@ mod tests {
     mod sessions {
         use super::*;
         use crate::link_sets::tests::sessions::{close, key, listen_locator, open, until};
-        use crate::link_sets::zext_liveliness_declare_token_on_links;
+        use crate::link_sets::{
+            zext_liveliness_declare_token, zext_liveliness_token_options_t, DeclareOptions,
+        };
         use crate::liveliness::{
             z_liveliness_token_drop, z_liveliness_token_loan, z_liveliness_token_move,
             z_owned_liveliness_token_t,
@@ -229,9 +260,10 @@ mod tests {
                 told: zext_link_set_t { slots: u64::MAX },
                 told_unnamed: true,
                 last_error: 7,
+                ..UNTOLD
             };
             assert_eq!(
-                zext_liveliness_token_state(z_liveliness_token_loan(token), &mut out),
+                zext_liveliness_token_get_state(z_liveliness_token_loan(token), &mut out),
                 Z_OK
             );
             out
@@ -243,14 +275,15 @@ mod tests {
             keyexpr: &'static str,
             links: Option<&zext_link_set_t>,
         ) -> z_owned_liveliness_token_t {
+            let ext = links.map(|links| zext_liveliness_token_options_t::on(*links));
             let mut token: z_owned_liveliness_token_t = core::mem::zeroed();
             assert_eq!(
-                zext_liveliness_declare_token_on_links(
+                zext_liveliness_declare_token(
                     zs,
                     &mut token,
                     &key(keyexpr),
                     core::ptr::null(),
-                    links.map_or(core::ptr::null(), core::ptr::from_ref),
+                    ext.as_ref().map_or(core::ptr::null(), core::ptr::from_ref),
                 ),
                 Z_OK
             );

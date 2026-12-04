@@ -33,7 +33,7 @@ async fn run(ctx: Ctx) {
             ));
             say.line(&format!(
                 "replied key={} bytes={}",
-                query.keyexpr(),
+                query.keyexpr,
                 reply.len()
             ));
         },

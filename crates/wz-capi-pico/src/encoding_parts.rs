@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `zext_encoding_parts`: an encoding read as its id, its text and its schema, apart and in place.
+//! `zext_encoding_get_parts`: an encoding read as its id, its text and its schema, apart and in
+//! place.
 //!
 //! zenoh-pico renders an encoding only as an owned string `id;schema`
 //! (`vendor/zenoh-pico/src/api/encoding.c` @
@@ -28,6 +29,8 @@ pub struct zext_encoding_parts_t {
     pub struct_size: usize,
     /// The encoding's id.
     pub id: u16,
+    /// Zero, written so; with `id` it fills the word before `mime` on every target.
+    pub reserved: [u8; 6],
     /// The id's text in the library's table, static and not NUL-terminated; null for an id the
     /// table does not name.
     pub mime: *const c_char,
@@ -38,6 +41,17 @@ pub struct zext_encoding_parts_t {
     /// The bytes of `schema`; 0 when it is null.
     pub schema_len: usize,
 }
+
+// No byte the C struct leaves to padding, on a target of either word.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    // Stated whole for each word size: an offset added up is arithmetic the crate denies.
+    let wide = size_of::<usize>() == 8;
+    assert!(offset_of!(zext_encoding_parts_t, id) == if wide { 8 } else { 4 });
+    assert!(offset_of!(zext_encoding_parts_t, reserved) == if wide { 10 } else { 6 });
+    assert!(offset_of!(zext_encoding_parts_t, mime) == if wide { 16 } else { 12 });
+    assert!(size_of::<zext_encoding_parts_t>() == if wide { 48 } else { 28 });
+};
 
 // SAFETY: `#[repr(C)]`, `struct_size` first; the struct took its size when it was made, so its base
 // is the whole of it.
@@ -63,6 +77,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
     zext_encoding_parts_t {
         struct_size: 0,
         id,
+        reserved: [0; 6],
         mime,
         mime_len,
         schema,
@@ -80,7 +95,7 @@ pub(crate) fn parts_of(packed_id: u32, schema: Option<&[u8]>) -> zext_encoding_p
 /// `encoding` is null or a live loaned encoding; `out` is null or a struct of `struct_size`
 /// writable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn zext_encoding_parts(
+pub unsafe extern "C" fn zext_encoding_get_parts(
     encoding: *const z_loaned_encoding_t,
     out: *mut zext_encoding_parts_t,
 ) -> ZResult {
@@ -120,6 +135,7 @@ mod tests {
         zext_encoding_parts_t {
             struct_size: core::mem::size_of::<zext_encoding_parts_t>(),
             id: 0xA5A5,
+            reserved: [0xA5; 6],
             mime: core::ptr::null(),
             mime_len: 0,
             schema: core::ptr::null(),
@@ -140,7 +156,10 @@ mod tests {
                 z_encoding_from_str(&mut owned, c"text/plain;utf8".as_ptr()),
                 Z_OK
             );
-            assert_eq!(zext_encoding_parts(z_encoding_loan(&owned), &mut out), Z_OK);
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
             let held = encoding_view(z_encoding_loan(&owned)).expect("made");
             assert_eq!(
                 out.struct_size,
@@ -165,13 +184,13 @@ mod tests {
         let mut out = empty();
         // SAFETY: a null encoding and a live local.
         unsafe {
-            assert_eq!(zext_encoding_parts(core::ptr::null(), &mut out), Z_OK);
+            assert_eq!(zext_encoding_get_parts(core::ptr::null(), &mut out), Z_OK);
             assert_eq!(out.id, ENCODING_ID_DEFAULT);
             assert_eq!(text(out.mime, out.mime_len), b"zenoh/bytes");
             assert!(out.schema.is_null());
             assert_eq!(out.schema_len, 0);
             assert_eq!(
-                zext_encoding_parts(core::ptr::null(), core::ptr::null_mut()),
+                zext_encoding_get_parts(core::ptr::null(), core::ptr::null_mut()),
                 Z_ERR_NULL
             );
         }
@@ -196,7 +215,10 @@ mod tests {
                 ),
                 Z_OK
             );
-            assert_eq!(zext_encoding_parts(z_encoding_loan(&owned), &mut out), Z_OK);
+            assert_eq!(
+                zext_encoding_get_parts(z_encoding_loan(&owned), &mut out),
+                Z_OK
+            );
             assert_eq!(out.id, unlisted);
             assert!(out.mime.is_null());
             assert_eq!(out.mime_len, 0);
@@ -214,7 +236,7 @@ mod tests {
         crate::sized::a_short_struct_is_refused_untouched::<zext_encoding_parts_t, _>(
             |at| {
                 // SAFETY: `at` is a live struct of this build's size.
-                unsafe { zext_encoding_parts(core::ptr::null(), at) }
+                unsafe { zext_encoding_get_parts(core::ptr::null(), at) }
             },
             Z_EINVAL,
         );

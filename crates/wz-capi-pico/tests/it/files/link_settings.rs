@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
-//! What one link states apart from its session (`zext_config_link_settings`), read on the wire:
+//! What one link states apart from its session (`zext_config_set_link_settings`), read on the wire:
 //! the width of the sequence numbers the link offers in its Init, and the first sequence number it
 //! announces in its Open and numbers its first frame with. Two sessions over loopback TCP, through
 //! a relay that records what each sends, so what is compared is the bytes the peer reads and not a
@@ -23,7 +23,7 @@
 use std::ffi::{CStr, CString};
 
 use wz_capi_pico::link_settings::{
-    zext_config_link_settings, zext_link_settings_default, zext_link_settings_t,
+    zext_config_set_link_settings, zext_link_settings_default, zext_link_settings_t,
     zext_sn_resolution_t, ZEXT_SN_RESOLUTION_BITS_16,
 };
 use wz_capi_pico::{
@@ -54,7 +54,7 @@ unsafe fn state_for(
         settings.initial_sn_stated = 1;
         settings.initial_sn = origin;
     }
-    zext_config_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
+    zext_config_set_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
 }
 
 /// A config that holds `entries`.
@@ -495,18 +495,18 @@ mod cooperative {
     /// A group joined over the program's transport with a width and an origin stated for its
     /// endpoint: its JOIN states the width and the origin as each channel's next number, and its
     /// first frame is numbered with it; the program's `open` of the group reads its binding with
-    /// `zext_group_binding`. Turned red by a group whose conduits start where the session would
+    /// `zext_group_binding_from_locator`. Turned red by a group whose conduits start where the session would
     /// start them, or a binding door that cannot read the locator `open` is handed.
     #[cfg(all(feature = "app-transport", feature = "multicast-transport"))]
     #[test]
     fn a_group_joins_with_the_width_and_origin_its_endpoint_states() {
         let _program = crate::programs::admit();
         use wz_capi_pico::app_transport::{
-            zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_owned_transport_t, zext_transport_drop, zext_transport_loan, zext_transport_move,
             zext_transport_new, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_GROUP, ZEXT_LINK_OK,
         };
-        use wz_capi_pico::group_binding::{zext_group_binding, zext_group_binding_t};
+        use wz_capi_pico::group_binding::{zext_group_binding_from_locator, zext_group_binding_t};
         use wz_capi_pico::Z_CONFIG_MODE_KEY;
 
         /// The group, which the program carries. Synthetic.
@@ -527,7 +527,7 @@ mod cooperative {
             if kind == ZEXT_LINK_GROUP {
                 let mut binding: zext_group_binding_t = std::mem::zeroed();
                 binding.struct_size = std::mem::size_of::<zext_group_binding_t>();
-                let code = zext_group_binding(locator, &mut binding);
+                let code = zext_group_binding_from_locator(&mut binding, locator);
                 let named = if binding.iface.is_null() {
                     String::new()
                 } else {
@@ -578,7 +578,10 @@ mod cooperative {
             assert_eq!(zext_transport_new(&mut transport, &calls), Z_OK);
             let mut cfg = config_of(&[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, GROUP)]);
             assert_eq!(
-                zext_config_transport(z_config_loan_mut(&mut cfg), zext_transport_loan(&transport)),
+                zext_config_set_transport(
+                    z_config_loan_mut(&mut cfg),
+                    zext_transport_loan(&transport)
+                ),
                 Z_OK
             );
             assert_eq!(
@@ -646,7 +649,7 @@ mod cooperative {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use wz_capi_pico::app_transport::{
-            zext_config_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
+            zext_config_set_transport, zext_link_kind_t, zext_link_result_t, zext_link_t,
             zext_loaned_transport_t, zext_owned_transport_t, zext_transport_drop,
             zext_transport_event, zext_transport_loan, zext_transport_move, zext_transport_new,
             zext_transport_received, zext_transport_t, ZEXT_LINK_CLOSED, ZEXT_LINK_EVENT_CLOSED,
@@ -845,7 +848,7 @@ mod cooperative {
             let mut cfg = config_of(&with_mode);
             if let Some(transport) = transport {
                 assert_eq!(
-                    zext_config_transport(
+                    zext_config_set_transport(
                         z_config_loan_mut(&mut cfg),
                         zext_transport_loan(transport)
                     ),
@@ -865,7 +868,7 @@ mod cooperative {
             settings.struct_size = std::mem::size_of::<zext_link_settings_t>();
             zext_link_settings_default(&mut settings);
             settings.carrier = carrier;
-            zext_config_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
+            zext_config_set_link_settings(z_config_loan_mut(cfg), locator.as_ptr(), &settings)
         }
 
         /// The session `cfg` opens.

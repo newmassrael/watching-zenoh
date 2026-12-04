@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use wz_capi_port::{QueryHolder, QueryableSink, ReplyCallback, SessionEngine, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::query_options::QueryOptions;
-use wz_session_core::query_sink::{AnswerParts, QueryView, ReplyOut};
+use wz_session_core::query_sink::{AnswerParts, QueryRef, ReplyOut};
 use wz_session_core::reply_sink::ReplyView;
 
 use super::listen::{world_client, world_listening};
@@ -28,7 +28,7 @@ fn answering(session: &dyn SessionEngine, key: &'static str) {
                 history: false,
                 allowed_origin: Locality::Any,
                 sink: QueryableSink::shared(
-                    move |_query: &dyn QueryView,
+                    move |_query: &QueryRef<'_>,
                           out: &mut dyn ReplyOut,
                           _holder: &dyn QueryHolder| {
                         out.send(AnswerParts::keyed(key, b"answer"))
