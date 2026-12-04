@@ -555,7 +555,6 @@ mod tests {
         carried!(TxProbe, "carries-tx-probe");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(TxStreamOwed, "carries-tx-stream-owed");
         carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(InterestFuture, "carries-interest-future");
@@ -598,7 +597,6 @@ mod tests {
             }};
         }
         fixed!(TxProbe, On, Off);
-        fixed!(TxStreamOwed, On, Off);
         fixed!(DialInFlight, On, Off);
         fixed!(DialAddressReader, On, Off);
         fixed!(QueryRepliesWithFinal, Off, On);

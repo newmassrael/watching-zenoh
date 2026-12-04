@@ -9,9 +9,8 @@
 //!
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list: a peer that
 //! stops reading is a stream whose room the world withholds, and a wait for that room spends its
-//! whole bound of the session's clock. The sessions open with the `tx-stream-owed` policy on, so
-//! their stream links keep what the stream did not take, and run where the build selects it
-//! (`each_owing_seed`).
+//! whole bound of the session's clock. A stream link keeps what its stream did not take, so the
+//! frames it owes when a put expires are written once the peer reads again.
 
 use wz_capi_port::{
     FanoutError, FilterId, FilterPlane, FilteredPut, FilteredWrite, KeyHold, SessionDrive,
@@ -25,7 +24,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
-use super::sim::{each_owing_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
+use super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -70,7 +69,7 @@ fn publisher(sim: &Sim, tx_queue: TxQueueConf) -> EngineHold<IpEngine> {
     tx_queue
         .validate()
         .expect("CONTROL: the queue the tests open with is one a session takes");
-    sim.open_ip_owing(CoopConfig {
+    sim.open_ip(CoopConfig {
         zid: config_zid(0xbe),
         tx_queue,
         endpoints: vec![format!("tcp/{STAND_IN_AT}")],
@@ -260,7 +259,7 @@ fn assert_answers_are_deliveries(stalled: Stalled, bound_us: u64) {
 /// as a link that is down, which answers the dropped put as sent.
 #[test]
 fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() {
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         assert_answers_are_deliveries(stall_past_the_deadline(seed, None, false), CLOSE_WAIT_US);
     });
 }
@@ -268,7 +267,7 @@ fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() 
 /// The same with `tx-no-progress-deadline` beside it, whose window ends the put first.
 #[test]
 fn a_blocking_put_past_its_no_progress_window_is_refused_and_every_answered_put_arrives() {
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         assert_answers_are_deliveries(
             stall_past_the_deadline(seed, Some(NO_PROGRESS_US), false),
             NO_PROGRESS_US,
@@ -280,7 +279,7 @@ fn a_blocking_put_past_its_no_progress_window_is_refused_and_every_answered_put_
 /// `z_publisher_put` puts, under the window and without it.
 #[test]
 fn a_declared_publishers_blocking_put_past_its_deadline_is_refused() {
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         assert_answers_are_deliveries(stall_past_the_deadline(seed, None, true), CLOSE_WAIT_US);
         assert_answers_are_deliveries(
             stall_past_the_deadline(seed, Some(NO_PROGRESS_US), true),

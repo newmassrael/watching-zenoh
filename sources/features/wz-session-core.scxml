@@ -43,7 +43,6 @@
   <sce:feature name="carries-tx-fragment-credit"/>
   <sce:feature name="carries-tx-held-wait"/>
   <sce:feature name="carries-tx-probe"/>
-  <sce:feature name="carries-tx-stream-owed"/>
   <sce:feature name="clock-quality"/>
   <sce:feature name="clock-source" requires="clock-quality"/>
   <sce:feature name="codec-close"/>

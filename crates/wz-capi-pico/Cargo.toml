@@ -120,7 +120,6 @@ default = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "tx-stream-owed",
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",
@@ -866,16 +865,6 @@ tx-held-wait = [
     "wz-capi-coop?/tx-held-wait",
     "wz-session-core/carries-tx-held-wait",
 ]
-# `tx-stream-owed`: a stream link's send that never waits for its stream; what the stream did not
-# take is owed and written by a later step, and the link answers a question of room from its
-# stream within the message's wait, for a session whose policy of the same name is on. Off, or with
-# the policy off, each frame is written whole by a send that waits for the stream, as zenoh-pico's
-# link write does, and the link has room whenever it has a slot.
-tx-stream-owed = [
-    "wz-capi-core?/tx-stream-owed",
-    "wz-capi-coop?/tx-stream-owed",
-    "wz-session-core/carries-tx-stream-owed",
-]
 # `dial-in-flight`: a dial that does not hold the session; a stream's connect is begun without
 # waiting and asked at each step, and one refused once under way passes to its host's next address,
 # for a session whose policy of the same name is on. Off, or with the policy off, a dial connects
@@ -1425,7 +1414,6 @@ pinning-lock = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "tx-stream-owed",
     "dial-in-flight",
     "dial-address-reader",
     "handshake-regions",

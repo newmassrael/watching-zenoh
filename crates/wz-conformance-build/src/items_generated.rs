@@ -123,7 +123,6 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tx-expiry-run", &["core", "pico"]),
     ("tx-fragment-credit", &["core", "pico"]),
     ("tx-held-wait", &["core", "pico"]),
-    ("tx-stream-owed", &["core", "pico"]),
     ("dial-in-flight", &["core", "pico"]),
     ("dial-address-reader", &["core", "pico"]),
     ("config-limits", &["core", "pico"]),
@@ -796,12 +795,6 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
-        "tx-stream-owed",
-        "WZ_POLICY_TX_STREAM_OWED",
-        &["off", "on"],
-        "off",
-    ),
-    (
         "dial-in-flight",
         "WZ_POLICY_DIAL_IN_FLIGHT",
         &["off", "on"],
@@ -885,7 +878,6 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_TX_PROBE", "tx-probe"),
     ("WZ_POLICY_TX_FRAGMENT_CREDIT", "tx-fragment-credit"),
     ("WZ_POLICY_TX_HELD_WAIT", "tx-held-wait"),
-    ("WZ_POLICY_TX_STREAM_OWED", "tx-stream-owed"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "dial-in-flight"),
     ("WZ_POLICY_DIAL_ADDRESS_READER", "dial-address-reader"),
     ("WZ_POLICY_INTEREST_FUTURE", "interest-future"),
@@ -906,7 +898,6 @@ pub const CARRIED: &[(&str, &str)] = &[
 /// refuses another.
 pub const ENGINE_FIXED: &[(&str, &str, &str, &str)] = &[
     ("WZ_POLICY_TX_PROBE", "pico", "tokio", "on"),
-    ("WZ_POLICY_TX_STREAM_OWED", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_IN_FLIGHT", "pico", "tokio", "on"),
     ("WZ_POLICY_DIAL_ADDRESS_READER", "pico", "tokio", "on"),
     ("WZ_POLICY_QUERY_REPLIES_WITH_FINAL", "pico", "tokio", "off"),

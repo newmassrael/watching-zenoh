@@ -9,9 +9,7 @@
 //!
 //! The tests run in the simulated world (`tests::sim`) under each seed of its list: a peer that
 //! stops reading is a stream whose room the world withholds, and a wait for that room spends its
-//! whole bound of the session's clock, so a reader that waited would be read off the clock. The
-//! sessions open with their stream links keeping what their streams did not take
-//! (`each_owing_seed`).
+//! whole bound of the session's clock, so a reader that waited would be read off the clock.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -26,7 +24,7 @@ use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::sink::SampleView;
 use wz_session_core::WhatAmI;
 
-use super::sim::{each_owing_seed, owing, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+use super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
 use super::{client_config, config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
 
@@ -149,7 +147,7 @@ fn assert_refused_for_room(answers: &Answers, arrived: &[Vec<u8>], who: &str) {
 fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
-    let publisher = sim.open_ip_owing(CoopConfig {
+    let publisher = sim.open_ip(CoopConfig {
         zid: config_zid(0xbd),
         tx_queue: queue(keeps),
         endpoints: vec![format!("tcp/{STAND_IN_AT}")],
@@ -203,7 +201,7 @@ fn callbacks_on_a_full_link(seed: u64, keeps: bool) {
 /// upstream's policy, or the refusal is `Expired`), or a refused put the link sends after all.
 #[test]
 fn a_callbacks_blocking_put_on_a_full_link_is_refused_for_room_and_the_session_kept() {
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         callbacks_on_a_full_link(seed, true);
         callbacks_on_a_full_link(seed, false);
     });
@@ -220,12 +218,7 @@ const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
 fn mutual_fill(seed: u64, keeps: bool) {
     let sim = Sim::new(seed);
     let at = SocketAddr::new(SESSION_HOST, 7447);
-    let open = |host: IpAddr, config: CoopConfig| {
-        let policy = owing(crate::engine::resolve_policy(&config))
-            .expect("the build selects tx-stream-owed on, as each_owing_seed found");
-        sim.open_ip_keyed(host, config, policy, crate::OpenKeyIds::none())
-            .expect("the session opens")
-    };
+    let open = |host: IpAddr, config: CoopConfig| sim.open_ip_on(host, config);
     let listener = open(
         SESSION_HOST,
         CoopConfig {
@@ -320,7 +313,7 @@ fn mutual_fill(seed: u64, keeps: bool) {
 /// `Expired`), or a refused put the link sends after all.
 #[test]
 fn two_sessions_whose_readers_fill_each_others_links_are_each_refused_for_room() {
-    each_owing_seed(|seed| {
+    each_seed(|seed| {
         mutual_fill(seed, true);
         mutual_fill(seed, false);
     });

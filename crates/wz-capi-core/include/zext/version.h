@@ -118,7 +118,13 @@ typedef uint32_t zext_engine_t;
  * constant and costs nothing in the library. An id is never reused and never
  * renumbered; a new capability takes the next number. 0 is no capability.
  * zext_capability_present answers whether the library a program runs on was
- * built with one. Since revision 11. */
+ * built with one. Since revision 11.
+ *
+ * A capability whose behaviour every build came to have is retired: its
+ * constant is gone, its id is never given again, and zext_capability_present
+ * answers false for it, as for any id it does not know. The retired ids, each
+ * with the revision that retired it:
+ *   83  tx-stream-owed, revision 17 */
 typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_LINK_UDP ((zext_capability_t)1)
 #define ZEXT_CAP_SCOUT ((zext_capability_t)2)
@@ -202,7 +208,6 @@ typedef uint32_t zext_capability_t;
 #define ZEXT_CAP_TX_EXPIRY_RUN ((zext_capability_t)80)
 #define ZEXT_CAP_TX_FRAGMENT_CREDIT ((zext_capability_t)81)
 #define ZEXT_CAP_TX_HELD_WAIT ((zext_capability_t)82)
-#define ZEXT_CAP_TX_STREAM_OWED ((zext_capability_t)83)
 #define ZEXT_CAP_DIAL_IN_FLIGHT ((zext_capability_t)84)
 #define ZEXT_CAP_DIAL_ADDRESS_READER ((zext_capability_t)85)
 #define ZEXT_CAP_CONFIG_LIMITS ((zext_capability_t)86)

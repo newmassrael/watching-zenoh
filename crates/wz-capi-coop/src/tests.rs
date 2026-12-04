@@ -5419,23 +5419,13 @@ mod transmit_hold;
 #[cfg(all(feature = "listen", feature = "tx-probe"))]
 mod tx_pool;
 // A stream link that owes its stream what it did not take: the stall the tests make.
-#[cfg(feature = "tx-stream-owed")]
 mod tx_expiry;
 // A send of the session's reader that waits for no room, where the faces' sends ask for it
 // without a wait and a blocking one waits for it with nothing held.
-#[cfg(all(
-    feature = "tx-stream-owed",
-    feature = "listen",
-    feature = "tx-probe",
-    wz_face_places
-))]
+#[cfg(all(feature = "listen", feature = "tx-probe", wz_face_places))]
 mod reader_room;
 // What a session tells its links of the policies of its links.
-#[cfg(any(
-    feature = "tx-stream-owed",
-    feature = "dial-in-flight",
-    feature = "dial-address-reader"
-))]
+#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
 mod link_policies;
 
 /// The round is kept by exactly the builds that queue a record into it (`wz_round`, the crate's

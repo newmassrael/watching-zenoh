@@ -94,11 +94,10 @@ feature-sets = [
 # wz-runtime-core dep is feature-gated so the no-alloc build stays
 # trait-skeleton-free.
 #
-# The defaults are behaviours of the links (`tx-stream-owed`, `dial-in-flight` and
-# `dial-address-reader`, below), which pull no dependency, so a build with default features still
-# pulls only the sync primitives.
+# The defaults are behaviours of the links (`dial-in-flight` and `dial-address-reader`, below),
+# which pull no dependency, so a build with default features still pulls only the sync primitives.
 [features]
-default = ["tx-stream-owed", "dial-in-flight", "dial-address-reader"]
+default = ["dial-in-flight", "dial-address-reader"]
 # R311bb — alloc lane now pulls portable-atomic{,-util} so Arc /
 # AtomicBool / AtomicU64 stay available on thumbv6m (Cortex-M0+),
 # closing the M0+ alloc gap that R311av documented. Native-atomic
@@ -219,20 +218,6 @@ session-slot = ["session-unicast", "reassembly-slots", "wz-session-core/session-
 # count by (`link_cells::CountKind::Ports`): the rows and the slots it lent, or the heap's memory
 # counted to what it stated; links given nothing open no port.
 udp-listen = ["alloc", "session-unicast"]
-
-# `tx-stream-owed`: a stream link's send that never waits for its stream (`stream_link`). The
-# part of a frame the stream did not take is owed in the frame's slot and written by the next step
-# that finds the stream room, and a question of room waits for the stream within the message's
-# own wait, as zenoh's queue does, for a link whose stack is told so (`SessionLinks::owe_streams`,
-# the session's `tx-stream-owed` policy; a stack told nothing keeps it). A behaviour zenoh-pico's
-# link does not have: its write waits
-# for the socket until the batch is taken whole (`vendor/zenoh-pico/src/link/link.c` @
-# `z_result_t _z_link_send_wbuf(`). On in a build that names nothing; the pico ABI turns it on
-# through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset
-# leaves off, so that preset's stream link writes each frame whole and links none of the owed
-# frames' code. A crate that takes this one without its defaults and has stream links names it
-# unless its own build is the switch's (`wz-capi-coop` forwards it).
-tx-stream-owed = []
 
 # `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
 # `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting

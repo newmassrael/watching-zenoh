@@ -2788,17 +2788,6 @@ mod engine_fixed_tests {
         assert!(SessionPolicy::defaults().tx_probe());
     }
 
-    /// Red on a tokio library whose `tx-stream-owed` domain is the policy's, not the engine's `on`.
-    #[test]
-    fn the_tokio_engine_refuses_tx_stream_owed_off() {
-        assert_eq!(
-            opened("tx-stream-owed", "off").err(),
-            Some(Z_ERR_CONFIG_INVALID_VALUE)
-        );
-        assert!(opened("tx-stream-owed", "on").is_ok_and(|policy| policy.tx_stream_owed()));
-        assert!(SessionPolicy::defaults().tx_stream_owed());
-    }
-
     /// Red on a tokio library whose `dial-in-flight` domain is the policy's, not the engine's `on`.
     #[test]
     fn the_tokio_engine_refuses_dial_in_flight_off() {

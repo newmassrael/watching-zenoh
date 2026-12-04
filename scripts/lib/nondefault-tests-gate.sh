@@ -1105,7 +1105,7 @@ tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transpor
     # crate's other defaults are named, so the hold is the one switch the row leaves out.
     # NOT YET MEASURED.
     "wz-capi-coop|hook|-default,std,key-matching-listener,threads,tx-probe,tx-expiry-run,\
-tx-fragment-credit,tx-held-wait,tx-stream-owed,dial-in-flight,dial-address-reader,\
+tx-fragment-credit,tx-held-wait,dial-in-flight,dial-address-reader,\
 handshake-regions,multicast-locator-keys,query-replies-with-final,accept-cookie,face-send-places,\
 engine-rows,app-transport,group,transport-stats|tests::group_congested::"
     # And with the lent-only receive the C library's final build selects (the session core's
@@ -1145,8 +1145,8 @@ tests::group::watched::every_reader_reads_the_members_in_the_order_they_came"
         carries-local-queryable,carries-advanced-source-retention,carries-advanced-node-clock,\
         carries-advanced-time-grammar,carries-advanced-miss-self-retract,\
         carries-scout-group-socket,carries-scout-rx-verdicts,carries-scouting-ext-read-past,\
-        carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-tx-stream-owed,\
-        carries-dial-in-flight,carries-dial-address-reader,carries-interest-future,\
+        carries-tx-probe,carries-tx-fragment-credit,carries-tx-held-wait,carries-dial-in-flight,\
+        carries-dial-address-reader,carries-interest-future,\
         carries-interest-answer,carries-query-replies-with-final,carries-multicast-send-hold,\
         carries-link-admission,carries-handshake-regions,carries-ext-body-rules,\
         carries-outbound-key-canon|\
@@ -1154,8 +1154,8 @@ policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it"
     # Each policy the tokio engine runs one way is that value alone in a build of the pico ABI on
     # that engine, whatever the build carries and selects; the default build defaults upstream's.
     "wz-session-core|hook|\
-        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-tx-stream-owed,\
-        carries-dial-in-flight,carries-dial-address-reader,carries-query-replies-with-final|\
+        fixed-by-engine-tokio,policy-selection,carries-tx-probe,carries-dial-in-flight,\
+        carries-dial-address-reader,carries-query-replies-with-final|\
 policy::tests::a_policy_the_tokio_engine_runs_one_way_is_that_value_alone_in_its_builds"
     # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
     # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
@@ -1605,46 +1605,8 @@ pubsub-encoding,pubsub-attachment,ext-pubsub-sample-miss-detection|advanced_subs
         unixpipe,\
         ws\
         |"
-    # A stream link whose send writes each frame whole (`tx-stream-owed`, the crate's one default,
-    # left out, as the zenoh-pico preset builds the cooperative engine): the send waits for its
-    # stream until the frame is taken whole, the link has room while it has a slot and is never
-    # asked for the stream's, a failed write gives the frame's slot back, and a session over it
-    # writes a droppable or a blocking message on a full stream instead of dropping it or closing
-    # (`stream_link::tests` gated `not(feature = "tx-stream-owed")`). The row above without the
-    # crate's defaults, on its own module. NOT YET MEASURED.
-    "wz-runtime-coop|hook|\
-        -default,\
-        accept-cookie,\
-        alloc,\
-        codec-close,\
-        codec-frame,\
-        codec-init-body,\
-        codec-keep-alive,\
-        codec-open-body,\
-        held-sessions,\
-        keyexpr-dollar-star,\
-        keyexpr-includes,\
-        keyexpr-wildcard-double,\
-        keyexpr-wildcard-single,\
-        listen,\
-        reassembly,\
-        reassembly-slots,\
-        resource-snapshot,\
-        scouting-static,\
-        serial,\
-        session-unicast,\
-        session-unicast-accept,\
-        session-unicast-open,\
-        switchboard,\
-        transport-batching,\
-        transport-keepalive,\
-        transport-qos,\
-        udp-listen,\
-        unixpipe,\
-        ws\
-        |stream_link::"
-    # A dial made in the call that begins it (`dial-in-flight`, the crate's other default, left out
-    # with `tx-stream-owed`, as the zenoh-pico preset builds the cooperative engine): the IP stack's
+    # A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
+    # as the zenoh-pico preset builds the cooperative engine): the IP stack's
     # stream dial connects and waits where it begins and places its link there, a dial past the
     # cells is refused as it begins, and a face's dial keeps no address of its host to pass to once
     # under way (the two tests gated `not(feature = "dial-in-flight")`). The row above, on each of

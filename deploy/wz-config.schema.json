@@ -611,18 +611,6 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
-            "tx-stream-owed": {
-              "description": "Whether a stream link's send may leave part of a frame owed.",
-              "enum": [
-                "off",
-                "on"
-              ],
-              "default": "off",
-              "x-zext-scope": "link",
-              "x-zext-binding": "open",
-              "x-zext-mutability": "fixed",
-              "x-zext-wire": "timing"
-            },
             "dial-in-flight": {
               "description": "Whether a stream link's dial holds the session while it connects.",
               "enum": [
