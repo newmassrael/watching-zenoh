@@ -16,10 +16,14 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[cfg(feature = "interest-answer")]
+use wz_capi_port::EntityRow;
 use wz_capi_port::{SessionEngine, SubscriberSink, WireKey};
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::locality::Locality;
 use wz_session_core::policy::SessionPolicy;
+#[cfg(feature = "interest-answer")]
+use wz_session_core::session_actions::InterestAsk;
 use wz_session_core::sink::SampleView;
 use wz_session_core::wire_id::ExprId;
 use wz_session_core::WhatAmI;
@@ -33,6 +37,10 @@ const LISTENER_AT: SocketAddr = SocketAddr::new(SESSION_HOST, 7447);
 
 /// The host the client dials from.
 const CLIENT_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3));
+
+/// The host a peer dials the listener from, beside the client.
+#[cfg(feature = "interest-answer")]
+const PEER_HOST: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5));
 
 /// The host a client session of the engine itself dials from, beside the stand-in's.
 #[cfg(all(feature = "interest-answer", feature = "queryable"))]
@@ -348,6 +356,292 @@ fn a_listener_that_answers_no_interest_leaves_a_pico_clients_filter_unanswered()
         assert!(
             !client.seen(|s| s.subscriber_answers.contains(&FILTER_INTEREST)),
             "no declaration answers it"
+        );
+    });
+}
+
+/// What an Interest of the subscribers asks: those that stand now (`current`), those to come
+/// (`future`), answered by one declaration under its own key (`aggregate`).
+#[cfg(feature = "interest-answer")]
+fn of_subscribers(current: bool, future: bool, aggregate: bool) -> InterestAsk {
+    InterestAsk {
+        kinds: InterestKinds::SUBSCRIBERS,
+        current,
+        future,
+        aggregate,
+    }
+}
+
+/// A subscriber the listener declares on `key`, named whole, which hears nothing: its row.
+#[cfg(feature = "interest-answer")]
+fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
+    listener
+        .declare_entity_on_wire(
+            key,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
+            },
+        )
+        .expect("the listener declares the subscriber")
+        .id
+}
+
+/// The subscriber declarations `stand_in` was told as Interest `interest` names (`None` for
+/// those that answer none): each one's id and its key where it is named whole.
+#[cfg(feature = "interest-answer")]
+fn told(stand_in: &StandIn, interest: Option<u64>) -> Vec<(u64, Option<String>)> {
+    stand_in.seen(|s| {
+        s.subscribers_told
+            .iter()
+            .filter(|(answers, ..)| *answers == interest)
+            .map(|(_, id, key)| (*id, key.clone()))
+            .collect()
+    })
+}
+
+/// The keys of [`told`], sorted, a declaration that names its key by a declaration's id as `None`.
+#[cfg(feature = "interest-answer")]
+fn told_keys(stand_in: &StandIn, interest: Option<u64>) -> Vec<Option<String>> {
+    let mut keys: Vec<_> = told(stand_in, interest)
+        .into_iter()
+        .map(|(_, key)| key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// A key named whole, as [`told_keys`] lists it.
+#[cfg(feature = "interest-answer")]
+fn whole(key: &str) -> Option<String> {
+    Some(key.to_owned())
+}
+
+/// A client's CURRENT Interest is answered in its own arm as it is read: each subscriber its key
+/// meets, stamped with its id under its own key, then its `DeclareFinal`. The CONTROL is the same
+/// Interest on a key no subscriber meets, answered by its `DeclareFinal` alone. Turned red by an
+/// answer that waits for a later record or event of the link (a staged answer drained after it),
+/// by a subscriber the key does not meet, or by a Final sent before the declarations or not at all.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_links_current_interest_is_answered_in_its_arm_with_its_final() {
+    const ASKED: u64 = 5;
+    const CONTROL: u64 = 6;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_listener, client, _heard) =
+            a_client_dials_the_listener(&sim, answering(), |listener| {
+                for key in ["live/a", "live/b", "other/c"] {
+                    subscribe(listener, key);
+                }
+            });
+        client.send(Command::Ask(
+            CONTROL,
+            of_subscribers(true, false, false),
+            "none/*",
+        ));
+        sim.turns_until(
+            "CONTROL: the DeclareFinal of an Interest nothing meets",
+            || client.seen(|s| s.interest_finals.contains(&CONTROL)),
+        );
+        assert!(
+            told(&client, Some(CONTROL)).is_empty(),
+            "CONTROL: an Interest no subscriber meets is answered by its Final alone"
+        );
+        client.send(Command::Ask(
+            ASKED,
+            of_subscribers(true, false, false),
+            "live/*",
+        ));
+        sim.turns_until("the DeclareFinal of the Interest", || {
+            client.seen(|s| s.interest_finals.contains(&ASKED))
+        });
+        assert_eq!(
+            told_keys(&client, Some(ASKED)),
+            [whole("live/a"), whole("live/b")],
+            "each subscriber its key meets, stamped with its id, before its Final"
+        );
+    });
+}
+
+/// A client's AGGREGATE CURRENT Interest is answered by one declaration under its own key, by id 0,
+/// where no row keeps it (CURRENT alone), and by the id its kept row took where it is FUTURE too,
+/// which the row then holds as told: a subscriber declared later that it meets is told nothing
+/// more. The CONTROL is the count of the listener's subscribers its key meets, two, answered by one.
+/// Turned red by an aggregate answered subscriber by subscriber, under a subscriber's key, by an id
+/// a kept row did not take, or by a kept aggregate told again.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn an_aggregate_current_interest_is_answered_under_its_own_key_by_id_zero() {
+    const CURRENT: u64 = 7;
+    const KEPT: u64 = 8;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) =
+            a_client_dials_the_listener(&sim, answering(), |listener| {
+                for key in ["live/a", "live/b"] {
+                    subscribe(listener, key);
+                }
+            });
+        client.send(Command::Ask(
+            CURRENT,
+            of_subscribers(true, false, true),
+            "live/*",
+        ));
+        sim.turns_until("the DeclareFinal of the CURRENT Interest", || {
+            client.seen(|s| s.interest_finals.contains(&CURRENT))
+        });
+        assert_eq!(
+            told(&client, Some(CURRENT)),
+            [(0, whole("live/*"))],
+            "one declaration under its own key by id 0"
+        );
+        client.send(Command::Ask(
+            KEPT,
+            of_subscribers(true, true, true),
+            "live/**",
+        ));
+        sim.turns_until("the DeclareFinal of the FUTURE twin", || {
+            client.seen(|s| s.interest_finals.contains(&KEPT))
+        });
+        let kept = told(&client, Some(KEPT));
+        assert_eq!(kept.len(), 1, "one declaration answers the FUTURE twin");
+        assert_eq!(kept[0].1, whole("live/**"), "under its own key");
+        assert_ne!(kept[0].0, 0, "by the id its kept row took");
+        let before = client.seen(|s| s.subscribers_told.len());
+        subscribe(&listener, "live/c");
+        sim.turns_to_rest();
+        assert_eq!(
+            client.seen(|s| s.subscribers_told.len()),
+            before,
+            "the aggregate the answer told is not told again"
+        );
+    });
+}
+
+/// A client's face is told a subscriber only where a FUTURE Interest it keeps asks for it, as the
+/// declaration itself with no Interest's id; a peer's face beside it is told every subscriber. The
+/// CONTROL is the peer's face, told both subscribers the listener declares. Turned red by a client
+/// told a subscriber nothing it keeps asks for, one told it with the Interest's id, or a peer's
+/// face filtered as a client's is.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn a_client_face_is_told_a_subscriber_only_where_a_kept_future_interest_asks_for_it() {
+    const ASKED: u64 = 9;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |_| {});
+        let peer = sim.tcp_stand_in_dialling(PEER_HOST, LISTENER_AT, 0xc3, WhatAmI::Peer);
+        sim.turns_until("the listener to hold the peer's face", || {
+            listener.faces_up() == 2
+        });
+        client.send(Command::Ask(
+            ASKED,
+            of_subscribers(false, true, false),
+            "live/**",
+        ));
+        sim.turns_to_rest();
+        subscribe(&listener, "live/x");
+        subscribe(&listener, "other/y");
+        sim.turns_to_rest();
+        let peers = told_keys(&peer, None);
+        assert!(
+            peers.contains(&whole("live/x")) && peers.contains(&whole("other/y")),
+            "CONTROL: the peer's face is told every subscriber: {peers:?}"
+        );
+        assert_eq!(
+            told_keys(&client, None),
+            [whole("live/x")],
+            "the client's face is told the one its Interest asks for"
+        );
+        assert!(
+            told(&client, Some(ASKED)).is_empty(),
+            "a FUTURE declaration names no Interest"
+        );
+    });
+}
+
+/// A client's AGGREGATE FUTURE Interest is told once, at the first subscriber that meets it, as
+/// one declaration under its own key by the id its row took, and retracted by that id after the
+/// last subscriber that met it went. The CONTROL is the second subscriber, which tells nothing
+/// more. Turned red by an aggregate told for each subscriber, retracted while one still meets it,
+/// or never retracted.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn an_aggregate_future_interest_is_told_once_and_retracted_after_the_last_match() {
+    const ASKED: u64 = 10;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |_| {});
+        client.send(Command::Ask(
+            ASKED,
+            of_subscribers(false, true, true),
+            "live/*",
+        ));
+        sim.turns_to_rest();
+        let first = subscribe(&listener, "live/a");
+        sim.turns_to_rest();
+        let aggregate = told(&client, None);
+        assert_eq!(aggregate.len(), 1, "told once, at the first subscriber");
+        let (id, key) = aggregate[0].clone();
+        assert_eq!(key, whole("live/*"), "under its own key");
+        assert_ne!(id, 0, "by the id its row took");
+        let second = subscribe(&listener, "live/b");
+        sim.turns_to_rest();
+        assert_eq!(
+            told(&client, None).len(),
+            1,
+            "CONTROL: the second subscriber tells nothing more"
+        );
+        listener.undeclare_entity(first);
+        sim.turns_to_rest();
+        assert!(
+            client.seen(|s| s.undeclared_subscribers.is_empty()),
+            "not retracted while a subscriber still meets it"
+        );
+        listener.undeclare_entity(second);
+        sim.turns_to_rest();
+        assert_eq!(
+            client.seen(|s| s.undeclared_subscribers.clone()),
+            [id],
+            "retracted by its id after the last that met it went"
+        );
+    });
+}
+
+/// An Interest's end retires what the client's face keeps of it: a subscriber declared after it is
+/// not told to that face. The CONTROL is a subscriber declared while the Interest stood, told.
+/// Turned red by an end that leaves the face's row of the Interest.
+#[cfg(feature = "interest-answer")]
+#[test]
+fn an_interests_end_retires_what_the_face_keeps() {
+    const ASKED: u64 = 11;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) = a_client_dials_the_listener(&sim, answering(), |_| {});
+        client.send(Command::Ask(
+            ASKED,
+            of_subscribers(false, true, false),
+            "live/**",
+        ));
+        sim.turns_to_rest();
+        subscribe(&listener, "live/a");
+        sim.turns_to_rest();
+        assert_eq!(
+            told_keys(&client, None),
+            [whole("live/a")],
+            "CONTROL: told while the Interest stood"
+        );
+        client.send(Command::EndInterest(ASKED));
+        sim.turns_to_rest();
+        subscribe(&listener, "live/b");
+        sim.turns_to_rest();
+        assert_eq!(
+            told_keys(&client, None),
+            [whole("live/a")],
+            "a subscriber declared after its end is not told"
         );
     });
 }

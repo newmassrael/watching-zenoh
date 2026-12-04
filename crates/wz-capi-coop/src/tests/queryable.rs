@@ -201,7 +201,7 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
             router.seen(|s| s.declares) >= 1
         });
         let (alone, ..) = engine.push_dispatches();
-        let within = engine.drains_within_frames();
+        let within = engine.runs_ended_within_frames();
         router.send(Command::QueryBetweenPushes(
             "demo/pushed",
             11,
@@ -213,7 +213,7 @@ fn a_query_between_pushes_is_answered_then_finalled_once() {
         sim.rest(&engine);
         assert_eq!(router.seen(|s| s.answers.clone()), vec!["reply", "final"]);
         assert!(
-            engine.drains_within_frames() > within,
+            engine.runs_ended_within_frames() > within,
             "the Request came in the frame of the Push before it"
         );
     });

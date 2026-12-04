@@ -1391,9 +1391,8 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
             plane,
             #[cfg(feature = "queryable")]
             generation: face.generation,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
-            #[cfg(wz_interest_future)]
-            settled: 0,
         };
         face.seat = Some(JoinSeat {
             seat: GroupSeat {
@@ -2141,6 +2140,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
                 id,
                 names,
                 groups: Some(gone),
+                ..
             } if told.retracts() => {
                 // A retraction's writer reads no `complete` (`multicast_tx_group_retraction`).
                 let what = kind.on_group(false);

@@ -506,7 +506,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
         sim.reads_until(&engine, "the router to see both declarations", || {
             router.seen(|s| s.declares) >= 2
         });
-        let within = engine.drains_within_frames();
+        let within = engine.runs_ended_within_frames();
         router.send(Command::QueryBetweenPushes(
             "demo/pushed",
             11,
@@ -516,7 +516,7 @@ fn a_frames_records_are_handed_in_its_order_whatever_their_kinds() {
             order.lock().unwrap().len() >= 3
         });
         assert!(
-            engine.drains_within_frames() > within,
+            engine.runs_ended_within_frames() > within,
             "CONTROL: one frame carried the three records"
         );
         assert_eq!(
@@ -755,144 +755,6 @@ fn the_answer_to_a_sample_leaves_within_the_read_that_handed_it() {
             *answered.lock().unwrap(),
             [true],
             "CONTROL: the session took the put"
-        );
-    });
-}
-
-/// A run of Pushes whose callbacks changed nothing the face's kept Interests reconcile with owes
-/// the face no settle, so the read takes no lock after the run, as zenoh-pico lets its peer's mutex
-/// go once the callback returns. The first sample's run settles what the subscriber's declaration
-/// owed where the face keeps its peer's Interests. CONTROL: every sample of the batch is handed
-/// once. Turned red by a run's end that settles the face whatever the run owed
-/// (`DirectSink::drain_pushes`).
-#[cfg(all(feature = "std", feature = "query"))]
-#[test]
-fn a_run_of_pushes_that_owes_nothing_settles_no_face() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let heard = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
-                            heard.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                },
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        router.send(Command::Push("demo/in", b"p"));
-        sim.reads_until(&engine, "the first sample", || {
-            heard.load(Ordering::SeqCst) >= 1
-        });
-        sim.rest(&engine);
-        let settled = engine.settles();
-        router.send(Command::PushBatch("demo/in", COUNT));
-        sim.reads_until(&engine, "the batch", || {
-            heard.load(Ordering::SeqCst) > usize::from(COUNT)
-        });
-        sim.rest(&engine);
-        assert_eq!(
-            heard.load(Ordering::SeqCst),
-            1 + usize::from(COUNT),
-            "CONTROL: every sample was handed once"
-        );
-        assert_eq!(
-            engine.settles() - settled,
-            0,
-            "a run of Pushes that owed nothing settled the face"
-        );
-    });
-}
-
-/// A subscriber the program declares while a face keeps its peer's Interests owes that face's
-/// next run of Pushes one settle, which reconciles the face with the declaration where the
-/// declaration could not settle it at once (a read held its link), and the run after that owes
-/// none. CONTROL: each sample is handed once. Turned red by a declaration that owes the faces'
-/// runs nothing (`CoopEngine::owe_settles`), whose reconcile then waits for a record that is not
-/// a Push.
-#[cfg(all(feature = "std", feature = "query", wz_interest_future))]
-#[test]
-fn a_declaration_owes_the_next_run_of_pushes_one_settle() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        let heard = Arc::new(AtomicUsize::new(0));
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/in",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let heard = heard.clone();
-                        SubscriberSink::shared(move |_: &dyn SampleView| {
-                            heard.fetch_add(1, Ordering::SeqCst);
-                        })
-                    },
-                },
-            )
-            .expect("the session declares the subscriber");
-        sim.reads_until(&engine, "the router to see the subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        router.send(Command::Push("demo/in", b"p"));
-        sim.reads_until(&engine, "the first sample", || {
-            heard.load(Ordering::SeqCst) >= 1
-        });
-        sim.rest(&engine);
-        let declares_before = router.seen(|s| s.declares);
-        engine
-            .declare_entity_on_wire(
-                "demo/other",
-                WireKey::literal(),
-                None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &dyn SampleView| {}),
-                },
-            )
-            .expect("the session declares the second subscriber");
-        sim.reads_until(&engine, "the router to see the second subscriber", || {
-            router.seen(|s| s.declares) > declares_before
-        });
-        sim.rest(&engine);
-        let settled = engine.settles();
-        router.send(Command::Push("demo/in", b"q"));
-        sim.reads_until(&engine, "the second sample", || {
-            heard.load(Ordering::SeqCst) >= 2
-        });
-        sim.rest(&engine);
-        let after_declaration = engine.settles() - settled;
-        router.send(Command::Push("demo/in", b"r"));
-        sim.reads_until(&engine, "the third sample", || {
-            heard.load(Ordering::SeqCst) >= 3
-        });
-        sim.rest(&engine);
-        assert_eq!(
-            heard.load(Ordering::SeqCst),
-            3,
-            "CONTROL: each sample was handed once"
-        );
-        assert_eq!(
-            (after_declaration, engine.settles() - settled),
-            (1, 1),
-            "the run after the declaration settles the face once, the run after it none"
         );
     });
 }
@@ -2351,7 +2213,7 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
 /// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
 /// Turned red by a dispatch that takes the session before it reads whether the face drops the
 /// record (`DirectSink::on_record`), or by a link that answers under the policy off.
-#[cfg(wz_interest_answer)]
+#[cfg(wz_initial_final)]
 #[test]
 fn an_interest_a_link_drops_is_handed_with_the_session_not_taken() {
     use wz_session_core::driver_loop::RecordKind;

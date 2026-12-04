@@ -145,6 +145,21 @@ fn main() {
     if std::env::var(INTEREST_FUTURE).is_ok_and(|keeps| keeps == "1") {
         println!("cargo:rustc-cfg=wz_interest_future");
     }
+    // A face's records are lent with what answers them only where a record is answered or names
+    // the face's peer; a build of neither drops a linked peer's Interest unread and replies to
+    // nothing.
+    println!("cargo:rustc-check-cfg=cfg(wz_record_answers)");
+    if [
+        "CARGO_FEATURE_QUERYABLE",
+        "CARGO_FEATURE_INTEREST_ANSWER",
+        "CARGO_FEATURE_REMOTE_DECLARATION_WATCH",
+        "CARGO_FEATURE_DECLARATIONS_SYNCED_EVENT",
+    ]
+    .into_iter()
+    .any(set)
+    {
+        println!("cargo:rustc-cfg=wz_record_answers");
+    }
 }
 
 /// The storage policy of the session's tables (`wz_session_core::bounded::Storage`), chosen by when

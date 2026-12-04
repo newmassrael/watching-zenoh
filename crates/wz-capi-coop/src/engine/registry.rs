@@ -65,6 +65,7 @@ use wz_session_core::pubsub::LentPush;
 use wz_session_core::reply_stage::RequestFinals;
 #[cfg(feature = "liveliness-get")]
 use wz_session_core::response_sink::LivelinessGetPrune;
+#[cfg(feature = "interest-answer")]
 use wz_session_core::response_sink::{DeclareReplySink, ResponseSink};
 #[cfg(not(any(feature = "listen", feature = "group")))]
 use wz_session_core::slot_observer::NoOtherPeers;
@@ -1250,15 +1251,11 @@ pub(super) struct DispatchCounts {
     /// (`Dispatch::dispatch_reply`): what a test of a reply's dispatch counts.
     #[cfg(all(test, feature = "std", feature = "query"))]
     replies_alone: usize,
-    /// How often a run of Pushes was drained before a later record of its own frame
-    /// (`Self::count_drain_within_frame`): what tells a test that a Push and the record after it
-    /// came in one frame.
+    /// How often a run of Pushes was ended by a later record of its own frame
+    /// (`Self::count_run_ended_within_frame`): what tells a test that a Push and the record after
+    /// it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
-    drains_within_frames: usize,
-    /// How often what a face's peer is owed was settled outside the dispatch of a record
-    /// (`settle_set`): what a test of what a reply owes counts.
-    #[cfg(all(test, feature = "std", feature = "query"))]
-    settles: usize,
+    runs_ended_within_frames: usize,
 }
 
 #[cfg(test)]
@@ -1282,22 +1279,16 @@ impl DispatchCounts {
         self.replies_alone
     }
 
-    /// One more run of Pushes drained before a later record of its own frame.
+    /// One more run of Pushes ended by a later record of its own frame.
     #[cfg(all(feature = "std", feature = "queryable"))]
-    pub(super) fn count_drain_within_frame(&mut self) {
-        self.drains_within_frames += 1;
+    pub(super) fn count_run_ended_within_frame(&mut self) {
+        self.runs_ended_within_frames += 1;
     }
 
-    /// How often a run of Pushes was drained before a later record of its own frame.
+    /// How often a run of Pushes was ended by a later record of its own frame.
     #[cfg(all(feature = "std", feature = "queryable"))]
-    pub(super) fn drains_within_frames(&self) -> usize {
-        self.drains_within_frames
-    }
-
-    /// How often what a face's peer is owed was settled outside the dispatch of a record.
-    #[cfg(all(feature = "std", feature = "query"))]
-    pub(super) fn settles(&self) -> usize {
-        self.settles
+    pub(super) fn runs_ended_within_frames(&self) -> usize {
+        self.runs_ended_within_frames
     }
 
     /// One more lent Push handed to the subscribers' plane alone, the face lookups since
@@ -1507,6 +1498,14 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
     /// The face's tables keep their rows for the link that comes up next.
     pub(super) fn lose_face(&mut self, id: FaceId) {
         self.flush_declarations_on_link_loss(id);
+        // The Interests its peer kept went with its session, as its declarations did.
+        #[cfg(feature = "interest-answer")]
+        {
+            let face = self.state.faces.held(id);
+            if let Some(set) = self.state.faces.set_mut(face) {
+                set.peer.subscribers.forget_interests();
+            }
+        }
         #[cfg(feature = "query")]
         if let Some(at) = leg_place(&self.state.faces, id) {
             self.state.app.tables.lose_face_legs(at);
@@ -1606,25 +1605,51 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         );
     }
 
-    /// An Interest of face `face` lent where its frame lies, which the one dispatch's Interest
-    /// arm hands here: answered against that face's tables
-    /// (`SlotObserverOf::dispatch_interest_record`). A face the face table no longer holds hears
-    /// nothing.
-    pub(super) fn dispatch_interest_record(
+    /// A linked peer's Interest of face `face`, lent where its frame lies, read by its own arm
+    /// (`SubscriberPeer::take_link_interest`): its end retires what the face keeps of it, its
+    /// FUTURE half is kept where `keeps` says (a client's face of a session that asks its faces,
+    /// `EngineHalf::asks_faces`), and a CURRENT one is answered from the session's tables through
+    /// `sink` as one burst (`replay::answer_link`), nothing staged. A face the face table no longer
+    /// holds answers nothing.
+    #[cfg(feature = "interest-answer")]
+    pub(super) fn answer_link_interest<S: ResponseSink + DeclareReplySink>(
         &mut self,
         face: HeldFace,
-        record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
+        record: &InPlaceRecord<'_, '_>,
+        sink: &S,
+        keeps: bool,
     ) {
-        #[cfg(feature = "declarations-synced-event")]
-        let was_final = declarations_final(&self.state.faces, face);
-        self.with_face(face, true, &mut |app, _, set, _, _| {
-            app.dispatch_interest_record(&mut set.peer, record);
-        });
-        self.tell_watches_after(
+        let Some(interest) = record.interest() else {
+            return;
+        };
+        let SessionState {
+            faces,
+            app,
+            #[cfg(all(test, feature = "std"))]
+            delivery,
+            matching,
+            ..
+        } = &mut *self.state;
+        let Some(set) = face_set(
+            #[cfg(all(test, feature = "std"))]
+            &mut delivery.counts,
+            matching,
+            faces,
             face,
-            #[cfg(feature = "declarations-synced-event")]
-            was_final,
+            false,
+        ) else {
+            return;
+        };
+        let link = super::link_sets::face_link(set);
+        let burst = sink.begin_burst();
+        set.peer.subscribers.take_link_interest(
+            &mut app.tables,
+            interest,
+            record.sender(),
+            keeps,
+            &mut |tables, asked| super::replay::answer_link(tables, asked, link, sink),
         );
+        sink.end_burst(burst);
     }
 
     /// Ask the session's own queryables `query`, a get of the session's own on `keyexpr`: each
@@ -1650,40 +1675,11 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         )
     }
 
-    /// Stage for the peer of face `face` what the application did to its subscriptions since the
-    /// peer last looked, so the drain that follows sends it: the future push a subscription
-    /// registered after the peer's interest is owed, and the retraction of an aggregate
-    /// declaration the last matching subscription stood for. Only a build whose session core
-    /// keeps its peers' Interests (`interest-future`) has any to reconcile.
-    #[cfg(wz_interest_future)]
-    fn reconcile_subscribers(&mut self, face: HeldFace) {
-        // Handed out to be written, as `Self::with_face` hands a face's tables out.
-        self.state.matching.wrote();
-        if let Some(set) = self.state.faces.set_mut(face) {
-            reconcile_face(&self.state.app, set);
-        }
-    }
-
-    /// Send the answers to face `face`'s peer's Interests that its last record or event staged,
-    /// through `actions`, and nothing of a query: a queryable's reply leaves inside its reply call
-    /// (`query::Onward`) and a query's `Final` as the last holder of the query lets it go
-    /// (`QueryPlane::end_arrivals`), so neither waits in the face's tables.
-    pub(super) fn drain_interest_answers<S>(&mut self, face: HeldFace, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink,
-    {
-        #[cfg(wz_interest_future)]
-        self.reconcile_subscribers(face);
-        self.with_face(face, true, &mut |app, _, set, _, _| {
-            app.drain_interest_answers(&mut set.peer, actions);
-        });
-    }
-
     /// A Response or a ResponseFinal of face `face` lent where its frame lies
     /// ([`super::lent_reply`]), handed to the face's pending gets alone, the one plane that reads a
     /// reply, as a Push is handed to the subscribers' plane alone ([`Self::dispatch_push`]). The
     /// legs and the gets' rows it writes are the session's own asks, so it stages nothing for the
-    /// face's peer and no drain follows it ([`Self::settle`]). A face the face table no longer
+    /// face's peer. A face the face table no longer
     /// holds hears nothing.
     #[cfg(feature = "query")]
     pub(super) fn dispatch_reply(&mut self, face: HeldFace, record: &InPlaceRecord<'_, '_>) {
@@ -2143,37 +2139,6 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         admit_to(&mut self.state.app.tables, get, GetKind::Snapshot, reply)
     }
 
-    /// What face `face`'s peer is owed outside the dispatch of a record, under one lookup of the
-    /// face: the subscribers' tables reconciled with what the application registered since, and
-    /// the answers to its Interests that staged drained through `actions`
-    /// ([`Self::drain_interest_answers`]). Settled once after a run of lent Pushes
-    /// (`Self::dispatch_push`, or `Self::lend_push`), and after the application declares or
-    /// undeclares a subscriber, which no record of the peer's need follow. A face the face table no
-    /// longer holds owes nothing.
-    #[cfg(wz_interest_answer)]
-    pub(super) fn settle<S>(&mut self, face: HeldFace, actions: &S)
-    where
-        S: ResponseSink + DeclareReplySink,
-    {
-        let SessionState {
-            faces,
-            app,
-            delivery,
-            matching,
-            ..
-        } = &mut *self.state;
-        if let Some(set) = face_set(
-            #[cfg(all(test, feature = "std"))]
-            &mut delivery.counts,
-            matching,
-            faces,
-            face,
-            false,
-        ) {
-            settle_set(app, delivery, set, actions);
-        }
-    }
-
     /// The link of face `id` was lost: every subscriber and queryable its peer declared is gone,
     /// and the matching listeners are told what that makes of them, the other faces' peers
     /// counting as they do.
@@ -2185,29 +2150,6 @@ impl<Rec: 'static> Dispatch<'_, Rec> {
         });
         flushed
     }
-}
-
-/// [`Dispatch::settle`] for `set`, a face's set its caller holds in the face's record, the
-/// application's half `app` and the delivery `delivery` beside it, which counts the settle for
-/// the tests.
-#[cfg(wz_interest_answer)]
-pub(super) fn settle_set<S>(
-    app: &mut App,
-    delivery: &mut RoundDelivery,
-    set: &mut FaceRow,
-    actions: &S,
-) where
-    S: ResponseSink + DeclareReplySink,
-{
-    #[cfg(all(test, feature = "std", feature = "query"))]
-    {
-        delivery.counts.settles += 1;
-    }
-    #[cfg(not(all(test, feature = "std", feature = "query")))]
-    let _ = delivery;
-    #[cfg(wz_interest_future)]
-    reconcile_face(app, set);
-    app.drain_interest_answers(&mut set.peer, actions);
 }
 
 /// The token liveliness subscriber `id` is owed next by its history, from where `cursor` stands:
@@ -2270,16 +2212,6 @@ fn next_face_id(faces: &dyn FaceSets, above: Option<FaceId>) -> Option<FaceId> {
         }
     });
     next
-}
-
-/// Stage for `face`'s peer what the application did to its subscriptions since the peer last looked
-/// ([`Dispatch::reconcile_subscribers`]): one body for every caller, not one for each that inlines
-/// it. Only a build whose session core keeps its peers' Interests (`interest-future`) has any to
-/// reconcile.
-#[cfg(wz_interest_future)]
-#[inline(never)]
-fn reconcile_face(app: &App, face: &mut FaceRow) {
-    face.peer.subscribers.reconcile(&app.tables);
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate

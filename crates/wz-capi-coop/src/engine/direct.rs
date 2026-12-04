@@ -190,15 +190,13 @@ pub(crate) trait RecordActions:
     type Sink: ResponseSink + DeclareReplySink + LivelinessGetPrune;
 
     /// The sink the face's records are answered through.
+    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     fn sink(&self) -> &Self::Sink;
 
-    /// Whether the face drops a peer's Interest unread, in a build whose session core answers
-    /// Interests (`wz_interest_answer`, which another crate of the graph can turn on): a link,
-    /// where the session's links answer none (`links_answer` false: a build without this crate's
-    /// `interest-answer`, or the session's policy of that name off), as zenoh-pico's unicast
-    /// session answers none.
-    #[cfg(wz_interest_answer)]
-    fn drops_interests(&self, links_answer: bool) -> bool;
+    /// Whether the face's peer is a client, which a session that asks its faces tells only what
+    /// the FUTURE Interests it keeps ask for (`EngineHalf::asks_faces`), and so keeps them of.
+    #[cfg(feature = "interest-answer")]
+    fn peer_is_client(&self) -> bool;
 
     /// The peer the face's records come from, as a declaration watch hears it.
     #[cfg(any(
@@ -217,15 +215,15 @@ pub(crate) trait RecordActions:
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActions<C, D> {
     type Sink = LinkActions<C, D>;
 
+    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     #[inline(always)]
     fn sink(&self) -> &Self::Sink {
         self
     }
 
-    #[cfg(wz_interest_answer)]
-    #[inline(always)]
-    fn drops_interests(&self, links_answer: bool) -> bool {
-        !links_answer
+    #[cfg(feature = "interest-answer")]
+    fn peer_is_client(&self) -> bool {
+        self.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Client.to_wire())
     }
 
     #[cfg(any(
@@ -254,14 +252,14 @@ where
 {
     type Sink = super::group::GroupReplies<K, C, G>;
 
+    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     #[inline(always)]
     fn sink(&self) -> &Self::Sink {
         self
     }
 
-    #[cfg(wz_interest_answer)]
-    #[inline(always)]
-    fn drops_interests(&self, _links_answer: bool) -> bool {
+    #[cfg(feature = "interest-answer")]
+    fn peer_is_client(&self) -> bool {
         false
     }
 
@@ -282,16 +280,17 @@ where
 impl<A: RecordActions, G: RecordActions> RecordActions for FaceSink<A, G> {
     type Sink = Self;
 
+    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
     #[inline(always)]
     fn sink(&self) -> &Self {
         self
     }
 
-    #[cfg(wz_interest_answer)]
-    fn drops_interests(&self, links_answer: bool) -> bool {
+    #[cfg(feature = "interest-answer")]
+    fn peer_is_client(&self) -> bool {
         match self {
-            FaceSink::Link(link) => link.drops_interests(links_answer),
-            FaceSink::Group(group) => group.drops_interests(links_answer),
+            FaceSink::Link(link) => link.peer_is_client(),
+            FaceSink::Group(group) => group.peer_is_client(),
         }
     }
 
@@ -337,12 +336,10 @@ pub(crate) struct FaceRecords<A> {
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
-    /// Whether Pushes were dispatched whose drains are still owed ([`RecordHand::end_records`]).
+    /// Whether a run of Pushes was dispatched that no later record of the frame ended yet: what a
+    /// test counts the runs a frame's own record ends by (`DirectSink::end_push_run`).
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
     pub(super) after_pushes: bool,
-    /// The engine's count of the changes the faces' kept Interests reconcile with, as it stood when
-    /// this face last settled (`CoopEngine::owe_settles`).
-    #[cfg(wz_interest_future)]
-    pub(super) settled: u32,
 }
 
 /// The records of a link, answered by its session's actions.
@@ -378,47 +375,51 @@ impl<A> FaceRecords<A> {
             plane,
             #[cfg(feature = "queryable")]
             generation,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_interest_future)]
-            settled,
         } = self;
+        // A build that answers no record lends no answer, and reads the face's actions for none.
+        #[cfg(not(wz_record_answers))]
+        let _ = (answer, actions);
         RecordsLent {
             face: *face,
+            #[cfg(wz_record_answers)]
             answer: answer(actions),
             #[cfg(feature = "queryable")]
             plane,
             #[cfg(feature = "queryable")]
             generation: *generation,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes,
-            #[cfg(wz_interest_future)]
-            settled,
+            lent: core::marker::PhantomData,
         }
     }
 }
 
 /// A face's records as a step of its read lends them to the read's sink: the face, what its
 /// records are answered through (`X`, the read's one answer type), the planes the dispatch of a
-/// record writes, and the mark of the drains its Pushes put off, which outlives the step.
+/// record writes, and, for the tests, the mark of the run of Pushes it is in, which outlives the
+/// step.
 pub(super) struct RecordsLent<'a, X> {
     pub(super) face: HeldFace,
+    #[cfg(wz_record_answers)]
     pub(super) answer: X,
     #[cfg(feature = "queryable")]
     plane: &'a PlacedRef<QueryPlane>,
     /// The face's generation, which the queries it carries are answered under.
     #[cfg(feature = "queryable")]
     pub(super) generation: u64,
-    /// Whether Pushes were dispatched whose drains are still owed ([`RecordHand::end_records`]).
+    /// Whether a run of Pushes was dispatched that no later record of the frame ended yet.
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
     after_pushes: &'a mut bool,
-    /// The face's count at its last settle (`FaceRecords::settled`), which outlives the step.
-    #[cfg(wz_interest_future)]
-    settled: &'a mut u32,
+    /// The step's lend of the face's records and the read's answer type, which a build that
+    /// answers no record and lends no query plane holds nothing else of.
+    lent: core::marker::PhantomData<(&'a mut (), X)>,
 }
 
 impl<X: RecordActions> RecordsLent<'_, X> {
     /// Dispatch `event`, an event of the face that is no record (a verdict of the link, an empty
-    /// frame), to the face's tables `hand` reaches, the held session's, and send the answers to
-    /// the peer's Interests it staged: nothing of a query waits there
-    /// (`Dispatch::drain_interest_answers`).
+    /// frame), to the face's tables `hand` reaches, the held session's.
     fn dispatch<Rec: 'static>(&self, hand: &mut Dispatch<'_, Rec>, event: IterationEvent<'_, '_>) {
         let face = self.face;
         // What the declaration watches are told of this frame is this face's peer's.
@@ -428,14 +429,13 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
         hand.dispatch_event(face, event);
-        hand.drain_interest_answers(face, self.answer.sink());
         #[cfg(feature = "queryable")]
         self.end_arrivals();
     }
 
     /// Dispatch a record that is not a Push, lent where its frame lies, by `entry`, the entry of
     /// its kind the one dispatch matched it to, into the face's tables `hand` reaches, the held
-    /// session's, and send the answers to the peer's Interests it staged.
+    /// session's.
     #[inline(always)]
     fn dispatch_record_by<'d, Rec: 'static>(
         &self,
@@ -450,25 +450,8 @@ impl<X: RecordActions> RecordsLent<'_, X> {
         ))]
         hand.hear_decl_link(|| self.answer.record_peer());
         entry(hand, face);
-        hand.drain_interest_answers(face, self.answer.sink());
         #[cfg(feature = "queryable")]
         self.end_arrivals();
-    }
-
-    /// Whether the face drops `record` unread: a peer's Interest, where the face drops them
-    /// (`RecordActions::drops_interests`, `links_answer` whether the session's links answer),
-    /// stages nothing for it.
-    #[inline(always)]
-    fn drops(&self, record: &InPlaceRecord<'_, '_>, links_answer: bool) -> bool {
-        #[cfg(wz_interest_answer)]
-        {
-            self.answer.drops_interests(links_answer) && record.kind() == RecordKind::Interest
-        }
-        #[cfg(not(wz_interest_answer))]
-        {
-            let _ = (record, links_answer);
-            false
-        }
     }
 
     /// Let go of the queries of the face whose Finals its dispatch owes, the replies it staged sent
@@ -626,21 +609,14 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         self.group.is_some() && self.held.is_some()
     }
 
-    /// The end of a run of Pushes: at the end of the frame, or before the first record of it that
-    /// is not a Push (`within_frame`), which a test counts. A Push stages nothing for its face's peer and a callback sends what it
-    /// sends in its own call, so the run owes the face a settle (`Dispatch::settle`) only where the
-    /// application changed what the face's kept Interests reconcile with since the face last
-    /// settled (`CoopEngine::owe_settles`), which is read with no lock: a run that owes none takes
-    /// no lock after it, and the next put of another thread finds the session free of the read.
-    /// What a settle leaves to hand out is the read's to hand out, once after every face and group
-    /// it stepped (`CoopEngine::pump`), or the next record's of the frame.
-    fn drain_pushes(&mut self, within_frame: bool) {
-        if !core::mem::take(&mut *self.records.after_pushes) {
-            return;
-        }
-        // Counted under a take of the lock no count of the session's takes sees: the test's own.
-        #[cfg(all(test, feature = "std", feature = "queryable"))]
-        if within_frame {
+    /// The end of a run of Pushes, which the tests count: at the end of the frame, or before the
+    /// first record of it that is not a Push (`within_frame`), the count that tells a test that a
+    /// Push and the record after it came in one frame. A Push stages nothing for its face's peer and
+    /// a callback sends what it sends in its own call, so a run owes nothing at its end.
+    #[cfg(all(test, feature = "std", feature = "queryable"))]
+    fn end_push_run(&mut self, within_frame: bool) {
+        if core::mem::take(&mut *self.records.after_pushes) && within_frame {
+            // Counted under a take of the lock no count of the session's takes sees: the test's own.
             self.engine
                 .core
                 .lock()
@@ -648,37 +624,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 .session
                 .delivery
                 .counts
-                .count_drain_within_frame();
-        }
-        #[cfg(not(all(test, feature = "std", feature = "queryable")))]
-        let _ = within_frame;
-        #[cfg(wz_interest_future)]
-        if let Some(owed) = self.engine.settle_owed_since(*self.records.settled) {
-            let Some(mut held) = self.engine.live() else {
-                return;
-            };
-            held.0
-                .hand()
-                .settle(self.records.face, self.records.answer.sink());
-            *self.records.settled = owed;
-        }
-    }
-
-    /// Whether the run of Pushes this sink handed owes its face a settle (`Self::drain_pushes`),
-    /// read with no lock as the drain reads it.
-    #[cfg(feature = "threads")]
-    fn owes_settle(&self) -> bool {
-        #[cfg(wz_interest_future)]
-        {
-            *self.records.after_pushes
-                && self
-                    .engine
-                    .settle_owed_since(*self.records.settled)
-                    .is_some()
-        }
-        #[cfg(not(wz_interest_future))]
-        {
-            false
+                .count_run_ended_within_frame();
         }
     }
 
@@ -732,8 +678,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         if passed_over(&event) {
             return;
         }
-        // What the Pushes before this event put off is done before it, as it was after each.
-        self.drain_pushes(true);
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        self.end_push_run(true);
         let Some(mut held) = self.engine.live() else {
             return;
         };
@@ -753,10 +699,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     #[inline(always)]
     fn hand_record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
-        // What the Pushes before this record put off is done before it, as it was after each. A
-        // Push is one of the run and puts its own drain off.
+        // A Push is one of the run; any other record ends it.
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
         if kind != RecordKind::Push {
-            self.drain_pushes(true);
+            self.end_push_run(true);
         }
         #[cfg(test)]
         let before = self.engine.takes.core.load(Ordering::Relaxed);
@@ -783,8 +729,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
     /// session go before it calls what the record reached. What the record left the session owing
-    /// the program, which the caller hands out with the session free ([`AfterRecord`]): a Push's
-    /// run drains its own.
+    /// the program, which the caller hands out with the session free ([`AfterRecord`]).
     fn on_record(&mut self, kind: RecordKind, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         match kind {
             // A mesh's topology is the routing host's, which reads it beside the session.
@@ -792,12 +737,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // A group's member is answered from the session's tables whatever the face answers.
             #[cfg(feature = "group")]
             RecordKind::Interest if self.group.is_some() => return self.answer_member(record),
-            // A face that answers no peer's Interest stages nothing for it, the session not taken.
-            RecordKind::Interest
-                if self
-                    .records
-                    .drops(record, self.engine.answers_link_interests()) =>
-            {
+            // A link whose session answers no peer's Interest (a build without `interest-answer`,
+            // or the session's policy of that name off) drops it unread, the session not taken,
+            // as zenoh-pico's unicast session answers none.
+            RecordKind::Interest if !self.engine.answers_link_interests() => {
                 return AfterRecord::NOTHING
             }
             // A build without queryables drops a peer's Request unread, the session not taken:
@@ -811,6 +754,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
             // session reads either and the session is not taken.
             #[cfg(not(feature = "query"))]
             RecordKind::Response | RecordKind::ResponseFinal => return AfterRecord::NOTHING,
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             RecordKind::Push => *self.records.after_pushes = true,
             _ => {}
         }
@@ -820,9 +764,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         };
         let face = self.records.face;
         match kind {
-            // Handed to its subscribers one row at a time (`pinned`), none of it into the round;
-            // what its callbacks left to hand out is drained once for its run
-            // (`Self::drain_pushes`).
+            // Handed to its subscribers one row at a time (`pinned`), none of it into the round.
             RecordKind::Push => {
                 self.engine.hand_lent_push_held(held, face, record);
                 AfterRecord::NOTHING
@@ -838,9 +780,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 AfterRecord::NOTHING
             }
             // Read by the pending gets alone. The leg it ends is the session's own ask and stages
-            // nothing for the face's peer, so it owes no drain (`Dispatch::settle`); the get it
-            // ends is read off this hold and handed out once the hold is let go of, before the
-            // records that follow it.
+            // nothing for the face's peer; the get it ends is read off this hold and handed out
+            // once the hold is let go of, before the records that follow it.
             #[cfg(feature = "query")]
             RecordKind::ResponseFinal => {
                 held.0.hand().dispatch_reply(face, record);
@@ -859,13 +800,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
                 &self.records,
                 record,
             )),
-            // The Interest's own entry: answered from the session's tables, and the answers sent
-            // after it.
-            RecordKind::Interest => AfterRecord::watched(self.engine.dispatch_interest(
-                &mut held,
-                &self.records,
-                record,
-            )),
+            // The Interest's own arm: answered from the session's tables as it is read.
+            #[cfg(feature = "interest-answer")]
+            RecordKind::Interest => {
+                self.engine
+                    .answer_link_interest(&mut held, &self.records, record);
+                AfterRecord::NOTHING
+            }
+            // Returned before the session was taken.
+            #[cfg(not(feature = "interest-answer"))]
+            RecordKind::Interest => AfterRecord::NOTHING,
             // Returned before the session was taken.
             RecordKind::Oam => AfterRecord::NOTHING,
             #[cfg(not(feature = "queryable"))]
@@ -905,7 +849,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static> DirectSink<'a
         }
         self.engine
             .hand_lent_push_held(super::LiveCore::of(held), self.records.face, record);
-        *self.records.after_pushes = true;
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        {
+            *self.records.after_pushes = true;
+        }
     }
 
     /// A Request, under `held`: its query read under the session's lock and handed to each
@@ -1133,16 +1080,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
         !self.engine.closed.load(Ordering::Acquire)
     }
 
-    // A group's frame ends its run of Pushes as a link's does: its drains are made at its end,
-    // and the replies its session queued while another holder had the row's send place are sent.
+    // A group's frame ends as a link's does, and the replies its session queued while another
+    // holder had the row's send place are sent at its end.
     fn end_records(&mut self) {
-        // A frame whose end owes neither drain (no settle the program owed the face since it last
-        // settled, no reply a group's session queued while another holder had the row's send
-        // place) needs nothing the step's lock keeps out, and ends with it held: each drain takes
-        // the session itself where it is owed.
+        #[cfg(all(test, feature = "std", feature = "queryable"))]
+        self.end_push_run(false);
+        // A frame whose end owes no reply a group's session queued needs nothing the step's lock
+        // keeps out, and ends with it held.
         #[cfg(feature = "threads")]
-        if self.held.is_some() && !self.owes_replies() && !self.owes_settle() {
-            *self.records.after_pushes = false;
+        if self.held.is_some() && !self.owes_replies() {
             return;
         }
         #[cfg(all(feature = "group", feature = "threads", test))]
@@ -1154,7 +1100,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> EventSink for Dir
         }
         #[cfg(feature = "threads")]
         let held = self.let_go();
-        self.drain_pushes(false);
         #[cfg(feature = "group")]
         if let Some(group) = &self.group {
             self.engine.drain_group_replies(&group.notes);
@@ -8035,22 +7980,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         self.ended_gets(&held.0.session)
     }
 
-    /// [`Self::dispatch_records`] for one Interest of the face `records` reads, lent where its
-    /// frame lies: handed to the Interest's own entry under the hold `held`
-    /// (`Dispatch::dispatch_interest_record`).
-    #[inline(always)]
-    fn dispatch_interest<X: RecordActions>(
+    /// A linked peer's Interest of the face `records` reads, lent where its frame lies, answered
+    /// under the hold `held` through the face's actions (`Dispatch::answer_link_interest`): its
+    /// FUTURE half kept where the face's peer is a client of a session that asks its faces
+    /// (`EngineHalf::asks_faces`).
+    #[cfg(feature = "interest-answer")]
+    #[inline(never)]
+    fn answer_link_interest<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C>,
         records: &RecordsLent<'_, X>,
         record: &InPlaceRecord<'_, '_>,
-    ) -> bool {
+    ) {
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Interest as usize].fetch_add(1, Ordering::Relaxed);
-        records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
-            hand.dispatch_interest_record(face, record);
-        });
-        self.ended_gets(&held.0.session)
+        let keeps = held.0.engine.asks_faces() && records.answer.peer_is_client();
+        held.0
+            .hand()
+            .answer_link_interest(records.face, record, records.answer.sink(), keeps);
     }
 
     /// What a look at the life of `face` reads at `now_us` (`DirectFace::next_input`); where a

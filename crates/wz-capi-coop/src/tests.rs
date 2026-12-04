@@ -312,6 +312,17 @@ enum Command {
         wz_session_core::wire_id::ExprId,
         wz_session_core::interest_build::InterestKinds,
     ),
+    /// Ask the session, as Interest `.0`, for its declarations as `.1` asks, on the key `.2`
+    /// named whole.
+    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    Ask(
+        u64,
+        wz_session_core::session_actions::InterestAsk,
+        &'static str,
+    ),
+    /// End Interest `.0`, which the stand-in asked.
+    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    EndInterest(u64),
     /// Hold the cache of that advanced publisher: a queryable on its `@adv` key that answers as
     /// the publisher's own cache does, out of the samples with the sequence numbers `.0`, each
     /// carrying its number as its payload. The selectors it is asked are recorded.
@@ -354,6 +365,11 @@ struct Seen {
     /// The Interest each declaration Final names, in the order they arrived.
     #[cfg(wz_initial_final)]
     interest_finals: Vec<u64>,
+    /// Each subscriber declaration the router was told: the Interest it answers (`None` for none),
+    /// its id and its key where the declaration names it whole, in the order they arrived
+    /// (`tests::link_interest` reads it).
+    #[cfg(all(feature = "listen", feature = "interest-answer"))]
+    subscribers_told: Vec<(Option<u64>, u64, Option<String>)>,
     /// The Interest each queryable declaration that answers one names, with whether it says the
     /// queryable is complete, in the order they arrived (`tests::link_interest` reads it).
     #[cfg(all(feature = "listen", feature = "interest-answer", feature = "queryable"))]
@@ -834,6 +850,19 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
+                                #[cfg(all(feature = "listen", feature = "interest-answer"))]
+                                {
+                                    let (mapping, rest, _) =
+                                        wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                            &subscriber.keyexpr.body,
+                                        );
+                                    let whole = rest.filter(|_| mapping == 0).map(str::to_owned);
+                                    seen.subscribers_told.push((
+                                        declare.interest_id,
+                                        subscriber.id,
+                                        whole,
+                                    ));
+                                }
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
@@ -1050,6 +1079,14 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     key,
                     None,
                 );
+            }
+            #[cfg(all(feature = "listen", feature = "interest-answer"))]
+            Command::Ask(id, ask, key) => {
+                let _ = self.actions.send_interest_kinds(id, ask, 0, Some(key));
+            }
+            #[cfg(all(feature = "listen", feature = "interest-answer"))]
+            Command::EndInterest(id) => {
+                self.actions.send_interest_final(id);
             }
             #[cfg(feature = "liveliness-get")]
             Command::MuteInterests => {
@@ -1763,11 +1800,10 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
     });
 }
 
-/// A session open to `router` whose links answer their peers' Interests (the `interest-answer`
-/// policy on, which upstream leaves off, and nothing else selected).
+/// A session open under `config` whose links answer their peers' Interests (the
+/// `interest-answer` policy on, which upstream leaves off, and nothing else selected).
 #[cfg(feature = "interest-answer")]
-fn open_answering(router: &Router) -> EngineHold<Engine> {
-    let config = config(router);
+fn open_answering(config: CoopConfig) -> EngineHold<Engine> {
     let mut policy = crate::engine::resolve_policy(&config);
     policy
         .select_interest_answer(wz_session_core::policy::InterestAnswer::On)
@@ -1782,20 +1818,24 @@ fn open_answering(router: &Router) -> EngineHold<Engine> {
     .expect("the session opens")
 }
 
-/// A subscriber the program declares after a peer asked for the session's subscribers, current and
-/// future, is told to that peer in answer to its Interest by the declaration itself, under the
-/// `interest-answer` policy on, which keeps what a link is asked with `interest-future` left
-/// off: the session is not stepped after it, so no record, keep-alive or lease check of the
-/// link's can stage the answer. The CONTROL is the declaration itself, which reaches the peer
-/// unstepped too, so what the session sends outside a step is seen. Turned red by an answer staged
-/// only by the next event of the link's session, by a link that drops the Interest under the
-/// policy on, or by a session whose links answer and keep nothing of what they are asked.
+/// A subscriber a peer's session declares after a client asked it for its subscribers, current and
+/// future, is told to that client by the declaration itself, with no Interest's id, as a FUTURE
+/// Interest is answered, under the `interest-answer` policy on: the client's face is told only
+/// what the Interest it keeps asks for, and the session is not stepped after the declaration, so
+/// nothing but the declaration's own fan-out tells it. The CONTROL is the Interest's `DeclareFinal`
+/// with no subscriber before it, the session holding none. Turned red by a link that drops the
+/// Interest under the policy on, by a client's face that keeps nothing of what it is asked (then
+/// told nothing of the subscriber), or by a FUTURE declaration stamped with the Interest's id.
 #[cfg(feature = "interest-answer")]
 #[test]
 fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration() {
     const INTEREST: u64 = 41;
-    let router = Router::start(CatchAll::None);
-    let engine = open_answering(&router);
+    let router =
+        Router::start_announcing(router_port(), ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let engine = open_answering(CoopConfig {
+        whatami: WhatAmI::Peer,
+        ..config(&router)
+    });
     router.send(Command::AskSubscribers(INTEREST, "demo/**"));
     until(&engine, "the session to answer the Interest", || {
         router.seen(|s| s.interest_finals.contains(&INTEREST))
@@ -1827,12 +1867,13 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             std::thread::sleep(Duration::from_millis(2));
         }
     };
-    unstepped("CONTROL: the declaration", &|s| {
+    unstepped("the declaration the Interest asks for", &|s| {
         s.subscribers.len() > declared_before
     });
-    unstepped("the answer to the Interest", &|s| {
-        s.subscriber_answers.contains(&INTEREST)
-    });
+    assert!(
+        !router.seen(|s| s.subscriber_answers.contains(&INTEREST)),
+        "a FUTURE declaration is told with no Interest's id"
+    );
 }
 
 /// The engine's halves of the answer to a peer's Interest are compiled where the session core's
@@ -1869,9 +1910,8 @@ fn the_engines_answer_is_compiled_where_the_session_core_answers() {
 /// peer as a declaration and not as an answer. The CONTROL is that declaration. It runs where the
 /// session listens, joins groups or its core answers, which another crate of the graph turns on:
 /// there the link drops the Interest unread where the core answers (`lent_interest`) and has no
-/// answer where it does not. Turned red by the core's answer reaching a link that answers none
-/// (`RecordActions::drops_interests` false for a link, the policy not read, or the drop taken
-/// out of the link's dispatch).
+/// answer where it does not. Turned red by an answer reaching a link that answers none (the
+/// policy not read, or the drop taken out of the link's dispatch, `DirectSink::on_record`).
 #[cfg(wz_initial_final)]
 #[test]
 fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {

@@ -1989,13 +1989,6 @@ pub struct CoopEngine<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> 
     /// The queries waiting for their callbacks and the Finals held for them (`query`).
     #[cfg(feature = "queryable")]
     plane: PlacedRef<QueryPlane>,
-    /// How often the application changed what the faces' kept Interests reconcile with (a
-    /// subscriber declared or undeclared), moved under the session's lock and read without it: a
-    /// read settles a face after a run of Pushes only where it moved since the face last settled
-    /// (`direct::FaceRecords::settled`), so a run whose callbacks changed nothing of the kind takes
-    /// no lock after it.
-    #[cfg(wz_interest_future)]
-    settle_owed: core::sync::atomic::AtomicU32,
     /// What the session's watchers of its faces are owed, and who they are (`connectivity`).
     #[cfg(feature = "connectivity")]
     faces: PlacedRef<FacePlane>,
@@ -4559,6 +4552,8 @@ fn retraction_of<K: KeyBacking>(
         names: facts.and_then(Retracting::names),
         #[cfg(feature = "group")]
         groups: facts.map(group::Gone::of),
+        #[cfg(feature = "interest-answer")]
+        key: facts.map(Retracting::key),
     })
 }
 
@@ -7188,9 +7183,8 @@ impl<Rec: 'static> LinkMaking<'_, Rec> {
             plane: unsafe { self.session.plane.share() },
             #[cfg(feature = "queryable")]
             generation: self.session.plane.next_generation(),
+            #[cfg(all(test, feature = "std", feature = "queryable"))]
             after_pushes: false,
-            #[cfg(wz_interest_future)]
-            settled: 0,
         };
         (dispatch, LinkSession { actions })
     }
@@ -7662,64 +7656,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> Core<L, C> {
                 }
                 false
             }
-        }
-    }
-
-    /// Send each face's peer what the application's declaration or undeclaration of a subscriber
-    /// owes its Interests ([`Dispatch::settle`]) now: the reconcile that stages it otherwise runs
-    /// at the next event of the link's session, a record or a keep-alive, up to a keep-alive
-    /// interval later, and not at all while the program does not step the session.
-    ///
-    /// `legs` is what the caller holds of the faces and the groups' rows, through which each is
-    /// settled: a face whose place the caller holds through its wire, any other by a try of its
-    /// place.
-    #[cfg(wz_interest_answer)]
-    fn settle_faces(&mut self, legs: &mut Legs<'_, C, L>) {
-        // A build that does not answer its links' Interests dropped each unread
-        // (`lent_interest`), so no link holds one to settle; nor does a link of a build that
-        // answers under the session's policy off.
-        // A group's member is answered once, from the tables, and kept nothing of: what is
-        // declared later reaches the group as every declaration does (`Core::tell_groups`).
-        #[cfg(feature = "interest-answer")]
-        self.settle_links(legs);
-        #[cfg(not(feature = "interest-answer"))]
-        let _ = legs;
-    }
-
-    /// The links' part of [`Self::settle_faces`]: out of line, so a build that answers no link's
-    /// Interest is seen by its symbols to link none of it.
-    #[cfg(all(wz_interest_answer, feature = "interest-answer"))]
-    #[inline(never)]
-    fn settle_links(&mut self, legs: &Legs<'_, C, L>) {
-        for at in 0..self.session.faces.places() {
-            // The face's link, read off its record while its row, a field of the same place, is
-            // written: the place borrowed once, its fields apart.
-            let Some(place) = self.session.faces.place_mut(at) else {
-                continue;
-            };
-            if place.row.life.phase() != wz_session_core::link_life::LinkPhase::Up {
-                continue;
-            }
-            let Some(wire) = place.face.link.wire() else {
-                continue;
-            };
-            let app: &mut App = &mut self.session.app;
-            let delivery: &mut RoundDelivery = &mut self.session.delivery;
-            let carried = OnThisThread((&mut **place.row, app, delivery));
-            let settle = move |actions: &LinkActions<C, SinkOf<L>>| {
-                let (set, app, delivery) = carried.get();
-                registry::settle_set(app, delivery, set, actions);
-            };
-            // The face whose place the caller holds is settled through the wire it holds; a
-            // decision that writes a plan holds no face's.
-            if let Some(held) = legs.tx().held_wire(wire).filter(|_| legs.sends_now()) {
-                if let Some(link) = held {
-                    settle(&link.actions);
-                }
-                continue;
-            }
-            // A link another holder has now is settled at its next event.
-            let _ = wire.try_session(move |session| settle(&session.actions));
         }
     }
 
@@ -10584,8 +10520,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
-            #[cfg(wz_interest_future)]
-            addr_of_mut!((*at).settle_owed).write(core::sync::atomic::AtomicU32::new(0));
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*at).faces).write(faces);
             #[cfg(any(
@@ -10695,8 +10629,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                     reassembly_drops: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
-                #[cfg(wz_interest_future)]
-                    settle_owed: _,
                 #[cfg(feature = "connectivity")]
                     faces: _,
                 #[cfg(any(
@@ -11434,24 +11366,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
         tables(&self.core.lock().0.session.app).owes_ended_get()
     }
 
-    /// How often the session's links drained a run of Pushes before a later record of its own
-    /// frame: what tells a test that a Push and the record after it came in one frame.
+    /// How often the session's links ended a run of Pushes by a later record of its own frame:
+    /// what tells a test that a Push and the record after it came in one frame.
     #[cfg(all(test, feature = "std", feature = "queryable"))]
-    pub(crate) fn drains_within_frames(&self) -> usize {
+    pub(crate) fn runs_ended_within_frames(&self) -> usize {
         self.core
             .lock()
             .0
             .session
             .delivery
             .counts
-            .drains_within_frames()
-    }
-
-    /// How often what a face's peer is owed was settled outside the dispatch of a record
-    /// (`Dispatch::settle`): what a test of what a reply owes counts.
-    #[cfg(all(test, feature = "std", feature = "query"))]
-    pub(crate) fn settles(&self) -> usize {
-        self.core.lock().0.session.delivery.counts.settles()
+            .runs_ended_within_frames()
     }
 
     /// Whether the peer of every established link has been told every declaration the session
@@ -11466,27 +11391,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
                 .faces()
                 .all(|face| face.replay.finished())
         })
-    }
-
-    /// What the application did changed what each face's kept Interests reconcile with: every
-    /// face's next run of Pushes settles it (`direct::DirectSink::drain_pushes`), the face whose
-    /// link a read holds now among them, which the change could not settle at once
-    /// (`Core::settle_faces`). Called under the session's lock, which orders its load and store
-    /// against every other call of it.
-    #[cfg(wz_interest_future)]
-    fn owe_settles(&self) {
-        let owed = self.settle_owed.load(Ordering::Relaxed);
-        self.settle_owed
-            .store(owed.wrapping_add(1), Ordering::Release);
-    }
-
-    /// The count [`Self::owe_settles`] moves, where it moved from `settled`, a face's count at its
-    /// last settle; `None` where it did not, nothing having been owed since. Read without the
-    /// session's lock: a change made after the read is owed to the face's next run.
-    #[cfg(wz_interest_future)]
-    fn settle_owed_since(&self, settled: u32) -> Option<u32> {
-        let owed = self.settle_owed.load(Ordering::Acquire);
-        (owed != settled).then_some(owed)
     }
 
     /// Whether a link of the session answers its peer's Interest: in a build with this crate's
@@ -14347,15 +14251,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
                 core.ask_liveliness_subscriber(handle, legs);
             }
-            // What a subscriber owes the Interests the peers asked goes now, after the
-            // declaration itself.
-            #[cfg(wz_interest_answer)]
-            if row.table == DeclaredTable::Subscribers {
-                core.settle_faces(legs);
-                // A face whose link a read holds now is settled by that read's next run.
-                #[cfg(wz_interest_future)]
-                self.owe_settles();
-            }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
             if self.counted_locally(row.table) {
@@ -14460,15 +14355,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> CoopEngine<L, C> 
             let removed = core.remove_row(row, true, legs);
             // A row that stood in no slot changed nothing more.
             if removed.is_some() {
-                // An aggregate answer a subscriber alone stood for is retracted now, as it
-                // was declared.
-                #[cfg(wz_interest_answer)]
-                if row.table == DeclaredTable::Subscribers {
-                    core.settle_faces(legs);
-                    // A face whose link a read holds now is settled by that read's next run.
-                    #[cfg(wz_interest_future)]
-                    self.owe_settles();
-                }
                 // A listener that counted it may now match no more.
                 if self.counted_locally(row.table) {
                     matched = self.read_matching(core);
