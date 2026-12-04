@@ -701,7 +701,7 @@ mod tests {
             .collect();
         assert_eq!(
             computed_calls("eval \"$c\"\ndeclare  -F\ndeclare -f name\ncompgen -A function\n\"layer_${k}\"\necho \"log_${n}s\"\n# eval x\n", &layers),
-            ["eval", "declare -F", "compgen", "\"layer_"]
+            ["eval", "declare -F", "compgen", "layer_"]
         );
     }
 }

@@ -61,12 +61,33 @@ const PREFIXES: [&str; 8] = ["r", "u", "b", "f", "br", "rb", "fr", "rf"];
 
 type R<T> = Result<T, String>;
 
+/// XID_Start, approximated by the Alphabetic property std knows: a format character such as a
+/// BOM is no letter, and CPython refuses it.
 fn is_id_start(c: char) -> bool {
-    c == '_' || c.is_ascii_alphabetic() || (!c.is_ascii() && !crate::py::is_space(c))
+    c == '_' || c.is_ascii_alphabetic() || (!c.is_ascii() && c.is_alphabetic())
 }
 
+/// XID_Continue, approximated: letters and numbers, the combining marks of the blocks that hold
+/// only marks, and the connector punctuation.
 fn is_id_continue(c: char) -> bool {
-    is_id_start(c) || c.is_ascii_digit()
+    is_id_start(c)
+        || c.is_ascii_digit()
+        || (!c.is_ascii() && c.is_alphanumeric())
+        || matches!(
+            c,
+            '\u{300}'..='\u{36f}'
+                | '\u{1ab0}'..='\u{1aff}'
+                | '\u{1dc0}'..='\u{1dff}'
+                | '\u{20d0}'..='\u{20ff}'
+                | '\u{fe20}'..='\u{fe2f}'
+                | '\u{203f}'
+                | '\u{2040}'
+                | '\u{2054}'
+                | '\u{fe33}'
+                | '\u{fe34}'
+                | '\u{fe4d}'..='\u{fe4f}'
+                | '\u{ff3f}'
+        )
 }
 
 fn is_prefix(name: &str) -> bool {
