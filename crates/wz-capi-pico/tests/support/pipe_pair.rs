@@ -262,6 +262,10 @@ pub(crate) struct Pipe {
     /// Whether a dial is refused, as an endpoint nothing listens on refuses it: what keeps a
     /// session whose link a test let end from dialling it again at once.
     refusing: AtomicBool,
+    /// Whether every send is taken and carried nowhere, as a link whose peer went silent: what
+    /// lets a test have each side's lease of the other expire, which a side that still heard the
+    /// other's keepalive would not.
+    muted: AtomicBool,
     /// The transports whose drop has run.
     drops: AtomicUsize,
 }
@@ -318,6 +322,11 @@ impl Pipe {
     /// Refuse every dial from now on when `refuse`, or answer them again.
     pub(crate) fn refuse_dials(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::SeqCst);
+    }
+
+    /// Carry no send from now on when `mute`, each taken whole, or carry them again.
+    pub(crate) fn mute(&self, mute: bool) {
+        self.muted.store(mute, Ordering::SeqCst);
     }
 
     /// Whether the two ends are paired: no side has closed its end since the last dial.
@@ -413,6 +422,10 @@ unsafe extern "C" fn on_send(
     let peer = pipe.ends[side.other().index()].load(Ordering::SeqCst);
     if peer == 0 {
         return ZEXT_LINK_CLOSED;
+    }
+    if pipe.muted.load(Ordering::SeqCst) {
+        *written = len;
+        return ZEXT_LINK_OK;
     }
     // Registered before the bytes are handed over, so a drain that follows a full refusal at
     // once finds the sender waiting.

@@ -4712,30 +4712,20 @@ const EXPIRY_TAIL: Duration = Duration::from_millis(10);
     feature = "link-facts"
 ))]
 impl TimeBasePair {
-    /// One round of the `lease-expiry-close` family: the program's time moves past the lease, so
-    /// each session finds its peer's lease expired, tells the peer with a Close and lets the link
-    /// go; the round ends once neither session holds a link. The dial the dialler makes at once is
-    /// refused, so the round holds the end of the link alone. Standing the link up again for the
-    /// next round is not counted: the pipe answers dials again, the time moves on to the redial,
-    /// and a put and a get cross the new link.
+    /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
+    /// time moves past the lease, so each session finds its peer's lease expired, writes the peer a
+    /// Close and lets the link go; the round ends once neither session holds a link. Carried, a
+    /// side's keepalive could reach the other before its lease is read, and neither would expire.
+    /// The dial the dialler makes at once is refused, so the round holds the end of the link
+    /// alone. Standing the link up again for the next round is not counted: the pipe carries and
+    /// answers dials again, the time moves on to the redial, and a put and a get cross the new
+    /// link.
     unsafe fn expire_and_redial(&self) {
         let pipe = &self.pair.pipe;
+        pipe.mute(true);
         pipe.refuse_dials(true);
         self.advance_by(LEASE_PASSED_NS);
-        let ended_now = || !pipe.paired() && self.links_up() == (0, 0);
-        let mut said_again = 0u32;
-        let started = std::time::Instant::now();
-        while !ended_now() && started.elapsed() < WAIT_BOUND {
-            std::thread::sleep(Duration::from_millis(100));
-            if !ended_now() {
-                said_again += 1;
-                self.advance_by(0);
-            }
-        }
-        if said_again > 0 {
-            eprintln!("no-heap-note: the expiry needed the word said {said_again} more times");
-        }
-        let ended = ended_now();
+        let ended = wait_for(WAIT_BOUND, || !pipe.paired() && self.links_up() == (0, 0));
         assert!(
             ended,
             "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
@@ -4746,6 +4736,7 @@ impl TimeBasePair {
         );
         std::thread::sleep(EXPIRY_TAIL);
         uncounted(|| {
+            pipe.mute(false);
             pipe.refuse_dials(false);
             self.advance_by(REDIAL_PASSED_NS);
             self.pair.converge();
