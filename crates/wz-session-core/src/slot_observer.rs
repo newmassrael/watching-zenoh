@@ -4824,15 +4824,42 @@ mod placed_tests {
     fn a_region_observer_lends_each_watcher_pair_rows_of_its_own() {
         use core::ptr::{addr_of, addr_of_mut};
 
+        /// A watcher of declarations and undeclarations that does nothing.
+        struct Watch;
+
+        impl DeclSink for Watch {
+            fn on_declared(&mut self, _decl: &dyn crate::decl_sink::DeclView) {}
+        }
+
+        impl UndeclSink for Watch {
+            fn on_undeclared(&mut self, _id: u64) {}
+        }
+
+        /// [`TableSinks`] whose watchers are [`Watch`]es.
+        struct WatchSinks;
+
+        impl ObserverSinks for WatchSinks {
+            type Subscriber = BoxedSink;
+            type SubscriberId = crate::session_tables::SubscriberHandle;
+            type QueryableId = crate::session_tables::QueryableHandle;
+            type LivelinessSubscriberId = crate::session_tables::LivelinessSubscriberHandle;
+            type Delivery = ();
+            type Tables<P: Storage> = SessionTables<BoxedRows, P>;
+            type Queryable = NoSink;
+            type LivelinessSubscriber = NoSink;
+            type Declared = Watch;
+            type Undeclared = Watch;
+        }
+
         /// An observer and its rows, as a region lays them out.
         #[repr(C)]
         struct Observed {
-            observer: SlotObserverOf<TableSinks, Region>,
-            rows: ObserverRegionRows<TableSinks>,
+            observer: SlotObserverOf<WatchSinks, Region>,
+            rows: ObserverRegionRows<WatchSinks>,
         }
         fn zero_empty<T: crate::bounded::ZeroEmpty>() {}
-        zero_empty::<SlotObserverOf<TableSinks, Region>>();
-        zero_empty::<ObserverRegionRows<TableSinks>>();
+        zero_empty::<SlotObserverOf<WatchSinks, Region>>();
+        zero_empty::<ObserverRegionRows<WatchSinks>>();
 
         let layout = std::alloc::Layout::new::<Observed>();
         // SAFETY: the layout is of a type of some bytes.
@@ -4851,29 +4878,29 @@ mod placed_tests {
         // undeclaration observer taken out before it moves the count by one.
         let subscribers = observer
             .remote_subscribers
-            .on_subscriber_declared_sink(NoSink)
+            .on_subscriber_declared_sink(Watch)
             .expect("within the rows");
         let id = observer
             .remote_queryables
-            .on_queryable_undeclared_sink(NoSink)
+            .on_queryable_undeclared_sink(Watch)
             .expect("within the rows");
         assert!(observer
             .remote_queryables
             .remove_queryable_undeclared_sink(id));
         let queryables = observer
             .remote_queryables
-            .on_queryable_declared_sink(NoSink)
+            .on_queryable_declared_sink(Watch)
             .expect("within the rows");
         for _ in 0..2 {
             let id = observer
                 .liveliness
-                .on_token_undeclared_sink(NoSink)
+                .on_token_undeclared_sink(Watch)
                 .expect("within the rows");
             assert!(observer.liveliness.remove_token_undeclared_sink(id));
         }
         let tokens = observer
             .liveliness
-            .on_token_declared_sink(NoSink)
+            .on_token_declared_sink(Watch)
             .expect("within the rows");
         assert_eq!((subscribers, queryables, tokens), (0, 1, 2));
         // SAFETY: the first declaration observer's row of each pair holds its observer, read
