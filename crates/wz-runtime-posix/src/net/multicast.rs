@@ -114,61 +114,6 @@ impl OwnSourceFilter {
     }
 }
 
-/// The first interface that is up, can multicast, is not a loopback and holds an address of
-/// `group`'s family, named as a group of that family names one: by its IPv4 address, or by its
-/// index for an IPv6 group. None when there is no such interface. It is the interface to give a
-/// multicast join when routing has no answer for the group (a board with one subnet route and no
-/// default route, where joining on "the interface routing picks" fails with `ENODEV`), as upstream
-/// zenoh takes the first non-loopback multicast interface of the group's family
-/// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @
-/// `get_unicast_addresses_of_multicast_interfaces()`). The C library's `getifaddrs` is what lists
-/// them, on every OS this crate is built for; it takes a list from the C library's own heap and
-/// gives it back before returning, and the program's own allocator, which it has none of, is not
-/// asked.
-pub fn multicast_interface(group: &SocketAddr) -> Option<GroupInterface> {
-    let mut list: *mut libc::ifaddrs = core::ptr::null_mut();
-    // SAFETY: `list` is a live pointer the call fills; it is freed below whenever the call succeeds.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return None;
-    }
-    let wanted = (libc::IFF_UP | libc::IFF_MULTICAST) as u32;
-    let mut found = None;
-    let mut at = list;
-    while !at.is_null() {
-        // SAFETY: `at` is an entry of the list `getifaddrs` returned, live until `freeifaddrs`.
-        let entry = unsafe { &*at };
-        let flags = entry.ifa_flags as u32;
-        if flags & wanted == wanted
-            && flags & (libc::IFF_LOOPBACK as u32) == 0
-            && !entry.ifa_addr.is_null()
-        {
-            // SAFETY: a non-null `ifa_addr` points at a socket address whose family field is valid.
-            let family = unsafe { (*entry.ifa_addr).sa_family } as c_int;
-            if family == libc::AF_INET && group.is_ipv4() {
-                // SAFETY: an `AF_INET` address is a `sockaddr_in`.
-                let sin = unsafe { &*(entry.ifa_addr as *const libc::sockaddr_in) };
-                let address = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
-                if !address.is_unspecified() {
-                    found = Some(GroupInterface::V4(address));
-                    break;
-                }
-            } else if family == libc::AF_INET6 && group.is_ipv6() && !entry.ifa_name.is_null() {
-                // SAFETY: a non-null `ifa_name` is the interface's NUL-terminated name, live until
-                // `freeifaddrs`.
-                let index = unsafe { libc::if_nametoindex(entry.ifa_name) };
-                if index != 0 {
-                    found = Some(GroupInterface::Index(index));
-                    break;
-                }
-            }
-        }
-        at = entry.ifa_next;
-    }
-    // SAFETY: `list` is the list `getifaddrs` returned, freed once.
-    unsafe { libc::freeifaddrs(list) };
-    found
-}
-
 /// Whether `address` is an IPv6 unicast link-local address (`fe80::/10`), which names an
 /// interface only with its zone.
 pub(super) fn unicast_link_local(address: &Ipv6Addr) -> bool {
@@ -177,7 +122,7 @@ pub(super) fn unicast_link_local(address: &Ipv6Addr) -> bool {
 }
 
 /// The index of the interface that holds `address`, an IPv6 address read back without its zone:
-/// `None` when no interface holds it. Listed by `getifaddrs`, as [`multicast_interface`] lists
+/// `None` when no interface holds it. Listed by `getifaddrs`, as the interface walk lists
 /// them.
 fn zone_of(address: Ipv6Addr) -> Option<u32> {
     let mut list: *mut libc::ifaddrs = core::ptr::null_mut();
@@ -337,7 +282,6 @@ impl PosixUdpSocket {
 
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, as the socket's family names it.
-    #[cfg(feature = "host-multicast")]
     pub(crate) fn set_multicast_loopback(&self, on: bool) -> Result<(), PosixNetError> {
         let (level, name) = match self.local {
             SocketAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP),
