@@ -22,13 +22,12 @@ use core::ops::Deref;
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::session_drive::{Locator, PumpSlots, SessionDriveConfig};
 use wz_runtime_coop::session_runtime::SessionHandle;
-use wz_runtime_coop::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
+use wz_runtime_coop::{ClockSource, CoopLocalSet};
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::driver_loop::EventSink;
 use wz_session_core::entropy::EntropySource;
 use wz_session_core::session_init_params::SessionInitParams;
-use wz_session_core::session_slot::SessionSlots;
-use wz_session_mcu::slot_host::SessionHost as StackHost;
+use wz_session_mcu::slot_host::{SessionHost as StackHost, SessionTable};
 
 pub use wz_session_mcu::slot_host::{DialRefused, OpenRefused, OpenedSession};
 
@@ -117,13 +116,7 @@ where
     /// frame buffers.
     pub fn new(
         local: CoopLocalSet<C>,
-        sessions: &'static SessionSlots<
-            CoopRuntime<C, LwipBody<L>>,
-            CoopTime<C>,
-            LwipBody<L>,
-            E,
-            S,
-        >,
+        sessions: &'static SessionTable<C, LwipIpStack<L>, E, S>,
         pumps: &'static PumpSlots<C, LwipPump<L>, P, LwipBody<L>>,
         stack: LwipIpStack<L>,
     ) -> Self {
