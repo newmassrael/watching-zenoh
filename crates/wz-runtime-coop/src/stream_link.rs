@@ -987,6 +987,7 @@ mod tx_half {
 
         /// Whether the store has the memory for a slot now, as far as a pool goes
         /// ([`TxLender::claimable`]).
+        #[cfg(feature = "session-unicast-accept")]
         pub(super) fn claimable(&self) -> bool {
             self.hold().lender().claimable()
         }
