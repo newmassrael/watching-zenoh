@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land the Windows size budget lane. Each feature cell over its budget was rewritten to one body: a door declares every entity on a set through one door body and reads its options and admits its set once; a policy keeps its names in one text per row and a profile is the set its statements state; the time base wakes through one loop; device requirements are written after one opening and read one endpoint at a time; a JSON string's escapes come from one table; and an open walks its configuration once. Each cell's reading is recorded beside its acceptance in docs/win-budget. Two coop tests that no lane compiled now read a query's parameters as a field and make a cookie by its default.
+'''
+changes = '''
+- door, link-sets: one door body declares and admits a set
+- session-core, time-base, facilities: one body per cell
+- docs/win-budget: each cell read and accepted on its final form
+'''
+verification = '''
+On the lane merged onto main, the five crates it changes checked clean one by one with all targets, and capi-coop checked in the advanced, ticker, query and liveliness form the two tests need. Every other lane, the size readings included, runs once after the landing.
+'''
+carry = '''
+None.
+'''

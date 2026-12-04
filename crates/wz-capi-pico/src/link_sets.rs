@@ -27,7 +27,7 @@
 //! block of four words, full on a 32-bit target: each put and delete of it that states no set of its
 //! own goes by that set.
 
-use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError, LINK_SLOTS};
+use wz_session_core::link_restriction::{LinkRestriction, LinkRestrictionError};
 
 use crate::abi::z_loaned_keyexpr_t;
 #[cfg(feature = "keyexpr-on-links")]
@@ -80,9 +80,7 @@ pub unsafe extern "C" fn zext_link_set_from_slots(
 
 /// The set a value names, `Z_EINVAL` for one that names no slot.
 pub(crate) fn restriction_of(links: &zext_link_set_t) -> Result<LinkRestriction, ZResult> {
-    let mask = links.slots;
-    LinkRestriction::only((0..LINK_SLOTS).filter(|slot| mask & (1u64 << *slot) != 0))
-        .map_err(refusal)
+    LinkRestriction::of_mask(links.slots).map_err(refusal)
 }
 
 /// The code a refused set answers.
@@ -99,6 +97,8 @@ fn refusal(refused: LinkRestrictionError) -> ZResult {
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session.
+// One body every door calls, so a door is this call and its body's, not a copy of the checks.
+#[inline(never)]
 pub(crate) unsafe fn links_on(zs: *const z_loaned_session_t, links: zext_link_set_t) -> DoorLinks {
     if links.slots == 0 {
         return DoorLinks::NONE;
@@ -131,6 +131,8 @@ pub(crate) trait DeclareOptions: SizedIn + Default {
 ///
 /// # Safety
 /// `zs` must be null or a live loaned session, and `ext` null or options of their `struct_size`.
+// Out of line: the options share one layout, so their bodies are one and a door only calls it.
+#[inline(never)]
 unsafe fn stated_on<T: DeclareOptions>(zs: *const z_loaned_session_t, ext: *const T) -> DoorLinks {
     if ext.is_null() {
         return DoorLinks::NONE;
@@ -645,7 +647,17 @@ pub unsafe extern "C" fn zext_declare_querier(
     ext: *const zext_querier_options_t,
 ) -> ZResult {
     // SAFETY: the caller's.
-    unsafe { crate::querier::declare_querier_on(zs, querier, keyexpr, options, stated_on(zs, ext)) }
+    unsafe {
+        crate::door::declare_on(
+            &crate::querier::QUERIER,
+            zs,
+            querier.cast(),
+            keyexpr,
+            core::ptr::null_mut(),
+            options.cast_const().cast(),
+            stated_on(zs, ext),
+        )
+    }
 }
 
 #[cfg(test)]
