@@ -3245,8 +3245,8 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
             findings = pwp.verify_findings(top)
             if findings:
                 raise Refused(f"{archive.name} does not match its manifest: {'; '.join(findings)}")
-            return (json.loads((top / pwp.MANIFEST).read_text(encoding="utf-8")),
-                    json.loads((top / pwp.STATEMENT).read_text(encoding="utf-8")), top.name)
+            manifest = json.loads((top / pwp.MANIFEST).read_text(encoding="utf-8"))
+            return manifest, pwp.package_statement(top, manifest), top.name
 
     try:
         manifest, statement, name = opened(package)
