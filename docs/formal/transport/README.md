@@ -17,6 +17,7 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 | `TransportSeam.tla`, `TransportSeam.cfg` | The contract module of `transport_seam` (`sce-codegen contract-module`), with the configuration `--config` writes and its integers raised to 0..7. |
 | `SessionSeam.tla`, `SessionSeam.cfg` | The contract module of `session_seam` and the configuration `--config` writes. |
 | `models.json` | The manifest (`"v": 1`). |
+| `seams.json` | The seams manifest (`sce-formal-seams.v1`): the Rust body of each seam, the limit it is built with, and the changes of it the proof must refuse. |
 
 Each is written from the work tree's root with the document's path relative to it, so no path of a
 machine enters a module.
@@ -80,6 +81,38 @@ What is carried, and why:
 - **Settled arrival.** Assumed, not discharged: it is how the drive loop runs a row, one event per
   call, and the chart's timers are judged under it.
 
+## The bodies of the two seams
+
+`crates/wz-session-core/src/seams/` holds the body of each seam over the interface SCE generates
+from its document: `TransportRowBody` (`transport_body.rs`, the link a row holds) and
+`SessionRowBody` (`session_body.rs`, what the session keeps of the row). Each holds only the
+seam's abstract state and reaches everything else through its world, so the locks, the lanes and
+the runtime are the world's adapter, written when the runtime switches to the machine; nothing calls
+a body yet. The generated units beside them are `sce-codegen generate -l rust --with-imports` of
+each document (the transport's with `--limit frame_max=2048`, the limit `seams.json` declares),
+formatted by rustfmt; the judge holds each to its document by its source-hash.
+
+`sce-codegen formal seams --manifest docs/formal/transport/seams.json` reads each body against the
+completeness condition (SCE ADR 0170 D5), proves its init and each operation against the seam's
+contracts with Kani, and requires each declared change to be refused:
+
+| Body | The change that must be refused | What it breaks |
+|---|---|---|
+| `TransportRowBody` | `send_init_ack_with_cookie` encodes INIT without the A flag | an InitAck read as an InitSyn |
+| `TransportRowBody` | the link's answer replaced by `sent` | a dropped frame answered sent |
+| `TransportRowBody` | `release_link` leaves `open` set | a released link still held |
+| `TransportRowBody` | `send_close_frame_with_reason` encodes reason 0 | the Close carries another reason |
+| `SessionRowBody` | `leave_established` leaves `up` set | the face stays up after Established |
+| `SessionRowBody` | `emit_peer_lost` leaves `member` set | a lost member stays admitted |
+
+The link seam below writes its frame as `bytes[64]`, a bound the limit `frame_max` does not move,
+so the transport body hands the link only a frame of at most 64 bytes and answers `dropped` for a
+longer one. The conversion it makes for that, `LinkTxBytes64::from_slice`, is a call the
+completeness condition does not admit at SCE b0b41618233 (clause 4 admits the constructors of the
+seam's own byte strings, not of a seam's below), so the judge refuses the transport body there
+until SCE either names the link seam's bound, so that one limit moves both frames and the body
+hands the link the encoded frame as it is, or admits the byte strings of a seam below.
+
 ## Not run yet
 
 No run of this manifest has been made: SCE's `Values.tla` does not parse at b0b41618233, which
@@ -88,4 +121,6 @@ run is `sce-codegen formal models --manifest docs/formal/transport/models.json -
 writes each holding run's count of states and the depth the symbolic run needs; until then the
 symbolic run is refused for want of that depth, as the judge refuses any such run. The properties
 have not been judged either: `formal properties` translated and wrote them (each `In` names a
-state, each event an event of the chart), and stopped where it asks for TLC.
+state, each event an event of the chart), and stopped where it asks for TLC. `formal seams`
+read the seams manifest and found no problem in its declaration, listed the actions of the chart
+no seam covers yet (the chart imports neither seam), and stopped where it asks for Kani.
