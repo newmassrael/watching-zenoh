@@ -26,11 +26,12 @@
 //! others answer that they could not be read, which leaves a socket on the system's own choice of
 //! interface, as the host crate answers them there.
 
+#[cfg(feature = "host-multicast")]
 use alloc::vec::Vec;
 use core::fmt;
 use core::net::{IpAddr, Ipv4Addr};
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host-multicast"))]
 use alloc::string::String;
 
 /// Why an interface named in a locator could not be resolved to a usable address.
@@ -132,7 +133,7 @@ impl<'b, T: Copy + PartialEq> Fold<'b, T> {
 
 /// One row of the table: one address an interface holds, or none for an entry of the interface
 /// that carries no IP address (the link-layer entry a POSIX table lists for every interface).
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host-multicast"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceRow {
     /// The interface's name.
@@ -149,7 +150,7 @@ pub struct InterfaceRow {
     pub address: Option<IpAddr>,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host-multicast"))]
 impl InterfaceRow {
     /// The row as an entry of the system's list reads.
     fn entry(&self) -> Entry<'_> {
@@ -508,13 +509,13 @@ impl<'a> Iterator for HostEntries<'a> {
 }
 
 /// The host's interfaces as the table lists them, in the table's order.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host-multicast"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InterfaceTable {
     rows: Vec<InterfaceRow>,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "host-multicast"))]
 impl InterfaceTable {
     /// A table of `rows`, in the order given.
     pub fn from_rows(rows: Vec<InterfaceRow>) -> Self {
@@ -793,7 +794,7 @@ pub fn interface_indices_of_address(
 }
 
 /// One adapter of the Windows adapter table, as far as a multicast socket asks of it.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AdapterRow {
     /// `Ipv6IfIndex`, which is the index upstream gives for an IPv4 address too.
@@ -803,7 +804,7 @@ struct AdapterRow {
 }
 
 /// The index of every adapter that holds `address`, in the table's order.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, feature = "host-multicast")))]
 fn adapter_indices_of(rows: &[AdapterRow], address: IpAddr) -> Vec<u32> {
     rows.iter()
         .filter(|row| row.unicast.contains(&address))
@@ -903,7 +904,7 @@ fn windows_sockaddr_ip(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "host-multicast"))]
 mod tests {
     use super::*;
 

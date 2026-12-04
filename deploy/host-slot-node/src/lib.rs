@@ -149,7 +149,8 @@ pub fn resolve_limits() -> SessionLimits {
 pub mod group {
     use wz_runtime_coop::session_drive::LinkOpenError;
     use wz_runtime_coop::udp_link::DatagramSocket;
-    pub use wz_runtime_posix::group::PosixGroupTransport;
+    use wz_runtime_posix::group::GroupSockets;
+    use wz_runtime_posix::multicast::{lay_link, MulticastError, SocketConfig};
     use wz_runtime_posix::net::{PosixNetError, PosixUdpSocket};
     use wz_session_mcu::slot_group::{GroupBind, GROUP_BATCH_BYTES};
 
@@ -160,11 +161,12 @@ pub mod group {
     pub const GROUP_RX: usize = GROUP_BATCH_BYTES as usize + RX_SLACK;
 
     /// The transport of the group, as the host opens it.
-    pub type HostGroupTransport = PosixGroupTransport<GROUP_RX>;
+    pub type HostGroupTransport = GroupSockets<PosixUdpSocket, GROUP_RX>;
 
-    /// Joins `group` on `port` through the interface the kernel's routing picks, or, on a host whose
-    /// routing has none for the group, through the first interface that is up and can multicast,
-    /// sending with `ttl`.
+    /// Joins `group` on `port` by the group link's one plan (`lay_link`): on the interface the
+    /// host names first for the group's family, as zenoh's link joins and sends on the first
+    /// unicast address of the multicast interfaces, both sockets standing on it as zenoh-pico's
+    /// POSIX link stands on the one interface it names, sending with `ttl`.
     #[derive(Debug, Clone, Copy)]
     pub struct PosixGroupBind {
         /// The group's address, IPv4 or IPv6.
@@ -177,17 +179,23 @@ pub mod group {
 
     impl GroupBind<HostGroupTransport> for PosixGroupBind {
         fn bind(&mut self) -> Result<HostGroupTransport, LinkOpenError> {
-            let group = core::net::SocketAddr::new(self.group, self.port);
-            PosixGroupTransport::join_by_routing_or_first_interface(group, self.ttl).map_err(|e| {
-                match e {
+            let config = SocketConfig {
+                ttl: self.ttl.map(u32::from),
+                ..SocketConfig::default()
+            };
+            lay_link::<PosixUdpSocket>(self.group, self.port, &config)
+                .map(GroupSockets::laid)
+                .map_err(|e| match e {
                     // The host has no socket of the group's family: no retry gives it one.
-                    e if PosixUdpSocket::refuses_address(&e) => LinkOpenError::Unsupported,
+                    MulticastError::Socket(e) if PosixUdpSocket::refuses_address(&e) => {
+                        LinkOpenError::Unsupported
+                    }
                     // The process has no descriptor left: worth a later try.
-                    PosixNetError::Socket(_) => LinkOpenError::Exhausted,
-                    // The kernel would not bind the port or join the group.
-                    _ => LinkOpenError::Refused,
-                }
-            })
+                    MulticastError::Socket(PosixNetError::Socket(_)) => LinkOpenError::Exhausted,
+                    // The kernel would not bind the port or join the group, or the host's
+                    // interfaces give the plan no address to send from.
+                    MulticastError::Socket(_) | MulticastError::Plan(_) => LinkOpenError::Refused,
+                })
         }
     }
 }
