@@ -247,7 +247,7 @@ fn locators_to_wire(locators: &[String]) -> Option<Bounded<GrowVec<LocatorOwned>
 fn locators_from_wire(locators: Option<Vec<LocatorOwned>>) -> Option<Vec<String>> {
     let strings: Vec<String> = locators?
         .into_iter()
-        .map(|loc| loc.locator.as_text().into_inner().to_string())
+        .map(|loc| loc.locator.as_text().into_inner().as_str().to_string())
         .collect();
     (!strings.is_empty()).then_some(strings)
 }
