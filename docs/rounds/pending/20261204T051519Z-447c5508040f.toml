@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+Land the image lane D5 so far. The cooperative runtime's state sits beside its lock, rows reach their places through the object doors and on-use blocks, an advanced key is judged by the session's key gate, and every heap call outside the image, on-use, object and os modules goes through object take and give: a link event's clone now does, and refuses a full heap by leaving its copy null with the source untouched. Text makers that can fail answer a Result, and their callers take it.
+'''
+changes = '''
+- capi-coop: state beside its lock; rows through object and on-use
+- capi-pico: an event clone through the doors; fallible text makers
+- deploy: lock files take both sides' dependencies
+'''
+verification = '''
+On the lane merged onto main: capi-coop checked in its default, link-admission, tables-on-use and one-lock forms; capi-pico, session-core and both runtimes checked; the arena tests passed (81), the advanced key test and the seven link event cause tests passed by name. Every other lane runs once after the landing.
+'''
+carry = '''
+None.
+'''
