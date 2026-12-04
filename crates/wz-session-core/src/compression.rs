@@ -32,7 +32,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use sce_forge_runtime::codec::{Bounded, SceCursor, VecSink};
+use sce_forge_runtime::codec::{Bounded, Bytes, SceCursor, VecSink};
 use wz_codecs::compressed_batch::{CompressedBatchParts, CompressedBatchView, CompressedBatchWire};
 
 /// The `BatchHeader` COMPRESSION bit (zenoh `batch.rs:127` `COMPRESSION = 1`):
@@ -96,12 +96,13 @@ fn uncompressed(payload: &[u8]) -> Vec<u8> {
 /// The batch `[header][body]` as its document writes it; `None` for a body past
 /// the document's bound.
 fn encoded(header: u8, body: &[u8]) -> Option<Vec<u8>> {
+    let payload = Bytes::<'_, 65535>::try_from(body).ok()?;
     let batch = CompressedBatchParts {
         header,
-        payload: Bounded::new(body)?,
+        payload: Bounded::lent(&payload),
     };
     let mut out = Vec::with_capacity(CompressedBatchWire::measure(&batch).len());
-    match CompressedBatchWire::encode_source(&batch, &mut VecSink::new(&mut out)) {
+    match CompressedBatchWire::encode_form(&batch, &mut VecSink::new(&mut out)) {
         Ok(()) => {}
         Err(never) => match never {},
     }
@@ -120,7 +121,7 @@ pub fn decompress_batch(wire: &[u8], max_decompressed: usize) -> Option<Vec<u8>>
     // The header and the payload as the batch's document reads them; the payload
     // is the rest of the unit.
     let batch = CompressedBatchView::decode(&mut SceCursor::new(wire)).ok()?;
-    let payload = batch.payload.into_inner();
+    let payload = batch.payload.into_inner().as_slice();
     if batch.compression() {
         let mut out = vec![0u8; max_decompressed];
         let n = lz4_flex::block::decompress_into(payload, &mut out).ok()?;
@@ -279,16 +280,16 @@ mod tests {
                 body: wz_codecs::lent::WireexprVariant::WireexprLocal(
                     wz_codecs::lent::WireexprLocal {
                         id: 0,
-                        suffix_len: None,
-                        suffix: None,
+                        suffix_len: Default::default(),
+                        suffix: Default::default(),
                     },
                 ),
             },
             body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
-                payload_len: Some(8),
+                payload_len: Some(8).into(),
                 extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
                     extensions: None,
-                    payload: wz_codecs::Bounded::new(&[0u8; 8] as &[u8]).unwrap(),
+                    payload: sce_forge_runtime::codec::Bytes::try_from(&[0u8; 8] as &[u8]).unwrap(),
                 },
                 ..Default::default()
             }),

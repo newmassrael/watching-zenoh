@@ -16,7 +16,7 @@
 //! capacity below the bound (a node's deployment) refuses a slice past that
 //! capacity as `CapacityExceeded`; a growable profile (the heap) never does.
 
-use sce_forge_runtime::codec::{Bounded, CodecError, SceByteBuf, SceStr};
+use sce_forge_runtime::codec::{Bounded, CodecError, SceByteBuf, SceStr, Text};
 
 /// Copy a byte slice into an owned `bytes` field: `LengthOutOfRange` past the
 /// field's bound, `CapacityExceeded` past what the profile's container holds.
@@ -31,20 +31,20 @@ pub fn owned_bytes<B: SceByteBuf, const MAX: usize, const MIN: usize>(
 /// `lent_control`, `lent_response`): `LengthOutOfRange` past the `u16` length
 /// the protocol bounds a suffix at, the refusal a decode of such a frame gives,
 /// so a key past it is not sent rather than sent as another.
-pub fn sent_suffix<const MAX: usize>(suffix: &str) -> Result<Bounded<&str, MAX>, CodecError> {
-    Bounded::new(suffix).ok_or(CodecError::LengthOutOfRange)
+pub fn sent_suffix<const MAX: usize>(suffix: &str) -> Result<Text<'_, MAX>, CodecError> {
+    Text::try_from(suffix)
 }
 
 /// [`sent_suffix`] for any borrowed field a composer fills from the sender's own
 /// bytes or text (a payload, an attachment, a schema, a selector's parameters):
 /// `LengthOutOfRange` past the field's bound.
-pub fn sent<L, const MAX: usize, const MIN: usize>(
-    value: L,
-) -> Result<Bounded<L, MAX, MIN>, CodecError>
+pub fn sent<V, F, const MAX: usize, const MIN: usize>(
+    value: V,
+) -> Result<Bounded<F, MAX, MIN>, CodecError>
 where
-    L: sce_forge_runtime::codec::Entries,
+    Bounded<F, MAX, MIN>: TryFrom<V, Error = CodecError>,
 {
-    Bounded::new(value).ok_or(CodecError::LengthOutOfRange)
+    Bounded::try_from(value)
 }
 
 /// Copy a string slice into an owned `string` field, refused as

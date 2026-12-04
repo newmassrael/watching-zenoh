@@ -135,7 +135,7 @@ pub fn finals_in_event(
             if let (
                 Some(interest_id),
                 wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_),
-            ) = (declare.interest_id, &declare.body)
+            ) = (declare.interest_id.as_option().copied(), &declare.body)
             {
                 each(interest_id);
             }
@@ -171,7 +171,7 @@ pub fn declaration_progress_in(
     };
     if let IterationEvent::InPlace(record) = event {
         if let Some(declare) = record.declare() {
-            note(declare.interest_id);
+            note(declare.interest_id.as_option().copied());
         }
     }
     progress

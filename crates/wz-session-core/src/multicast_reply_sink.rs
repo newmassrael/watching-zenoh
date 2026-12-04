@@ -438,13 +438,13 @@ impl<'k> KeyexprAsk<'k> {
         if !interest.c() || !body.ke() {
             return None;
         }
-        let restriction = match body.keyexpr.as_ref().map(|wire| &wire.body) {
+        let restriction = match body.keyexpr.as_option().map(|wire| &wire.body) {
             None => None,
             Some(_) if literal.is_some() => literal,
             Some(wz_codecs::wireexpr::WireexprViewVariant::WireexprLocal(local))
                 if local.id == 0 =>
             {
-                Some(local.suffix?.into_inner())
+                Some(local.suffix.as_option()?.into_inner().as_str())
             }
             Some(_) => return None,
         };

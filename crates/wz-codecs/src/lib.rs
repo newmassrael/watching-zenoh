@@ -117,6 +117,12 @@ pub use sce_forge_runtime::codec::VecSink;
 /// owned one), and a caller that names none of the runtime cannot build one.
 pub use sce_forge_runtime::codec::Bounded;
 
+/// The option a field its gate can leave out is held in (SCE ADR 0180) and the
+/// borrowed text a lent value's string field holds, for the same reason: a value
+/// built by hand fills a gated field through `Maybe::some(value)` and a string
+/// field through `Text::try_from(text)`.
+pub use sce_forge_runtime::codec::{Maybe, Text};
+
 /// The two refinements a grouped field is held in, for the same reason: a Put's
 /// chain in the arm of its payload's layout (`Chain::new(list)`, which refuses a
 /// list holding the arm's own marker), and a Linkstate's links and weights of one

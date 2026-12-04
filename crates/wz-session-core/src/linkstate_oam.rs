@@ -148,7 +148,7 @@ pub fn build_linkstate_oam_owned(list: &LinkstateListOwned) -> Result<OamOwned, 
         // sound — it is the reverse direction, narrowing a decoded id, that
         // needs `oam_id_from_wire` and is done below.
         id: wire_const::OAM_LINKSTATE_ID as u64,
-        extensions: Some(crate::held_list::held(extensions)?),
+        extensions: Some(crate::held_list::held(extensions)?).into(),
         body: OamOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
             value_len,
             // `owned_bytes` is the wz SSOT for the borrowed->owned bytes
@@ -318,7 +318,7 @@ mod tests {
         let oam = OamOwned {
             header: wire_const::N_MID_OAM | (ENC_ZBUF << 5),
             id: 0x0002,
-            extensions: None,
+            extensions: Default::default(),
             body: OamOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
                 value_len: 0,
                 value: crate::codec_owned::owned_bytes(&[]).unwrap(),
@@ -345,7 +345,7 @@ mod tests {
         let oam = OamOwned {
             header: wire_const::N_MID_OAM | (ENC_ZBUF << 5),
             id: wire_const::OAM_LINKSTATE_ID as u64 + 0x1_0000,
-            extensions: None,
+            extensions: Default::default(),
             body: OamOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
                 value_len: LIST_WIRE.len() as u64,
                 value: crate::codec_owned::owned_bytes(&LIST_WIRE).unwrap(),
@@ -364,7 +364,7 @@ mod tests {
         let oam = OamOwned {
             header: wire_const::N_MID_OAM,
             id: wire_const::OAM_LINKSTATE_ID as u64,
-            extensions: None,
+            extensions: Default::default(),
             body: OamOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
         };
         assert!(matches!(
@@ -423,7 +423,7 @@ mod tests {
         OamOwned {
             header: wire_const::N_MID_OAM | (ENC_ZBUF << 5),
             id: wire_const::OAM_LINKSTATE_ID as u64,
-            extensions: None,
+            extensions: Default::default(),
             body: OamOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {
                 value_len: list_wire.len() as u64,
                 value: crate::codec_owned::owned_bytes(list_wire).unwrap(),

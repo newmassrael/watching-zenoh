@@ -316,7 +316,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         let peer_keyexpr_table = peer_keyexpr_table.into();
         for message in messages {
             if let NetworkMessage::Declare(decl) = message {
-                if decl.interest_id.is_some_and(claimed) {
+                if decl.interest_id.as_option().copied().is_some_and(claimed) {
                     continue;
                 }
                 self.dispatch_declare(&decl.body, peer_keyexpr_table);
@@ -338,7 +338,12 @@ impl<D: DeclSink, U: UndeclSink, P: Storage> LivelinessRegistry<D, U, P> {
         claimed: &dyn Fn(u64) -> bool,
     ) {
         if let Some(declare) = record.declare() {
-            if !declare.interest_id.is_some_and(claimed) {
+            if !declare
+                .interest_id
+                .as_option()
+                .copied()
+                .is_some_and(claimed)
+            {
                 self.dispatch_declare_view(
                     &declare.body,
                     MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),

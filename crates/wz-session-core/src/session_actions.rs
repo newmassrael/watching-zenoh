@@ -18286,7 +18286,7 @@ mod lent_declaration_tests {
             .expect("a short key is a declaration");
         let mut want_bytes = [0u8; 64];
         let mut want = SliceTxBuf::new(&mut want_bytes);
-        wz_codecs::declare::DeclareWire::encode_source(&declaration, &mut TxSink::new(&mut want))
+        wz_codecs::declare::DeclareWire::encode_form(&declaration, &mut TxSink::new(&mut want))
             .expect("the declaration is written");
         let mut got_bytes = [0u8; 64];
         let mut got = SliceTxBuf::new(&mut got_bytes);

@@ -1751,7 +1751,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     let body_exts: &[crate::wire::parts::ExtEntryOwned] =
                         crate::put_payload::chain(put);
                     #[cfg(feature = "pubsub-timestamp")]
-                    let body_timestamp = put.timestamp.as_ref().map(TimestampHint::from_codec);
+                    let body_timestamp = put.timestamp.as_option().map(TimestampHint::from_codec);
                     #[cfg(not(feature = "pubsub-timestamp"))]
                     let body_timestamp: Option<TimestampHint> = None;
                     #[cfg(feature = "pubsub-attachment")]
@@ -1774,7 +1774,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     // stays None — mirroring a wire Put that simply carries no
                     // encoding. Symmetric to the send-side `gated_encoding_field`.
                     #[cfg(feature = "pubsub-encoding")]
-                    let body_encoding = put.encoding.as_ref().map(EncodingHint::from_codec);
+                    let body_encoding = put.encoding.as_option().map(EncodingHint::from_codec);
                     #[cfg(not(feature = "pubsub-encoding"))]
                     let body_encoding: Option<EncodingHint> = None;
                     // transport-shm — the RX un-swap: if the body carries the 0x2
@@ -1822,7 +1822,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     let body_exts: &[crate::wire::parts::ExtEntryOwned] =
                         del.extensions.entries().unwrap_or(&[]);
                     #[cfg(feature = "pubsub-timestamp")]
-                    let body_timestamp = del.timestamp.as_ref().map(TimestampHint::from_codec);
+                    let body_timestamp = del.timestamp.as_option().map(TimestampHint::from_codec);
                     #[cfg(not(feature = "pubsub-timestamp"))]
                     let body_timestamp: Option<TimestampHint> = None;
                     // R2370 — the DEL id (0x02) on a Del body, not the Put's
@@ -2189,7 +2189,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             return;
         }
         let mut frame = Default::default();
-        let pattern: Option<&str> = match &body.keyexpr {
+        let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match resolve_wireexpr_into_over(
                 &w.body,
                 naming.spaces(),
@@ -2245,7 +2245,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             return;
         }
         let mut frame = Default::default();
-        let pattern: Option<&str> = match &body.keyexpr {
+        let pattern: Option<&str> = match body.keyexpr.as_option() {
             Some(w) => match crate::wireexpr_resolve::resolve_wireexpr_viewed_over(
                 &w.body,
                 naming.spaces().from_sender(sender),
@@ -2902,11 +2902,11 @@ pub fn sample_of_push(
             let exts: &[crate::wire::parts::ExtEntryOwned] = crate::put_payload::chain(put);
             let payload = payload_of(put)?;
             #[cfg(feature = "pubsub-timestamp")]
-            let timestamp = put.timestamp.as_ref().map(TimestampHint::from_codec);
+            let timestamp = put.timestamp.as_option().map(TimestampHint::from_codec);
             #[cfg(not(feature = "pubsub-timestamp"))]
             let timestamp: Option<TimestampHint> = None;
             #[cfg(feature = "pubsub-encoding")]
-            let encoding = put.encoding.as_ref().map(EncodingHint::from_codec);
+            let encoding = put.encoding.as_option().map(EncodingHint::from_codec);
             #[cfg(not(feature = "pubsub-encoding"))]
             let encoding: Option<EncodingHint> = None;
             #[cfg(feature = "pubsub-attachment")]
@@ -2932,7 +2932,7 @@ pub fn sample_of_push(
             let exts: &[crate::wire::parts::ExtEntryOwned] =
                 del.extensions.entries().unwrap_or(&[]);
             #[cfg(feature = "pubsub-timestamp")]
-            let timestamp = del.timestamp.as_ref().map(TimestampHint::from_codec);
+            let timestamp = del.timestamp.as_option().map(TimestampHint::from_codec);
             #[cfg(not(feature = "pubsub-timestamp"))]
             let timestamp: Option<TimestampHint> = None;
             #[cfg(feature = "pubsub-attachment")]
@@ -5639,8 +5639,8 @@ mod push_fixtures {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprLocal(WireexprLocal {
                     id: 0,
-                    suffix_len: Some(suffix.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                    suffix_len: Some(suffix.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -5759,8 +5759,8 @@ mod tests {
                 keyexpr: Wireexpr {
                     body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                         id: 7,
-                        suffix_len: None,
-                        suffix: None,
+                        suffix_len: Default::default(),
+                        suffix: Default::default(),
                     }),
                 },
                 ..Push::default()
@@ -6006,8 +6006,8 @@ mod tests {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id: 7,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()
@@ -6994,10 +6994,11 @@ mod tests {
                     keyexpr: wz_codecs::lent::Wireexpr {
                         body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                             id: 0,
-                            suffix_len: Some(12),
+                            suffix_len: Some(12).into(),
                             suffix: Some(
-                                sce_forge_runtime::codec::Bounded::new("theirs/seven").unwrap(),
-                            ),
+                                sce_forge_runtime::codec::Text::try_from("theirs/seven").unwrap(),
+                            )
+                            .into(),
                         }),
                     },
                     ..Default::default()
@@ -7057,8 +7058,9 @@ mod tests {
                     keyexpr: wz_codecs::lent::Wireexpr {
                         body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                             id: 0,
-                            suffix_len: Some(s.len() as u64),
-                            suffix: Some(sce_forge_runtime::codec::Bounded::new(s).unwrap()),
+                            suffix_len: Some(s.len() as u64).into(),
+                            suffix: Some(sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                                .into(),
                         }),
                     },
                     ..Default::default()
@@ -7089,8 +7091,9 @@ mod tests {
                     keyexpr: wz_codecs::lent::Wireexpr {
                         body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                             id: scope,
-                            suffix_len: Some(suffix.len() as u64),
-                            suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                            suffix_len: Some(suffix.len() as u64).into(),
+                            suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap())
+                                .into(),
                         }),
                     },
                     ..Default::default()
@@ -7124,8 +7127,10 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                     id: mapping_id,
-                    suffix_len: inline_suffix.map(|s| s.len() as u64),
-                    suffix: inline_suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                    suffix_len: inline_suffix.map(|s| s.len() as u64).into(),
+                    suffix: inline_suffix
+                        .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                        .into(),
                 }),
             },
             ..Push::default()
@@ -7146,8 +7151,10 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(wz_codecs::lent::WireexprNonlocal {
                     id: mapping_id,
-                    suffix_len: inline_suffix.map(|s| s.len() as u64),
-                    suffix: inline_suffix.map(|s| wz_codecs::Bounded::new(s).unwrap()),
+                    suffix_len: inline_suffix.map(|s| s.len() as u64).into(),
+                    suffix: inline_suffix
+                        .map(|s| sce_forge_runtime::codec::Text::try_from(s).unwrap())
+                        .into(),
                 }),
             },
             ..Push::default()
@@ -8252,7 +8259,7 @@ mod tests {
         payload.push(0); // VLE sn = 0
         ext.body = wz_codecs::lent::ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: payload.len() as u64,
-            value: sce_forge_runtime::codec::Bounded::new(&payload[..]).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(&payload[..]).unwrap(),
         });
         // The owned `MsgPut` holds its chain in the profile's list; deep-copy the
         // borrowed ext in.
@@ -8266,8 +8273,8 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -8419,7 +8426,8 @@ mod tests {
                 });
             push.extensions = Some(crate::held_list::one_entry(
                 ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-            ));
+            ))
+            .into();
             push.header |= 0x80;
         }
         push
@@ -8564,7 +8572,7 @@ mod tests {
             list.try_push(slice.clone()).expect("a second slice fits");
         }
         *slices = sce_forge_runtime::codec::Bounded::new(list).expect("two slices are in bound");
-        put.slice_count = Some(2);
+        put.slice_count = Some(2).into();
         push
     }
 
@@ -8840,8 +8848,11 @@ mod tests {
                 keyexpr: wz_codecs::lent::Wireexpr {
                     body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                         id: 0,
-                        suffix_len: Some("demo/temp".len() as u64),
-                        suffix: Some(sce_forge_runtime::codec::Bounded::new("demo/temp").unwrap()),
+                        suffix_len: Some("demo/temp".len() as u64).into(),
+                        suffix: Some(
+                            sce_forge_runtime::codec::Text::try_from("demo/temp").unwrap(),
+                        )
+                        .into(),
                     }),
                 },
                 body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(
@@ -8889,9 +8900,10 @@ mod tests {
         let put = wz_codecs::lent::MsgPut {
             encoding: Some(wz_codecs::lent::Encoding {
                 packed_id,
-                schema_len: None,
-                schema: None,
-            }),
+                schema_len: Default::default(),
+                schema: Default::default(),
+            })
+            .into(),
             ..wz_codecs::lent::MsgPut::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -8900,8 +8912,8 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -9058,8 +9070,9 @@ mod tests {
                 keyexpr: wz_codecs::lent::Wireexpr {
                     body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                         id: 0,
-                        suffix_len: Some(keyexpr.len() as u64),
-                        suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                        suffix_len: Some(keyexpr.len() as u64).into(),
+                        suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap())
+                            .into(),
                     }),
                 },
                 body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(
@@ -9071,7 +9084,8 @@ mod tests {
             .unwrap();
         push.extensions = Some(crate::held_list::one_entry(
             ext.try_into_owned_in::<crate::wire::WireStorage>().unwrap(),
-        ));
+        ))
+        .into();
         push
     }
 
@@ -9149,8 +9163,9 @@ mod tests {
             timestamp: Some(wz_codecs::lent::Timestamp {
                 time: 0x1122_3344_5566_7788,
                 zid_len: zid.len() as u64,
-                zid: sce_forge_runtime::codec::Bounded::new(&zid[..]).unwrap(),
-            }),
+                zid: sce_forge_runtime::codec::Bytes::try_from(&zid[..]).unwrap(),
+            })
+            .into(),
             ..wz_codecs::lent::MsgPut::default()
         }
         .try_into_owned_in::<crate::wire::WireStorage>()
@@ -9159,8 +9174,8 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap()).into(),
                 }),
             },
             ..Push::default()
@@ -9178,7 +9193,7 @@ mod tests {
         ext.set_enc(0x02); // ENC_ZBUF
         ext.body = wz_codecs::lent::ExtEntryVariant::CodecZenohExtZbuf(wz_codecs::lent::ExtZbuf {
             value_len: bytes.len() as u64,
-            value: sce_forge_runtime::codec::Bounded::new(bytes).unwrap(),
+            value: sce_forge_runtime::codec::Bytes::try_from(bytes).unwrap(),
         });
         let mut put: crate::wire::parts::MsgPutOwned = crate::put_payload::inline(b"").unwrap();
         crate::put_payload::set_chain(
@@ -9190,8 +9205,8 @@ mod tests {
             keyexpr: wz_codecs::lent::Wireexpr {
                 body: WireexprVariant::WireexprLocal(wz_codecs::lent::WireexprLocal {
                     id: 0,
-                    suffix_len: Some(keyexpr.len() as u64),
-                    suffix: Some(sce_forge_runtime::codec::Bounded::new(keyexpr).unwrap()),
+                    suffix_len: Some(keyexpr.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(keyexpr).unwrap()).into(),
                 }),
             },
             ..Push::default()

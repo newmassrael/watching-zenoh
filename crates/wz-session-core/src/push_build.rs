@@ -107,7 +107,7 @@ pub fn build_push_literal(keyexpr_suffix: &str, value: &[u8]) -> Result<PushOwne
         // `N_MID_PUSH | M | N`: the key is a literal in the sender's mapping.
         header: wire_const::N_MID_PUSH | FLAG_PUSH_M | 0x20,
         keyexpr: literal_wireexpr(keyexpr_suffix)?,
-        extensions: None,
+        extensions: Default::default(),
         // The bare Put header, no optional field, the application bytes in the
         // inline payload layout.
         body: PushOwnedVariant::CodecZenohMsgPut(crate::put_payload::inline(value)?),
@@ -193,11 +193,11 @@ pub fn build_push_aliased(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix_string,
+                suffix_len: suffix_len.into(),
+                suffix: suffix_string.into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushOwnedVariant::CodecZenohMsgPut(crate::put_payload::inline(value)?),
     })
 }
@@ -236,15 +236,15 @@ pub fn build_push_del_literal(keyexpr_suffix: &str) -> Result<PushOwned, CodecEr
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: Some(suffix_len),
-                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?),
+                suffix_len: Some(suffix_len).into(),
+                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushOwnedVariant::CodecZenohMsgDel(MsgDelOwned {
             header: 0x02,
-            timestamp: None,
-            extensions: None,
+            timestamp: Default::default(),
+            extensions: Default::default(),
         }),
     })
 }
@@ -270,8 +270,8 @@ pub fn reliteralize_push(push: &PushOwned, keyexpr: &str) -> Result<PushOwned, C
     fwd.keyexpr = WireexprOwned {
         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
             id: 0,
-            suffix_len: Some(keyexpr.len() as u64),
-            suffix: Some(crate::wire::wire_string(keyexpr)?),
+            suffix_len: Some(keyexpr.len() as u64).into(),
+            suffix: Some(crate::wire::wire_string(keyexpr)?).into(),
         }),
     };
     // Push.header N flag (0x20, "suffix carrier present") — set because the
@@ -322,15 +322,15 @@ pub fn build_push_del_aliased(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix_string,
+                suffix_len: suffix_len.into(),
+                suffix: suffix_string.into(),
             }),
         },
-        extensions: None,
+        extensions: Default::default(),
         body: PushOwnedVariant::CodecZenohMsgDel(MsgDelOwned {
             header: 0x02,
-            timestamp: None,
-            extensions: None,
+            timestamp: Default::default(),
+            extensions: Default::default(),
         }),
     })
 }
@@ -581,7 +581,7 @@ pub fn read_push_timestamp(push: &PushOwned) -> Option<crate::sample::TimestampH
     match &push.body {
         PushOwnedVariant::CodecZenohMsgPut(put) => put
             .timestamp
-            .as_ref()
+            .as_option()
             .map(crate::sample::TimestampHint::from_codec),
         _ => None,
     }
@@ -614,7 +614,7 @@ pub fn set_push_timestamp(
     let Some(field) = gated_timestamp_field(Some(timestamp))? else {
         return Ok(false);
     };
-    put.timestamp = Some(field);
+    put.timestamp = Some(field).into();
     put.header |= 0x20;
     Ok(true)
 }
@@ -625,11 +625,11 @@ pub fn read_publication_timestamp(push: &PushOwned) -> Option<crate::sample::Tim
     match &push.body {
         PushOwnedVariant::CodecZenohMsgPut(put) => put
             .timestamp
-            .as_ref()
+            .as_option()
             .map(crate::sample::TimestampHint::from_codec),
         PushOwnedVariant::CodecZenohMsgDel(del) => del
             .timestamp
-            .as_ref()
+            .as_option()
             .map(crate::sample::TimestampHint::from_codec),
         _ => None,
     }
@@ -646,7 +646,7 @@ pub fn set_publication_timestamp(
         let Some(field) = gated_timestamp_field(Some(timestamp))? else {
             return Ok(false);
         };
-        del.timestamp = Some(field);
+        del.timestamp = Some(field).into();
         del.header |= 0x20;
         return Ok(true);
     }
@@ -670,8 +670,8 @@ fn build_msg_put_with_meta(
 ) -> Result<MsgPutOwned, CodecError> {
     let extensions = build_body_extensions(source_info, attachment, PushBodyKind::Put)?;
     let mut put = MsgPutOwned {
-        timestamp: gated_timestamp_field(timestamp)?,
-        encoding: gated_encoding_field(encoding)?,
+        timestamp: gated_timestamp_field(timestamp)?.into(),
+        encoding: gated_encoding_field(encoding)?.into(),
         ..crate::put_payload::inline(payload)?
     };
     // The chain goes in through the one setter, which keeps it and the payload
@@ -712,8 +712,8 @@ fn build_msg_del_with_meta(
     let extensions = build_body_extensions(source_info, attachment, PushBodyKind::Del)?;
     let mut del = MsgDelOwned {
         header: 0x02,
-        timestamp: gated_timestamp_field(timestamp)?,
-        extensions,
+        timestamp: gated_timestamp_field(timestamp)?.into(),
+        extensions: extensions.into(),
     };
     // `MsgDelOwned` is read-only; OR the header flag bits directly
     // (masks match `MsgDel::set_t/set_z` — 0x20/0x80).
@@ -743,11 +743,11 @@ pub fn build_push_literal_with_meta(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: Some(keyexpr_suffix.len() as u64),
-                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?),
+                suffix_len: Some(keyexpr_suffix.len() as u64).into(),
+                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgPut(build_msg_put_with_meta(
             value,
             meta.timestamp,
@@ -785,8 +785,8 @@ pub(crate) fn build_msg_put_shm(
     // reads. A sliced Put holds the chain with the marker and the slices
     // together, so the chain goes in through the setter that keeps them so.
     let mut put = MsgPutOwned {
-        timestamp: gated_timestamp_field(timestamp)?,
-        encoding: gated_encoding_field(encoding)?,
+        timestamp: gated_timestamp_field(timestamp)?.into(),
+        encoding: gated_encoding_field(encoding)?.into(),
         ..crate::put_payload::shm(&descriptor_bytes)?
     };
     crate::put_payload::set_chain(&mut put, exts)?;
@@ -817,11 +817,11 @@ pub fn build_push_shm_literal(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: Some(keyexpr_suffix.len() as u64),
-                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?),
+                suffix_len: Some(keyexpr_suffix.len() as u64).into(),
+                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgPut(build_msg_put_shm(
             descriptor,
             meta.timestamp,
@@ -866,11 +866,11 @@ pub fn build_push_shm_aliased(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix_string,
+                suffix_len: suffix_len.into(),
+                suffix: suffix_string.into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgPut(build_msg_put_shm(
             descriptor,
             meta.timestamp,
@@ -903,11 +903,11 @@ pub fn build_push_aliased_with_meta(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix_string,
+                suffix_len: suffix_len.into(),
+                suffix: suffix_string.into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgPut(build_msg_put_with_meta(
             value,
             meta.timestamp,
@@ -933,11 +933,11 @@ pub fn build_push_del_literal_with_meta(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: 0,
-                suffix_len: Some(keyexpr_suffix.len() as u64),
-                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?),
+                suffix_len: Some(keyexpr_suffix.len() as u64).into(),
+                suffix: Some(crate::wire::wire_string(keyexpr_suffix)?).into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgDel(build_msg_del_with_meta(
             meta.timestamp,
             meta.source_info.as_ref(),
@@ -967,11 +967,11 @@ pub fn build_push_del_aliased_with_meta(
         keyexpr: WireexprOwned {
             body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                 id: mapping_id,
-                suffix_len,
-                suffix: suffix_string,
+                suffix_len: suffix_len.into(),
+                suffix: suffix_string.into(),
             }),
         },
-        extensions: outer_exts,
+        extensions: outer_exts.into(),
         body: PushOwnedVariant::CodecZenohMsgDel(build_msg_del_with_meta(
             meta.timestamp,
             meta.source_info.as_ref(),
@@ -1043,7 +1043,9 @@ mod tests {
                     crate::put_payload::SLICE_KIND_SHM_PTR
                 );
                 assert_eq!(
-                    crate::extshm::decode_shm_descriptor(slices[0].bytes.as_bytes().into_inner()),
+                    crate::extshm::decode_shm_descriptor(
+                        slices[0].bytes.as_bytes().into_inner().as_slice()
+                    ),
                     Some(descriptor),
                     "the slice is the SHM descriptor, not data bytes"
                 );
@@ -1052,7 +1054,11 @@ mod tests {
                 panic!("a Put that carries the SHM marker must use the sliced layout")
             }
         }
-        assert_eq!(put.payload_len, None, "the inline pair is absent");
+        assert_eq!(
+            put.payload_len,
+            Default::default(),
+            "the inline pair is absent"
+        );
         assert!(
             crate::put_payload::is_sliced(put),
             "the Put body carries the ext_shm 0x2 marker"
@@ -1092,8 +1098,8 @@ mod tests {
             };
             assert_eq!(shm_key.id, 5);
             assert_eq!(
-                (shm_key.id, shm_key.suffix_len, &shm_key.suffix),
-                (inline_key.id, inline_key.suffix_len, &inline_key.suffix),
+                (shm_key.id, &shm_key.suffix_len, &shm_key.suffix),
+                (inline_key.id, &inline_key.suffix_len, &inline_key.suffix),
                 "the key half is the inline aliased Put's"
             );
             let put = match &shm.body {
@@ -1105,7 +1111,7 @@ mod tests {
                     assert_eq!(slices.len(), 1);
                     assert_eq!(
                         crate::extshm::decode_shm_descriptor(
-                            slices[0].bytes.as_bytes().into_inner()
+                            slices[0].bytes.as_bytes().into_inner().as_slice()
                         ),
                         Some(descriptor),
                         "the slice is the descriptor"
@@ -1128,9 +1134,12 @@ mod tests {
         let ts = TimestampHint::new(0xDEAD_BEEF_CAFE_BABE, &[0xAA, 0xBB]).unwrap();
         let put = build_msg_put_with_meta(b"payload", Some(&ts), None, None, None).unwrap();
         assert!(put.timestamp.is_some(), "set_t routes through Option");
-        assert_eq!(put.timestamp.as_ref().unwrap().time, 0xDEAD_BEEF_CAFE_BABE);
         assert_eq!(
-            put.timestamp.as_ref().unwrap().zid.as_slice(),
+            put.timestamp.as_option().unwrap().time,
+            0xDEAD_BEEF_CAFE_BABE
+        );
+        assert_eq!(
+            put.timestamp.as_option().unwrap().zid.as_slice(),
             &[0xAA, 0xBB]
         );
         assert!(put.t(), "T flag must be set when timestamp is attached");
@@ -1147,20 +1156,20 @@ mod tests {
         };
         let put = build_msg_put_with_meta(b"payload", None, Some(enc.view()), None, None).unwrap();
         assert!(put.encoding.is_some());
-        assert_eq!(put.encoding.as_ref().unwrap().packed_id, 13);
+        assert_eq!(put.encoding.as_option().unwrap().packed_id, 13);
         assert_eq!(
             put.encoding
-                .as_ref()
+                .as_option()
                 .unwrap()
                 .schema
-                .as_ref()
-                .map(|s| s.as_bytes().into_inner()),
+                .as_option()
+                .map(|s| s.as_bytes().into_inner().as_slice()),
             Some(&b"application/json"[..])
         );
         // schema_len round-trips from the original schema's byte length.
         assert_eq!(
-            put.encoding.as_ref().unwrap().schema_len,
-            Some("application/json".len() as u64)
+            put.encoding.as_option().unwrap().schema_len,
+            Some("application/json".len() as u64).into()
         );
         assert!(put.e(), "E flag must be set when encoding is attached");
         assert!(
@@ -1211,7 +1220,10 @@ mod tests {
         assert_eq!(exts[0].header & 0x4F, 0x41, "source_info first");
         assert_eq!(exts[1].header & 0x4F, 0x43, "attachment second");
         if let wz_codecs::ext_entry::ExtEntryOwnedVariant::CodecZenohExtZbuf(z) = &exts[1].body {
-            assert_eq!(z.value.as_bytes().into_inner(), b"attach-payload");
+            assert_eq!(
+                z.value.as_bytes().into_inner().as_slice(),
+                b"attach-payload"
+            );
         } else {
             panic!("attachment must use ExtZbuf body");
         }
@@ -1266,7 +1278,11 @@ mod tests {
     fn build_msg_del_with_meta_attaches_at_the_del_ext_id_not_the_push_one() {
         let si = SourceInfo::new(&[0xDE, 0xAD], 7, 0);
         let del = build_msg_del_with_meta(None, Some(&si), Some(b"attach-payload")).unwrap();
-        let exts = del.extensions.as_deref().expect("body ext chain populated");
+        let exts = del
+            .extensions
+            .as_option()
+            .map(core::ops::Deref::deref)
+            .expect("body ext chain populated");
         assert_eq!(exts.len(), 2, "source_info + attachment = 2 entries");
         assert_eq!(exts[0].header & 0x4F, 0x41, "source_info first");
         // R2470 — the expected byte is a LITERAL, and that is the whole
@@ -1368,7 +1384,11 @@ mod tests {
              this witnesses nothing"
         );
         let del = build_msg_del_with_meta(None, None, Some(&big)).unwrap();
-        let exts = del.extensions.as_deref().expect("body ext chain populated");
+        let exts = del
+            .extensions
+            .as_option()
+            .map(core::ops::Deref::deref)
+            .expect("body ext chain populated");
         assert_eq!(exts.len(), 1, "attachment alone = 1 entry");
         assert_eq!(
             exts[0].header & 0x4F,
@@ -1524,13 +1544,15 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(arm) => {
                 assert_eq!(arm.id, 0, "literal-keyexpr path uses id=0 sentinel");
                 assert_eq!(
-                    arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    arm.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/test"),
                     "suffix must carry the literal keyexpr string"
                 );
                 assert_eq!(
                     arm.suffix_len,
-                    Some(9),
+                    Some(9).into(),
                     "suffix_len must match suffix.len() so the encoder emits the VLE width"
                 );
             }
@@ -1548,7 +1570,7 @@ mod tests {
                 );
                 assert_eq!(
                     put.payload_len,
-                    Some(5),
+                    Some(5).into(),
                     "MsgPut.payload_len must match payload.len() for the VLE writer"
                 );
                 assert!(put.timestamp.is_none(), "no timestamp flag on the MVP path");
@@ -1584,15 +1606,23 @@ mod tests {
         match &pure.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 7, "pure aliased Push id must equal mapping_id");
-                assert_eq!(w.suffix, None, "pure aliased Push must omit suffix");
-                assert_eq!(w.suffix_len, None, "pure aliased Push must omit suffix_len");
+                assert_eq!(
+                    w.suffix,
+                    Default::default(),
+                    "pure aliased Push must omit suffix"
+                );
+                assert_eq!(
+                    w.suffix_len,
+                    Default::default(),
+                    "pure aliased Push must omit suffix_len"
+                );
             }
             _ => panic!("build_push_aliased must produce a WireexprLocal arm"),
         }
         match &pure.body {
             PushOwnedVariant::CodecZenohMsgPut(p) => {
                 assert_eq!(crate::put_payload::inline_bytes(p), Some(&b"hello"[..]));
-                assert_eq!(p.payload_len, Some(5));
+                assert_eq!(p.payload_len, Some(5).into());
             }
             _ => panic!("build_push_aliased must wrap a MsgPut body"),
         }
@@ -1602,10 +1632,12 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 7);
                 assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("tail")
                 );
-                assert_eq!(w.suffix_len, Some(4));
+                assert_eq!(w.suffix_len, Some(4).into());
             }
             _ => panic!("composite aliased Push must produce a WireexprLocal arm"),
         }
@@ -1635,13 +1667,15 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(arm) => {
                 assert_eq!(arm.id, 0, "literal-keyexpr path uses id=0 sentinel");
                 assert_eq!(
-                    arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    arm.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("demo/test"),
                     "suffix must carry the literal keyexpr string"
                 );
                 assert_eq!(
                     arm.suffix_len,
-                    Some(9),
+                    Some(9).into(),
                     "suffix_len must match suffix.len() for the VLE writer"
                 );
             }
@@ -1692,8 +1726,16 @@ mod tests {
         match &pure.keyexpr.body {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 7, "pure aliased Push id must equal mapping_id");
-                assert_eq!(w.suffix, None, "pure aliased Push must omit suffix");
-                assert_eq!(w.suffix_len, None, "pure aliased Push must omit suffix_len");
+                assert_eq!(
+                    w.suffix,
+                    Default::default(),
+                    "pure aliased Push must omit suffix"
+                );
+                assert_eq!(
+                    w.suffix_len,
+                    Default::default(),
+                    "pure aliased Push must omit suffix_len"
+                );
             }
             _ => panic!("build_push_del_aliased must produce a WireexprLocal arm"),
         }
@@ -1714,10 +1756,12 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(w) => {
                 assert_eq!(w.id, 7);
                 assert_eq!(
-                    w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    w.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("tail")
                 );
-                assert_eq!(w.suffix_len, Some(4));
+                assert_eq!(w.suffix_len, Some(4).into());
             }
             _ => panic!("composite aliased Push must produce a WireexprLocal arm"),
         }
@@ -1865,7 +1909,8 @@ mod tests {
         // Outer Push extensions: qos must round-trip.
         let outer = decoded
             .extensions
-            .as_deref()
+            .as_option()
+            .map(core::ops::Deref::deref)
             .expect("outer ext chain present");
         assert_eq!(outer.len(), 1);
         if let wz_codecs::ext_entry::ExtEntryOwnedVariant::CodecZenohExtZint(z) = &outer[0].body {
@@ -1876,13 +1921,15 @@ mod tests {
 
         // Inner MsgPut: timestamp/encoding/extensions round-trip.
         if let PushOwnedVariant::CodecZenohMsgPut(put) = &decoded.body {
-            let ts = put.timestamp.as_ref().expect("timestamp round-trips");
+            let ts = put.timestamp.as_option().expect("timestamp round-trips");
             assert_eq!(ts.time, 0x1122_3344_5566_7788);
             assert_eq!(ts.zid.as_slice(), &[0xAA, 0xBB, 0xCC]);
-            let enc = put.encoding.as_ref().expect("encoding round-trips");
+            let enc = put.encoding.as_option().expect("encoding round-trips");
             assert_eq!(enc.packed_id, 5);
             assert_eq!(
-                enc.schema.as_ref().map(|s| s.as_bytes().into_inner()),
+                enc.schema
+                    .as_option()
+                    .map(|s| s.as_bytes().into_inner().as_slice()),
                 Some(&b"text/plain"[..])
             );
             let body_exts = crate::put_payload::chain(put);
@@ -1945,8 +1992,12 @@ mod tests {
             .unwrap();
 
         if let PushOwnedVariant::CodecZenohMsgDel(del) = &decoded.body {
-            assert_eq!(del.timestamp.as_ref().unwrap().time, 0xAABB_CCDD);
-            let body_exts = del.extensions.as_deref().expect("body ext chain present");
+            assert_eq!(del.timestamp.as_option().unwrap().time, 0xAABB_CCDD);
+            let body_exts = del
+                .extensions
+                .as_option()
+                .map(core::ops::Deref::deref)
+                .expect("body ext chain present");
             // Del bodies carry source_info + attachment but NOT encoding.
             assert_eq!(body_exts.len(), 2);
             let si = crate::sample::extract_source_info(body_exts).unwrap();
@@ -1997,10 +2048,12 @@ mod tests {
             WireexprOwnedVariant::WireexprLocal(arm) => {
                 assert_eq!(arm.id, 0, "re-literalized to the id=0 sentinel");
                 assert_eq!(
-                    arm.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                    arm.suffix
+                        .as_option()
+                        .map(|s| s.as_text().into_inner().as_str()),
                     Some("home/temp")
                 );
-                assert_eq!(arm.suffix_len, Some(9));
+                assert_eq!(arm.suffix_len, Some(9).into());
             }
             WireexprOwnedVariant::WireexprNonlocal(_) => {
                 panic!("re-literalize must select the WireexprLocal arm")

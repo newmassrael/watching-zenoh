@@ -5637,8 +5637,8 @@ mod tests {
         let key = |id, suffix: &'static str| Wireexpr {
             body: WireexprVariant::WireexprLocal(WireexprLocal {
                 id,
-                suffix_len: Some(suffix.len() as _),
-                suffix: Some(sce_forge_runtime::codec::Bounded::new(suffix).unwrap()),
+                suffix_len: Some(suffix.len() as _).into(),
+                suffix: Some(sce_forge_runtime::codec::Text::try_from(suffix).unwrap()).into(),
             }),
         };
         let alias = Declare {

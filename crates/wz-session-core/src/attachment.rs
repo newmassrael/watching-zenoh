@@ -27,7 +27,7 @@
 #[cfg(feature = "alloc")]
 use crate::ext_view::ExtEntryView;
 #[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::{Bounded, CodecError};
+use sce_forge_runtime::codec::CodecError;
 #[cfg(feature = "alloc")]
 use wz_codecs::ext_entry::{ExtEntryFrom, ExtEntryOwned, ExtEntryOwnedVariant};
 #[cfg(feature = "alloc")]
@@ -110,9 +110,8 @@ pub fn encode_attachment_ext<S: for<'x> ExtEntryFrom<'x>>(
     // message is on the default). The value is stored by that profile from a
     // slice of any lifetime, which is a copy of `payload` on every profile:
     // this builds a field that has no frame to share.
-    let value = Bounded::new(payload)
-        .ok_or(CodecError::LengthOutOfRange)?
-        .store::<S, ExtZbufValueField>()?;
+    let value =
+        sce_forge_runtime::codec::Bytes::try_from(payload)?.store::<S, ExtZbufValueField>()?;
     Ok(ExtEntryOwned {
         header: ATTACHMENT_EXT_HEADER_ENC_ZBUF | ext_id,
         body: ExtEntryOwnedVariant::CodecZenohExtZbuf(ExtZbufOwned {

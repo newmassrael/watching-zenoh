@@ -60,7 +60,7 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
     pub fn source(&self) -> NodeId {
         let source = match *self {
             Self::Lent(push, _) => read_z64_of(
-                crate::ext_view::walked(push.extensions.as_ref()),
+                crate::ext_view::walked(push.extensions.as_option()),
                 NODEID_EXT_HEADER,
             ),
             Self::Held(push) => read_z64_of(held_chain(push), NODEID_EXT_HEADER),
@@ -74,7 +74,7 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
     pub fn source_and_hoplimit(&self) -> (NodeId, Option<u16>) {
         let (source, hop) = match *self {
             Self::Lent(push, _) => read_two_z64_of(
-                crate::ext_view::walked(push.extensions.as_ref()),
+                crate::ext_view::walked(push.extensions.as_option()),
                 NODEID_EXT_HEADER,
                 HOPLIMIT_EXT_HEADER,
             ),
@@ -103,9 +103,9 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
         match *self {
             Self::Lent(push, _) => match &push.body {
                 PushViewVariant::CodecZenohMsgPut(put) => {
-                    put.timestamp.as_ref().map(|ts| TimestampHint {
+                    put.timestamp.as_option().map(|ts| TimestampHint {
                         time: ts.time,
-                        zid: TimestampZid::new(ts.zid.into_inner()).unwrap_or_default(),
+                        zid: TimestampZid::new(ts.zid.into_inner().as_slice()).unwrap_or_default(),
                     })
                 }
                 _ => None,
@@ -136,7 +136,7 @@ impl<'a, 'f: 'a> RoutedPush<'a, 'f> {
     pub fn qos(&self) -> crate::sample::QosLevel {
         match *self {
             Self::Lent(push, _) => crate::declare_ext_qos::read_qos_of(crate::ext_view::walked(
-                push.extensions.as_ref(),
+                push.extensions.as_option(),
             )),
             Self::Held(push) => crate::declare_ext_qos::read_push_qos(push),
         }
@@ -198,7 +198,8 @@ pub fn tail_of<'f>(record: &'f [u8], view: &PushView<'_>) -> Option<&'f [u8]> {
 /// The entries of a held Push's chain, none for a Push with no chain.
 fn held_chain(push: &PushOwned) -> &[crate::wire::parts::ExtEntryOwned] {
     push.extensions
-        .as_deref()
+        .as_option()
+        .map(core::ops::Deref::deref)
         .map(alloc::vec::Vec::as_slice)
         .unwrap_or_default()
 }

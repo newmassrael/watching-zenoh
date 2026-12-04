@@ -106,7 +106,7 @@ pub fn token_reply(interest_id: u64, keyexpr: &str) -> BorrowedReply<'_> {
 /// interest id of a DeclFinal answering an Interest, `None` for any other declaration.
 #[cfg(feature = "alloc")]
 pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
-    match (declare.interest_id, &declare.body) {
+    match (declare.interest_id.as_option().copied(), &declare.body) {
         (Some(interest_id), DeclareOwnedVariant::CodecZenohDeclFinal(_)) => Some(interest_id),
         _ => None,
     }
@@ -115,7 +115,7 @@ pub fn snapshot_final(declare: &DeclareOwned) -> Option<u64> {
 /// `snapshot_final` for a `Declare` the in-place receive path lends.
 #[cfg(all(feature = "storage-profile", feature = "codec-declare"))]
 pub fn snapshot_final_view(declare: &wz_codecs::declare::DeclareView<'_>) -> Option<u64> {
-    match (declare.interest_id, &declare.body) {
+    match (declare.interest_id.as_option().copied(), &declare.body) {
         (Some(interest_id), wz_codecs::declare::DeclareViewVariant::CodecZenohDeclFinal(_)) => {
             Some(interest_id)
         }
@@ -137,7 +137,11 @@ pub fn claim_answering_token<'a, PS: Storage, OS: Storage>(
     room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     oversize: &mut u32,
 ) -> Option<u64> {
-    let interest_id = declare.interest_id.filter(|&id| pending(id))?;
+    let interest_id = declare
+        .interest_id
+        .as_option()
+        .copied()
+        .filter(|&id| pending(id))?;
     let DeclareOwnedVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
@@ -156,7 +160,11 @@ pub fn claim_answering_token_view<'a, 'f, PS: Storage, OS: Storage>(
     oversize: &mut u32,
 ) -> Option<u64> {
     use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
-    let interest_id = declare.interest_id.filter(|&id| pending(id))?;
+    let interest_id = declare
+        .interest_id
+        .as_option()
+        .copied()
+        .filter(|&id| pending(id))?;
     let DeclareVariant::CodecZenohDeclToken(decl) = &declare.body else {
         return None;
     };
@@ -727,7 +735,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
     ) {
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        let interest_id = match declare.interest_id {
+        let interest_id = match declare.interest_id.as_option().copied() {
             Some(id) => id,
             // Unsolicited (proactive) declaration — not a get reply.
             None => return,
@@ -763,7 +771,11 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
-        let pending = declare.interest_id.is_some_and(|id| self.has_pending(id));
+        let pending = declare
+            .interest_id
+            .as_option()
+            .copied()
+            .is_some_and(|id| self.has_pending(id));
         claim_answering_token(
             declare,
             |_| pending,
@@ -782,7 +794,11 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
         peer_keyexpr_table: impl Into<MappingSpaces<'a, PS, OS>>,
         room: &mut dyn crate::wireexpr_resolve::KeyexprOut,
     ) -> Option<u64> {
-        let pending = declare.interest_id.is_some_and(|id| self.has_pending(id));
+        let pending = declare
+            .interest_id
+            .as_option()
+            .copied()
+            .is_some_and(|id| self.has_pending(id));
         claim_answering_token_view(
             declare,
             |_| pending,
@@ -806,7 +822,7 @@ impl<C: ReplySink, P: Storage> LivelinessGetRegistry<C, P> {
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         let peer_keyexpr_table = peer_keyexpr_table.into();
-        let Some(interest_id) = declare.interest_id else {
+        let Some(interest_id) = declare.interest_id.as_option().copied() else {
             // Unsolicited (proactive) declaration — not a get reply.
             return;
         };

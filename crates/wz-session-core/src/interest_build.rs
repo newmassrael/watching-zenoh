@@ -18,7 +18,7 @@
 //! `frame_encode::encode_frame_with_interest`).
 
 #[cfg(feature = "alloc")]
-use sce_forge_runtime::codec::CodecError;
+use sce_forge_runtime::codec::{CodecError, Maybe};
 use wz_codecs::interest::InterestHeaderCOrF;
 use wz_codecs::wire_const;
 
@@ -404,8 +404,8 @@ fn build_interest_of_kinds(
             Some(WireexprOwned {
                 body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                     id: mapping_id,
-                    suffix_len,
-                    suffix: suffix_string,
+                    suffix_len: suffix_len.into(),
+                    suffix: suffix_string.into(),
                 }),
             })
         }
@@ -418,7 +418,7 @@ fn build_interest_of_kinds(
             keyexpr.map(|(_, suffix)| suffix.is_some()),
             /*aggregate=*/ false,
         ),
-        keyexpr: wireexpr,
+        keyexpr: wireexpr.into(),
     };
     // Neither flag is a Final, which holds no body: a body asked of one is refused,
     // as the encode refused it before the flags were derived from the arm.
@@ -429,7 +429,7 @@ fn build_interest_of_kinds(
         header: interest_header(current, future),
         interest_id,
         header_c_or_f: Some(arm),
-        extensions: None,
+        extensions: Maybe::none(),
     })
 }
 
@@ -721,7 +721,7 @@ pub fn build_interest_final(interest_id: u64) -> InterestOwned {
         header: wire_const::N_MID_INTEREST,
         interest_id,
         header_c_or_f: None,
-        extensions: None,
+        extensions: Maybe::none(),
     }
 }
 
@@ -882,13 +882,13 @@ mod tests {
                     body.header, 0x79,
                     "InterestBody.header must carry KE | TO | R | N | M",
                 );
-                match &body.keyexpr {
+                match body.keyexpr.as_option() {
                     Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(w),
                     }) => {
                         assert_eq!(w.id, 0, "literal-keyexpr → wireexpr.id=0 sentinel");
                         assert_eq!(
-                            w.suffix.as_ref().map(|s| s.as_text().into_inner()),
+                            w.suffix.as_option().map(|s| s.as_text().into_inner().as_str()),
                             Some("liveliness/dev"),
                             "literal suffix must round-trip",
                         );

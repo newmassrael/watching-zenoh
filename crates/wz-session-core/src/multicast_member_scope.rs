@@ -346,26 +346,26 @@ impl Retraction {
                 V::CodecZenohUndeclSubscriber(wz_codecs::undecl_subscriber::UndeclSubscriberView {
                     header: wire_const::D_MID_UNDECL_SUBSCRIBER,
                     id: self.id,
-                    extensions: None,
+                    extensions: Default::default(),
                 })
             }
             DeclKind::Queryable => {
                 V::CodecZenohUndeclQueryable(wz_codecs::undecl_queryable::UndeclQueryableView {
                     header: wire_const::D_MID_UNDECL_QUERYABLE,
                     id: self.id,
-                    extensions: None,
+                    extensions: Default::default(),
                 })
             }
             DeclKind::Token => V::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
                 header: wire_const::D_MID_UNDECL_TOKEN,
                 id: self.id,
-                extensions: None,
+                extensions: Default::default(),
             }),
             DeclKind::Keyexpr => {
                 V::CodecZenohUndeclKexpr(wz_codecs::undecl_kexpr::UndeclKexprView {
                     header: wire_const::D_MID_UNDECL_KEXPR,
                     id: self.id,
-                    extensions: None,
+                    extensions: Default::default(),
                 })
             }
         };

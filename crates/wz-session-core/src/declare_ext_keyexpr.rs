@@ -227,8 +227,8 @@ fn parse_ext_keyexpr_body(body: &[u8]) -> Option<(u8, crate::wire_id::ExprId, &[
 /// allocation). The alias-capable superset is [`resolve_ext_keyexpr`]. Heap profile
 /// only: it reads the owned chain, a `Vec`.
 #[cfg(feature = "alloc")]
-pub fn read_ext_keyexpr(exts: Option<&Vec<ExtEntryOwned>>) -> Option<&str> {
-    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_entry(exts.map(Vec::as_slice))?;
+pub fn read_ext_keyexpr(exts: Option<&[ExtEntryOwned]>) -> Option<&str> {
+    let (inner_header, id, suffix_bytes) = parse_ext_keyexpr_entry(exts)?;
     if inner_header & INNER_HAS_SUFFIX == 0 || id != 0 {
         return None; // no suffix, or an aliased mapping id → literal-only defer
     }
@@ -269,7 +269,7 @@ pub fn set_ext_keyexpr_literal(
     // The literal gate is `read_ext_keyexpr`'s rather than a second copy of it:
     // an aliased id has no literal to rewrite. Both select the entry by the same
     // rule, so they cannot be looking at different ones.
-    if read_ext_keyexpr(Some(exts)).is_none() {
+    if read_ext_keyexpr(Some(exts.as_slice())).is_none() {
         return Ok(false);
     }
     let Some(entry) = exts.get_mut(index) else {
@@ -413,12 +413,12 @@ mod tests {
         let built = build_ext_keyexpr("demo/sub").unwrap();
         let mut chained = built.clone();
         chained.header |= EXT_FLAG_Z;
-        assert_eq!(read_ext_keyexpr(Some(&vec![chained])), Some("demo/sub"));
+        assert_eq!(read_ext_keyexpr(Some(&[chained])), Some("demo/sub"));
         for header in lookalike_headers(KEYEXPR_EXT_HEADER).filter(|h| (h >> 5) & 3 == 2) {
             let mut look = built.clone();
             look.header = header;
             assert_eq!(
-                read_ext_keyexpr(Some(&vec![look.clone()])),
+                read_ext_keyexpr(Some(&[look.clone()])),
                 None,
                 "{header:#04x} shares only the id with the keyexpr ext"
             );
@@ -434,7 +434,7 @@ mod tests {
     #[test]
     fn read_recovers_the_built_literal() {
         let ext = build_ext_keyexpr("demo/sub").unwrap();
-        assert_eq!(read_ext_keyexpr(Some(&vec![ext])), Some("demo/sub"));
+        assert_eq!(read_ext_keyexpr(Some(&[ext])), Some("demo/sub"));
     }
 
     #[test]
@@ -447,7 +447,7 @@ mod tests {
                 value: 5,
             }),
         };
-        assert_eq!(read_ext_keyexpr(Some(&vec![other])), None);
+        assert_eq!(read_ext_keyexpr(Some(&[other])), None);
     }
 
     #[test]
@@ -461,7 +461,7 @@ mod tests {
                 value: crate::codec_owned::owned_bytes(&[0x03, 0x07, b'x']).unwrap(),
             }),
         };
-        assert_eq!(read_ext_keyexpr(Some(&vec![aliased])), None);
+        assert_eq!(read_ext_keyexpr(Some(&[aliased])), None);
     }
 
     #[test]
@@ -471,7 +471,7 @@ mod tests {
         // is no length cap on this full-node routing profile.
         let long = "x".repeat(45);
         let ext = build_ext_keyexpr(&long).expect("alloc carrier is unbounded");
-        assert_eq!(read_ext_keyexpr(Some(&vec![ext])), Some(long.as_str()));
+        assert_eq!(read_ext_keyexpr(Some(&[ext])), Some(long.as_str()));
     }
 
     #[test]

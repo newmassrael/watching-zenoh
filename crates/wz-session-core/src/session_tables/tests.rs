@@ -4757,8 +4757,8 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
             keyexpr: Wireexpr {
                 body: WireexprVariant::WireexprNonlocal(WireexprNonlocal {
                     id,
-                    suffix_len: None,
-                    suffix: None,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
                 }),
             },
             ..Push::default()
@@ -4860,14 +4860,14 @@ fn push_naming(id: ExprId, theirs: bool) -> crate::wire::PushOwned {
     let body = if theirs {
         WireexprVariant::WireexprLocal(WireexprLocal {
             id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         })
     } else {
         WireexprVariant::WireexprNonlocal(WireexprNonlocal {
             id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         })
     };
     Push {
@@ -5082,14 +5082,14 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
         .expect("the table has room");
     let sender: WireexprOwnedVariant = WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
         id: declared.id,
-        suffix_len: None,
-        suffix: None,
+        suffix_len: Default::default(),
+        suffix: Default::default(),
     });
     let receiver: WireexprOwnedVariant =
         WireexprOwnedVariant::WireexprNonlocal(WireexprNonlocalOwned {
             id: declared.id,
-            suffix_len: None,
-            suffix: None,
+            suffix_len: Default::default(),
+            suffix: Default::default(),
         });
     let spaces = MappingSpaces::<Static, Static>::for_aliases(&peer, None);
     let own = Some(OwnSpace::of_keyexprs(&tables.keyexprs));

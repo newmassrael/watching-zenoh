@@ -370,7 +370,7 @@ pub fn mark_history_of_record<L: LocalLivelinessSubscribers>(
     claimed: &dyn Fn(u64) -> bool,
 ) {
     if let Some(decl) = record.declare() {
-        if let Some(interest_id) = decl.interest_id.filter(|id| {
+        if let Some(interest_id) = decl.interest_id.as_option().copied().filter(|id| {
             matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) && !claimed(*id)
         }) {
             subs.mark_history_complete(interest_id);
@@ -1591,7 +1591,7 @@ impl<P: Storage> PeerTokens<P> {
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 let named =
-                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_option());
                 self.apply_token_undeclared(
                     subs,
                     cx,
@@ -1849,7 +1849,7 @@ impl<P: Storage> PeerTokens<P> {
             }
             DeclareVariant::CodecZenohUndeclToken(undecl) => {
                 let named =
-                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_ref());
+                    crate::declare_ext_keyexpr::keyexpr_ext_walked(undecl.extensions.as_option());
                 self.news_undeclared(
                     undecl.id,
                     named.as_ref().map(core::slice::from_ref),
@@ -2226,7 +2226,7 @@ impl<P: Storage> PeerTokens<P> {
                     // its Put fan, and not its history-complete marker either
                     // (a GET's DeclFinal terminates the GET, not a
                     // subscriber's replay).
-                    if decl.interest_id.is_some_and(claimed) {
+                    if decl.interest_id.as_option().copied().is_some_and(claimed) {
                         continue;
                     }
                     // R311y1 — `dispatch_declare` is the keyexpr-matched
@@ -2265,7 +2265,7 @@ impl<P: Storage> PeerTokens<P> {
                     // the matching history-subscriber slot — the
                     // `slot.history` guard in `history_complete` keeps the
                     // flag meaningful only for history-enabled subscribers.
-                    if let Some(interest_id) = decl.interest_id {
+                    if let Some(interest_id) = decl.interest_id.as_option().copied() {
                         if matches!(decl.body, DeclareOwnedVariant::CodecZenohDeclFinal(_)) {
                             subs.mark_history_complete(interest_id);
                         }
@@ -2307,7 +2307,7 @@ impl<P: Storage> PeerTokens<P> {
         let Some(decl) = record.declare() else {
             return;
         };
-        if decl.interest_id.is_some_and(claimed) {
+        if decl.interest_id.as_option().copied().is_some_and(claimed) {
             return;
         }
         self.dispatch_declare_view_historical(
@@ -2317,7 +2317,7 @@ impl<P: Storage> PeerTokens<P> {
             MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
             decl.interest_id.is_some(),
         );
-        if let Some(interest_id) = decl.interest_id {
+        if let Some(interest_id) = decl.interest_id.as_option().copied() {
             if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
                 subs.mark_history_complete(interest_id);
             }
@@ -2438,8 +2438,8 @@ mod tests {
     ) -> crate::transport_profile::owned::DeclareOwned {
         wz_codecs::declare::DeclareOwned {
             header: 0,
-            interest_id,
-            extensions: None,
+            interest_id: interest_id.into(),
+            extensions: Default::default(),
             body,
         }
     }
@@ -3656,7 +3656,7 @@ mod tests {
         let msg = || {
             let mut u = undecl_token(0);
             u.header |= 0x80; // Z: the inner declaration carries an ext chain
-            u.extensions = Some(crate::held_list::one_entry(aliased()));
+            u.extensions = Some(crate::held_list::one_entry(aliased())).into();
             DeclareOwnedVariant::CodecZenohUndeclToken(u)
         };
 
@@ -3842,13 +3842,15 @@ mod tests {
                     keyexpr: Some(Wireexpr {
                         body: WireexprVariant::WireexprLocal(WireexprLocal {
                             id: 0,
-                            suffix_len: Some(1),
-                            suffix: Some(wz_codecs::Bounded::new("x").unwrap()),
+                            suffix_len: Some(1).into(),
+                            suffix: Some(sce_forge_runtime::codec::Text::try_from("x").unwrap())
+                                .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         }
         .try_into_owned_in::<crate::transport_profile::TransportStorage>()
         .unwrap();
@@ -4023,13 +4025,15 @@ mod tests {
                     keyexpr: Some(WireexprOwned {
                         body: WireexprOwnedVariant::WireexprLocal(WireexprLocalOwned {
                             id: 0,
-                            suffix_len: Some(7),
-                            suffix: Some(crate::codec_owned::owned_string("live/**").unwrap()),
+                            suffix_len: Some(7).into(),
+                            suffix: Some(crate::codec_owned::owned_string("live/**").unwrap())
+                                .into(),
                         }),
-                    }),
+                    })
+                    .into(),
                 },
             ),
-            extensions: None,
+            extensions: Default::default(),
         };
         let mut pending: TokenAnswers = TokenAnswers::default();
         pending

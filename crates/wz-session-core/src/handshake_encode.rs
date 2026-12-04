@@ -72,34 +72,32 @@ use crate::tx_buf::{TxBuf, TxSink};
 use sce_forge_runtime::codec::CodecError;
 
 #[cfg(feature = "codec-close")]
-use wz_codecs::close::{Close, CloseSource};
+use wz_codecs::close::{Close, CloseParts};
 #[cfg(feature = "codec-init-body")]
-use wz_codecs::init_body::{InitBody, InitBodyS, InitBodySource};
+use wz_codecs::init_body::{InitBodyParts, InitBodyS};
 #[cfg(feature = "codec-open-body")]
-use wz_codecs::open_body::{OpenBody, OpenBodySource};
+use wz_codecs::open_body::OpenBodyParts;
 #[cfg(feature = "codec-close")]
-use wz_codecs::transport_close::{TransportCloseSource, TransportCloseWire};
+use wz_codecs::transport_close::{TransportCloseParts, TransportCloseSource, TransportCloseWire};
 #[cfg(feature = "codec-init-body")]
-use wz_codecs::transport_init::{TransportInitSource, TransportInitWire};
+use wz_codecs::transport_init::{TransportInitParts, TransportInitSource, TransportInitWire};
 #[cfg(feature = "codec-open-body")]
-use wz_codecs::transport_open::{TransportOpenSource, TransportOpenWire};
+use wz_codecs::transport_open::{TransportOpenParts, TransportOpenSource, TransportOpenWire};
 
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-use sce_forge_runtime::codec::Bounded;
+use sce_forge_runtime::codec::Bytes;
 #[cfg(any(
     feature = "codec-init-body",
     feature = "codec-open-body",
     feature = "codec-close"
 ))]
-use sce_forge_runtime::codec::BoundedIter;
-#[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
+use sce_forge_runtime::codec::{Bounded, FrameSlice};
+#[cfg(any(
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close"
+))]
 use wz_codecs::ext_entry::ExtEntryParts;
-#[cfg(any(
-    feature = "codec-init-body",
-    feature = "codec-open-body",
-    feature = "codec-close"
-))]
-use wz_codecs::ext_entry::ExtEntrySource;
 
 /// Build the wire bytes for an Init frame (InitSyn if `is_ack==false`,
 /// InitAck if `is_ack==true`). The codec body is the wz `InitBody`,
@@ -244,7 +242,7 @@ pub(crate) fn encode_init_patch_into(
     };
     let patch = ExtEntryParts {
         header: crate::extpatch::PATCH_EXT_ID | crate::ext_header::EXT_ENC_Z64,
-        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(&level),
+        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(level),
     };
     let region = region_name(params)?;
     match region.as_ref().map(region_entry) {
@@ -258,23 +256,24 @@ pub(crate) fn encode_init_patch_into(
 /// (0x8) is the largest an Init carries, and the extension writer sets the continuation bit of
 /// whatever entry precedes it.
 #[cfg(feature = "codec-init-body")]
-fn region_name(
-    params: &SessionInitParams,
-) -> Result<Option<wz_codecs::ext_zbuf::ExtZbufParts<'_>>, CodecError> {
-    match &params.region {
-        Some(name) => Ok(Some(wz_codecs::ext_zbuf::ExtZbufParts {
-            value: crate::codec_owned::sent(name.as_str().as_bytes())?,
-        })),
-        None => Ok(None),
-    }
+fn region_name(params: &SessionInitParams) -> Result<Option<Bytes<'_, 4294967295>>, CodecError> {
+    params
+        .region
+        .as_ref()
+        .map(|name| Bytes::try_from(name.as_str().as_bytes()))
+        .transpose()
 }
 
 /// The region name's entry ([`region_name`]), the last of an Init's chain.
 #[cfg(feature = "codec-init-body")]
-fn region_entry<'e>(zbuf: &'e wz_codecs::ext_zbuf::ExtZbufParts<'_>) -> ExtEntryParts<'e> {
+fn region_entry<'e>(name: &'e Bytes<'e, 4294967295>) -> ExtEntryParts<'e> {
     ExtEntryParts {
         header: crate::extregion::REGION_NAME_EXT_HEADER,
-        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZbuf(zbuf),
+        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZbuf(
+            wz_codecs::ext_zbuf::ExtZbufParts {
+                value: Bounded::lent(name),
+            },
+        ),
     }
 }
 
@@ -289,7 +288,8 @@ fn write_init(
     cookie_override: Option<&[u8]>,
 ) -> Result<(), CodecError> {
     let message = init_message(params, caps, is_ack, chain, cookie_override)?;
-    TransportInitWire::encode_source(&message, &mut TxSink::new(&mut *buf))
+    let parts = TransportInitParts::of(&message);
+    TransportInitWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
 }
 
 /// What a lend-only handshake send asks its link to lend: the most an Init or an Open can be on
@@ -310,28 +310,26 @@ pub const HANDSHAKE_LEND_WANT: usize = crate::session_init_params::RX_BUFFER_SIZ
 /// is no chain, so the encode clears the header's Z flag; it sets each entry's own
 /// Z but the last's, whatever the held header says.
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
-struct HeldChain<'e>(Option<Bounded<&'e [ExtEntryParts<'e>], { usize::MAX }, 1>>);
+struct HeldChain<'e>(Option<Bounded<FrameSlice<'e, ExtEntryParts<'e>>, { usize::MAX }, 1>>);
 
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 impl<'e> HeldChain<'e> {
     fn of(entries: &'e [ExtEntryParts<'e>]) -> Self {
-        Self(Bounded::new(entries))
+        Self(Bounded::new(FrameSlice::new(entries)))
     }
 
-    fn entries(
-        &self,
-    ) -> Option<BoundedIter<core::slice::Iter<'e, ExtEntryParts<'e>>, { usize::MAX }, 1>> {
-        self.0.as_ref().map(|chain| chain.iter())
+    fn entries(&self) -> Option<Bounded<FrameSlice<'e, ExtEntryParts<'e>>, { usize::MAX }, 1>> {
+        self.0
     }
 }
 
 /// The body of one held entry as the parts its writer reads, borrowed from the entry.
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 #[derive(Clone, Copy)]
-enum HeldBody<'e> {
+pub(crate) enum HeldBody<'e> {
     Unit,
-    Zint(wz_codecs::ext_zint::ExtZintParts),
-    Zbuf(wz_codecs::ext_zbuf::ExtZbufParts<'e>),
+    Zint(u64),
+    Zbuf(Bytes<'e, 4294967295>),
     Unknown(wz_codecs::ext_entry::ExtEntryUnknownTag),
 }
 
@@ -341,29 +339,29 @@ const NO_BODY: wz_codecs::ext_unit::ExtUnitParts = wz_codecs::ext_unit::ExtUnitP
 
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 impl<'e> HeldBody<'e> {
-    fn of(entry: &'e ExtEntryOwned) -> Self {
+    pub(crate) fn of(entry: &'e ExtEntryOwned) -> Self {
         use crate::transport_profile::ExtEntryOwnedVariant as Body;
         match &entry.body {
             Body::CodecZenohExtUnit(_) => Self::Unit,
-            Body::CodecZenohExtZint(z) => {
-                Self::Zint(wz_codecs::ext_zint::ExtZintParts { value: z.value })
-            }
-            Body::CodecZenohExtZbuf(z) => Self::Zbuf(wz_codecs::ext_zbuf::ExtZbufParts {
-                value: wz_codecs::ext_zbuf::ExtZbufSource::value(z),
-            }),
+            Body::CodecZenohExtZint(z) => Self::Zint(z.value),
+            Body::CodecZenohExtZbuf(z) => Self::Zbuf(z.value.as_bytes()),
             Body::Default { tag, .. } => Self::Unknown(*tag),
         }
     }
 
-    fn parts(&self, header: u8) -> ExtEntryParts<'_> {
+    pub(crate) fn parts(&self, header: u8) -> ExtEntryParts<'_> {
         use wz_codecs::ext_entry::ExtEntryPartsBody as Body;
         let body = match self {
-            Self::Unit => Body::CodecZenohExtUnit(&NO_BODY),
-            Self::Zint(z) => Body::CodecZenohExtZint(z),
-            Self::Zbuf(z) => Body::CodecZenohExtZbuf(z),
+            Self::Unit => Body::CodecZenohExtUnit(NO_BODY),
+            Self::Zint(value) => {
+                Body::CodecZenohExtZint(wz_codecs::ext_zint::ExtZintParts { value: *value })
+            }
+            Self::Zbuf(value) => Body::CodecZenohExtZbuf(wz_codecs::ext_zbuf::ExtZbufParts {
+                value: Bounded::lent(value),
+            }),
             Self::Unknown(tag) => Body::Default {
                 tag: *tag,
-                body: &NO_BODY,
+                body: NO_BODY,
             },
         };
         ExtEntryParts { header, body }
@@ -374,7 +372,7 @@ impl<'e> HeldBody<'e> {
 #[cfg(any(feature = "codec-init-body", feature = "codec-open-body"))]
 const EMPTY_PARTS: ExtEntryParts<'static> = ExtEntryParts {
     header: 0,
-    body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtUnit(&NO_BODY),
+    body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtUnit(NO_BODY),
 };
 
 /// The longest extension chain a handshake encoder presents from holders on the stack: the most
@@ -469,7 +467,10 @@ fn with_parts<R>(
 /// body (a cookie, the size parameters) and Z from the chain.
 #[cfg(feature = "codec-init-body")]
 struct InitMessage<'p, 'e> {
-    body: InitBody<'p>,
+    cbyte: u8,
+    zid: Bytes<'p, 16, 1>,
+    cookie: Option<Bytes<'p, 65535>>,
+    s: InitBodyS,
     extensions: HeldChain<'e>,
 }
 
@@ -479,14 +480,18 @@ impl TransportInitSource for InitMessage<'_, '_> {
         wire_const::T_MID_INIT
     }
 
-    fn body(&self) -> &impl InitBodySource {
-        &self.body
+    fn body(&self) -> InitBodyParts<'_> {
+        InitBodyParts {
+            // The protocol's, not a parameter: see `SessionInitParams`.
+            version: wire_const::PROTOCOL_VERSION,
+            cbyte: self.cbyte,
+            zid: Bounded::lent(&self.zid),
+            cookie: self.cookie.as_ref().map(Bounded::lent).into(),
+            s: Some(self.s),
+        }
     }
 
-    fn extensions(
-        &self,
-    ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-    {
+    fn extensions(&self) -> Option<Bounded<FrameSlice<'_, ExtEntryParts<'_>>, { usize::MAX }, 1>> {
         self.extensions.entries()
     }
 }
@@ -514,21 +519,14 @@ fn init_message<'p, 'e>(
         None
     };
     // A `SessionZid` is 1..=16 bytes, the lengths `init_cbyte` can pack.
-    let zid = crate::codec_owned::sent(params.zid.as_slice())?;
-    let body = InitBody {
-        // The protocol's, not a parameter: see `SessionInitParams`.
-        version: wire_const::PROTOCOL_VERSION,
+    Ok(InitMessage {
         cbyte: init_cbyte(params.whatami, params.zid.len()),
-        zid,
-        s: Some(InitBodyS {
+        zid: Bytes::try_from(params.zid.as_slice())?,
+        cookie: cookie.map(Bytes::try_from).transpose()?,
+        s: InitBodyS {
             sn_res: pack_sn_res(caps.seq_num_res, caps.req_id_res),
             batch_size: caps.batch_size,
-        }),
-        cookie_len: cookie.map(|c| c.len() as u64),
-        cookie: cookie.map(crate::codec_owned::sent).transpose()?,
-    };
-    Ok(InitMessage {
-        body,
+        },
         extensions: HeldChain::of(extensions),
     })
 }
@@ -597,7 +595,8 @@ pub fn encode_open_into(
 ) -> Result<(), CodecError> {
     with_parts(extensions, None, |parts| {
         let message = open_message(params, initial_sn, is_ack, cookie_override, parts)?;
-        TransportOpenWire::encode_source(&message, &mut TxSink::new(&mut *buf))
+        let parts = TransportOpenParts::of(&message);
+        TransportOpenWire::encode_form(&parts, &mut TxSink::new(&mut *buf))
     })
 }
 
@@ -642,7 +641,8 @@ pub(crate) fn encode_open_head_into(
 ) -> Result<(), CodecError> {
     let message = open_message(params, initial_sn, is_ack, cookie_override, &[])?;
     buf.append_byte(open_head_byte(&message, has_ext))?;
-    message.body.encode(&mut TxSink::new(&mut *buf))
+    let body = TransportOpenSource::body(&message);
+    body.encode(&mut TxSink::new(&mut *buf))
 }
 
 /// The extension chain of a held Open written after its head
@@ -671,14 +671,13 @@ pub(crate) fn encode_held_chain_into(
     with_parts(entries, None, |parts| {
         let last = parts.len().wrapping_sub(1);
         for (at, part) in parts.iter().enumerate() {
-            let mut part = *part;
+            let mut part = part.clone();
             if at == last {
                 part.header &= !crate::ext_header::EXT_FLAG_Z;
             } else {
                 part.header |= crate::ext_header::EXT_FLAG_Z;
             }
-            let part = &part;
-            wz_codecs::ext_entry::ExtEntryWire::encode_source(&part, &mut TxSink::new(&mut *buf))?;
+            wz_codecs::ext_entry::ExtEntryWire::encode_form(&part, &mut TxSink::new(&mut *buf))?;
         }
         Ok(())
     })
@@ -720,12 +719,9 @@ pub(crate) fn encode_open_bound_into(
     // The chain's last entry, so its continuation bit is clear, as the header constant has it.
     let entry = ExtEntryParts {
         header: crate::extbound::REMOTE_BOUND_EXT_HEADER,
-        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(&value),
+        body: wz_codecs::ext_entry::ExtEntryPartsBody::CodecZenohExtZint(value),
     };
-    // By reference, as the documents' chain writers hand each entry over, so the writer is the
-    // one their chains instantiate.
-    let entry = &entry;
-    wz_codecs::ext_entry::ExtEntryWire::encode_source(&entry, &mut TxSink::new(&mut *buf))
+    wz_codecs::ext_entry::ExtEntryWire::encode_form(&entry, &mut TxSink::new(&mut *buf))
 }
 
 /// The header byte of the head [`encode_open_head_into`] writes: what
@@ -746,7 +742,7 @@ pub(crate) fn encode_open_bound_into(
 ))]
 fn open_head_byte(message: &OpenMessage<'_, '_>, has_ext: bool) -> u8 {
     let mut header = TransportOpenSource::header(message);
-    if wz_codecs::open_body::OpenBodyWire::input_a(&message.body) {
+    if wz_codecs::open_body::OpenBodyWire::input_a(&TransportOpenSource::body(message)) {
         header |= wire_const::FLAG_T_OPEN_A;
     }
     if has_ext {
@@ -761,7 +757,9 @@ fn open_head_byte(message: &OpenMessage<'_, '_>, has_ext: bool) -> u8 {
 #[cfg(feature = "codec-open-body")]
 struct OpenMessage<'p, 'e> {
     lease_in_seconds: bool,
-    body: OpenBody<'p>,
+    lease: u64,
+    initial_sn: u64,
+    cookie: Option<Bytes<'p, { usize::MAX }>>,
     extensions: HeldChain<'e>,
 }
 
@@ -775,14 +773,15 @@ impl TransportOpenSource for OpenMessage<'_, '_> {
         }
     }
 
-    fn body(&self) -> &impl OpenBodySource {
-        &self.body
+    fn body(&self) -> OpenBodyParts<'_> {
+        OpenBodyParts {
+            lease: self.lease,
+            initial_sn: self.initial_sn,
+            cookie: self.cookie.as_ref().map(Bounded::lent).into(),
+        }
     }
 
-    fn extensions(
-        &self,
-    ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-    {
+    fn extensions(&self) -> Option<Bounded<FrameSlice<'_, ExtEntryParts<'_>>, { usize::MAX }, 1>> {
         self.extensions.entries()
     }
 }
@@ -810,23 +809,15 @@ fn open_message<'p, 'e>(
     } else {
         &[]
     };
-    let body = OpenBody {
-        lease: wire_lease,
-        initial_sn,
-        cookie_len: if !is_ack {
-            Some(cookie_bytes.len() as u64)
-        } else {
-            None
-        },
-        cookie: if !is_ack {
-            Some(crate::codec_owned::sent(cookie_bytes)?)
-        } else {
-            None
-        },
-    };
     Ok(OpenMessage {
         lease_in_seconds,
-        body,
+        lease: wire_lease,
+        initial_sn,
+        cookie: if !is_ack {
+            Some(Bytes::try_from(cookie_bytes)?)
+        } else {
+            None
+        },
         extensions: HeldChain::of(extensions),
     })
 }
@@ -887,8 +878,8 @@ fn open_message<'p, 'e>(
 pub fn encode_close(reason: u8, session: bool) -> Vec<u8> {
     let mut wire = Vec::with_capacity(Close::MAX_ENCODED_BYTES.saturating_add(1));
     // A growing vector refuses no write: its sink's error has no value.
-    match TransportCloseWire::encode_source(
-        &CloseMessage::new(reason, session),
+    match TransportCloseWire::encode_form(
+        &TransportCloseParts::of(&CloseMessage::new(reason, session)),
         &mut VecSink::new(&mut wire),
     ) {
         Ok(()) => {}
@@ -903,16 +894,13 @@ pub fn encode_close(reason: u8, session: bool) -> Vec<u8> {
 #[cfg(feature = "codec-close")]
 struct CloseMessage {
     session: bool,
-    body: Close,
+    reason: u8,
 }
 
 #[cfg(feature = "codec-close")]
 impl CloseMessage {
     const fn new(reason: u8, session: bool) -> Self {
-        Self {
-            session,
-            body: Close { reason },
-        }
+        Self { session, reason }
     }
 }
 
@@ -926,15 +914,14 @@ impl TransportCloseSource for CloseMessage {
         }
     }
 
-    fn body(&self) -> &impl CloseSource {
-        &self.body
+    fn body(&self) -> CloseParts {
+        CloseParts {
+            reason: self.reason,
+        }
     }
 
-    fn extensions(
-        &self,
-    ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-    {
-        None::<BoundedIter<core::slice::Iter<'static, ExtEntryOwned>, { usize::MAX }, 1>>
+    fn extensions(&self) -> Option<Bounded<FrameSlice<'_, ExtEntryParts<'_>>, { usize::MAX }, 1>> {
+        None
     }
 }
 
@@ -952,7 +939,10 @@ pub fn encode_close_into(
     reason: u8,
     session: bool,
 ) -> Result<(), CodecError> {
-    TransportCloseWire::encode_source(&CloseMessage::new(reason, session), &mut TxSink::new(buf))
+    TransportCloseWire::encode_form(
+        &TransportCloseParts::of(&CloseMessage::new(reason, session)),
+        &mut TxSink::new(buf),
+    )
 }
 
 /// R311y782 — the wire bytes a multicast group member puts on the group when
@@ -1016,7 +1006,10 @@ const MULTICAST_CLOSE_SESSION: bool = false;
 #[cfg(feature = "codec-close")]
 pub fn encode_multicast_close_into_slice(out: &mut [u8]) -> Result<usize, CodecError> {
     TransportCloseWire::write_window(
-        &CloseMessage::new(MULTICAST_CLOSE_REASON, MULTICAST_CLOSE_SESSION),
+        &TransportCloseParts::of(&CloseMessage::new(
+            MULTICAST_CLOSE_REASON,
+            MULTICAST_CLOSE_SESSION,
+        )),
         out,
     )
 }
@@ -1431,28 +1424,16 @@ mod tests {
 // the receive arm of `codec-keep-alive`.
 #[cfg(all(test, feature = "transport-keepalive"))]
 mod keep_alive_tests {
-    use crate::transport_profile::ExtEntryOwned;
-    use sce_forge_runtime::codec::BoundedIter;
-    use wz_codecs::ext_entry::ExtEntrySource;
-    use wz_codecs::transport_keep_alive::{TransportKeepAliveSource, TransportKeepAliveWire};
+    use sce_forge_runtime::codec::Maybe;
+    use wz_codecs::transport_keep_alive::{TransportKeepAliveParts, TransportKeepAliveWire};
     use wz_codecs::wire_const;
 
     /// A KeepAlive as `transport_keep_alive` writes it for this node: the
     /// message id, and no chain, so Z is derived clear.
-    struct KeepAliveMessage;
-
-    impl TransportKeepAliveSource for KeepAliveMessage {
-        fn header(&self) -> u8 {
-            wire_const::T_MID_KEEP_ALIVE
-        }
-
-        fn extensions(
-            &self,
-        ) -> Option<BoundedIter<impl Iterator<Item = impl ExtEntrySource> + Clone, { usize::MAX }, 1>>
-        {
-            None::<BoundedIter<core::slice::Iter<'static, ExtEntryOwned>, { usize::MAX }, 1>>
-        }
-    }
+    const KEEP_ALIVE: TransportKeepAliveParts<'static> = TransportKeepAliveParts {
+        header: wire_const::T_MID_KEEP_ALIVE,
+        extensions: Maybe::none(),
+    };
 
     /// The KeepAlive a node sends is its message id alone: no flag, no chain,
     /// which upstream writes for a KeepAlive
@@ -1462,7 +1443,7 @@ mod keep_alive_tests {
     fn the_keep_alive_sent_is_its_message_id_alone() {
         assert_eq!(super::encode_keep_alive(), [0x04]);
         let mut frame = [0u8; 1];
-        TransportKeepAliveWire::write_window(&KeepAliveMessage, &mut frame)
+        TransportKeepAliveWire::write_window(&KEEP_ALIVE, &mut frame)
             .expect("a KeepAlive with no chain is its one header byte");
         assert_eq!(
             frame,

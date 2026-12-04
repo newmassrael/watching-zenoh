@@ -35,7 +35,7 @@
 use alloc::vec::Vec;
 
 use sce_forge_runtime::codec::{
-    place_first, Bounded, Chain, CodecError, Entries, HoldsList, Placed, SceList,
+    place_first, Bounded, Bytes, Chain, CodecError, Entries, HoldsList, Placed, SceList,
 };
 use wz_codecs::ext_entry::ExtEntryOwned;
 use wz_codecs::msg_put::{
@@ -80,7 +80,7 @@ pub fn layout<S: MsgPutStorage>(put: &MsgPutOwned<S>) -> PutPayload<'_, S> {
             PutPayload::Sliced(SceList::as_slice(slices.inner()))
         }
         MsgPutExtensionsHas0x12::NotHas0x12 { payload, .. } => {
-            PutPayload::Inline(payload.as_bytes().into_inner())
+            PutPayload::Inline(payload.as_bytes().into_inner().as_slice())
         }
     }
 }
@@ -309,7 +309,7 @@ pub fn slices_len<S: ZbufSliceStorage>(slices: &[ZbufSliceOwned<S>]) -> usize {
 /// What one slice carries, counted as [`slices_len`] counts each: what a list of slices read
 /// where its frame lies is summed by, one slice at a time.
 pub fn slice_len<S: ZbufSliceStorage>(slice: &ZbufSliceOwned<S>) -> usize {
-    let bytes = slice.bytes.as_bytes().into_inner();
+    let bytes = slice.bytes.as_bytes().into_inner().as_slice();
     match slice_kind(slice.kind) {
         SLICE_KIND_RAW => bytes.len(),
         SLICE_KIND_SHM_PTR => shm_slice_len(bytes),
@@ -340,19 +340,17 @@ fn shm_slice_len(_descriptor: &[u8]) -> usize {
 /// `LengthOutOfRange` past the payload's `u32` bound, `CapacityExceeded` past
 /// what the profile stores of a payload.
 pub fn inline<S: for<'x> MsgPutFrom<'x>>(bytes: &[u8]) -> Result<MsgPutOwned<S>, CodecError> {
-    let payload = Bounded::new(bytes)
-        .ok_or(CodecError::LengthOutOfRange)?
-        .store::<S, MsgPutPayloadField>()?;
+    let payload = Bytes::try_from(bytes)?.store::<S, MsgPutPayloadField>()?;
     Ok(MsgPutOwned {
         header: 0x01,
-        timestamp: None,
-        encoding: None,
+        timestamp: Default::default(),
+        encoding: Default::default(),
         extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
             extensions: None,
             payload,
         },
-        payload_len: Some(bytes.len() as u64),
-        slice_count: None,
+        payload_len: Some(bytes.len() as u64).into(),
+        slice_count: Default::default(),
     })
 }
 
@@ -366,14 +364,14 @@ pub fn inline<S: for<'x> MsgPutFrom<'x>>(bytes: &[u8]) -> Result<MsgPutOwned<S>,
 pub fn shm<S: for<'x> MsgPutFrom<'x>>(descriptor: &[u8]) -> Result<MsgPutOwned<S>, CodecError> {
     Ok(MsgPutOwned {
         header: 0x01 | crate::ext_nodeid::MESSAGE_FLAG_Z,
-        timestamp: None,
-        encoding: None,
+        timestamp: Default::default(),
+        encoding: Default::default(),
         extensions_has_0x12: MsgPutExtensionsHas0x12::Has0x12 {
             extensions: Placed::default(),
             slices: shm_slices::<S, _, _>(descriptor)?,
         },
-        payload_len: None,
-        slice_count: Some(1),
+        payload_len: Default::default(),
+        slice_count: Some(1).into(),
     })
 }
 
@@ -387,9 +385,7 @@ where
     S: for<'x> ZbufSliceFrom<'x>,
     L: SceList<ZbufSliceOwned<S>> + Entries,
 {
-    let bytes = Bounded::new(descriptor)
-        .ok_or(CodecError::LengthOutOfRange)?
-        .store::<S, ZbufSliceBytesField>()?;
+    let bytes = Bytes::try_from(descriptor)?.store::<S, ZbufSliceBytesField>()?;
     let mut slices = L::empty();
     slices.try_push(ZbufSliceOwned {
         kind: u32::from(SLICE_KIND_SHM_PTR),
@@ -497,7 +493,7 @@ fn walk_slices<S: ZbufSliceStorage, R>(
     let mut parts = Vec::with_capacity(slices.len());
     let mut fault = None;
     for slice in slices {
-        let bytes = slice.bytes.as_bytes().into_inner();
+        let bytes = slice.bytes.as_bytes().into_inner().as_slice();
         match slice_kind(slice.kind) {
             SLICE_KIND_RAW => {
                 if fault.is_none() {
@@ -617,7 +613,7 @@ pub fn relay_shm_slices(
         if let MsgPutExtensionsHas0x12::Has0x12 { slices, .. } = &mut put.extensions_has_0x12 {
             *slices = list;
         }
-        put.slice_count = Some(remade.len() as u32);
+        put.slice_count = Some(remade.len() as u32).into();
         return Ok(());
     }
     let joined = join_slices(remade);
@@ -636,8 +632,8 @@ pub fn relay_shm_slices(
         extensions: rest,
         payload,
     };
-    put.payload_len = Some(joined.len() as u64);
-    put.slice_count = None;
+    put.payload_len = Some(joined.len() as u64).into();
+    put.slice_count = Default::default();
     Ok(())
 }
 
@@ -656,7 +652,7 @@ pub(crate) fn remake_slices(
     let mut remade: Vec<(u8, Vec<u8>)> = Vec::new();
     let mut fault = None;
     for slice in slices {
-        let bytes = slice.bytes.as_bytes().into_inner();
+        let bytes = slice.bytes.as_bytes().into_inner().as_slice();
         match slice_kind(slice.kind) {
             SLICE_KIND_RAW => remade.push((SLICE_KIND_RAW, bytes.to_vec())),
             SLICE_KIND_SHM_PTR => match decide(bytes) {
@@ -724,7 +720,7 @@ pub fn shm_descriptors_of<S: ZbufSliceStorage>(slices: &[ZbufSliceOwned<S>]) -> 
     slices
         .iter()
         .filter(|slice| slice_kind(slice.kind) == SLICE_KIND_SHM_PTR)
-        .map(|slice| slice.bytes.as_bytes().into_inner())
+        .map(|slice| slice.bytes.as_bytes().into_inner().as_slice())
         .collect()
 }
 
@@ -794,8 +790,10 @@ mod tests {
             panic!("shm() builds the sliced layout");
         };
         let mut list = core::mem::take(slices).into_inner();
-        list.extend(more);
-        put.slice_count = Some(list.len() as u32);
+        for slice in more {
+            list.push(slice).expect("the heap holds every slice");
+        }
+        put.slice_count = Some(list.len() as u32).into();
         *slices = Bounded::new(list).expect("the slices fit the u32 count");
     }
 
@@ -807,7 +805,11 @@ mod tests {
             is_sliced(&put),
             "the marker in the chain selects the slices"
         );
-        assert_eq!(put.payload_len, None, "the inline length is absent");
+        assert_eq!(
+            put.payload_len,
+            Default::default(),
+            "the inline length is absent"
+        );
         assert!(
             chain(&put).is_empty(),
             "the marker is the chain's only entry"
@@ -1037,7 +1039,7 @@ mod relay_tests {
             .map(|(kind, bytes)| slice(*kind, bytes))
             .collect();
         *held = crate::held_list::held(list).expect("a slice fits");
-        put.slice_count = Some(slices.len() as u32);
+        put.slice_count = Some(slices.len() as u32).into();
         put
     }
 
@@ -1045,7 +1047,12 @@ mod relay_tests {
         match layout(put) {
             PutPayload::Sliced(slices) => slices
                 .iter()
-                .map(|s| (slice_kind(s.kind), s.bytes.as_bytes().into_inner().to_vec()))
+                .map(|s| {
+                    (
+                        slice_kind(s.kind),
+                        s.bytes.as_bytes().into_inner().as_slice().to_vec(),
+                    )
+                })
                 .collect(),
             PutPayload::Inline(_) => panic!("the Put is not sliced"),
         }
@@ -1078,8 +1085,8 @@ mod relay_tests {
         relay_shm_slices(&mut put, |_| Some(Relayed::Bytes(b"payload".to_vec()))).expect("relayed");
         assert!(!is_sliced(&put), "no shared-memory slice is left");
         assert_eq!(inline_bytes(&put), Some(&b"payload"[..]));
-        assert_eq!(put.payload_len, Some(7));
-        assert_eq!(put.slice_count, None);
+        assert_eq!(put.payload_len, Some(7).into());
+        assert_eq!(put.slice_count, Default::default());
         assert!(chain(&put).is_empty(), "an empty chain is an absent one");
         assert_eq!(put.header & 0x80, 0, "and it takes the Z flag with it");
         assert_eq!(
@@ -1153,7 +1160,7 @@ mod relay_tests {
                 (SLICE_KIND_RAW, b"raw".to_vec())
             ]
         );
-        assert_eq!(put.slice_count, Some(2));
+        assert_eq!(put.slice_count, Some(2).into());
         assert!(is_sliced(&put), "a descriptor is left, so is the marker");
     }
 

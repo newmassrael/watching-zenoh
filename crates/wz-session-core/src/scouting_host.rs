@@ -49,7 +49,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-use sce_forge_runtime::codec::{SceCursor, SliceSink};
+use sce_forge_runtime::codec::{Bounded, SceCursor, SliceSink};
 use wz_codecs::scout::{Scout, ScoutParts};
 use wz_codecs::scouting_hello::ScoutingHelloView;
 use wz_codecs::scouting_scout::{ScoutingScoutParts, ScoutingScoutWire};
@@ -127,25 +127,26 @@ fn scout_frame(params: &ScoutParams) -> Option<ScoutFrame> {
     // (I clear), as zenoh's own is.
     let mut flags = Scout::new();
     flags.set_what(params.what);
+    let zid = params.zid.as_ref().map(SessionZid::as_field);
     let body = ScoutParts {
         version: wire_const::PROTOCOL_VERSION,
         cbyte: flags.cbyte,
         // A zid holds its bytes within the codec's own bounds (`zid_len_m1` is four bits).
-        zid: params.zid.as_ref().map(SessionZid::as_field),
+        zid: zid.as_ref().map(Bounded::lent).into(),
     };
     // The whole message, header and chain included, by its document
     // (`sources/codecs/scouting_scout.scxml`).
     let message = ScoutingScoutParts {
         header: wire_const::S_MID_SCOUT,
-        body: &body,
-        extensions: None,
+        body,
+        extensions: Default::default(),
     };
     let mut frame = ScoutFrame {
         bytes: [0; SCOUT_DATAGRAM_BYTES],
         len: 0,
     };
     let mut sink = SliceSink::new(&mut frame.bytes);
-    let len = ScoutingScoutWire::encode_source(&message, &mut sink)
+    let len = ScoutingScoutWire::encode_form(&message, &mut sink)
         .map(|()| sink.position())
         .ok()?;
     frame.len = len;
@@ -262,14 +263,14 @@ pub fn decode_scouted_hello(bytes: &[u8]) -> Option<ScoutedHello> {
     .body;
     // A Hello naming a zid no node has is no Hello, as for zenoh's decoder
     // (`crate::scouting_message::parse_scouting` cites it).
-    let zid = SessionZid::new(hello.zid.into_inner()).ok()?;
+    let zid = SessionZid::new(hello.zid.into_inner().as_slice()).ok()?;
     Some(ScoutedHello {
         version: hello.version,
         whatami: WhatAmI::from_wire(hello.cbyte),
         zid,
         locators: hello
             .locators
-            .as_ref()
+            .as_option()
             .map(|locs| locs.inner().iter().map(|l| l.locator.to_string()).collect())
             .unwrap_or_default(),
     })

@@ -585,7 +585,9 @@ where
                             if matches!(admission, JoinOutcome::Admitted) {
                                 on_event(IterationEvent::MulticastPeerArrived(
                                     MulticastPeerArrived {
-                                        peer: MulticastPeerId::from_wire(join.zid.into_inner()),
+                                        peer: MulticastPeerId::from_wire(
+                                            join.zid.into_inner().as_slice(),
+                                        ),
                                         // The role the judge admitted it by.
                                         whatami,
                                         locator: src,
