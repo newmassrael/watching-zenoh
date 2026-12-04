@@ -128,7 +128,7 @@ REQUIRED: tuple[Required, ...] = (
     ),
     Required(
         ("scripts/wz-verify.sh", "upstream_citation_anchor_gate"),
-        "10.7 (form arm 9.9), measured on the script the wz-verify port replaced",
+        "1.7 through scripts/wz-verify.sh (the script it replaced took 10.7)",
         "root-less citation ratchet: a README paragraph naming two upstream "
         "source lines without a root raised it by one and hosted Layer C0 "
         "went red, for a gate the hook named only below the boundary",
