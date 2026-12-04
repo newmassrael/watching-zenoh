@@ -131,6 +131,10 @@ use wz_capi_port::lodge::Strong;
 
 use wz_capi_port::cancellation::{CancellableFan, CancellationToken, TokenRef};
 use wz_capi_port::{Refusal, ReplyCallback};
+// The cooperative engine is its own type, so its operations are the trait's methods in scope; the
+// tokio engine is a trait object, whose methods need no import.
+#[cfg(not(feature = "engine-tokio"))]
+use wz_capi_port::SessionEngine as _;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::query_mode::{ConsolidationMode, QueryTarget};
@@ -144,7 +148,6 @@ use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::get_row::GetRecord;
 use crate::keyexpr::wire_key_of;
-use crate::prelude::*;
 use crate::pubsub::{z_closure_drop_callback_t, z_loaned_sample_t, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
