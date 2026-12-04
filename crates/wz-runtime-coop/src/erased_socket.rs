@@ -34,7 +34,7 @@ use core::sync::atomic::AtomicBool;
 
 use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
-use wz_session_core::link::LostCause;
+use wz_session_core::link::{LinkDropCause, LostCause};
 
 #[cfg(feature = "serial")]
 use crate::serial_link::SerialDevice;
@@ -69,6 +69,27 @@ pub enum Flow {
     Line,
 }
 
+/// Why a datagram socket's refused send lost that one datagram and not the socket: the next
+/// datagram goes as it would have (`DatagramSocket::lost_datagram`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatagramLoss {
+    /// The socket has no room for it now and takes the next once it has.
+    NoRoom,
+    /// It is longer than the socket sends in one datagram; a shorter one goes.
+    Oversize,
+}
+
+impl DatagramLoss {
+    /// The drop the session counts the datagram as. Neither closes the link's send gate, which
+    /// a writer's end (`LinkDropCause::WriterGone`) does.
+    pub const fn drop_cause(self) -> LinkDropCause {
+        match self {
+            Self::NoRoom => LinkDropCause::NoRoom,
+            Self::Oversize => LinkDropCause::Oversize,
+        }
+    }
+}
+
 /// Why a socket's call failed, as the link over it acts on it: the loss of the link and its
 /// cause, or none for a failure the link outlives (a datagram socket's, whose peer's silence is the
 /// lease's to judge). The platform's own error is read into it by the table of the socket's type
@@ -77,16 +98,17 @@ pub enum Flow {
 pub struct SocketFault {
     /// The cause of the link's loss, when the failure ends it.
     pub lost: Option<LostCause>,
-    /// A datagram socket's send that lost that datagram alone, for want of room the socket has
-    /// again later (`DatagramSocket::lost_datagram`); a stream's failure never is.
-    pub no_room: bool,
+    /// A datagram socket's send that lost that datagram alone, and why
+    /// (`DatagramSocket::lost_datagram`); `None` for a send after which the socket sends no
+    /// more, and for every stream's failure.
+    pub lost_datagram: Option<DatagramLoss>,
 }
 
 impl SocketFault {
     /// A call of the other flow's, which no socket of this one answers: the link ends.
     pub const WRONG_FLOW: Self = Self {
         lost: Some(LostCause::OsError(0)),
-        no_room: false,
+        lost_datagram: None,
     };
 
     /// What a link that ends for this failure lost its link for: the cause the socket named, or
@@ -628,7 +650,7 @@ unsafe fn drop_socket<S>(place: &mut SocketPlace) {
 fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(S::lost_cause_of(&error)),
-        no_room: false,
+        lost_datagram: None,
     }
 }
 
@@ -637,7 +659,7 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
         lost: S::lost_cause_of(&error),
-        no_room: S::lost_datagram(&error),
+        lost_datagram: S::lost_datagram(&error),
     }
 }
 
@@ -732,7 +754,7 @@ unsafe fn stream_peer_credential_zid<S: StreamSocket>(
 fn line_fault<S: SerialDevice>(_error: S::Error) -> SocketFault {
     SocketFault {
         lost: Some(LostCause::OsError(0)),
-        no_room: false,
+        lost_datagram: None,
     }
 }
 

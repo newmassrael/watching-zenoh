@@ -3739,7 +3739,7 @@ mod tests {
             link.error(),
             Some(SocketFault {
                 lost: Some(LostCause::OsError(BROKEN_NUMBER)),
-                no_room: false,
+                lost_datagram: None,
             })
         );
     }
@@ -4541,7 +4541,7 @@ mod tests {
             link.error(),
             Some(SocketFault {
                 lost: Some(LostCause::OsError(BROKEN_NUMBER)),
-                no_room: false,
+                lost_datagram: None,
             })
         );
         assert!(!link.owes(), "nothing is owed by a link that has ended");
@@ -4866,7 +4866,7 @@ mod tests {
             link.error(),
             Some(SocketFault {
                 lost: Some(LostCause::OsError(BROKEN_NUMBER)),
-                no_room: false,
+                lost_datagram: None,
             })
         );
         assert!(link.pipe().writes.borrow().is_empty(), "nothing written");
