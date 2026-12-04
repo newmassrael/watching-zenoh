@@ -15,15 +15,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wz_capi_port::{
-    BatchStep, QueryHolder, QueryableSink, ReplyCallback, SessionDrive, SessionEngine,
-    SubscriberSink, WireKey,
+    BatchStep, QueryRow, QueryableSink, ReplyCallback, SessionDrive, SessionEngine, SubscriberSink,
+    WireKey,
 };
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
-use wz_session_core::query_sink::{QueryRef, ReplyOut};
+use wz_session_core::query_sink::QueryRef;
 use wz_session_core::reply_sink::ReplyView;
 use wz_session_core::session_init_params::SessionZid;
 use wz_session_core::sink::SampleView;
@@ -315,14 +315,10 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                     history: false,
                     complete: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(
-                        move |_query: &QueryRef<'_>,
-                              out: &mut dyn ReplyOut,
-                              _holder: &dyn QueryHolder| {
-                            out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
-                                .expect("a reply on a key under the query's");
-                        },
-                    ),
+                    sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
+                            .expect("a reply on a key under the query's");
+                    }),
                 },
             )
             .expect("the engine has queryables in this build");
@@ -1651,6 +1647,7 @@ fn beside_a_keeping_client(
             },
         )
     });
+    let session = EngineHold::downgrade(&client);
     client
         .declare_entity_on_wire(
             "demo/held/**",
@@ -1660,11 +1657,10 @@ fn beside_a_keeping_client(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
-                    |query: &QueryRef<'_>, _out: &mut dyn ReplyOut, holder: &dyn QueryHolder| {
-                        let _kept = holder.keep_query(query).expect("room to keep the query");
-                    },
-                ),
+                sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
+                    let engine = session.upgrade().expect("the session answering its query");
+                    let _kept = engine.keep_query(row).expect("room to keep the query");
+                }),
             },
         )
         .expect("the engine has queryables in this build");

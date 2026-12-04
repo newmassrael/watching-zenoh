@@ -1012,6 +1012,8 @@ fn run_beside_withheld_room() {
 }
 
 impl LinkWaits for SimWaits {
+    type Wake = StackWake;
+
     // A wait's work is the world's, the copy of the entries it sorts among it: what it allocates
     // is not the session's.
     fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
@@ -2578,6 +2580,20 @@ pub(super) struct HandedSession {
     _turned: Beside,
 }
 
+impl HandedSession {
+    /// The holder of the engine handed over, which what reaches the session without holding it
+    /// is taken from: the queryables of the world's sessions answer through it.
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
+    pub(super) fn holder(&self) -> &EngineHold<IpEngine> {
+        &self.engine
+    }
+}
+
 impl core::ops::Deref for HandedSession {
     type Target = IpEngine;
 
@@ -3986,7 +4002,7 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Remote,
-                sink: wz_capi_port::QueryableSink::shared(move |query, out, _| {
+                sink: crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"one",

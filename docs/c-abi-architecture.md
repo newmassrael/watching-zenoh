@@ -94,17 +94,29 @@ generation-checked slot index whose index part is `NonZero`, so `Option<Handle>`
 and no value of the handle type means "refused". `Refusal` names the cause the caller can act on
 (`TableFull`, `KeyTooLong`, `NoEntityId`, `Closed`, `NotBuilt`); each preset ABI maps it to its
 own codes in ONE table owned by its façade (zenoh-pico: `_Z_ERR_SYSTEM_OUT_OF_MEMORY` for the
-first three, `_Z_ERR_SESSION_CLOSED` for `Closed`). Measured why: a matching listener the
+first three, `_Z_ERR_SESSION_CLOSED` for `Closed`). `Refusal` is one byte (the statement a
+refusal names packed into the byte of its cause) and runs no drop, so a refusal crosses a boundary in
+a register; `wz-capi-port` asserts both when it is compiled. Measured why: a matching listener the
 cooperative engine refused came back as id 0, which the AP engine hands out as a live id, so the
 door could not tell a refusal from a listener and answered `Z_OK` for one that would never be
 called.
 
 P11. **A callback's lifetime is a property of its row.** A row holds its callback in an
 `Fn`-shaped form (a C `(call, context, drop)` triple, or a shared Rust `Fn`), so a call is a
-shared borrow and reentrance is sound, as zenoh-pico's is. Undeclaring a row returns after the
-last running call of it has returned and its `drop` has run (zenoh-pico holds the entity's lock
-across the call and clears the closure under it). The row, not each entity's door, carries that
-protocol, so no entity can lack it. Measured why: the matching listener was the one entity whose
+shared borrow and reentrance is sound, as zenoh-pico's is. Undeclaring a row outside every
+callback of its session returns after the last running call of it has returned and its `drop` has
+run, as zenoh-pico's does: its undeclaration waits on the entity's callback-drop group until no
+notifier is alive, and the notifier goes with the subscription's last count, after the closure's
+dropper
+(`vendor/zenoh-pico/src/net/primitives.c` @
+`z_result_t wait_ret = _z_sync_group_check(&sub->_callback_drop_sync_group)`). It holds in every
+build, with no switch. From inside a callback of its session an undeclaration returns at once
+rather than waiting for itself (zenoh-pico's deadlocks with threads and errs without), and the row's
+last running call lets the `drop` run as it returns (8.5); the build chooses only how a thread's own
+call is known (`docs/design/d3-one-call-path.md` 11.2). After the session's close an undeclaration
+still waits for that call and its `drop`, and a subscriber's, a queryable's or a token's answers the
+session closed, as zenoh-pico's does. The row, not each entity's door, carries that protocol,
+so no entity can lack it. Measured why: the matching listener was the one entity whose
 door did not wait, and zenoh-pico's own test of drop-on-undeclare found it.
 
 P12. **zenoh-pico's programs are the behavioural specification.** Its API tests and examples run
@@ -147,10 +159,13 @@ and its feature is measured by a sibling program; it is never retried until it p
   again at once; `zext/handles.h`, "callbacks"), and it is let go of once, after its last call.
 - **L0 driver.** The wait set, the timer wheel and the read task. It owns no protocol state. One
   task table, reserved at open.
-- **L4 façade.** As P7. The port trait (`wz-capi-port`) disappears from the release build: the
-  façade calls L3 of the one engine the build has (P5). The trait remains only where a second
-  engine is genuinely selected at build time, and then as a generic parameter instantiated once,
-  not a trait object.
+- **L4 façade.** As P7. The port's vocabulary, stores and second steps (`wz-capi-port`) leave the
+  release build: the façade validates once and makes one call into L3 of the one engine the build
+  has (P5), with plain data both ways (`docs/design/d3-one-call-path.md`). The trait costs no
+  dispatch there (`docs/design/u1-one-session-core.md` 5.8); what crossed it did, built, dropped and
+  read back at each crossing. The trait remains only where a second engine is genuinely selected at
+  build time, as a compile-time contract over L3's types (`SessionApi`, its methods forwarding
+  inline) and a generic parameter instantiated once, not a trait object, until phase P5.
 
 The AP (tokio) engine and the router are other DRIVERS of the same L2/L3 (the router adds a
 routing table to L3 behind a feature). No engine keeps protocol tables of its own.
@@ -160,7 +175,7 @@ routing table to L3 behind a feature). No engine keeps protocol tables of its ow
 | today | target |
 |---|---|
 | `wz-capi-coop` registry, targets, keyexprs, held queries, delivery lane, its own key table | L3 rows (one table each); the lane is removed: delivery calls the row's callback |
-| `wz-capi-port` trait objects between doors and engine | direct calls into L3 of the build's engine |
+| `wz-capi-port` between doors and engine (no trait object: the values it builds, drops and reads back, its stores of rows, its second steps) | one call into L3 of the build's engine with plain data; its stores become L3 rows, its platform modules go to L0 (`docs/design/d3-one-call-path.md` 4.2) |
 | door marshals copying keys, payloads, options | views lent for the length of the call; a copy only when the program keeps the object |
 | owned `InboundFrame` for control messages | `ControlFacts` views (landed on branch size-handshake) |
 | `Rc`/`Arc`/`Mutex` per entity and per callback | one session lock at the façade (as zenoh-pico's session mutex); rows are plain data |
@@ -201,7 +216,8 @@ Each phase keeps every test green, is measured against the ledger, and lands on 
    the session core's rows; the delivery lane is removed (callback in the row). The largest phase:
    one entity kind at a time (subscribers, then queryables, then tokens, then queries/replies).
 5. **Thin façade (L4).** Doors call L3 directly; marshals lend views; the port trait leaves the
-   release build.
+   release build. Its steps, each landing alone and measured, are D3-0 to D3-10 of
+   `docs/design/d3-one-call-path.md`.
 6. **Thin driver (L0).** The engine crate keeps only the wait set, timers and the read task.
    Each fact the cooperative engine holds today goes to the layer that owns it:
 
@@ -446,9 +462,22 @@ read slot  ->  send place  ->  session (Core)  ->  a row's latch
 - **A read from inside a callback** reads nothing: the slot is held, and the slot's owner word (the
   thread that holds it) tells a read on the same thread to return at once rather than wait for
   itself. A read on another thread reads the other faces.
-- **An undeclare** waits for the calls of the row in flight on other threads (the row's latch) and
-  not for the call of its own thread, so an undeclare inside the row's own callback returns, and the
-  row is told gone once: the latch's last release lets the callback go.
+- **An undeclare** made outside every callback of the session waits for the calls of the row in
+  flight (the row's latch), and returns once the last of them has returned and the callback has been
+  let go of. Made from inside a callback of the session, the row's own or another row's, on whatever
+  thread that row's calls run, it does not wait: the row is told gone at once and leaves its table,
+  and the latch's last release, the return of its last running call, lets the callback go. Whether a
+  thread is inside a callback is read per thread (`EngineDeliveries::delivers_here`). A wait there
+  is a deadlock: two callbacks on two threads, each undeclaring the other's row, would each wait for
+  the other to return, which the entity lifecycle model finds (TLC, the configuration whose inside
+  undeclare waits).
+- **An undeclare after a close** waits, from outside a callback, for the call of the row the close
+  found running and for its callback's drop, and answers the session closed (zenoh-pico
+  `_Z_ERR_SESSION_CLOSED`). At a C door a gravestone, the null handle a drop, a move or an
+  undeclaration leaves, answers the entity unknown before the close and after it, as zenoh-pico's
+  does.
+- **A declaration on a closing session** is refused closed from the moment the close begins, before
+  its reads have stopped, so no row is added that the close's let-go of the rows could miss.
 - **A close** ends every face's life under the session's lock and asks each read to stop. A face's
   read sees the end once its step returns, lets the pump go, and its task ends; the close does not
   wait for a read on its own thread.
