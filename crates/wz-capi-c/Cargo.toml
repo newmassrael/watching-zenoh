@@ -151,6 +151,8 @@ advanced = [
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/advanced-publisher",
+    # The contract this door hands, zenoh's.
+    "wz-ext-pubsub/contract-zenoh",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
 ]
 # `advanced-periodic-at-declare`: an advanced subscriber given a period runs one periodic job from

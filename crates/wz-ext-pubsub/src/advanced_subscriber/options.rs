@@ -652,7 +652,7 @@ impl Default for AdvancedSubscriberOptions {
             forms: None,
             #[cfg(feature = "advanced-recovery")]
             sweeps_sources: true,
-            contract: AdvancedContract::Zenoh,
+            contract: AdvancedContract::default(),
         }
     }
 }

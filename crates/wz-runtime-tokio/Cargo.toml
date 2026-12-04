@@ -2237,8 +2237,8 @@ tracing = { version = "0.1.41", optional = true }
 wz-host-net = { path = "../wz-host-net", optional = true }
 # The rules of the advanced plane that no runtime owns (the `@adv` key grammar, the `_time`
 # selector), re-exported at the paths this crate has always had: the cooperative engine hosts the
-# same ones (docs/advanced-pubsub-on-a-neutral-core.md).
-wz-ext-pubsub = { path = "../wz-ext-pubsub" }
+# same ones (docs/advanced-pubsub-on-a-neutral-core.md). The Rust host hands zenoh's contract.
+wz-ext-pubsub = { path = "../wz-ext-pubsub", features = ["contract-zenoh"] }
 # R311ei — the HMAC-SHA256 cookie primitive (hmac + sha2) moved to
 # wz-session-core::signing_key (runtime-agnostic, MCU-cross-compiled).
 # This crate keeps only the OS-entropy constructor (a free fn), so it

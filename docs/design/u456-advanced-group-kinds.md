@@ -189,7 +189,10 @@ exactly and a stronger guarantee is a switch the preset turns off):
 `upstream_off = ["zenoh-pico"]`, `implies = []` (a behaviour, not a door), on in a build that names
 nothing (which has had the behaviour with `advanced`), `=n` in `configs/zenoh-pico_defconfig`, `=y`
 in `configs/profiles/host-peer-ext.conf`. The behaviour reaches the one body as data the door hands
-it, not as a feature of `wz-ext-pubsub`: the Rust and zenoh-c hosts hand zenoh's rule.
+it: the Rust and zenoh-c hosts hand zenoh's rule. Which contracts an image links is set by the door
+crates' features (D-S9-1, 2026-12-04, `s9-advanced-on-primitives.md` section 3): each door turns on
+`wz-ext-pubsub`'s feature of the contract it hands, and an image of one contract alone links no arm
+of the other.
 
 | capability | on (wz) | off (zenoh-pico preset) | the zenoh hosts |
 |---|---|---|---|

@@ -402,6 +402,8 @@ advanced = [
     "dep:wz-node-time",
     "wz-ext-pubsub/advanced-publisher",
     "wz-ext-pubsub/engine-host",
+    # The contract this door hands, the one an image of this door alone links.
+    "wz-ext-pubsub/contract-zenoh-pico",
     "wz-ext-pubsub/ext-pubsub-sample-miss-detection",
     "wz-ext-pubsub/pubsub-qos",
     "wz-ext-pubsub/pubsub-encoding",

@@ -1047,7 +1047,7 @@ pub fn heartbeat_due(
     if !should_emit_heartbeat(sporadic, next, last_sent) {
         return None;
     }
-    match contract {
+    match contract.linked() {
         crate::advanced_contract::AdvancedContract::Zenoh => heartbeat_payload(next),
         crate::advanced_contract::AdvancedContract::ZenohPico => {
             Some(next.wrapping_sub(1).to_le_bytes())

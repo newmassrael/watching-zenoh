@@ -77,9 +77,9 @@ owners (the session core's text writers, the ring, the sources table) inlined in
 - **The declaration (+3,106).** `declare_subscriber_state` holds lines of `host` 2,411 (the
   entities' sequence, U4-3 and U4-7), of `wz_capi_pico::advanced` 1,519, of `state` 973.
 
-## 3. Decision asked
+## 3. Decision
 
-**D-S9-1.** An image links the rules of the contracts its doors hand, no more. `wz-ext-pubsub`
+**D-S9-1** (ruled 2026-12-04, as below). An image links the rules of the contracts its doors hand, no more. `wz-ext-pubsub`
 gains two features, `contract-zenoh` and `contract-zenoh-pico`, each turned on by the door that
 hands that contract (`wz-capi-pico` the second; `wz-capi-c` and `wz-runtime-tokio` the first).
 Each body still reads the contract the door handed, through one call that answers the only
@@ -90,6 +90,14 @@ and no behaviour is a feature. It differs from u456 1.4's sentence "not as a fea
 would later reach `PeriodicJobs` and `NumberOrder`, keyed to the door's capability.
 Expected: twin -1,500 to -2,500 (the zenoh arms of section 2); the Rust and zenoh-c images lose
 zenoh-pico's arms, `pico_time_range`'s age text among them.
+
+The ruling's terms: the behaviour stays data, and a feature removes only an arm no door of the image
+can reach, so a workspace build that unifies both features reads each value as before. In a build
+of one contract a value of the other is unreachable, refused by a debug build
+(`AdvancedContract::linked`). Each contract's arm that reads or writes text of its own is a body of
+its own (`parse_zenoh_adv_key` and `seconds_text`; `parse_pico_adv_key` and `age_seconds_text`),
+so `capability_cost_gate.py` reads by name that the twin links none of zenoh's and the zenoh-c
+default none of zenoh-pico's. `PeriodicJobs` and `NumberOrder` follow, one step each.
 
 ## 4. Steps
 
