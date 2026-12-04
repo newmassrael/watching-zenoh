@@ -6,6 +6,11 @@
 //! newline). `match`, `fullmatch`, `search`, `findall`, `finditer` and `sub` keep Python's
 //! anchoring and group rules.
 //!
+//! The flags are Python's (`I`, `M`, `S`, `X`, `A`, combined with `|`), passed to [`Re::new`]
+//! or stated inline at the pattern's start; a scoped group such as `(?i:...)` is the engine's.
+//! One difference: under `A | I` the engines fold case by Unicode's rules, where Python folds
+//! only ASCII letters (`k` matches KELVIN SIGN here, not in Python).
+//!
 //! A search fails closed. An engine that cannot complete a search (fancy_regex's backtracking
 //! VM past its limit) is never read as "no match": each `try_` method hands the error back,
 //! naming the pattern and the file ([`reading`]), and the method without the prefix panics
@@ -23,30 +28,97 @@ use crate::tree::{Error, Result};
 const SPACE: &str = r"\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}";
 /// The characters Python's `\w` matches in a str pattern, as the body of a class.
 const WORD: &str = r"\p{L}\p{N}_";
+/// The same three under `re.ASCII`.
+const ASCII_SPACE: &str = r"\t\n\x0B\x0C\r ";
+const ASCII_WORD: &str = r"A-Za-z0-9_";
+const ASCII_DIGIT: &str = r"0-9";
 
-/// Python's flags a pattern is compiled with.
+/// Python's flags a pattern is compiled with (`re.I | re.M` is `I | M`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
+    /// `re.IGNORECASE`.
+    pub ignorecase: bool,
+    /// `re.MULTILINE`.
     pub multiline: bool,
+    /// `re.DOTALL`.
     pub dotall: bool,
+    /// `re.VERBOSE`: whitespace outside a class and a `#` comment are not the pattern.
+    pub verbose: bool,
+    /// `re.ASCII`: `\w`, `\W`, `\b`, `\B`, `\d`, `\D`, `\s` and `\S` read ASCII only.
+    pub ascii: bool,
 }
 
-pub const M: Flags = Flags {
-    multiline: true,
-    dotall: false,
-};
-pub const S: Flags = Flags {
-    multiline: false,
-    dotall: true,
-};
-pub const MS: Flags = Flags {
-    multiline: true,
-    dotall: true,
-};
-pub const NONE: Flags = Flags {
-    multiline: false,
-    dotall: false,
-};
+impl Flags {
+    const fn of(
+        ignorecase: bool,
+        multiline: bool,
+        dotall: bool,
+        verbose: bool,
+        ascii: bool,
+    ) -> Flags {
+        Flags {
+            ignorecase,
+            multiline,
+            dotall,
+            verbose,
+            ascii,
+        }
+    }
+
+    /// The class bodies of `\w`, `\s` and `\d` under these flags.
+    fn word(self) -> &'static str {
+        if self.ascii {
+            ASCII_WORD
+        } else {
+            WORD
+        }
+    }
+
+    fn space(self) -> &'static str {
+        if self.ascii {
+            ASCII_SPACE
+        } else {
+            SPACE
+        }
+    }
+
+    fn digit(self) -> &'static str {
+        if self.ascii {
+            ASCII_DIGIT
+        } else {
+            r"\p{Nd}"
+        }
+    }
+}
+
+impl std::ops::BitOr for Flags {
+    type Output = Flags;
+
+    fn bitor(self, other: Flags) -> Flags {
+        Flags {
+            ignorecase: self.ignorecase || other.ignorecase,
+            multiline: self.multiline || other.multiline,
+            dotall: self.dotall || other.dotall,
+            verbose: self.verbose || other.verbose,
+            ascii: self.ascii || other.ascii,
+        }
+    }
+}
+
+/// `re.I`.
+pub const I: Flags = Flags::of(true, false, false, false, false);
+/// `re.M`.
+pub const M: Flags = Flags::of(false, true, false, false, false);
+/// `re.S`.
+pub const S: Flags = Flags::of(false, false, true, false, false);
+/// `re.X`.
+pub const X: Flags = Flags::of(false, false, false, true, false);
+/// `re.A`.
+pub const A: Flags = Flags::of(false, false, false, false, true);
+/// `re.M | re.S`.
+pub const MS: Flags = Flags::of(false, true, true, false, false);
+/// No flag.
+pub const NONE: Flags = Flags::of(false, false, false, false, false);
 
 /// One compiled Python pattern.
 #[derive(Debug)]
@@ -305,14 +377,18 @@ fn leading_flags(pattern: &str, mut flags: Flags) -> (&str, Flags) {
     while let Some(rest) = body.strip_prefix("(?") {
         let Some(close) = rest.find(')') else { break };
         let letters = &rest[..close];
-        if letters.is_empty() || !letters.chars().all(|c| "ms".contains(c)) {
+        if letters.is_empty() || !letters.chars().all(|c| "aimsux".contains(c)) {
             break;
         }
         for c in letters.chars() {
-            if c == 'm' {
-                flags.multiline = true;
-            } else {
-                flags.dotall = true;
+            match c {
+                'a' => flags.ascii = true,
+                'i' => flags.ignorecase = true,
+                'm' => flags.multiline = true,
+                's' => flags.dotall = true,
+                'x' => flags.verbose = true,
+                // `u` is a str pattern's default.
+                _ => {}
             }
         }
         body = &rest[close + 1..];
@@ -339,11 +415,22 @@ fn repetition(chars: &[char], i: usize) -> Option<usize> {
 
 fn translate(pattern: &str, flags: Flags) -> String {
     let chars: Vec<char> = pattern.chars().collect();
+    let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
     let mut out = String::new();
+    if flags.ignorecase {
+        out.push_str("(?i)");
+    }
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         match c {
+            // sre_parse's WHITESPACE, and a comment to the end of its line.
+            ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' if flags.verbose => i += 1,
+            '#' if flags.verbose => {
+                while i < chars.len() && chars[i] != '\n' {
+                    i += 1;
+                }
+            }
             '\\' => {
                 let Some(&n) = chars.get(i + 1) else {
                     out.push_str(r"\\");
@@ -351,17 +438,17 @@ fn translate(pattern: &str, flags: Flags) -> String {
                     continue;
                 };
                 match n {
-                    'w' => out.push_str(&format!("[{WORD}]")),
-                    'W' => out.push_str(&format!("[^{WORD}]")),
-                    's' => out.push_str(&format!("[{SPACE}]")),
-                    'S' => out.push_str(&format!("[^{SPACE}]")),
-                    'd' => out.push_str(r"\p{Nd}"),
-                    'D' => out.push_str(r"\P{Nd}"),
+                    'w' => out.push_str(&format!("[{word}]")),
+                    'W' => out.push_str(&format!("[^{word}]")),
+                    's' => out.push_str(&format!("[{space}]")),
+                    'S' => out.push_str(&format!("[^{space}]")),
+                    'd' => out.push_str(&format!("[{digit}]")),
+                    'D' => out.push_str(&format!("[^{digit}]")),
                     'b' => out.push_str(&format!(
-                        "(?:(?<=[{WORD}])(?![{WORD}])|(?<![{WORD}])(?=[{WORD}]))"
+                        "(?:(?<=[{word}])(?![{word}])|(?<![{word}])(?=[{word}]))"
                     )),
                     'B' => out.push_str(&format!(
-                        "(?:(?<=[{WORD}])(?=[{WORD}])|(?<![{WORD}])(?![{WORD}]))"
+                        "(?:(?<=[{word}])(?=[{word}])|(?<![{word}])(?![{word}]))"
                     )),
                     'Z' => out.push_str(r"\z"),
                     n if n.is_ascii() && !n.is_ascii_alphanumeric() => literal(n, &mut out),
@@ -373,7 +460,7 @@ fn translate(pattern: &str, flags: Flags) -> String {
                 }
                 i += 2;
             }
-            '[' => i = class(&chars, i, &mut out),
+            '[' => i = class(&chars, i, &mut out, flags),
             '$' => {
                 out.push_str(if flags.multiline {
                     "(?m:$)"
@@ -414,7 +501,8 @@ fn translate(pattern: &str, flags: Flags) -> String {
 }
 
 /// A character class from the `[` at `i`; the index after its `]`.
-fn class(chars: &[char], mut i: usize, out: &mut String) -> usize {
+fn class(chars: &[char], mut i: usize, out: &mut String, flags: Flags) -> usize {
+    let (word, space, digit) = (flags.word(), flags.space(), flags.digit());
     out.push('[');
     i += 1;
     if chars.get(i) == Some(&'^') {
@@ -434,12 +522,12 @@ fn class(chars: &[char], mut i: usize, out: &mut String) -> usize {
             '\\' => {
                 let n = chars.get(i + 1).copied().unwrap_or('\\');
                 match n {
-                    'w' => out.push_str(WORD),
-                    's' => out.push_str(SPACE),
-                    'd' => out.push_str(r"\p{Nd}"),
-                    'W' => out.push_str(&format!("[^{WORD}]")),
-                    'S' => out.push_str(&format!("[^{SPACE}]")),
-                    'D' => out.push_str(r"\P{Nd}"),
+                    'w' => out.push_str(word),
+                    's' => out.push_str(space),
+                    'd' => out.push_str(digit),
+                    'W' => out.push_str(&format!("[^{word}]")),
+                    'S' => out.push_str(&format!("[^{space}]")),
+                    'D' => out.push_str(&format!("[^{digit}]")),
                     // In a class `\b` is a backspace.
                     'b' => literal('\u{8}', out),
                     n if n.is_ascii() && !n.is_ascii_alphanumeric() => literal(n, out),
@@ -579,6 +667,41 @@ mod tests {
         assert!(Re::new(r"[\]\-\\]+", NONE).fullmatch("]-\\").is_some());
         assert!(Re::new(r"[\b]", NONE).fullmatch("\u{8}").is_some());
         assert!(Re::new(r"[\b]", NONE).fullmatch("b").is_none());
+    }
+
+    #[test]
+    fn pyre_flags_follow_python() {
+        assert!(Re::new("abc", I).fullmatch("AbC").is_some());
+        assert!(Re::new("abc", NONE).fullmatch("AbC").is_none());
+        assert!(Re::new("(?i)abc", NONE).fullmatch("ABC").is_some());
+        assert!(Re::new("x(?i:b)", NONE).fullmatch("xB").is_some());
+        assert!(Re::new("^b$", I | M).search("a\nB\nc").is_some());
+        assert_eq!(
+            I | M,
+            Flags {
+                ignorecase: true,
+                multiline: true,
+                ..NONE
+            }
+        );
+        assert!(Re::new("a.b", S).fullmatch("a\nb").is_some());
+        assert!(Re::new("a.b", NONE).fullmatch("a\nb").is_none());
+        let verbose = "a b  # a comment\n  c [ #]+ \\ d \\#";
+        let re = Re::new(verbose, X);
+        assert!(re.fullmatch("abc #  d#").is_some());
+        assert!(Re::new(&format!("(?x){verbose}"), NONE)
+            .fullmatch("abc# d#")
+            .is_some());
+        assert!(Re::new(verbose, NONE).fullmatch("abc #  d#").is_none());
+        assert!(Re::new(r"\w+", NONE).fullmatch("\u{e9}t\u{e9}").is_some());
+        assert!(Re::new(r"\w+", A).fullmatch("\u{e9}t\u{e9}").is_none());
+        assert!(Re::new(r"(?a)[\w]+", NONE).fullmatch("\u{e9}").is_none());
+        assert!(Re::new(r"\d", A).fullmatch("\u{663}").is_none());
+        assert!(Re::new(r"\d", NONE).fullmatch("\u{663}").is_some());
+        assert!(Re::new(r"\s", A).fullmatch("\u{a0}").is_none());
+        assert!(Re::new(r"\S", A).fullmatch("\u{a0}").is_some());
+        assert!(Re::new(r"\bx", A).search("\u{e9}x").is_some());
+        assert!(Re::new(r"\bx", NONE).search("\u{e9}x").is_none());
     }
 
     #[test]
