@@ -38,8 +38,9 @@ owners (the session core's text writers, the ring, the sources table) inlined in
 | the `@adv` key read back | 1,839 | 638 | +1,201 | `parse_heartbeat_source` 1,520, `c_strtoul_u32` 319 | `_ze_advanced_subscriber_parse_liveliness_keyexpr` 638 (`sub.c` 1266) |
 | **sum** | **63,856** | **34,138** | **+29,718** | | |
 
-`sub.c` and `pub.c` are `vendor/zenoh-pico/src/api/advanced_subscriber.c` and
-`advanced_publisher.c` at the pin, by line.
+`sub.c` is `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+`static bool _ze_advanced_subscriber_parse_liveliness_keyexpr(` and its neighbours, and `pub.c`
+is `advanced_publisher.c` beside it, at the pin, by line.
 
 ## 2. Where each gap comes from
 

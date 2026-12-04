@@ -3618,9 +3618,9 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, SubscriberPeer<P>> {
     /// prefer an owned `String` over keeping the registry borrow
     /// live. It reads the PEER half by name and by contract — an inbound
     /// `M=0` alias is not its question and is not silently answered here.
-    /// Mirrors zenoh-pico's `_z_get_resource_by_id` lookup on
-    /// the inbound side
-    /// (`vendor/zenoh-pico/src/session/resource.c`).
+    /// Mirrors zenoh-pico's `_z_get_resource_by_id_inner` lookup on
+    /// the inbound side (`vendor/zenoh-pico/src/session/resource.c`
+    /// @ `_z_resource_t *_z_get_resource_by_id_inner(`).
     ///
     /// The returned `String` is a clone of the table entry so the
     /// caller can drop the registry borrow before further use — the
@@ -4206,9 +4206,9 @@ impl<P: Storage> SubscriberPeer<P> {
     /// prefer an owned `String` over keeping the registry borrow
     /// live. It reads the PEER half by name and by contract — an inbound
     /// `M=0` alias is not its question and is not silently answered here.
-    /// Mirrors zenoh-pico's `_z_get_resource_by_id` lookup on
-    /// the inbound side
-    /// (`vendor/zenoh-pico/src/session/resource.c`).
+    /// Mirrors zenoh-pico's `_z_get_resource_by_id_inner` lookup on
+    /// the inbound side (`vendor/zenoh-pico/src/session/resource.c`
+    /// @ `_z_resource_t *_z_get_resource_by_id_inner(`).
     ///
     /// The returned `String` is a clone of the table entry so the
     /// caller can drop the registry borrow before further use — the
