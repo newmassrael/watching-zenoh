@@ -1213,6 +1213,25 @@ mod policy_document_tests {
         }
     }
 
+    /// An open whose config states no policy runs as zenoh-c does: this ABI stands in for
+    /// zenoh-c, and the session it makes holds zenoh-c's own snapshot, not the declared defaults.
+    #[test]
+    fn a_session_that_states_no_policy_runs_as_zenoh_c_does() {
+        assert_eq!(STANDS_IN_FOR, Original::ZenohC);
+        // SAFETY: as above.
+        unsafe {
+            let (code, mut session) = open_inserting(&[]);
+            assert_eq!(code, Z_OK);
+            let handle = session_handle(z_session_loan(&session)).expect("the open made a session");
+            assert_eq!(
+                *handle.session_policy(),
+                SessionPolicy::of_original(Original::ZenohC)
+            );
+            let _ = z_close(z_session_loan_mut(&mut session), std::ptr::null_mut());
+            z_session_drop((&mut session as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
     /// The session limits of the registry of faces `handle` is: what the open handed its tables.
     fn limits_of(handle: &SessionHandle) -> wz_session_core::limits::SessionLimits {
         match handle {

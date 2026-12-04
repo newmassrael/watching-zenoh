@@ -44,7 +44,9 @@ mod tests {
             is_qos: false,
             compression: false,
             tx_queue: wz_session_core::session_init_params::TxQueueConf::of_snapshot(
-                &wz_session_core::policy::SessionPolicy::defaults(),
+                &wz_session_core::policy::SessionPolicy::of_original(
+                    wz_session_core::policy::Original::Zenoh,
+                ),
                 &wz_session_core::limits::SessionLimits::BUILD,
             ),
             link_rx: wz_session_core::session_init_params::LinkRxConf::default(),
@@ -184,7 +186,9 @@ mod tests {
                 ApplicationLayerObserver::new(),
             )),
             Arc::new(TokioTime::new()),
-            wz_session_core::policy::SessionPolicy::defaults(),
+            wz_session_core::policy::SessionPolicy::of_original(
+                wz_session_core::policy::Original::Zenoh,
+            ),
             wz_runtime_tokio::multicast_glue::MulticastTxProducer::new(),
         );
 

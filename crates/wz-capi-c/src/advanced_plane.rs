@@ -628,7 +628,7 @@ mod tests {
             &test_zid(),
             WhatAmI::Peer,
             TimestampingEnabled::all(true),
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         );
         Arc::new(
@@ -636,7 +636,7 @@ mod tests {
                 TokioTime::new(),
                 test_zid(),
                 clock,
-                wz_session_core::policy::SessionPolicy::defaults(),
+                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             )
             .expect("test host entropy"),
         )
@@ -670,7 +670,7 @@ mod tests {
             SharedSession::new(
                 TokioTime::new(),
                 test_zid(),
-                wz_session_core::policy::SessionPolicy::defaults(),
+                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             )
             .expect("test host entropy"),
         );
@@ -784,7 +784,7 @@ mod tests {
             SharedSession::new(
                 TokioTime::new(),
                 test_zid(),
-                wz_session_core::policy::SessionPolicy::defaults(),
+                wz_session_core::policy::SessionPolicy::of_original(crate::session::STANDS_IN_FOR),
             )
             .expect("test host entropy"),
         );

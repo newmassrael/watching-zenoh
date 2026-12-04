@@ -638,7 +638,7 @@ mod tests {
 
     #[test]
     fn each_session_draws_an_identity_of_its_own() {
-        let policy = SessionPolicy::defaults();
+        let policy = SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh);
         let first = session_params(&policy).expect("params");
         let second = session_params(&policy).expect("params");
         assert_ne!(first.zid, second.zid);
@@ -653,7 +653,7 @@ mod tests {
         use wz_session_core::policy::TxExpiryKeepsSession;
         let mut built = 0;
         for keeps in [false, true] {
-            let mut policy = SessionPolicy::defaults();
+            let mut policy = SessionPolicy::of_original(wz_session_core::policy::Original::Zenoh);
             if policy
                 .select_tx_expiry_keeps_session(TxExpiryKeepsSession::from(keeps))
                 .is_err()
