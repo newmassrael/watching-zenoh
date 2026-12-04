@@ -514,8 +514,14 @@ impl StreamDial for NoDial {
 /// What the front of a receive buffer holds, as the framing reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Front {
-    /// Not yet a whole unit of the framing: some of it is still to come.
-    Partial,
+    /// Not yet a whole unit of the framing: some of it is still to come, and the front answers so
+    /// until the bytes from the unit's start are `need` or more, as far as the framing can tell
+    /// (zenoh's framing once it has the length; another, one byte more than were read).
+    Partial {
+        /// The fewest bytes from the unit's start before the front answers otherwise: more than
+        /// were read.
+        need: usize,
+    },
     /// A whole batch of `len` bytes, `at` bytes into what was read, in a unit of the framing that
     /// ends `used` bytes in.
     Batch {
@@ -579,9 +585,9 @@ impl StreamFraming {
     /// where they lie (unmask them, join the parts of a message); without it the receive only asks
     /// whether a whole unit is there, and nothing changes.
     ///
-    /// A front that answers [`Front::Partial`] changes nothing, and answers so again until bytes
-    /// are added behind it: a receive that found the part of a batch reads the stream for the
-    /// rest without asking again.
+    /// A front that answers [`Front::Partial`] changes nothing, and answers so again until its
+    /// `need` lies behind the unit's start: a receive that found the part of a batch reads the
+    /// stream for the rest without asking again.
     pub fn front(&self, held: &mut [u8], capacity: usize, consume: bool) -> Front {
         match self {
             Self::LengthPrefix => {
@@ -820,14 +826,16 @@ impl OwedQueue {
 /// Read the front of `held`, the bytes a buffer of `capacity` bytes holds.
 fn front(held: &[u8], capacity: usize) -> Front {
     let Some(&prefix) = held.first_chunk::<STREAM_BATCH_LENGTH_BYTES>() else {
-        return Front::Partial;
+        return Front::Partial {
+            need: STREAM_BATCH_LENGTH_BYTES,
+        };
     };
     let len = usize::from(u16::from_le_bytes(prefix));
     let whole = len.saturating_add(STREAM_BATCH_LENGTH_BYTES);
     if whole > capacity {
         Front::TooLong
     } else if held.len() < whole {
-        Front::Partial
+        Front::Partial { need: whole }
     } else if len == 0 {
         Front::Skip(whole)
     } else {
@@ -919,17 +927,35 @@ struct RxHalf<C: CellFlag> {
     drops: crate::link_storage::RxDrops,
 }
 
-/// What a receive found behind the bytes it spent, for the next receive.
+/// What a receive found behind the bytes it spent, for the next receive, as zenoh-pico's peer
+/// keeps the state of its stream and the size it read between two reads
+/// (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `case _Z_FLOW_STATE_PENDING_SIZE:`): the
+/// front not read ([`Self::UNREAD`]), a whole batch ([`Self::WHOLE`]), or the part of a unit and
+/// the bytes it needs ([`Self::part`]). One `u16`, so the state takes the room the receive's
+/// flags leave in the link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Behind {
+struct Behind(u16);
+
+impl Behind {
     /// Not read, or read as what no receive goes on from (a length past the buffer, the peer's
     /// end inside the framing): the next receive reads the front.
-    Unread,
-    /// The part of a batch, or nothing: the next receive reads the stream for the rest before it
-    /// reads the front, which answers the same until bytes are added behind it.
-    Part,
+    const UNREAD: Self = Self(0);
     /// A whole batch, an empty one included: the next receive hands it over with no read.
-    Whole,
+    const WHOLE: Self = Self(u16::MAX);
+
+    /// The part of a unit, or nothing, that holds `need` bytes from its start once the front can
+    /// answer otherwise ([`Front::Partial`]): the next receive reads the stream for the rest, and
+    /// asks the front again only once that many lie behind the spent bytes. A need past what the
+    /// state holds is held as the most it holds, a bound below the need and so a front asked once
+    /// more, never one skipped.
+    fn part(need: usize) -> Self {
+        Self(u16::try_from(need).unwrap_or(u16::MAX).clamp(1, 0xFFFE))
+    }
+
+    /// The bytes the part of a unit needs, `None` when the state is no part.
+    fn need(self) -> Option<usize> {
+        (self != Self::UNREAD && self != Self::WHOLE).then_some(usize::from(self.0))
+    }
 }
 
 use tx_half::{TxHalf, TxHold};
@@ -1272,7 +1298,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 len: rx_len,
                 held: Cell::new(held.min(rx_len)),
                 spent: Cell::new(0),
-                behind: Cell::new(Behind::Unread),
+                behind: Cell::new(Behind::UNREAD),
                 #[cfg(test)]
                 moved: Cell::new(0),
                 #[cfg(test)]
@@ -1357,9 +1383,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             return true;
         }
         match self.rx.behind.get() {
-            Behind::Whole => true,
-            Behind::Part => self.rx.held.get() == self.rx.len,
-            Behind::Unread => false,
+            Behind::WHOLE => true,
+            Behind::UNREAD => false,
+            _ => self.rx.held.get() == self.rx.len,
         }
     }
 
@@ -1371,7 +1397,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         if self.socket.completes_into_buffer() {
             // SAFETY: a read is posted only here, by the receive's read for the rest of a batch,
             // after the part was moved to the front of the buffer, and the receive then ends on
-            // that part (`Behind::Part`) with nothing spent before it; so the next receive goes
+            // that part (`Behind::part`) with nothing spent before it; so the next receive goes
             // straight to this read again, moves nothing (nothing lies before the part) and hands it
             // the same room of the same buffer, which it neither gives back while the read is
             // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
@@ -1427,16 +1453,15 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // The front is read at the end of a turn, so a receive that knows nothing of it starts as
         // past a unit of no bytes. A flag the first turn clears instead, false from the second
         // turn on, has the compiler copy the whole loop for the first.
-        let mut unit = if self.rx.behind.get() == Behind::Part {
-            Front::Partial
-        } else {
-            Front::Skip(0)
+        let mut unit = match self.rx.behind.get().need() {
+            Some(need) => Front::Partial { need },
+            None => Front::Skip(0),
         };
         let behind = loop {
             match unit {
-                Front::Batch { .. } | Front::Skip(_) if lent => break Behind::Whole,
-                Front::Partial if lent => break Behind::Part,
-                _ if lent => break Behind::Unread,
+                Front::Batch { .. } | Front::Skip(_) if lent => break Behind::WHOLE,
+                Front::Partial { need } if lent => break Behind::part(need),
+                _ if lent => break Behind::UNREAD,
                 Front::Skip(used) => start = start.wrapping_add(used),
                 Front::Batch { at, len, used } => {
                     let body = start.wrapping_add(at);
@@ -1453,7 +1478,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 }
                 Front::TooLong => {
                     self.end(LostCause::PeerClosed);
-                    break Behind::Unread;
+                    break Behind::UNREAD;
                 }
                 // The peer's end inside the framing is answered as the framing answers it, with
                 // what the link owes written first, and the link ends.
@@ -1463,9 +1488,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         self.write_owed(&tx);
                     }
                     self.end(LostCause::PeerClosed);
-                    break Behind::Unread;
+                    break Behind::UNREAD;
                 }
-                Front::Partial => {
+                Front::Partial { need } => {
                     // Nothing before the part of a batch is lent any more: it moves to the front,
                     // so the rest is read behind it and the whole batch fits where it lies.
                     if start > 0 {
@@ -1483,11 +1508,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         });
                         if shared {
                             if !buf.leave(start, held) {
-                                break Behind::Unread;
+                                break Behind::UNREAD;
                             }
                             (bytes, holders) = match buf.bytes_watched() {
                                 Some(view) => view,
-                                None => break Behind::Unread,
+                                None => break Behind::UNREAD,
                             };
                             #[cfg(test)]
                             self.rx.switches.set(self.rx.switches.get() + 1);
@@ -1512,17 +1537,23 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                     match self.read_room(bytes.get_mut(held..).unwrap_or_default()) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
-                            break Behind::Unread;
+                            break Behind::UNREAD;
                         }
                         // A read fills at most the room after `held`.
                         Ok(Some(n)) => held = held.wrapping_add(n),
                         // Nothing was added to the part of a batch the front found.
-                        Ok(None) => break Behind::Part,
+                        Ok(None) => break Behind::part(need),
                         Err(e) => {
                             self.error.set(e);
                             self.end(e.cause());
-                            break Behind::Unread;
+                            break Behind::UNREAD;
                         }
+                    }
+                    // Short of what the front needs, it would answer as it did: the stream is read
+                    // for the rest without asking it, as zenoh-pico reads a batch whose size it has.
+                    // `start` is a place before `held`, so the difference does not wrap.
+                    if held.wrapping_sub(start) < need {
+                        continue;
                     }
                 }
             }
@@ -2101,7 +2132,7 @@ impl<P, C: CellFlag> SessionDatagramLink for StreamFlow<P, C> {
 
     // A buffer the last read filled holds the part of a batch whose rest is still in the stream.
     fn holds_whole_unit(&self) -> bool {
-        self.rx.behind.get() == Behind::Whole
+        self.rx.behind.get() == Behind::WHOLE
     }
 
     #[cfg(feature = "session-unicast-accept")]
@@ -2865,7 +2896,7 @@ mod tests {
     /// reads nothing, leaves the kept bytes as they lie and holds no input, so it waits for a
     /// buffer even where its part fills the buffer to its end; once the share goes it reads the
     /// batch where the buffer lies. Turned red by a receive that, finding no buffer free, moves the
-    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::Part`), which
+    /// part over the kept bytes anyway, or one that leaves its part held (`Behind::part`), which
     /// the full buffer answers as input to take at once.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
@@ -3385,13 +3416,51 @@ mod tests {
         );
     }
 
+    /// A receive that has the length of a batch reads the stream for the rest without asking the
+    /// front again until that many bytes lie behind the spent ones, as zenoh-pico reads a batch
+    /// whose size it read: a piece that leaves the batch short costs a read and no front. Turned
+    /// red by a receive that asks the front after every read.
+    #[test]
+    fn a_receive_that_knows_the_batchs_length_asks_no_front_until_it_is_whole() {
+        let link = link();
+        let whole = batch(b"twelve bytes");
+        queue(&link, &whole[..3]);
+        assert_eq!(received(&link), None, "the length and one byte");
+        let fronts = link.rx.fronts.get();
+        let reads = link.pipe().reads.get();
+        queue(&link, &whole[3..7]);
+        assert_eq!(received(&link), None, "still short of the batch");
+        assert_eq!(
+            link.rx.fronts.get(),
+            fronts,
+            "no front is asked while short"
+        );
+        assert!(link.pipe().reads.get() > reads, "the stream is read");
+        queue(&link, &whole[7..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"twelve bytes"[..]));
+        assert_eq!(link.rx.fronts.get(), fronts + 2, "the batch, and behind it");
+    }
+
+    /// The state of a part holds its need, a need past the state as the most it holds, and is
+    /// never read as the front not read or a whole batch. Turned red by a need that wraps, or one
+    /// held as one of the two other states.
+    #[test]
+    fn a_parts_need_is_held_below_or_at_what_it_is() {
+        assert_eq!(Behind::part(10).need(), Some(10));
+        assert_eq!(Behind::part(70_000).need(), Some(usize::from(u16::MAX - 1)));
+        assert_eq!(Behind::part(0).need(), Some(1));
+        assert_ne!(Behind::part(usize::MAX), Behind::WHOLE);
+        assert_eq!(Behind::UNREAD.need(), None);
+        assert_eq!(Behind::WHOLE.need(), None);
+    }
+
     #[test]
     fn the_front_of_a_buffer_is_read_as_the_framing_says() {
-        assert_eq!(front(&[], 10), Front::Partial);
-        assert_eq!(front(&[3], 10), Front::Partial, "half a length");
+        assert_eq!(front(&[], 10), Front::Partial { need: 2 });
+        assert_eq!(front(&[3], 10), Front::Partial { need: 2 }, "half a length");
         assert_eq!(
             front(&[3, 0, 1, 2], 10),
-            Front::Partial,
+            Front::Partial { need: 5 },
             "two of three bytes"
         );
         assert_eq!(
@@ -3405,13 +3474,13 @@ mod tests {
         assert_eq!(front(&[0, 0, 7], 10), Front::Skip(2), "an empty batch");
         assert_eq!(
             front(&[8, 0], 10),
-            Front::Partial,
+            Front::Partial { need: 10 },
             "a batch that fits, exactly"
         );
         assert_eq!(front(&[9, 0], 10), Front::TooLong);
         assert_eq!(
             front(&[0, 1], 300),
-            Front::Partial,
+            Front::Partial { need: 258 },
             "the length is little-endian"
         );
     }
