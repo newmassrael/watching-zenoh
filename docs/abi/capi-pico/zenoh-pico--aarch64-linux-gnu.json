@@ -2361,7 +2361,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 15",
+  "ZEXT_ABI_REVISION": "= 16",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
