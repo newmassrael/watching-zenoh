@@ -13726,6 +13726,23 @@
       "carry_forward_bullets": [
         "The ported gates still run as Python in the lanes until each is wired through scripts/wz-verify.sh (in progress on its own branch); until then main's changes to a ported script must be carried to its port."
       ]
+    },
+    "Round 4956": {
+      "decision_summary": "- Layer C1bnl failed in every shard because the transfer receiver's time-base leg filtered on the bare name transfer, a name prefix that the gate refuses. The leg now runs the module path transfer_receiver::, and the view's test of the transfer closure runs as its own leg under additional_view_tests::.",
+      "changes_bullets": [
+        "scripts/lib/nondefault-tests-gate.sh: the transfer receiver's time-base leg runs transfer_receiver::, and a new leg runs additional_view_tests:: with transfer-receiver."
+      ],
+      "verification_bullets": [
+        "bash scripts/lib/nondefault-tests-gate.sh --plan: rc 1 before the change with the name-prefix refusal, rc 0 after.",
+        "cargo test -p wz-capi-pico --features transfer-receiver,time-base transfer_receiver:: through bx: 10 passed, the silence test among them.",
+        "cargo test -p wz-capi-pico --features transfer-receiver additional_view_tests:: through bx: 5 passed, the transfer closure's view test among them."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The two legs have no row in c1bnl_leg_weights.tsv yet; the plan places them at the median until a hosted run measures them."
+      ]
     }
   },
   "inventory_entries": {
