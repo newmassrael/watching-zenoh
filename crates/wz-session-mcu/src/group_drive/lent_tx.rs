@@ -2,26 +2,20 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The transmit state a group's holder keeps by value and lends the group's socket to for the
-//! length of each call that sends ([`GroupTransmit`]): the group's `GroupTx` (`super::GroupTxCore`)
-//! over a driver whose port is lent (`super::LentPort`), in a runtime whose link driver is that
-//! driver's own type. The holder that owns the transport (the group's pump, a member a test plays)
-//! steps the group and sends from inside its step, so nothing of the transport is shared: the
-//! driver keeps no pointer past a call, and is placed where the runtime's sinks are, a cell of the
-//! heap or, on the fixed-memory profile, a place of fixed size the holder declares
-//! (`TransmitPlace`).
+//! length of each call that sends ([`GroupTransmit`]): the group's send place
+//! (`super::GroupTxCore`) over a driver whose port is lent (`super::LentPort`). The holder that
+//! owns the transport (the group's pump, a member a test plays) steps the group and sends from
+//! inside its step, so nothing of the transport is shared: the driver keeps no pointer past a
+//! call. The batch lies on the heap or, on the fixed-memory profile, in a place of fixed size the
+//! holder declares ([`TransmitPlace`]).
 //!
-//! Its sends wait for nothing ([`AtOnce`]): a socket with no room for a frame is a congestion drop,
-//! counted, and with `multicast-send-hold` the frame is held and offered first at the next call,
-//! as the shared stage's driver holds it.
+//! Its sends wait for nothing ([`AtOnce`]): a socket with no room for a datagram is a congestion
+//! drop, counted, and with `multicast-send-hold` the datagram is kept and offered first at the
+//! next call, as the shared stage keeps it.
 
 use wz_runtime_coop::group_transport::GroupTransport;
-#[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::link_cells::{CellOwner, CellRc};
-#[cfg(not(feature = "session-slot"))]
-use wz_runtime_coop::owned_session::{place_held, TypedHold};
 use wz_runtime_coop::{ClockSource, CoopRuntime};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link::SessionRuntime;
 use wz_session_core::multicast_params::MulticastParams;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::multicast_stats::MulticastStatsRecorder;
@@ -32,18 +26,15 @@ use wz_session_core::multicast_stats::MulticastStatsRecorder;
     feature = "liveliness-token"
 ))]
 use wz_session_core::multicast_tx::{multicast_tx_offer_encoded, MulticastTxOffer};
-#[cfg(feature = "session-slot")]
-use wz_session_core::session_slot::DriverSlot;
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::TransportStats;
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use super::driver::HEAP_SLOTS;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use super::HeapBytes;
-#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-use super::{FixedBytes, FIXED_DATAGRAM_BYTES};
-use super::{GroupLinkDriver, GroupSlots, GroupTxCore, GroupTxPace, LentPort};
+#[cfg(not(feature = "session-slot"))]
+use super::driver::try_batch;
+use super::driver::GroupBatch;
+#[cfg(feature = "session-slot")]
+use super::FIXED_DATAGRAM_BYTES;
+use super::{GroupLinkDriver, GroupTxCore, GroupTxPace, LentPort};
 
 /// The pace of a driver whose sends wait for nothing: its holder sends from inside its own step,
 /// where nothing drains the socket until the step returns, so the driver is told nothing will
@@ -66,113 +57,126 @@ impl GroupTxPace for AtOnce {
     }
 }
 
-/// The bytes a lent driver's slots lie in: the heap's, once, where the build has one beside no
-/// session slot; bytes of fixed size, by value in the driver, otherwise.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type LentStore = HeapBytes;
-/// See the heap form of this alias.
-#[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-pub type LentStore = FixedBytes;
-
 /// The driver of a transmit state its holder lends the socket to.
-pub type LentDriver = GroupLinkDriver<LentPort, AtOnce, LentStore>;
+pub type LentDriver = GroupLinkDriver<LentPort, AtOnce>;
 
-/// The runtime a [`GroupTransmit`] is made in: the cooperative runtime whose link driver is a
-/// [`LentDriver`], so the walk calls the driver directly. No value of it is made: the transmit
-/// state reads only its types.
-pub type LentRuntime<C> = CoopRuntime<C, LentDriver>;
+/// The runtime whose cells a [`GroupTransmit`]'s send place and counts are made of: the
+/// cooperative runtime. No value of it is made: the transmit state reads only its types.
+pub type LentRuntime<C> = CoopRuntime<C>;
 
-/// The sink a [`GroupTransmit`]'s walk sends through on the fixed-memory profile: a handle on the
-/// driver's place. Elsewhere none is handed: the walk sends through the row the state's typed
-/// hold keeps the driver in (`LentCore`).
-pub type LentSink<C> = <LentRuntime<C> as SessionRuntime>::LinkSink;
+/// The transmit state a [`GroupTransmit`] keeps.
+pub type LentCore<C> = GroupTxCore<LentRuntime<C>, LentDriver>;
 
-/// The place of fixed size a [`GroupTransmit`]'s driver lies in on the fixed-memory profile: a
-/// `static` of the image, or a field of one.
+/// Whether a lent transmit state keeps a datagram the socket refused for its next call: where the
+/// build keeps one, since its sends wait for nothing ([`AtOnce`]) and a refused datagram would
+/// otherwise be lost.
+const LENT_HOLDS: bool = cfg!(feature = "multicast-send-hold");
+
+/// The place of fixed size a [`GroupTransmit`]'s batch lies in on the fixed-memory profile: a
+/// `static` of the image, or a field of one, which one transmit state holds at a time.
 #[cfg(feature = "session-slot")]
-pub type TransmitPlace = DriverSlot<LentDriver>;
+pub struct TransmitPlace {
+    bytes: core::cell::UnsafeCell<[u8; FIXED_DATAGRAM_BYTES]>,
+    taken: core::cell::Cell<bool>,
+}
 
-/// The budget a group is framed by through a lent driver: the transport's, and on a store of
+// SAFETY: the profile's rule (one cooperative task on one core drives a group): `taken` is set and
+// cleared inside a critical section, and the bytes are reached only through the one
+// `PlacedBatch` a claim handed out.
+#[cfg(feature = "session-slot")]
+unsafe impl Sync for TransmitPlace {}
+
+#[cfg(feature = "session-slot")]
+impl TransmitPlace {
+    /// A place no transmit state holds.
+    pub const fn new() -> Self {
+        Self {
+            bytes: core::cell::UnsafeCell::new([0; FIXED_DATAGRAM_BYTES]),
+            taken: core::cell::Cell::new(false),
+        }
+    }
+
+    /// The place's bytes, held until the handle is dropped: `None` while another holds them.
+    fn claim(&'static self) -> Option<PlacedBatch> {
+        let free = wz_runtime_coop::cs::with(|_| !self.taken.replace(true));
+        free.then_some(PlacedBatch(self))
+    }
+}
+
+#[cfg(feature = "session-slot")]
+impl Default for TransmitPlace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The bytes of a [`TransmitPlace`] a transmit state holds, given back when it is dropped.
+#[cfg(feature = "session-slot")]
+pub struct PlacedBatch(&'static TransmitPlace);
+
+#[cfg(feature = "session-slot")]
+impl AsRef<[u8]> for PlacedBatch {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: the claim that made this handle is the place's one holder until it is dropped,
+        // so nothing else reaches the bytes.
+        unsafe { &*self.0.bytes.get() }
+    }
+}
+
+#[cfg(feature = "session-slot")]
+impl AsMut<[u8]> for PlacedBatch {
+    fn as_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as for `as_ref`, and the handle is borrowed mutably.
+        unsafe { &mut *self.0.bytes.get() }
+    }
+}
+
+#[cfg(feature = "session-slot")]
+impl Drop for PlacedBatch {
+    fn drop(&mut self) {
+        wz_runtime_coop::cs::with(|_| self.0.taken.set(false));
+    }
+}
+
+/// The budget a group is framed by through a lent driver: the transport's, and on a batch of
 /// fixed size no more than one of its datagrams.
 fn store_budget(transport_budget: Option<u16>) -> Option<u16> {
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     {
         transport_budget
     }
-    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+    #[cfg(feature = "session-slot")]
     {
         let fixed = u16::try_from(FIXED_DATAGRAM_BYTES).unwrap_or(u16::MAX);
         Some(transport_budget.map_or(fixed, |budget| budget.min(fixed)))
     }
 }
 
-/// The driver of a group framed by `framing`, or `None` where the heap refused its buffers.
-fn lent_driver(framing: &MulticastParams) -> Option<LentDriver> {
-    let batch = usize::from(framing.batch_size);
-    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    let slots = GroupSlots::try_heap(HEAP_SLOTS, batch)?;
-    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
-    let slots = GroupSlots::fixed(batch);
-    Some(GroupLinkDriver::over(LentPort::new(), AtOnce, slots))
-}
-
 /// A group's transmit state its holder keeps by value and lends the group's socket to for each
-/// call that sends: the conduits, frame numbers and walk of `GroupTx`, the reply quota and the
+/// call that sends: the group's send place (its batch, frame numbers and kept datagram), the reply quota and the
 /// JOIN that advertises the numbers, as the shared stage has them.
 pub struct GroupTransmit<C: ClockSource> {
     core: LentCore<C>,
 }
 
-/// The transmit state a [`GroupTransmit`] keeps: on the heap, over the typed hold that owns the
-/// driver's cell beside the row its walk sends through (`TypedHold`); on the fixed-memory profile,
-/// over the sink on the driver's place.
-#[cfg(not(feature = "session-slot"))]
-pub type LentCore<C> =
-    GroupTxCore<LentRuntime<C>, TypedHold<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>>;
-/// See the heap form of this alias.
-#[cfg(feature = "session-slot")]
-pub type LentCore<C> = GroupTxCore<LentRuntime<C>, LentSink<C>>;
-
 impl<C: ClockSource> GroupTransmit<C> {
     /// The transmit state of the group `params` describes, framed by the transport's datagram
     /// `budget` (`GroupTransport::frame_budget`) while its JOIN states the group's batch, its
-    /// replies held to `limits`, its driver in a cell of the heap placed on a gate of `gates`, the
-    /// runtime's table. `None` where the heap refused the driver's buffers, its cell or a chunk of
-    /// the table.
+    /// replies held to `limits`. `None` where the heap refused the batch.
     #[cfg(not(feature = "session-slot"))]
     pub fn new(
         params: &MulticastParams,
         budget: Option<u16>,
         limits: &SessionLimits,
-        gates: &wz_runtime_coop::gates::GatesRef,
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
-        let whole = CellRc::try_on_heap(lent_driver(framing)?)?;
-        // Made just now, the cell has the one handle: the state's typed hold owns it, and its walk
-        // sends through the row the hold keeps the driver in.
-        let owner = CellOwner::of_only(whole).ok()?;
-        // SAFETY: the reference goes to the typed hold beside its owner, which reads it while the
-        // owner lives (`TypedHold`).
-        let typed = unsafe { owner.reference() };
-        // SAFETY: the place goes whole to the transmit state beside its typed hold, and the state
-        // lets its transmit half, the place's one reader, go before the hold
-        // (`GroupTxCore::placed`).
-        let (place, driver) = unsafe {
-            place_held::<LentDriver, LentDriver, wz_runtime_coop::sync::Shared>(
-                (owner, typed),
-                gates,
-            )
-        }?;
-        Some(Self {
-            // SAFETY: `driver` is the typed hold `place_held` answered beside `place`, which keeps
-            // the place's gate until it is dropped.
-            core: unsafe { GroupTxCore::placed(place, driver, params, framing, limits) },
-        })
+        let batch = try_batch(usize::from(framing.batch_size))?;
+        Some(Self::of(batch, params, framing, limits))
     }
 
-    /// `Self::new` on the fixed-memory profile: the driver in `place`, which keeps it until the
-    /// transmit state goes. `None` while `place` holds the driver of another.
+    /// `Self::new` on the fixed-memory profile: the batch in `place`, which the state holds until
+    /// it goes. `None` while `place` holds the batch of another.
     #[cfg(feature = "session-slot")]
     pub fn placed(
         place: &'static TransmitPlace,
@@ -182,24 +186,26 @@ impl<C: ClockSource> GroupTransmit<C> {
     ) -> Option<Self> {
         let framed = params.framed_to(store_budget(budget));
         let framing = framed.as_ref().unwrap_or(params);
-        let sink = place.place(lent_driver(framing)?).ok()?;
-        Some(Self {
-            core: GroupTxCore::new(sink.clone(), sink, params, framing, limits),
-        })
+        let batch = place.claim()?;
+        Some(Self::of(batch, params, framing, limits))
     }
 
-    /// The driver the state sends through: the one in the cell (or, on the fixed-memory profile,
-    /// the place) the state's sink holds, which no row retires and which lives as long as the
-    /// state does.
+    /// The state over `batch`, framed by `framing`.
+    fn of(
+        batch: GroupBatch,
+        params: &MulticastParams,
+        framing: &MulticastParams,
+        limits: &SessionLimits,
+    ) -> Self {
+        let driver = GroupLinkDriver::over(LentPort::new(), AtOnce);
+        Self {
+            core: GroupTxCore::new(driver, batch, LENT_HOLDS, params, framing, limits),
+        }
+    }
+
+    /// The driver the state sends through.
     fn driver(&self) -> &LentDriver {
-        #[cfg(not(feature = "session-slot"))]
-        {
-            self.core.driver()
-        }
-        #[cfg(feature = "session-slot")]
-        {
-            self.core.driver().driver()
-        }
+        self.core.driver()
     }
 
     /// `f` handed the transmit state with `transport` lent to its driver: what `f` sends through
@@ -212,8 +218,8 @@ impl<C: ClockSource> GroupTransmit<C> {
         self.driver().port().lend(transport, || f(&self.core))
     }
 
-    /// Send the group's JOIN on `transport` as the state states it now, the open frames of a batch
-    /// window handed over first ([`GroupTxCore::write_join`]), by the stack's send, which leaves
+    /// Send the group's JOIN on `transport` as the state states it now, what the batch holds sent
+    /// first ([`GroupTxCore::write_join`]), by the stack's send, which leaves
     /// whatever room the socket has: whether it encoded. Counted where the build counts.
     pub fn beacon<T: GroupTransport>(&self, transport: &mut T) -> bool {
         let port = self.driver().port();
@@ -244,19 +250,19 @@ impl<C: ClockSource> GroupTransmit<C> {
         });
     }
 
-    /// Offer the frame the driver holds to `transport` again, without waiting: whether it is still
-    /// refused.
+    /// Offer the datagram the send place keeps to `transport` again, without waiting: whether it is
+    /// still refused.
     pub fn offer_held<T: GroupTransport>(&self, transport: &mut T) -> bool {
         self.lend(transport, |core| core.offer_held())
     }
 
-    /// Hand every conduit's open frame to `transport`, keeping the batch window open.
+    /// Send what the batch holds on `transport`, keeping the batch window open.
     #[cfg(feature = "transport-batching")]
     pub fn batch_flush<T: GroupTransport>(&self, transport: &mut T) {
         self.lend(transport, |core| core.batch_flush());
     }
 
-    /// Whether the driver holds a frame the socket refused.
+    /// Whether the send place keeps a datagram the socket refused.
     pub fn holds(&self) -> bool {
         self.core.holds()
     }
@@ -266,7 +272,7 @@ impl<C: ClockSource> GroupTransmit<C> {
         self.core.has_reply_slot()
     }
 
-    /// How many frames a send the stack failed lost.
+    /// How many datagrams a send the stack failed lost.
     pub fn lost(&self) -> u32 {
         self.core.lost()
     }
@@ -377,15 +383,15 @@ mod tests {
     }
 
     /// A transmit state its holder keeps by value sends what its pull seam yields through its
-    /// `GroupTx` on the transport lent for the call: the first send takes the group's JOIN out
-    /// ahead of it, the Put leaves as one frame, and the JOIN after advertises the number the walk
-    /// handed over. Turned red by a send that frames outside the walk (the JOIN would advertise
-    /// 0), one that leaves ahead of the group's first JOIN, or a beacon that is not a JOIN.
+    /// send place on the transport lent for the call: the first send takes the group's JOIN out
+    /// ahead of it, the Put leaves as one frame, and the JOIN after advertises the number the
+    /// place handed out. Turned red by a send that frames outside the place (the JOIN would
+    /// advertise 0), one that leaves ahead of the group's first JOIN, or a beacon that is not a
+    /// JOIN.
     #[test]
-    fn a_transmit_state_kept_by_value_sends_through_its_group_tx() {
-        let gates = wz_runtime_coop::gates::new_gates().expect("the heap has room");
-        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD, &gates)
-            .expect("the heap takes the driver");
+    fn a_transmit_state_kept_by_value_sends_through_its_send_place() {
+        let transmit = GroupTransmit::<Frozen>::new(&params(), None, &SessionLimits::BUILD)
+            .expect("the heap takes the batch");
         let mut wire = Wire::default();
         assert_eq!(advertised(&transmit, &mut wire), 0, "nothing sent yet");
         let offer = multicast_tx_offer_put_literal("demo/lent", b"v").expect("a put");
@@ -406,5 +412,28 @@ mod tests {
             Some(wz_codecs::wire_const::T_MID_JOIN)
         );
         assert_eq!((transmit.lost(), transmit.dropped()), (0, 0));
+    }
+}
+
+#[cfg(all(test, feature = "session-slot"))]
+mod place_tests {
+    use super::{TransmitPlace, FIXED_DATAGRAM_BYTES};
+
+    static PLACE: TransmitPlace = TransmitPlace::new();
+
+    /// A place's bytes are one datagram, held by one transmit state at a time and free again once
+    /// it lets them go. Turned red by a place that hands its bytes to two holders, or keeps them
+    /// after the holder went (`PlacedBatch`'s drop).
+    #[test]
+    fn a_transmit_place_holds_one_batch_until_it_is_let_go() {
+        let mut held = PLACE.claim().expect("a free place");
+        assert_eq!(held.as_ref().len(), FIXED_DATAGRAM_BYTES);
+        if let Some(first) = held.as_mut().first_mut() {
+            *first = 7;
+        }
+        assert!(PLACE.claim().is_none(), "held by the first");
+        drop(held);
+        let again = PLACE.claim().expect("let go");
+        assert_eq!(again.as_ref().first(), Some(&7));
     }
 }

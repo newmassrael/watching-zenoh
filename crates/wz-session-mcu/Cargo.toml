@@ -135,12 +135,11 @@ transport-multicast = [
     "wz-session-core/codec-frame",
     "wz-session-core/codec-close",
 ]
-# The group's send socket holds the datagram it had no room for and the send returns, the next ask
-# for room offering it first (`group_drive::GroupDriver`): a behaviour, which implies nothing.
-# Off, the send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks.
-# A driver holds unless its holder tells it otherwise (`GroupLinkDriver::with_send_hold`), so an
-# image selects the hold by its build and a session by its policy. The held datagram's lane is
-# read back off its head by the session core's receive decode, which the storage profile carries.
+# The group's send place keeps the datagram the socket had no room for and the send returns, the
+# next send offering it first (`wz-session-core`'s `group_send`): a behaviour. Off, the send
+# waits on the socket until it takes the datagram, as zenoh-pico's group send blocks. The holder
+# of a shared stage keeps by the session's policy (`group_drive::ReadyDriver::over`) and a lent
+# transmit state always, so an image selects the hold by its build and a session by its policy.
 multicast-send-hold = ["wz-session-core/storage-profile"]
 # The group's batch window (`GroupTxCore::batch_start`): a message joins its conduit's open frame
 # until the frame fills, an express message takes it, or the window is flushed or stopped, the
