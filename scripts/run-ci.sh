@@ -227,9 +227,10 @@
 #              recurrence by failing the HOSTED ci job (this lane is
 #              wired there now); it used to say "failing pre-push",
 #              which R311y386 had already made false. `.githooks/
-#              pre-commit` Check 2 covers the crates/ half at commit
-#              time; this lane's unique reach is the six deploy/*
-#              workspaces. See the lane's own header for the detail.
+#              pre-commit` Check 2 grades the files a commit stages,
+#              in every workspace; this lane grades whole workspaces
+#              after the push, including sources `cargo fmt` cannot
+#              reach. See the lane's own header for the detail.
 #   Layer F  — codec-footprint catalog truthfulness gate (R311n).
 #              Default gate (R311pt — opt-in axis retired). Runs
 #              scripts/measure-codec-footprint.sh and exits non-zero
@@ -1415,20 +1416,14 @@ run_qemu_case() {
 # test -p` (its own header lists fmt among what it no longer
 # covers), and Layer 0 was in NO hosted --layer set.
 #
-# What that did NOT mean — and a first cut of R311y415 got this
-# wrong before review caught it — is that fmt was gated nowhere.
-# `.githooks/pre-commit` Check 2 runs `(cd crates && cargo fmt --all
-# -- --check)` whenever a `crates/**.rs` is staged, so a fmt-dirty
-# commit to the crates workspace was already rejected at commit
-# time. The REAL gap this lane closes is narrower and still real:
-# pre-commit filters on `^crates/.+\.rs$` and runs only in `crates`,
-# so the SIX auto-discovered `deploy/*` workspaces were gated by
-# nothing — and the whole hook path is skipped by `--no-verify` or
-# an uninstalled core.hooksPath. R311y415 wires `--layer 0` into the
-# ci job, so the hosted run is the backstop for all seven. The
-# pre-push hook still does not run it, by the R311y386 design — run
-# `bash scripts/run-ci.sh --layer 0` by hand when you touch a
-# `deploy/*` workspace, which is the half pre-commit cannot see.
+# `.githooks/pre-commit` Check 2 grades, at commit time, the staged
+# bytes of every `.rs` that scripts/lib/rust-fmt-scope.sh holds: the
+# same population as this lane, in every workspace. What this lane
+# adds is the whole tree rather than one commit's files, and a backstop
+# for the hook path, which `--no-verify` or an uninstalled
+# core.hooksPath skips. R311y415 wires `--layer 0` into the ci job, so
+# the hosted run is that backstop. The pre-push hook does not run it,
+# by the R311y386 design.
 #
 # actionlint: optional LOCALLY, MANDATORY on the hosted ci job.
 # R311y416 wired it — the job installs a pinned v1.7.12 (+sha256) and

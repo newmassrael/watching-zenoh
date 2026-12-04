@@ -918,14 +918,11 @@ jobs:
         # R311y386 (the fast-gate reversal, whose own header lists fmt among
         # what it deliberately no longer covers).
         #
-        # A first cut of this comment concluded "so fmt was gated nowhere".
-        # Review falsified that: `.githooks/pre-commit` Check 2 already runs
-        # `(cd crates && cargo fmt --all -- --check)` whenever a
-        # `crates/**.rs` is staged. The gap this step closes is narrower and
-        # still real — pre-commit filters on `^crates/.+\.rs$` and runs only
-        # in `crates`, so the SIX auto-discovered `deploy/*` workspaces were
-        # gated by nothing, and the whole hook path is skipped by
-        # `--no-verify` or an uninstalled core.hooksPath.
+        # `.githooks/pre-commit` Check 2 grades the staged bytes of every
+        # workspace's `.rs` at commit time, the population this step grades
+        # too (scripts/lib/rust-fmt-scope.sh). This step grades the whole
+        # tree, and it is the backstop for the hook path, which
+        # `--no-verify` or an uninstalled core.hooksPath skips.
         #
         # It ran first in the `ci` job so a fmt-dirty push was rejected before
         # the expensive lanes; in a job of its own beside them it reports at
