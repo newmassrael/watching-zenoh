@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The postsubmit tier: every lane of a new tip of main, judged once, by digest.
+#
+#   bash scripts/postsubmit.sh             judge the tip of origin/main, unless it has a record
+#   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
+#   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
+#   --tip <ref>                            judge this commit instead of origin/main's tip
+#
+# ## What it judges
+#
+# The D and E lanes of G(tip) (`scripts/lib/lane_digest.py`), both tiers: a presubmit lane the
+# author ran at the same inputs is inherited from its receipt, so only what no run judged at its
+# digest runs. The units run in the fleet as `scripts/verify-once.sh` runs them, one
+# `bx --checks ci` call, and each lane's receipt goes to the clone's store, with the call's log kept
+# beside it (`scripts/lib/postsubmit.py`, whose docstring says what each step decides). A tip is
+# judged once: its record says so to the next run, from any worktree of the clone.
+#
+# ## Where it runs
+#
+# In a checkout of its own, with a detached HEAD: it checks out the commit it judges, because a
+# receipt binds to the committed bytes bx was sent. A checkout on a branch is refused, so a
+# session's working branch is never moved under it. Make one once:
+#
+#   bx-wt new postsubmit --base origin/main && git -C <it> switch --detach
+#
+# ## What starts it
+#
+# Nothing in the landing queue yet: bx's `[land]` declares no step after a landing (bx RFC 0024,
+# 4.11), and an integrator's clone does not share this clone's receipt store. It is idempotent per
+# tip, so the main session runs it after each `scripts/land.sh` that landed, and a run with
+# nothing new says so and runs nothing.
+#
+# Exit codes: 0 every lane passed at the tip; 1 a lane is red or was not measured, or (--plan)
+# lanes are still to judge; 2 usage, a checkout this cannot use, no bx, or a plan that could not
+# be made.
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+tool="scripts/lib/postsubmit.py"
+tip_ref="origin/main"
+plan_only=0
+again=0
+
+usage() {
+    sed -n '5,10p' "$0" | sed 's/^# \{0,1\}//'
+}
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+    --tip)
+        [[ $# -ge 2 && -n "$2" ]] || { echo "postsubmit: --tip needs a ref" >&2; exit 2; }
+        tip_ref="$2"
+        shift 2
+        ;;
+    --plan)
+        plan_only=1
+        shift
+        ;;
+    --again)
+        again=1
+        shift
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "postsubmit: unknown argument \`$1\`" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+if [[ "$tip_ref" == origin/* ]]; then
+    git fetch -q origin "${tip_ref#origin/}" 2>/dev/null \
+        || echo "postsubmit: could not fetch $tip_ref; it is judged as it is here" >&2
+fi
+if ! tip="$(git rev-parse --verify --quiet "$tip_ref^{commit}")"; then
+    echo "postsubmit: $tip_ref names no commit" >&2
+    exit 2
+fi
+
+if [[ $plan_only -eq 1 ]]; then
+    plan_rc=0
+    python3 -I "$tool" plan --head "$tip" || plan_rc=$?
+    case "$plan_rc" in
+    0)
+        echo "postsubmit: nothing to judge at ${tip:0:12}; every lane has a pass at its digest"
+        exit 0
+        ;;
+    1)
+        exit 1
+        ;;
+    *)
+        echo "postsubmit: no plan was made (exit $plan_rc; the lines above say why)" >&2
+        exit 2
+        ;;
+    esac
+fi
+
+if branch="$(git symbolic-ref -q --short HEAD)"; then
+    echo "postsubmit: HEAD is on branch $branch; run it in a checkout of its own with a detached" >&2
+    echo "            HEAD (see the header of scripts/postsubmit.sh): it checks out what it judges" >&2
+    exit 2
+fi
+if [[ -n "$(git status --porcelain)" ]]; then
+    echo "postsubmit: the checkout is dirty or has untracked files; a receipt binds to committed" >&2
+    echo "            bytes, and checking out the tip would carry them along" >&2
+    git status --short >&2
+    exit 2
+fi
+
+if [[ $again -eq 0 ]]; then
+    show_rc=0
+    python3 -I "$tool" show --head "$tip" || show_rc=$?
+    case "$show_rc" in
+    0 | 1)
+        echo "postsubmit: ${tip:0:12} was judged already (above); --again judges it again"
+        exit "$show_rc"
+        ;;
+    4) ;;
+    *)
+        echo "postsubmit: the record of ${tip:0:12} could not be read (exit $show_rc)" >&2
+        exit 2
+        ;;
+    esac
+fi
+
+bx_bin="$(command -v bx || true)"
+if [[ -z "$bx_bin" && -x "$HOME/.local/bin/bx" ]]; then
+    bx_bin="$HOME/.local/bin/bx"
+fi
+if [[ -z "$bx_bin" ]]; then
+    echo "postsubmit: no bx on PATH or at ~/.local/bin/bx; the lanes run in the fleet through it" >&2
+    exit 2
+fi
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# The checkout at <commit>, its submodules at the commits it records: bx sends both.
+checkout() {
+    git checkout -q --detach "$1"
+    git submodule update -q --init
+}
+
+# run_units <commit> <ids> <mode> <label>: the lanes <ids> at <commit> (checked out) in one
+# `bx --checks ci` call, each recorded with the call's log; the record's exit status.
+run_units() {
+    local commit="$1" ids="$2" mode="$3" label="$4" started bx_rc record_rc
+    started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "postsubmit: running ${ids//,/ } at ${commit:0:12} in one \`bx --checks ci\` call"
+    set +e
+    "$bx_bin" --checks ci --results "$work/results-$label.jsonl" -- \
+        python3 -I scripts/lib/gate_ledger.py units --head "$commit" --ids "$ids" 2>&1 \
+        | tee "$work/bx-$label.log"
+    bx_rc=${PIPESTATUS[0]}
+    set -e
+    echo "postsubmit: bx --checks ended $bx_rc; recording what it measured"
+    record_rc=0
+    python3 -I "$tool" record --head "$commit" --mode "$mode" --ids "$ids" --started "$started" \
+        --results "$work/results-$label.jsonl" --log "$work/bx-$label.log" || record_rc=$?
+    return "$record_rc"
+}
+
+checkout "$tip"
+plan_rc=0
+python3 -I "$tool" plan --head "$tip" --ids-out "$work/ids" || plan_rc=$?
+case "$plan_rc" in
+0) ;;
+1)
+    if [[ ! -s "$work/ids" ]]; then
+        echo "postsubmit: the plan named lanes to run but wrote no ids to $work/ids" >&2
+        exit 2
+    fi
+    run_units "$tip" "$(cat "$work/ids")" postsubmit tip || true
+    ;;
+*)
+    echo "postsubmit: no plan was made (exit $plan_rc; the lines above say why)" >&2
+    exit 2
+    ;;
+esac
+
+close_rc=0
+python3 -I "$tool" close --head "$tip" || close_rc=$?
+case "$close_rc" in
+0)
+    echo "postsubmit: every lane passed at ${tip:0:12}"
+    exit 0
+    ;;
+1) ;;
+*)
+    echo "postsubmit: the tip's outcome could not be read (exit $close_rc)" >&2
+    exit 2
+    ;;
+esac
+echo "postsubmit: a lane is red or unmeasured at ${tip:0:12} (above)" >&2
+exit 1
