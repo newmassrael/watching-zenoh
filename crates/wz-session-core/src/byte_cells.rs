@@ -748,9 +748,9 @@ impl HeapByteCells {
     /// A table of `count` buffers of `size` bytes, none lent; `None` where the allocator refuses
     /// the table's count.
     pub fn try_new(size: usize, count: usize) -> Option<Self> {
-        let layout = core::alloc::Layout::new::<HeapCells>();
-        // SAFETY: the layout's size is not zero: the count holds two cells and two words.
-        let at = NonNull::new(unsafe { alloc::alloc::alloc(layout) }.cast::<HeapCells>())?;
+        // The count holds two cells and two words, so its layout is of some bytes.
+        let at = crate::on_use::take_block(core::alloc::Layout::new::<HeapCells>(), false)?
+            .cast::<HeapCells>();
         // SAFETY: `at` was allocated for one `HeapCells`, written once here before any handle
         // reads it.
         unsafe {
@@ -819,12 +819,12 @@ impl Drop for HeapByteCells {
         let left = holders.get().saturating_sub(1);
         holders.set(left);
         if left == 0 {
-            // SAFETY: no holder is left, so nothing reads the count again: it was allocated by
+            // SAFETY: no holder is left, so nothing reads the count again: it was taken by
             // `Self::try_new` for its layout and is given back once, here.
             unsafe {
                 core::ptr::drop_in_place(self.at.as_ptr());
-                alloc::alloc::dealloc(
-                    self.at.as_ptr().cast::<u8>(),
+                crate::on_use::give_block(
+                    self.at.cast::<u8>(),
                     core::alloc::Layout::new::<HeapCells>(),
                 );
             }

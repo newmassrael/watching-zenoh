@@ -224,21 +224,15 @@ where
             table.fields_are_read_by_the_boxed_planner();
         };
         let layout = core::alloc::Layout::new::<Self>();
-        // A planner holds a length and a generation at the least, so its size is never zero, which
-        // `alloc_zeroed` needs.
-        debug_assert!(layout.size() != 0);
-        // SAFETY: the layout is that of `Self`, of a size that is not zero. Each field of `Self` is valid
-        // as all-zero bytes and is then the field of `new()`: a `heapless::Vec` of length zero (its buffer
-        // is never read below its length), a `usize` count of zero, a `u64` generation of zero, and
-        // `table` is a vector and a count. The pointer is the allocator's own for that layout, which
-        // `Box` frees with the same one.
-        unsafe {
-            let at = alloc::alloc::alloc_zeroed(layout).cast::<Self>();
-            if at.is_null() {
-                return None;
-            }
-            Some(alloc::boxed::Box::from_raw(at))
-        }
+        // A planner holds a length and a generation at the least, so its size is never zero, for
+        // which the heap's body would answer no block.
+        let at = crate::on_use::take_block(layout, true)?.cast::<Self>();
+        // SAFETY: the block is zeroed and of the layout of `Self`. Each field of `Self` is valid as
+        // all-zero bytes and is then the field of `new()`: a `heapless::Vec` of length zero (its
+        // buffer is never read below its length), a `usize` count of zero, a `u64` generation of
+        // zero, and `table` is a vector and a count. The block is the global allocator's for that
+        // layout, which `Box` frees with the same one.
+        Some(unsafe { alloc::boxed::Box::from_raw(at.as_ptr()) })
     }
 
     /// `open` for `key`, which the authority admitted. A peer already held or being
@@ -637,6 +631,14 @@ mod tests {
 
     type Plan = PeerPlanner<u8, Face, 4, 6>;
     type Action = PeerAction<u8, Face, &'static str>;
+
+    /// A heap with no room for the planner answers no planner rather than ending the process.
+    /// Turned red by a refusal handed to `Box::from_raw` as a block.
+    #[test]
+    fn a_planner_the_heap_has_no_room_for_is_no_planner() {
+        let planner = crate::test_heap::refused(Plan::try_boxed);
+        assert!(planner.is_none());
+    }
 
     #[test]
     fn a_planner_built_on_the_heap_holds_and_dials_as_one_built_by_value() {

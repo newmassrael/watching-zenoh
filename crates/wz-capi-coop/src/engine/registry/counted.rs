@@ -2,32 +2,65 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The parts of the state of a session whose tables take their memory at their first row
-//! (`tables-on-use`): made by value at the open, each table counted from the limits the open
+//! (`tables-on-use`): the application's half counted where the image the open took zero holds it,
+//! and what builds the faces' sets made by value, each table counted from the limits the open
 //! resolved and holding no row, every key counted against the session's key budget. It keeps no
 //! table of sets: each face's set is built where the face's record lies as the face is made,
 //! counted as the plan counts a face's (`sets::SetSource`), so a face's coming takes nothing but
 //! its tables' first rows, and its going gives them back.
 
+use core::ptr::{addr_of_mut, NonNull};
+
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::on_use::BudgetKeys;
 use wz_session_core::session_tables::TableRows;
 
-use super::{App, AppHold};
+use super::{App, AppHold, FacePlaceStore, FaceTable};
 use crate::arena::{ArenaRefused, FacePeers};
 
 impl AppHold {
-    /// The application's half of a session that holds nothing and has been told nothing, made by
-    /// value: its tables of the rows `tables` counts, each holding no row until its first and held
-    /// to `limits`, every key counted against `keys`, the session's key budget. Refused when
+    /// The application's half of a session that holds nothing and has been told nothing, counted
+    /// at `at`, where the image the open took zero holds it: its tables of the rows `tables`
+    /// counts, each holding no row until its first and held to `limits`, every key counted against
+    /// `keys`, the session's key budget ([`App::count_at`]). Refused, nothing written, when
     /// `limits` admit more declaration watchers than the build.
-    pub(in crate::engine) fn counted(
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a hold and aligned for it, its bytes are all zero, and nothing
+    /// else reaches it. On `Ok` it holds a whole hold.
+    pub(in crate::engine) unsafe fn count_at(
+        at: NonNull<Self>,
+        keys: BudgetKeys,
+        tables: TableRows,
+        limits: &SessionLimits,
+    ) -> Result<(), ArenaRefused> {
+        // SAFETY: the caller's; the hold's one field is a `ManuallyDrop<App>`, an `App`'s bytes
+        // (`repr(transparent)`), inside the hold and so not null.
+        unsafe {
+            App::count_at(
+                NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).app)).cast(),
+                keys,
+                tables,
+                limits,
+            )
+        }
+        .map_err(ArenaRefused::Lend)
+    }
+
+    /// The hold [`Self::count_at`] counts, made by value.
+    #[cfg(all(test, feature = "std"))]
+    fn counted(
         keys: BudgetKeys,
         tables: TableRows,
         limits: &SessionLimits,
     ) -> Result<Self, ArenaRefused> {
-        App::counted(keys, tables, limits)
-            .map(Self::new)
-            .map_err(ArenaRefused::Lend)
+        let mut hold = core::mem::MaybeUninit::<Self>::zeroed();
+        // SAFETY: the place is this frame's alone, valid for writes of a hold, aligned for it and
+        // of all zero bytes; `count_at` wrote a whole hold there when it answers `Ok`.
+        unsafe {
+            Self::count_at(NonNull::from(&mut hold).cast(), keys, tables, limits)?;
+            Ok(hold.assume_init())
+        }
     }
 }
 
@@ -41,6 +74,29 @@ impl super::Sets {
         limits: &SessionLimits,
     ) -> Self {
         Self::of(super::sets::SetSource::counted(keys, peers, *limits))
+    }
+
+    /// Write at `at` the session's table of its faces, none held, of `places` places, each an
+    /// allocation of its own made as a face first takes it, these sets building each face's set as
+    /// the face takes a place, the groups' members in `members` rows taken at the first member
+    /// (`group`): written where it lies, never in a frame.
+    ///
+    /// # Safety
+    /// `at` is aligned and valid for writes of a table, which nothing else reaches during the call;
+    /// what it held is overwritten without a drop.
+    pub(in crate::engine) unsafe fn write_face_table<Rec>(
+        self,
+        at: NonNull<FaceTable<Rec>>,
+        places: usize,
+        #[cfg(feature = "group")] members: usize,
+    ) {
+        let store = FacePlaceStore::<Rec>::counted(places);
+        #[cfg(feature = "group")]
+        let members = super::FacePeerRows::counted(members);
+        #[cfg(not(feature = "group"))]
+        let members = wz_session_core::face_table::NoPeers;
+        // SAFETY: the caller's contract.
+        unsafe { FaceTable::write_in(at, store, self, members) };
     }
 }
 
@@ -79,7 +135,7 @@ mod tests {
         let app = AppHold::counted(keys, rows, &limits).expect("the build's limits admit its own");
         let mut sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
         let tables = &app.tables;
-        assert_eq!(tables.keyexprs().capacity(), rows.keyexprs);
+        assert_eq!(tables.keyexprs_table().capacity(), rows.keyexprs);
         // The one table of entities holds the liveliness subscribers', the tokens' and the
         // queryables' rows too.
         let liveliness = if cfg!(feature = "liveliness") {
@@ -93,11 +149,11 @@ mod tests {
             0
         };
         assert_eq!(
-            tables.subscribers().capacity(),
+            tables.subscribers_table().capacity(),
             rows.subscribers + liveliness + queryables
         );
         assert!(
-            !tables.keyexprs().holds_rows() && !tables.subscribers().holds_rows(),
+            !tables.keyexprs_table().holds_rows() && !tables.subscribers_table().holds_rows(),
             "no table of the application's took a row"
         );
         assert_eq!(sets.face_places(), 1, "the dial face's place alone");
@@ -111,6 +167,37 @@ mod tests {
         assert_eq!(budget.counts().used, 0, "no key is counted yet");
         drop(faces);
         drop(app);
+    }
+
+    /// The on-use table of faces written where it lies holds a place for each set the plan counts,
+    /// none of them held. Turned red by a table written over a store of another count, or by one
+    /// whose kinds are not written where it lies (a place read as held).
+    #[test]
+    fn an_on_use_face_table_written_where_it_lies_holds_the_plans_places() {
+        use core::mem::MaybeUninit;
+
+        let limits = SessionLimits::BUILD;
+        let shape = PlanShape::dial_only(0, 1024, &SessionPolicy::defaults());
+        let plan = ArenaPlan::planned(shape, &limits).expect("the build's client");
+        let budget = KeyBudget::new(limits.key_arena_bytes(), limits.max_keyexpr_bytes_held());
+        // SAFETY: the budget outlives the table, which is dropped first, and every key of it.
+        let keys = unsafe { budget.keys() };
+        let sets = super::super::Sets::counted(keys, &plan.peers(), &limits);
+        let mut table = MaybeUninit::<FaceTable<()>>::uninit();
+        // SAFETY: the place is this frame's alone, a whole table's and aligned for one; written
+        // whole, it is read out once.
+        let table = unsafe {
+            sets.write_face_table(
+                NonNull::from(&mut table).cast::<FaceTable<()>>(),
+                plan.peers().sets(),
+                #[cfg(feature = "group")]
+                plan.face_peer_rows(),
+            );
+            table.assume_init()
+        };
+        assert_eq!(table.places(), plan.peers().sets());
+        assert_eq!(table.taken().count(), 0, "no place is held");
+        drop(table);
     }
 
     /// The application's half, what the faces' departures count and what builds each face's set of a

@@ -313,6 +313,7 @@ alloc = [
     "sce-portable-bytes/alloc",
     "dep:hashbrown",
     "zeroize/alloc",
+    "dep:wz-heap",
 ]
 
 # `storage-profile` -- a STORAGE PROFILE is selected, so the session tier's modules
@@ -1698,6 +1699,8 @@ wz-link-cause = { path = "../wz-link-cause" }
 # or the critical section an image links. Without its default `std`: a host build's C ABI names it.
 wz-platform = { path = "../wz-platform", default-features = false, optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }
+# The heap's one body (`on_use::take_block` / `give_block` re-export it), under `alloc`.
+wz-heap = { path = "../wz-heap", optional = true }
 # Tier B reassembly — host runtime for the SCE-generated reassembly slot
 # statechart (`Engine<ReassemblySlotPolicy<A>>`). Optional, pulled only by
 # the `reassembly` feature. No feature is forced here: the std default

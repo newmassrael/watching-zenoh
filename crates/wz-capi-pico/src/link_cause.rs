@@ -228,19 +228,18 @@ pub unsafe extern "C" fn zext_link_event_with_cause_clone(
             return Z_ERR_NULL;
         };
         let layout = core::alloc::Layout::new::<LinkEventWithCause>();
-        // SAFETY: the layout is of a sized type of non-zero size.
-        let at = unsafe { alloc::alloc::alloc(layout) }.cast::<LinkEventWithCause>();
-        if at.is_null() {
+        let Some(block) = crate::object::take(layout) else {
             return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        }
+        };
+        let at = block.cast::<LinkEventWithCause>().as_ptr();
         let mut event = z_owned_link_event_t {
             _val: z_loaned_link_event_t::null(),
         };
         // SAFETY: `event` is this frame's, writable; the source is the live value's.
         let code = unsafe { z_link_event_clone(&mut event, z_link_event_loan(&value.event)) };
         if code != Z_OK {
-            // SAFETY: allocated just above with `layout`, holding no value.
-            unsafe { alloc::alloc::dealloc(at.cast(), layout) };
+            // SAFETY: taken just above for `layout`, holding no value.
+            unsafe { crate::object::give(block, layout) };
             return code;
         }
         // SAFETY: `at` is valid and aligned for one value, holding none; a `Box` of it is

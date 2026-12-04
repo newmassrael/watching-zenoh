@@ -119,6 +119,9 @@ pub mod arena;
 #[cfg(feature = "queryable")]
 mod calls;
 mod engine;
+// The one block a session's open takes: its state, its engine's place and, where the build fixes
+// the session's shape, its arena, kept by a count of their holders.
+mod image;
 // The state of a session whose shape the build fixes, one struct the allocator hands zeroed: a
 // session whose tables take their memory on use holds a state of its own instead.
 #[cfg(not(wz_on_use))]

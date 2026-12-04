@@ -4249,6 +4249,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-heap"
+version = "0.1.0"
+dependencies = [
+ "wz-runtime-core",
+]
+
+[[package]]
 name = "wz-host-interop-tests"
 version = "0.1.0"
 dependencies = [
@@ -4474,6 +4481,7 @@ dependencies = [
  "critical-section",
  "portable-atomic",
  "portable-atomic-util",
+ "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
  "wz-session-core",
@@ -4635,6 +4643,7 @@ dependencies = [
  "wz-codecs",
  "wz-codecs-test-support",
  "wz-command-seal",
+ "wz-heap",
  "wz-link-cause",
  "wz-platform",
  "wz-runtime-core",

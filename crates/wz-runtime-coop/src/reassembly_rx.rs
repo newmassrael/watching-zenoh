@@ -430,17 +430,11 @@ mod in_place {
         #[cfg(not(feature = "session-slot"))]
         pub fn try_owned() -> Option<Self> {
             let layout = core::alloc::Layout::new::<ReassemblyPoolMcu>();
-            // SAFETY: `alloc_zeroed` returns a block of `layout`, sized and
-            // aligned for the table; the all-zero pattern is a valid table
-            // (above), so the block holds an initialised value before
-            // `from_raw` takes ownership of it.
-            let pool = unsafe {
-                let raw = alloc::alloc::alloc_zeroed(layout) as *mut ReassemblyPoolMcu;
-                if raw.is_null() {
-                    return None;
-                }
-                Box::from_raw(raw)
-            };
+            let raw = wz_heap::take_block(layout, true)?.cast::<ReassemblyPoolMcu>();
+            // SAFETY: the block is the global allocator's, zeroed, of the table's
+            // layout; the all-zero pattern is a valid table (above), so the block
+            // holds an initialised value before `from_raw` takes ownership of it.
+            let pool = unsafe { Box::from_raw(raw.as_ptr()) };
             assert_eq!(
                 pool.free_count(),
                 SLOT_COUNT,

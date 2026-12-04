@@ -368,6 +368,22 @@ impl<P: Storage> RemoteSubscriberPeer<P> {
         self.0.refusals(KIND)
     }
 
+    /// Count a `DeclSubscriber` refused before it reached this table (one a group member made past the
+    /// ids it may hold), with the table's refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self) {
+        self.0.count_refused(KIND);
+    }
+
     /// How many `UndeclSubscriber` named an id this peer's table does not hold: one the peer
     /// never declared, one it already withdrew, or one the table refused when it was declared.
     /// Each changed nothing and was told to no observer. Kept when the table is forgotten.
@@ -672,22 +688,23 @@ impl<D: DeclSink, U: UndeclSink> RemoteSubscriberTable<D, U, Profile> {
     }
 }
 
-/// The lines a region's description holds for one [`RemoteSubscriberTable`] of the region policy: its
+/// The lines a description holds for one [`RemoteSubscriberTable`] of the lent policy: its
 /// watchers'.
 pub const REMOTE_SUBSCRIBER_TABLE_LINES: usize = super::remote::REMOTE_DECL_TABLE_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the one application side is
-// (`RemoteDeclTable`'s), and the kind is no byte of it.
-unsafe impl<D: DeclSink, U: UndeclSink, M: MatchingReport> crate::bounded::ZeroEmpty
-    for RemoteSubscriberTable<D, U, crate::bounded::Region, M>
+// SAFETY: of a policy whose sequences are empty at all zero bytes, at all zero bytes: the one
+// application side is (`RemoteDeclTable`'s), and the kind is no byte of it.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: MatchingReport>
+    crate::bounded::ZeroEmpty for RemoteSubscriberTable<D, U, P, M>
 {
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteSubscriberTable<D, U, P, M>
 {
-    /// The description of a table at `at` and, in a region, its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) at `rows`: its pair's lines.
+    /// The description of a table at `at` and its watchers'
+    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
+    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(
         at: usize,
         rows: usize,
@@ -696,14 +713,30 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     }
 }
 
+impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
+    RemoteSubscriberTable<D, U, crate::bounded::Region, M>
+{
+    /// Lend the table its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
+    ///
+    /// # Safety
+    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
+    pub unsafe fn lend_rows(
+        &mut self,
+        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.0.lend_rows(rows) }
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
     RemoteSubscriberTable<D, U, crate::bounded::OnUse, M>
 {
-    /// A table with no observer whose two observer lists hold at most `rows` rows each, taken at
-    /// each list's first observer ([`crate::decl_sink::DeclObserverPair::counted`]).
-    pub fn counted(rows: usize) -> Self {
-        Self(RemoteDeclTable::counted(rows))
+    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
+    /// list's first observer ([`crate::decl_sink::DeclObserverPair::count_to`]).
+    pub fn count_to(&mut self, rows: usize) {
+        self.0.count_to(rows);
     }
 }
 

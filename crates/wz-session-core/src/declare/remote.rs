@@ -593,6 +593,22 @@ impl<P: Storage> RemoteDeclPeer<P> {
         Self::declared_mut(&mut self.declared, &self.keys, kind)
     }
 
+    /// Count a declaration of `kind` refused before it reached the rows (one a group member made
+    /// past the ids it may hold of the kind), with the table's refusals.
+    #[cfg(all(
+        wz_lent_records,
+        feature = "session-multicast",
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "codec-frame",
+        feature = "codec-join",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    pub(crate) fn count_refused(&mut self, kind: DeclKind) {
+        Self::declared_mut(&mut self.declared, &self.keys, kind).count_refused();
+    }
+
     /// Count a declaration whose keyexpr was longer than a composed key holds, with the refusals.
     #[cfg(feature = "codec-declare")]
     pub(super) fn count_oversize(&mut self) {
@@ -686,23 +702,24 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> Default
     }
 }
 
-/// The lines a region's description holds for one [`RemoteDeclTable`] of the region policy: its
+/// The lines a description holds for one [`RemoteDeclTable`] of the lent policy: its
 /// watchers'.
 pub const REMOTE_DECL_TABLE_LINES: usize = crate::decl_sink::DECL_OBSERVER_LINES;
 
-// SAFETY: of the region policy, at all zero bytes: the watchers are a `DeclObserverPair` of the
-// region policy (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none (`ZeroEmpty`) or no
-// field at all. Nothing drops a value, every list holding none.
-unsafe impl<D: DeclSink, U: UndeclSink, M: MatchingReport> crate::bounded::ZeroEmpty
-    for RemoteDeclTable<D, U, crate::bounded::Region, M>
+// SAFETY: of a policy whose sequences are empty at all zero bytes (`ZeroSeqs`): the watchers are a
+// `DeclObserverPair` of it (`ZeroEmpty`); the matching watches a `MatchingWatchList` of none
+// (`ZeroEmpty`) or no field at all. Nothing drops a value, every list holding none.
+unsafe impl<D: DeclSink, U: UndeclSink, P: crate::bounded::ZeroSeqs, M: MatchingReport>
+    crate::bounded::ZeroEmpty for RemoteDeclTable<D, U, P, M>
 {
 }
 
 impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     RemoteDeclTable<D, U, P, M>
 {
-    /// The description of a table at `at` and, in a region, its watchers'
-    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) at `rows`: its pair's lines.
+    /// The description of a table at `at` and its watchers'
+    /// [`DeclObserverRows`](crate::decl_sink::DeclObserverRows) standing at `rows`: its pair's
+    /// lines, the lent policy's ([`DeclObserverPair::places`](crate::decl_sink::DeclObserverPair::places)).
     pub const fn places(
         at: usize,
         rows: usize,
@@ -717,20 +734,30 @@ impl<D: DeclSink, U: UndeclSink, P: crate::bounded::LaidOut, M: MatchingReport>
     }
 }
 
+impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
+    RemoteDeclTable<D, U, crate::bounded::Region, M>
+{
+    /// Lend the table its watchers' rows at `rows` ([`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)).
+    ///
+    /// # Safety
+    /// As [`DeclObserverPair::lend_rows`](crate::decl_sink::DeclObserverPair::lend_rows)'s.
+    pub unsafe fn lend_rows(
+        &mut self,
+        rows: core::ptr::NonNull<crate::decl_sink::DeclObserverRows<D, U>>,
+    ) {
+        // SAFETY: the caller's contract.
+        unsafe { self.observers.lend_rows(rows) }
+    }
+}
+
 #[cfg(feature = "alloc")]
 impl<D: DeclSink, U: UndeclSink, M: MatchingReport>
     RemoteDeclTable<D, U, crate::bounded::OnUse, M>
 {
-    /// A table with no observer whose two observer lists hold at most `rows` rows each, taken at
-    /// each list's first observer ([`DeclObserverPair::counted`]).
-    pub fn counted(rows: usize) -> Self {
-        Self {
-            observers: DeclObserverPair::counted(rows),
-            #[cfg(all(feature = "session-matching", feature = "alloc"))]
-            matching_watches: MatchingWatchList::new(),
-            #[cfg(not(all(feature = "session-matching", feature = "alloc")))]
-            matching_watches: core::marker::PhantomData,
-        }
+    /// Hold a table with no observer to at most `rows` rows in each observer list, taken at each
+    /// list's first observer ([`DeclObserverPair::count_to`]).
+    pub fn count_to(&mut self, rows: usize) {
+        self.observers.count_to(rows);
     }
 }
 
