@@ -72,6 +72,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -92,6 +93,7 @@ GREEN, RED, USAGE, NO_RECORD = 0, 1, 2, 4
 #: in `--next-out`; no culprit can be named from what the store and the history hold.
 NAMED, JUDGE, UNNAMED = 0, 5, 6
 REPAY_DIR = "repay"
+DIGESTS_DIR = "digests"
 #: How many landings `culprit` walks back from the tip for the lane's last pass.
 DEPTH = 40
 #: The outcomes that make a tip red.
@@ -210,8 +212,9 @@ def repay_texts(lane_id: str, tip: str, good: str, landings: int, culprit: str, 
         f"after a landing is a debt paid in a round of its own "
         f"(docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, section 7).\n"
     )
-    lines = [f"The receipts of lane {lane_id} that name the culprit (commit, digest, verdict):"]
-    lines += [f"- {c[:12]} {d} {v}" for c, d, v in rows]
+    lines = [f"The receipts of lane {lane_id} that name the culprit (commit, digest, verdict;"
+             f" the whole digests are in the store's culprit.json):"]
+    lines += [f"- {c[:12]} {d[:12]} {v}" for c, d, v in rows]
     lines.append(f"The commits of landing {culprit[:12]}:")
     lines += [f"- {c}" for c in commits] or ["- (the landing is a single commit)"]
     return {
@@ -312,17 +315,52 @@ def first_parents(root: Path, tip: str, depth: int) -> list[str]:
     return ledger.git(root, "rev-list", "--first-parent", f"--max-count={depth + 1}", tip).split()
 
 
-def lane_at(root: Path, provider, commit: str, lane_id: str, tip: str) -> tuple[str, str | None]:
-    """D(L, commit), read with the tip's declaration where the commit has none, and the newest
-    measured verdict the store holds there."""
-    digest = provider.digest(commit, lane_id, decls_from=tip)
-    last = ledger.latest_verdict(root, lane_id, digest)
+def cache_key(lane_id: str, tree: str, decls_tree: str, tip_digest: str) -> str:
+    """The key a lane's digest at a commit is kept under between runs: the lane, the commit's tree,
+    the tree whose declaration reads it and the lane's digest at the tip computed in this run, which
+    holds the machine's toolchain, so a new toolchain misses every key kept before it."""
+    return hashlib.sha256(f"{lane_id}\0{tree}\0{decls_tree}\0{tip_digest}".encode()).hexdigest()
+
+
+class Digests:
+    """D(L, c) for the commits a culprit search reads, read with the tip's declaration, kept in
+    the store under `cache_key`: each step of a search is its own process and walks the same
+    landings, and a digest costs a read of the commit's tree."""
+
+    def __init__(self, root: Path, provider, lane_id: str, tip: str) -> None:
+        self.root, self.provider, self.lane_id, self.tip = root, provider, lane_id, tip
+        self.tip_digest = provider.digest(tip, lane_id, decls_from=tip)
+        self.decls_tree = self.tree(tip)
+        self.dir = ledger.store_root(root) / TIPS_DIR / DIGESTS_DIR / ledger.safe(lane_id)
+
+    def tree(self, commit: str) -> str:
+        return ledger.git(self.root, "rev-parse", f"{commit}^{{tree}}").strip()
+
+    def __call__(self, commit: str) -> str:
+        if commit == self.tip:
+            return self.tip_digest
+        path = self.dir / (cache_key(self.lane_id, self.tree(commit), self.decls_tree,
+                                     self.tip_digest) + ".txt")
+        if path.is_file():
+            kept = path.read_text(encoding="utf-8").strip()
+            if re.fullmatch(r"[0-9a-f]{64}", kept):
+                return kept
+        digest = self.provider.digest(commit, self.lane_id, decls_from=self.tip)
+        ledger.publish(path, (digest + "\n").encode())
+        return digest
+
+
+def lane_at(root: Path, digests: Digests, commit: str) -> tuple[str, str | None]:
+    """D(L, commit) and the newest measured verdict the store holds there."""
+    digest = digests(commit)
+    last = ledger.latest_verdict(root, digests.lane_id, digest)
     return digest, (str(last.get("verdict")) if last else None)
 
 
 def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: Path | None) -> int:
     tip_sha = ledger.resolve(root, tip)
-    tip_digest, tip_verdict = lane_at(root, provider, tip_sha, lane_id, tip_sha)
+    digest_of = Digests(root, provider, lane_id, tip_sha)
+    tip_digest, tip_verdict = lane_at(root, digest_of, tip_sha)
     if tip_verdict != "fail":
         print(f"postsubmit: {lane_id} is not red at {tip_sha[:12]} (its verdict there: {tip_verdict})")
         return UNNAMED
@@ -331,7 +369,7 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
     good = None
     for commit in chain[1:]:
         try:
-            digest, verdict = lane_at(root, provider, commit, lane_id, tip_sha)
+            digest, verdict = lane_at(root, digest_of, commit)
         except ledger.LedgerError as exc:
             print(f"postsubmit: {lane_id} cannot be read at {commit[:12]} ({exc}); the walk stops there")
             break
@@ -355,7 +393,7 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
               f"{lane_id}, yet it passed at one and failed at the other: a flake, the machine, or "
               f"an input its key does not hold")
         return UNNAMED
-    verdicts = {c: lane_at(root, provider, c, lane_id, tip_sha)[1] for c in candidates}
+    verdicts = {c: lane_at(root, digest_of, c)[1] for c in candidates}
     step, commit = bisect_step(candidates, verdicts)
     if step == "judge":
         print(f"postsubmit: {lane_id}: {len(candidates)} landing(s) between {good[:12]} and "
@@ -380,7 +418,8 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
         (here / name).write_text(text, encoding="utf-8")
     (here / "culprit.json").write_text(json.dumps({
         "lane_id": lane_id, "tip": tip_sha, "good": good, "culprit": commit,
-        "candidates": candidates, "verdicts": verdicts}, indent=1, sort_keys=True) + "\n",
+        "candidates": candidates, "verdicts": verdicts,
+        "digests": {c: d for c, d, _ in rows}}, indent=1, sort_keys=True) + "\n",
         encoding="utf-8")
     print(texts["decision.txt"].rstrip())
     print(f"postsubmit: the round's files are in {here}; land the fix with")
@@ -512,12 +551,19 @@ def selftest() -> int:
            "C1x" in texts["decision.txt"] and "cccccccccccc" in texts["decision.txt"]
            and "digest alone" in texts["decision.txt"], texts["decision.txt"])
     expect("the verification lists the receipts by digest and the landing's commits",
-           f"- gggggggggggg {'1' * 64} pass" in texts["verification.txt"]
+           f"- gggggggggggg {'1' * 12} pass" in texts["verification.txt"]
            and "- abc1234 fix(x): y" in texts["verification.txt"], texts["verification.txt"])
     texts = repay_texts("C1x", "t" * 40, "g" * 40, 9, "c" * 40, "s", ["b" * 40, "c" * 40], 1, [], [])
     expect("a bisected culprit says how many landings were judged",
            "bisecting the 2 landings" in texts["decision.txt"] and "at 1 of them" in texts["decision.txt"],
            texts["decision.txt"])
+
+    # Red when a kept digest outlives a new toolchain, or two lanes or trees share a key.
+    key = cache_key("A", "t" * 40, "u" * 40, "1" * 64)
+    expect("a kept digest is keyed by lane, tree, declaring tree and the tip's digest",
+           len({key, cache_key("B", "t" * 40, "u" * 40, "1" * 64), cache_key("A", "s" * 40, "u" * 40, "1" * 64),
+                cache_key("A", "t" * 40, "v" * 40, "1" * 64), cache_key("A", "t" * 40, "u" * 40, "2" * 64)}) == 5
+           and key == cache_key("A", "t" * 40, "u" * 40, "1" * 64))
 
     # Red when a receipt's name in the tip record is not the name the store gives it.
     r = receipt("pass")
