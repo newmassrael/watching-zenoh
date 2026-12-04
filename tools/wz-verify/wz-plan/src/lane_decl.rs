@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The lane declaration `scripts/lib/lanes.toml` (`lane_decl.py`) and the one-line TOML reader
+//! it is read with (`wz_config.read_decl_toml`).
+
+use crate::git_tree::glob_regex;
+use crate::py::{self, J};
+use crate::pyre::{self, Re};
+use std::sync::OnceLock;
+
+pub const DECL_PATH: &str = "scripts/lib/lanes.toml";
+pub const SCHEMA: &str = "wz-lanes/1";
+pub const CLASSES: [&str; 3] = ["D", "E", "S"];
+pub const NONDET: [&str; 5] = [
+    "wall-clock",
+    "host-buffers",
+    "scheduler",
+    "interfaces",
+    "cores",
+];
+const KEYS: [&str; 8] = [
+    "id", "fn", "class", "reason", "nondet", "decl", "packages", "legs",
+];
+
+/// One `[[lane]]` entry that reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaneDecl {
+    pub id: String,
+    pub fn_: String,
+    pub cls: String,
+    pub reason: String,
+    pub nondet: Vec<String>,
+    pub decl: Vec<String>,
+    pub packages: Vec<String>,
+    pub legs: String,
+}
+
+const HEADER_KEY: &str = r#"[A-Za-z0-9_-]+|'[^'\n]*'|"[^"\\\n]*""#;
+
+fn header_key(written: &str) -> String {
+    if written.starts_with('\'') || written.starts_with('"') {
+        written[1..written.len() - 1].to_string()
+    } else {
+        written.to_string()
+    }
+}
+
+/// Where the current table is: keys and list positions from the root.
+#[derive(Clone, Debug)]
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+fn at<'a>(root: &'a mut J, path: &[Step]) -> &'a mut J {
+    let mut node = root;
+    for step in path {
+        node = match (step, node) {
+            (Step::Key(k), J::Dict(items)) => {
+                &mut items
+                    .iter_mut()
+                    .find(|(key, _)| key == k)
+                    .expect("a set key")
+                    .1
+            }
+            (Step::Index(i), J::List(items)) => &mut items[*i],
+            _ => unreachable!("a table path names what it walked"),
+        };
+    }
+    node
+}
+
+fn setdefault(table: &mut J, key: &str, default: J) -> usize {
+    let J::Dict(items) = table else {
+        unreachable!("a table")
+    };
+    if let Some(i) = items.iter().position(|(k, _)| k == key) {
+        return i;
+    }
+    items.push((key.to_string(), default));
+    items.len() - 1
+}
+
+fn is_dict(v: &J) -> bool {
+    matches!(v, J::Dict(_))
+}
+
+/// `wz_config.read_decl_toml`: the shapes it reads, refused by line number otherwise.
+pub fn read_decl_toml(text: &str) -> Result<J, String> {
+    static RES: OnceLock<[Re; 6]> = OnceLock::new();
+    let res = RES.get_or_init(|| {
+        [
+            Re::new(
+                &format!(r"\[\[({HEADER_KEY})\]\]|\[({HEADER_KEY})\]"),
+                pyre::NONE,
+            ),
+            Re::new(
+                &format!(r"\[((?:{HEADER_KEY})(?:\.(?:{HEADER_KEY}))+)\]"),
+                pyre::NONE,
+            ),
+            Re::new(HEADER_KEY, pyre::NONE),
+            Re::new(r"([A-Za-z0-9_-]+)\s*=\s*(.+)", pyre::NONE),
+            Re::new(r"'''(?:(?!''').)*'''", pyre::NONE),
+            Re::new(r"\{\s*(.*?)\s*\}", pyre::NONE),
+        ]
+    });
+    let [header_re, sub_re, key_re, pair_re, oneline_re, inline_re] = res;
+    let kv_re = Re::new(r"\s*([A-Za-z0-9_-]+)\s*=\s*(-?[0-9]+)\s*", pyre::NONE);
+    let mut root = J::Dict(vec![]);
+    let mut table: Vec<Step> = vec![];
+    let lines = py::splitlines(text);
+    let mut number = 0;
+    while number < lines.len() {
+        let raw = lines[number];
+        number += 1;
+        let line = py::strip(raw);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(h) = header_re.fullmatch(line) {
+            if let Some(name) = h.get(1) {
+                let name = header_key(name);
+                let i = setdefault(&mut root, &name, J::List(vec![]));
+                let J::Dict(items) = &mut root else {
+                    unreachable!()
+                };
+                let J::List(tables) = &mut items[i].1 else {
+                    return Err(format!("line {number}: `[[{name}]]` names a key set before it as no array of tables"));
+                };
+                tables.push(J::Dict(vec![]));
+                table = vec![Step::Key(name), Step::Index(tables.len() - 1)];
+            } else {
+                let name = header_key(h.g(2));
+                let i = setdefault(&mut root, &name, J::Dict(vec![]));
+                let J::Dict(items) = &root else {
+                    unreachable!()
+                };
+                if !is_dict(&items[i].1) {
+                    return Err(format!(
+                        "line {number}: `[{name}]` names a key set before it as no table"
+                    ));
+                }
+                table = vec![Step::Key(name)];
+            }
+            continue;
+        }
+        if let Some(sub) = sub_re.fullmatch(line) {
+            let keys: Vec<String> = key_re
+                .finditer(sub.g(1))
+                .iter()
+                .map(|m| header_key(m.whole()))
+                .collect();
+            let mut path: Vec<Step> = vec![];
+            for (depth, key) in keys[..keys.len() - 1].iter().enumerate() {
+                let owner = at(&mut root, &path);
+                let i = setdefault(owner, key, J::Dict(vec![]));
+                path.push(Step::Key(key.clone()));
+                let J::Dict(items) = owner else {
+                    unreachable!()
+                };
+                let node = &items[i].1;
+                let ok = match node {
+                    J::List(list) => match list.last() {
+                        Some(last) if is_dict(last) => {
+                            path.push(Step::Index(list.len() - 1));
+                            true
+                        }
+                        _ => false,
+                    },
+                    J::Dict(_) => true,
+                    _ => false,
+                };
+                if !ok {
+                    return Err(format!(
+                        "line {number}: `[{}]` names a value at `{}`, not a table or an array of tables",
+                        keys.join("."),
+                        keys[..=depth].join(".")
+                    ));
+                }
+            }
+            let child = keys.last().expect("two keys at least").clone();
+            let owner = at(&mut root, &path);
+            if owner.get(&child).is_some() {
+                return Err(format!(
+                    "line {number}: `{child}` of `{}` is set twice",
+                    keys[..keys.len() - 1].join(".")
+                ));
+            }
+            owner.set(&child, J::Dict(vec![]));
+            path.push(Step::Key(child));
+            table = path;
+            continue;
+        }
+        let Some(pair) = pair_re.fullmatch(line) else {
+            return Err(format!(
+                "line {number}: not a shape this reader knows: {}",
+                py::py_repr_str(line)
+            ));
+        };
+        let key = pair.g(1).to_string();
+        let rest = pair.g(2);
+        let value: J = if rest == "'''" {
+            let start = number;
+            let mut body: Vec<&str> = vec![];
+            while number < lines.len() && lines[number] != "'''" {
+                body.push(lines[number]);
+                number += 1;
+            }
+            if number == lines.len() {
+                return Err(format!("line {start}: a ''' string is never closed"));
+            }
+            number += 1;
+            J::Str(body.join("\n") + "\n")
+        } else if oneline_re.fullmatch(rest).is_some() {
+            J::Str(rest[3..rest.len() - 3].to_string())
+        } else if rest.starts_with("'''") {
+            return Err(format!(
+                "line {number}: a ''' string opens a line of its own"
+            ));
+        } else if rest.starts_with('{') {
+            let bad = || {
+                format!("line {number}: an inline table is bare keys to integers, each once, on one line")
+            };
+            let body = inline_re.fullmatch(rest);
+            let entries: Vec<&str> = match &body {
+                Some(m) if !m.g(1).is_empty() => m.g(1).split(',').collect(),
+                _ => vec![],
+            };
+            let mut inline = J::Dict(vec![]);
+            for entry in entries {
+                let Some(kv) = kv_re.fullmatch(entry) else {
+                    return Err(bad());
+                };
+                if inline.get(kv.g(1)).is_some() {
+                    return Err(bad());
+                }
+                let n: i64 = kv.g(2).parse().map_err(|_| bad())?;
+                inline.set(kv.g(1), J::Int(n));
+            }
+            if body.is_none() {
+                return Err(bad());
+            }
+            inline
+        } else {
+            let parsed: serde_json::Value = serde_json::from_str(rest).map_err(|_| {
+                format!("line {number}: value is not a one-line string, integer, boolean or string array")
+            })?;
+            let value = J::from_serde(&parsed);
+            let ok = match &parsed {
+                serde_json::Value::Bool(_) | serde_json::Value::String(_) => true,
+                serde_json::Value::Number(n) => n.is_i64() || n.is_u64(),
+                serde_json::Value::Array(items) => {
+                    items.iter().all(|x| x.is_string())
+                        || (!items.is_empty() && items.iter().all(|x| x.is_i64() || x.is_u64()))
+                }
+                _ => false,
+            };
+            if !ok {
+                return Err(format!(
+                    "line {number}: value is not a string, integer, boolean, string array or integer array"
+                ));
+            }
+            value
+        };
+        let current = at(&mut root, &table);
+        if current.get(&key).is_some() {
+            return Err(format!("line {number}: key `{key}` is set twice"));
+        }
+        current.set(&key, value);
+    }
+    Ok(root)
+}
+
+fn strings(value: &J) -> Option<Vec<String>> {
+    match value {
+        J::List(items) => items
+            .iter()
+            .map(|x| x.as_str().filter(|s| !s.is_empty()).map(str::to_string))
+            .collect(),
+        _ => None,
+    }
+}
+
+fn is_empty_list(value: &J) -> bool {
+    matches!(value, J::List(items) if items.is_empty())
+}
+
+/// `lane_decl.parse`: the entries that read, and one finding per breach.
+pub fn parse(text: &str) -> (Vec<LaneDecl>, Vec<String>) {
+    static RES: OnceLock<[Re; 3]> = OnceLock::new();
+    let [id_re, fn_re, package_re] = RES.get_or_init(|| {
+        [
+            Re::new(r"^[A-Za-z0-9]+$", pyre::NONE),
+            Re::new(r"^layer_[a-z0-9_]+$", pyre::NONE),
+            Re::new(
+                r"^(?:(?P<ws>[A-Za-z0-9_./-]+):)?(?P<name>\*|[A-Za-z0-9_-]+)$",
+                pyre::NONE,
+            ),
+        ]
+    });
+    let doc = match read_decl_toml(text) {
+        Ok(doc) => doc,
+        Err(err) => {
+            return (
+                vec![],
+                vec![format!(
+                    "FIELD {DECL_PATH}: not a declaration this reader knows: {err}"
+                )],
+            )
+        }
+    };
+    let mut findings = vec![];
+    if doc.get("schema").and_then(J::as_str) != Some(SCHEMA) {
+        findings.push(format!("FIELD {DECL_PATH}: schema is not {SCHEMA}"));
+    }
+    let raw = match doc.get("lane") {
+        Some(J::List(items)) if !items.is_empty() => items.clone(),
+        _ => {
+            findings.push(format!("FIELD {DECL_PATH}: no [[lane]] entry"));
+            return (vec![], findings);
+        }
+    };
+    let mut out = vec![];
+    let mut seen: Vec<String> = vec![];
+    for (n, entry) in raw.iter().enumerate() {
+        let n = n + 1;
+        let J::Dict(fields) = entry else {
+            findings.push(format!("FIELD {DECL_PATH}: lane #{n} is no table"));
+            continue;
+        };
+        let get = |k: &str| entry.get(k);
+        let id = get("id").and_then(J::as_str).map(str::to_string);
+        let lane = id.clone().unwrap_or_else(|| format!("#{n}"));
+        let mut bad = false;
+        if fields.iter().any(|(k, _)| !KEYS.contains(&k.as_str())) {
+            bad = true;
+        }
+        if !id.as_deref().is_some_and(|i| id_re.match_(i).is_some()) {
+            bad = true;
+        }
+        let fn_ = get("fn").and_then(J::as_str).map(str::to_string);
+        if !fn_.as_deref().is_some_and(|f| fn_re.match_(f).is_some()) {
+            bad = true;
+        }
+        let cls = get("class")
+            .and_then(J::as_str)
+            .filter(|c| CLASSES.contains(c))
+            .map(str::to_string);
+        if cls.is_none() {
+            bad = true;
+        }
+        let cls_word = cls.clone().unwrap_or_default();
+        let reason = match get("reason") {
+            None => String::new(),
+            Some(J::Str(s)) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        if (cls_word == "E" || cls_word == "S") && py::strip(&reason).is_empty() {
+            bad = true;
+        }
+        if cls_word == "D" && !reason.is_empty() {
+            bad = true;
+        }
+        let nondet = match get("nondet") {
+            None => vec![],
+            Some(v) => match strings(v) {
+                Some(s) => s,
+                None => {
+                    if !is_empty_list(v) {
+                        bad = true;
+                    }
+                    vec![]
+                }
+            },
+        };
+        if cls_word == "S" && nondet.is_empty() {
+            bad = true;
+        }
+        if cls_word != "S" && !nondet.is_empty() {
+            bad = true;
+        }
+        if nondet.iter().any(|w| !NONDET.contains(&w.as_str())) {
+            bad = true;
+        }
+        let list_of = |key: &str, bad: &mut bool| match get(key) {
+            None => vec![],
+            Some(v) => match strings(v) {
+                Some(s) => s,
+                None => {
+                    if !is_empty_list(v) {
+                        *bad = true;
+                    }
+                    vec![]
+                }
+            },
+        };
+        let decl = list_of("decl", &mut bad);
+        if decl.iter().any(|p| glob_regex(p).is_err()) {
+            bad = true;
+        }
+        let packages = list_of("packages", &mut bad);
+        if packages
+            .iter()
+            .any(|p| package_re.match_(p).is_none() || p == "*")
+        {
+            bad = true;
+        }
+        let legs = match get("legs") {
+            None => String::new(),
+            Some(J::Str(s)) => s.clone(),
+            Some(_) => {
+                bad = true;
+                String::new()
+            }
+        };
+        if seen.contains(&lane) {
+            findings.push(format!("DUPLICATE {DECL_PATH}: lane {lane}"));
+            continue;
+        }
+        seen.push(lane.clone());
+        if bad {
+            findings.push(format!("FIELD {DECL_PATH}: lane {lane}"));
+            continue;
+        }
+        out.push(LaneDecl {
+            id: id.expect("checked"),
+            fn_: fn_.expect("checked"),
+            cls: cls_word,
+            reason,
+            nondet,
+            decl,
+            packages,
+            legs,
+        });
+    }
+    (out, findings)
+}
+
+/// `lane_decl.canonical`: the entry as a lane's key holds it.
+pub fn canonical(entry: &LaneDecl) -> J {
+    J::Dict(vec![
+        ("id".into(), J::s(&entry.id)),
+        ("fn".into(), J::s(&entry.fn_)),
+        ("class".into(), J::s(&entry.cls)),
+        ("reason".into(), J::s(&entry.reason)),
+        ("nondet".into(), J::strs(entry.nondet.clone())),
+        ("decl".into(), J::strs(entry.decl.clone())),
+        ("packages".into(), J::strs(entry.packages.clone())),
+        ("legs".into(), J::s(&entry.legs)),
+    ])
+}
+
+/// `lane_decl.leg_packages`: the package of every row of a `LEGS=( ... )` table.
+pub fn leg_packages(text: &str) -> Result<Vec<String>, String> {
+    static RES: OnceLock<[Re; 2]> = OnceLock::new();
+    let [table_re, join_re] = RES.get_or_init(|| {
+        [
+            Re::new(r"(?m)^LEGS=\($(.*?)^\)$", pyre::S),
+            Re::new(r"\\\n", pyre::NONE),
+        ]
+    });
+    let Some(m) = table_re.search(text) else {
+        return Err("no `LEGS=( ... )` table".into());
+    };
+    let mut out = vec![];
+    for line in py::splitlines(&join_re.sub_str(m.g(1), "")) {
+        let row = py::strip(line);
+        if !row.starts_with('"') {
+            continue;
+        }
+        let last = row.rfind('"').expect("a quote");
+        let inner = if last >= 1 { &row[1..last] } else { "" };
+        let fields: Vec<&str> = inner.split('|').collect();
+        if fields.len() < 3 || fields[0].is_empty() {
+            return Err(format!("a LEGS row of fewer than three fields: {row}"));
+        }
+        out.push(fields[0].to_string());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GOOD: &str = concat!(
+        "schema = \"wz-lanes/1\"\n\n",
+        "[[lane]]\nid = \"C1\"\nfn = \"layer_c1_x\"\nclass = \"D\"\npackages = [\"crates:*\"]\n\n",
+        "[[lane]]\nid = \"E\"\nfn = \"layer_e_y\"\nclass = \"E\"\nreason = \"zenohd of the machine\"\n",
+        "decl = [\"deploy/**\"]\nlegs = \"scripts/lib/t.sh\"\n\n",
+        "[[lane]]\nid = \"M\"\nfn = \"layer_m_z\"\nclass = \"S\"\nreason = \"multicast\"\nnondet = [\"interfaces\"]\n",
+    );
+
+    fn ids(text: &str) -> Vec<String> {
+        parse(text).0.into_iter().map(|e| e.id).collect()
+    }
+
+    #[test]
+    fn lane_decl_selftest_cases() {
+        let (entries, findings) = parse(GOOD);
+        assert!(findings.is_empty(), "{findings:?}");
+        assert_eq!(ids(GOOD), vec!["C1", "E", "M"]);
+        assert_eq!(canonical(&entries[0]).get("decl"), Some(&J::List(vec![])));
+        for (broken, word) in [
+            (GOOD.replace("class = \"D\"", "class = \"X\""), "FIELD"),
+            (
+                GOOD.replace("reason = \"zenohd of the machine\"\n", ""),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("class = \"D\"\n", "class = \"D\"\nreason = \"r\"\n"),
+                "FIELD",
+            ),
+            (GOOD.replace("nondet = [\"interfaces\"]\n", ""), "FIELD"),
+            (GOOD.replace("\"interfaces\"", "\"weather\""), "FIELD"),
+            (
+                GOOD.replace("class = \"D\"\n", "class = \"D\"\nnondet = [\"cores\"]\n"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("packages = [\"crates:*\"]", "packages = [\"*\"]"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace("decl = [\"deploy/**\"]", "decl = [\"/abs/**\"]"),
+                "FIELD",
+            ),
+            (
+                GOOD.replace(
+                    "fn = \"layer_c1_x\"\n",
+                    "fn = \"layer_c1_x\"\nowner = \"me\"\n",
+                ),
+                "FIELD",
+            ),
+            (GOOD.replace("id = \"E\"", "id = \"C1\""), "DUPLICATE"),
+            (GOOD.replace("\"wz-lanes/1\"", "\"wz-lanes/0\""), "FIELD"),
+        ] {
+            let (_, found) = parse(&broken);
+            assert!(
+                found.iter().any(|f| f.starts_with(word)),
+                "{broken}: {found:?}"
+            );
+        }
+        assert_eq!(
+            ids(&GOOD.replace("class = \"D\"", "class = \"X\"")),
+            vec!["E", "M"]
+        );
+        let legs = "x\nLEGS=(\n    # a comment\n    \"wz-a|hook|f1,\\\n        f2|filt\"\n    \"wz-b|lane||\"\n)\n";
+        assert_eq!(leg_packages(legs).unwrap(), vec!["wz-a", "wz-b"]);
+        assert!(leg_packages("LEGS=(\n    \"wz-a|hook\"\n)\n").is_err());
+        assert!(leg_packages("no table\n").is_err());
+    }
+
+    #[test]
+    fn lane_decl_toml_reader_refuses_what_it_does_not_know() {
+        let doc =
+            read_decl_toml("a = 1\n[t]\nb = [\"x\"]\n[[arr]]\nc = true\n[arr.sub]\nd = '''x'''\n")
+                .unwrap();
+        assert_eq!(doc.get("a"), Some(&J::Int(1)));
+        assert_eq!(doc.get("t").and_then(|t| t.get("b")), Some(&J::strs(["x"])));
+        let J::List(arr) = doc.get("arr").unwrap() else {
+            panic!()
+        };
+        assert_eq!(arr[0].get("sub").and_then(|s| s.get("d")), Some(&J::s("x")));
+        assert!(read_decl_toml("a = 1\na = 2\n").is_err());
+        assert!(read_decl_toml("a = 1.5\n").is_err());
+        assert!(read_decl_toml("a = \"x\" # c\n").is_err());
+        assert!(
+            read_decl_toml("w = { a = 1, b = -2 }\n")
+                .unwrap()
+                .get("w")
+                .and_then(|w| w.get("b"))
+                == Some(&J::Int(-2))
+        );
+    }
+}

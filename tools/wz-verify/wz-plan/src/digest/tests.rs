@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+//! The selftest of `lane_digest.py`, over the same fixture history: each step is one commit and
+//! each assertion names what, if broken, turns it red.
+
+use super::*;
+use crate::calls::Call;
+use crate::git_tree::Fixture;
+use crate::lane_graph::fixture::{FILES, LINKS};
+use crate::pyrefs::tests::READER;
+use std::cell::RefCell;
+
+const RUNCI_FIXTURE: &str = r##"#!/usr/bin/env bash
+# a dispatch table of four lanes over lane_graph's fixture workspace
+overall=0
+run_layer() {
+    "$2" || return 1
+    python3 scripts/lib/reader.py --read --lane "$1"
+}
+_fixture_helper() {
+    echo helper
+}
+layer_c_app() {
+    _fixture_helper
+    (cd crates && cargo test -p app) || return 1
+}
+layer_g_gate() {
+    python3 scripts/lib/gate.py || return 1
+    cat <<'EOF'
+}
+{ a brace a heredoc holds
+EOF
+    echo "}" '{' "${FIXTURE_UNSET:-}}"
+}
+layer_o_opaque() {
+    local pkg="$1"
+    (cd crates && cargo test -p "$pkg") || return 1
+}
+layer_w_workspace() {
+    (cd crates && cargo test --workspace) || return 1
+}
+layer_b_build() {
+    python3 scripts/lib/build.py || return 1
+}
+layer_p_computed() {
+    python3 scripts/lib/computed.py || return 1
+}
+layer_r_graph() {
+    python3 scripts/lib/graph.py || return 1
+}
+layer_a_audit() {
+    python3 scripts/lib/reader.py --audit || return 1
+}
+run_layer C layer_c_app || overall=1
+run_layer G layer_g_gate || overall=1
+run_layer O layer_o_opaque || overall=1
+run_layer W layer_w_workspace || overall=1
+run_layer B layer_b_build || overall=1
+run_layer P layer_p_computed || overall=1
+run_layer R layer_r_graph || overall=1
+run_layer A layer_a_audit || overall=1
+exit "$overall"
+"##;
+
+const DECL_FIXTURE: &str = r#"schema = "wz-lanes/1"
+
+[[lane]]
+id = "C"
+fn = "layer_c_app"
+class = "D"
+
+[[lane]]
+id = "G"
+fn = "layer_g_gate"
+class = "D"
+decl = ["docs/notes/**"]
+
+[[lane]]
+id = "O"
+fn = "layer_o_opaque"
+class = "D"
+
+[[lane]]
+id = "W"
+fn = "layer_w_workspace"
+class = "E"
+reason = "the fixture's machine"
+
+[[lane]]
+id = "B"
+fn = "layer_b_build"
+class = "D"
+
+[[lane]]
+id = "P"
+fn = "layer_p_computed"
+class = "D"
+
+[[lane]]
+id = "R"
+fn = "layer_r_graph"
+class = "D"
+
+[[lane]]
+id = "A"
+fn = "layer_a_audit"
+class = "D"
+"#;
+
+const CI_FIXTURE: &str = "on: push
+jobs:
+  all:
+    runs-on: ubuntu-22.04
+    steps:
+      - run: bash scripts/run-ci.sh --layer C
+      - run: bash scripts/run-ci.sh --layer G
+      - run: bash scripts/run-ci.sh --layer O
+      - run: bash scripts/run-ci.sh --layer W
+      - run: bash scripts/run-ci.sh --layer B
+      - run: bash scripts/run-ci.sh --layer P
+      - run: bash scripts/run-ci.sh --layer R
+      - run: bash scripts/run-ci.sh --layer A
+";
+
+const WORKFLOW: &str = runci_plan::HOSTED_WORKFLOWS[0];
+
+/// `FIXTURE`: lane_graph's workspace with the dispatch script, the declaration and the scripts.
+fn fixture() -> Vec<(String, String)> {
+    let mut files: Vec<(String, String)> = FILES
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+    let more: [(&str, &str); 14] = [
+        (RUNCI, RUNCI_FIXTURE),
+        (lane_decl::DECL_PATH, DECL_FIXTURE),
+        (WORKFLOW, CI_FIXTURE),
+        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\n"),
+        // A module imported for a name, with a build no importer reaches: its own computed cargo
+        // call runs only when `build` is called.
+        (
+            "scripts/lib/helper.py",
+            "import subprocess\nimport sys\n\nX = 1\n\n\ndef build() -> None:\n    subprocess.run([\"cargo\", \"build\", \"-p\", sys.argv[1]], check=True)\n",
+        ),
+        ("scripts/lib/build.py", "import subprocess\n\nsubprocess.run([\"cargo\", \"build\", \"-p\", \"core\"], check=True)\n"),
+        ("scripts/lib/computed.py", "import subprocess\nimport sys\n\nsubprocess.run([\"cargo\", \"build\", \"-p\", sys.argv[1]], check=True)\n"),
+        (
+            "scripts/lib/graph.py",
+            "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\", \"--format-version\", \"1\"], check=True)\n",
+        ),
+        ("scripts/lib/reader.py", READER),
+        ("crates/core/src/inner.rs", "pub fn i() {}\n"),
+        ("deploy/table.json", "{}\n"),
+        ("docs/notes/a.md", "a\n"),
+        ("docs/other.md", "other\n"),
+        ("", ""),
+    ];
+    for (path, text) in more.into_iter().filter(|(p, _)| !p.is_empty()) {
+        match files.iter_mut().find(|(p, _)| p == path) {
+            Some(slot) => slot.1 = text.to_string(),
+            None => files.push((path.to_string(), text.to_string())),
+        }
+    }
+    files
+}
+
+fn lookup(files: &[(String, String)], path: &str) -> String {
+    files
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, t)| t.clone())
+        .expect("a fixture file")
+}
+
+fn empty_tables() -> Tables {
+    Tables {
+        commands: Some(Table::new()),
+        packages: Some(Table::new()),
+        parted: Some(Parted::new()),
+    }
+}
+
+struct History {
+    fx: Fixture,
+    revs: Vec<String>,
+}
+
+impl History {
+    /// `step`: one commit; the pair (before, after).
+    fn step(
+        &mut self,
+        files: &[(&str, Option<&str>)],
+        links: &[(&str, Option<&str>)],
+    ) -> (String, String) {
+        let before = self.revs.last().cloned().expect("a first commit");
+        self.revs.push(self.fx.commit(files, links));
+        (before, self.revs.last().cloned().expect("the commit"))
+    }
+}
+
+fn files_of(rec: &J) -> Vec<String> {
+    match rec.get("inputs").and_then(|i| i.get("files")) {
+        Some(J::List(items)) => items
+            .iter()
+            .map(|f| py::py_str(if let J::List(v) = f { v.first() } else { None }))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+fn runci_of(rec: &J) -> J {
+    rec.get("spec")
+        .and_then(|s| s.get("runci"))
+        .cloned()
+        .unwrap_or(J::Null)
+}
+
+fn ids(units: &[J]) -> Vec<String> {
+    units
+        .iter()
+        .map(|u| u.get("id").and_then(J::as_str).unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
+    let machine = RefCell::new(
+        [
+            ("rustc", "rustc 1.0.0 (fixture)"),
+            ("cargo", "cargo 1.0.0"),
+            ("cc", "cc"),
+            ("python", "Python 3"),
+            ("machine", "m1"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect::<Machine>(),
+    );
+    let set = |key: &str, value: &str| {
+        machine
+            .borrow_mut()
+            .insert(key.to_string(), value.to_string());
+    };
+    let reading = |_: Option<&str>| machine.borrow().clone();
+    let reader: EnvReader = &reading;
+    let tables = empty_tables();
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let first_files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&first_files, &links);
+    let mut dg = Digester::new(fx.root());
+    let mut h = History {
+        fx,
+        revs: vec![first.clone()],
+    };
+    let d = |dg: &mut Digester, rev: &str, lane: &str| {
+        dg.digest(rev, lane, Some(reader), None).expect("a digest")
+    };
+    let moved = |dg: &mut Digester, pair: &(String, String), lane: &str| {
+        d(dg, &pair.0, lane) != d(dg, &pair.1, lane)
+    };
+
+    let got = dg.lanes(&first, &tables, None).expect("the lane set");
+    let shape: Vec<(String, String, String)> = got
+        .iter()
+        .map(|u| {
+            let s = |k: &str| u.get(k).and_then(J::as_str).unwrap_or("").to_string();
+            (
+                s("id"),
+                s("class"),
+                u.get("unit")
+                    .and_then(|x| x.get("name"))
+                    .and_then(J::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        })
+        .collect();
+    let want: Vec<(String, String, String)> = [
+        ("C", "D"),
+        ("G", "D"),
+        ("O", "D"),
+        ("W", "E"),
+        ("B", "D"),
+        ("P", "D"),
+        ("R", "D"),
+        ("A", "D"),
+    ]
+    .iter()
+    .map(|(i, c)| (i.to_string(), c.to_string(), i.to_string()))
+    .collect();
+    assert_eq!(
+        shape, want,
+        "G(t) is the dispatch table's lanes, each unit named by its id"
+    );
+    // Red if a python argv list of constants, or one that reads the graph, is called opaque, or
+    // one whose package is computed is not, or if the computed build of a module G's script
+    // imports and never calls makes G opaque.
+    let opaque: Vec<String> = got
+        .iter()
+        .filter(|u| u.get("opaque") == Some(&J::Bool(true)))
+        .map(|u| ids(std::slice::from_ref(u)).remove(0))
+        .collect();
+    assert_eq!(
+        opaque,
+        ["O", "P"],
+        "only the lanes whose packages are computed are opaque"
+    );
+    // Red if `resolve_call` stops normalising the crates/-relative manifest it tries.
+    let ctx = dg.context(&first, None).expect("the context");
+    let call = Call {
+        sub: "test".into(),
+        packages: vec![],
+        manifest: Some("../tool/Cargo.toml".into()),
+        whole: false,
+        cwd: None,
+        unresolved: String::new(),
+    };
+    let (pairs, _links, why) = resolve_call(&ctx.base, &call).expect("a resolution");
+    let names: Vec<String> = pairs
+        .iter()
+        .map(|(r, k)| ctx.base.spaces[r].packages[k].name.clone())
+        .collect();
+    assert_eq!(
+        (why.as_str(), names),
+        ("", vec!["tool".to_string()]),
+        "a manifest given relative to crates/ is found above it"
+    );
+    let rec = dg
+        .record(&first, "C", Some(reader), None)
+        .expect("a record");
+    assert_eq!(
+        digest_of(&rec),
+        d(&mut dg, &first, "C"),
+        "a record recomputes its own digest"
+    );
+    assert!(
+        Re::new("[0-9a-f]{64}", pyre::NONE)
+            .fullmatch(&d(&mut dg, &first, "C"))
+            .is_some(),
+        "the digest is 64 hex digits"
+    );
+    // Red if the D lane's key carries the machine.
+    let env_machine = |r: &J| {
+        r.get("env")
+            .and_then(|e| e.get("machine"))
+            .cloned()
+            .unwrap_or(J::Null)
+    };
+    assert!(
+        env_machine(&rec).get("machine").is_none(),
+        "a D lane's key holds no machine identity"
+    );
+    let w = dg
+        .record(&first, "W", Some(reader), None)
+        .expect("a record");
+    assert_eq!(
+        env_machine(&w).get("machine").and_then(J::as_str),
+        Some("m1"),
+        "an E lane's key holds it"
+    );
+    let defs: Vec<String> = match runci_of(&rec).get("defs") {
+        Some(J::List(items)) => items
+            .iter()
+            .map(|p| py::py_str(if let J::List(v) = p { v.first() } else { None }))
+            .collect(),
+        _ => vec![],
+    };
+    assert!(
+        defs.contains(&"_fixture_helper".to_string()),
+        "the helper function the lane calls is in its spec"
+    );
+
+    let outside = h.step(
+        &[
+            ("README.md", Some("changed\n")),
+            ("docs/other.md", Some("changed\n")),
+        ],
+        &[],
+    );
+    // Red if `inputs` hashes the whole tree for a lane that is not opaque.
+    for lane in ["C", "G", "W", "B", "R"] {
+        assert!(
+            !moved(&mut dg, &outside, lane),
+            "a file outside every input set moves no transparent lane ({lane})"
+        );
+    }
+    // Red if an opaque lane's inputs stop being the whole tree.
+    assert!(
+        moved(&mut dg, &outside, "O"),
+        "an opaque lane moves on any change"
+    );
+    let dep = h.step(&[("crates/core/src/lib.rs", Some("pub fn f() { }\n"))], &[]);
+    assert!(
+        moved(&mut dg, &dep, "C"),
+        "a dependency crate's file moves the lane"
+    );
+    let devdep = h.step(
+        &[("crates/support/src/lib.rs", Some("pub fn h() { }\n"))],
+        &[],
+    );
+    assert!(
+        moved(&mut dg, &devdep, "C"),
+        "the lane's own dev dependency moves it"
+    );
+    let dev_of_dep = h.step(&[("crates/leaf/src/lib.rs", Some("pub fn g() { }\n"))], &[]);
+    // Red if the closure follows a dependency's dev edges.
+    assert!(
+        !moved(&mut dg, &dev_of_dep, "C"),
+        "a dependency's dev dependency does not move it"
+    );
+    assert!(
+        moved(&mut dg, &dev_of_dep, "W"),
+        "a lane over the whole workspace (after a cd) is moved by it"
+    );
+    let two = "2".repeat(40);
+    let pin = h.step(&[], &[("vendor/sub", Some(two.as_str()))]);
+    // Red if the closure's gitlinks leave M(L, t).
+    assert!(
+        moved(&mut dg, &pin, "C"),
+        "a submodule pointer the closure builds moves the lane"
+    );
+    assert!(
+        !moved(&mut dg, &pin, "G"),
+        "a submodule pointer moves no lane that does not build it"
+    );
+    let tool = h.step(
+        &[(
+            "rust-toolchain.toml",
+            Some("[toolchain]\nchannel = \"1.0.1\"\n"),
+        )],
+        &[],
+    );
+    // Red if the toolchain pin leaves both the workspace files and env.
+    assert!(
+        moved(&mut dg, &tool, "C"),
+        "the toolchain pin moves a cargo lane"
+    );
+    let lock = lookup(&fixture, "crates/Cargo.lock");
+    let other_lock = lock.replace("checksum = \"aa\"", "checksum = \"a2\"");
+    let other = h.step(&[("crates/Cargo.lock", Some(other_lock.as_str()))], &[]);
+    // Red if the lock is hashed whole instead of projected onto the closure.
+    assert!(
+        !moved(&mut dg, &other, "C"),
+        "a lock entry outside the closure does not move the lane"
+    );
+    let reg_lock = other_lock.replace("checksum = \"bb\"", "checksum = \"b2\"");
+    let reg = h.step(&[("crates/Cargo.lock", Some(reg_lock.as_str()))], &[]);
+    assert!(
+        moved(&mut dg, &reg, "C"),
+        "a lock entry inside the closure moves it"
+    );
+    let data = h.step(&[("deploy/table.json", Some("{\"x\": 1}\n"))], &[]);
+    // Red if `names_in` stops reading paths named in an executed script.
+    assert!(
+        moved(&mut dg, &data, "G") && !moved(&mut dg, &data, "C"),
+        "a data file a lane's script names moves that lane"
+    );
+    let declared = h.step(&[("docs/notes/a.md", Some("b\n"))], &[]);
+    // Red if the `decl` globs leave the inputs.
+    assert!(
+        moved(&mut dg, &declared, "G") && !moved(&mut dg, &declared, "C"),
+        "a file a lane declares moves it"
+    );
+    let imported = h.step(&[("scripts/lib/helper.py", Some("X = 2\n"))], &[]);
+    // Red if python imports leave the script closure.
+    assert!(
+        moved(&mut dg, &imported, "G") && !moved(&mut dg, &imported, "C"),
+        "a module a lane's script imports moves it"
+    );
+    let inner = h.step(
+        &[("crates/core/src/inner.rs", Some("pub fn i() { }\n"))],
+        &[],
+    );
+    // Red if a python argv list of constants is not read as the cargo call it spells.
+    assert!(
+        moved(&mut dg, &inner, "B") && moved(&mut dg, &inner, "C"),
+        "a package a script's constant argv builds moves its lane"
+    );
+    // Red if a graph read hashes the packages' sources instead of their manifests.
+    assert!(
+        !moved(&mut dg, &inner, "R"),
+        "a source that decides no target does not move a lane that reads the graph"
+    );
+    let tool_manifest = lookup(&fixture, "tool/Cargo.toml") + "\n[features]\nx = []\n";
+    let manifest = h.step(&[("tool/Cargo.toml", Some(tool_manifest.as_str()))], &[]);
+    // Red if `lane_graph::manifest_inputs` leaves out a workspace the call may ask.
+    assert!(
+        moved(&mut dg, &manifest, "R"),
+        "any workspace's manifest moves a lane that reads the graph"
+    );
+    assert!(
+        !moved(&mut dg, &manifest, "C") && !moved(&mut dg, &manifest, "B"),
+        "and no lane that builds in another workspace"
+    );
+    let body_text = RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)");
+    let body = h.step(&[(RUNCI, Some(body_text.as_str()))], &[]);
+    // Red if the spec holds run-ci.sh whole instead of the lane's own text.
+    assert!(
+        moved(&mut dg, &body, "C") && !moved(&mut dg, &body, "G"),
+        "a lane's own function moves it and no other lane"
+    );
+    let runci_text = body_text.replace("echo helper", "echo helper2");
+    let helper = h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
+    assert!(
+        moved(&mut dg, &helper, "C") && !moved(&mut dg, &helper, "G"),
+        "a function the lane calls moves it"
+    );
+    // Every lane's run_layer runs reader.py --read; lane A alone runs its --audit, which reads
+    // run-ci.sh. Red if `call_modes` or the reach of a mode stop narrowing.
+    let held = dg
+        .record(&helper.1, "C", Some(reader), None)
+        .expect("a record");
+    assert!(
+        runci_of(&held).get("unit").and_then(J::as_str) == Some("definitions")
+            && !files_of(&held).contains(&RUNCI.to_string()),
+        "a lane whose scripts do not read run-ci.sh holds its definitions, not the file: {:?}",
+        runci_of(&held)
+    );
+    let audit = dg
+        .record(&helper.1, "A", Some(reader), None)
+        .expect("a record");
+    assert!(
+        runci_of(&audit).get("unit").and_then(J::as_str) == Some("file")
+            && files_of(&audit).contains(&RUNCI.to_string())
+            && runci_of(&audit).get("why") == Some(&J::strs(["scripts/lib/reader.py reads it"])),
+        "a lane whose script reads run-ci.sh in the mode it runs holds the file, and says why: {:?}",
+        runci_of(&audit)
+    );
+    // Red if the code outside the functions leaves a lane's key.
+    let topped_text = runci_text.replace("overall=0\n", "overall=0\nexport FIXTURE_TOP=1\n");
+    let topped = h.step(&[(RUNCI, Some(topped_text.as_str()))], &[]);
+    assert_ne!(topped_text, runci_text);
+    for lane in ["C", "G", "W", "B", "R", "A"] {
+        assert!(
+            moved(&mut dg, &topped, lane),
+            "code outside the functions moves every lane ({lane})"
+        );
+    }
+    let text = dg
+        .explain(&topped.0, &topped.1, "C", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.contains("outside its functions changed"),
+        "explain names a change outside the functions: {text}"
+    );
+    // Red if comments are hashed: a lane would move on a word the shell never runs.
+    let noted_text = topped_text.replace(
+        "    _fixture_helper\n",
+        "    # the helper\n    _fixture_helper\n",
+    );
+    let noted = h.step(&[(RUNCI, Some(noted_text.as_str()))], &[]);
+    assert!(
+        noted_text != topped_text
+            && !moved(&mut dg, &noted, "C")
+            && !moved(&mut dg, &noted, "G")
+            && moved(&mut dg, &noted, "A"),
+        "a comment moves only the lane that reads the file"
+    );
+    // Red if a brace in a heredoc or a string ends a function: G's tail would be code outside.
+    let doc_text = noted_text.replace(
+        "{ a brace a heredoc holds",
+        "{ another brace a heredoc holds",
+    );
+    let doc = h.step(&[(RUNCI, Some(doc_text.as_str()))], &[]);
+    assert!(
+        doc_text != noted_text
+            && moved(&mut dg, &doc, "G")
+            && !moved(&mut dg, &doc, "C")
+            && !moved(&mut dg, &doc, "W"),
+        "a heredoc of a lane's function moves that lane alone"
+    );
+    let text = dg
+        .explain(&doc.0, &doc.1, "G", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.contains("definitions changed: layer_g_gate"),
+        "explain names the definition that changed: {text}"
+    );
+    // Red if a script that does not split is read as definitions anyway, or silently.
+    let broken_text = doc_text.clone() + "cat <<NEVER\nno end\n";
+    let broken = h.step(&[(RUNCI, Some(broken_text.as_str()))], &[]);
+    let unsplit = dg
+        .record(&broken.1, "C", Some(reader), None)
+        .expect("a record");
+    let whys: Vec<String> = match runci_of(&unsplit).get("why") {
+        Some(J::List(items)) => items.iter().map(|w| py::py_str(Some(w))).collect(),
+        _ => vec![],
+    };
+    assert!(
+        runci_of(&unsplit).get("unit").and_then(J::as_str) == Some("file")
+            && files_of(&unsplit).contains(&RUNCI.to_string())
+            && whys.iter().any(|w| w.contains("heredoc")),
+        "a dispatch script that does not split is an input whole, and says why: {:?}",
+        runci_of(&unsplit)
+    );
+    let text = dg
+        .explain(&broken.0, &broken.1, "G", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.contains(&format!("{RUNCI} is an input whole")),
+        "explain says the dispatch script is an input whole: {text}"
+    );
+    h.step(&[(RUNCI, Some(runci_text.as_str()))], &[]);
+    let cls_text = DECL_FIXTURE.replace(
+        "fn = \"layer_c_app\"\nclass = \"D\"",
+        "fn = \"layer_c_app\"\nclass = \"E\"\nreason = \"r\"",
+    );
+    let cls = h.step(&[(lane_decl::DECL_PATH, Some(cls_text.as_str()))], &[]);
+    // Red if the declaration entry leaves the spec.
+    assert!(
+        moved(&mut dg, &cls, "C") && !moved(&mut dg, &cls, "G"),
+        "a lane's declaration moves it"
+    );
+    set("rustc", "rustc 1.0.0 (another build)");
+    // Red if the machine's toolchain leaves env.
+    let fixed_rustc = |c: Option<&str>| {
+        let mut m = reading(c);
+        m.insert("rustc".into(), "rustc 1.0.0 (fixture)".into());
+        m
+    };
+    let other_build = dg
+        .digest(&cls.1, "C", Some(&fixed_rustc), None)
+        .expect("a digest");
+    assert_ne!(
+        d(&mut dg, &cls.1, "C"),
+        other_build,
+        "the machine's compiler moves every lane"
+    );
+    set("rustc", "rustc 1.0.0 (fixture)");
+    let before_m = d(&mut dg, &cls.1, "G");
+    set("machine", "m2");
+    let w2 = dg
+        .record(&cls.1, "W", Some(reader), None)
+        .expect("a record");
+    assert!(
+        d(&mut dg, &cls.1, "G") == before_m
+            && env_machine(&w2).get("machine").and_then(J::as_str) == Some("m2"),
+        "another machine moves an E lane and not a D lane"
+    );
+    set("machine", "m1");
+
+    let text = dg
+        .explain(&dep.0, &dep.1, "C", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.contains("crates/core/src/lib.rs") && text.starts_with("C: selected"),
+        "explain names the input that moved: {text}"
+    );
+    let text = dg
+        .explain(&outside.0, &outside.1, "C", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.starts_with("C: not selected"),
+        "explain says when a lane is not selected: {text}"
+    );
+    let sel = dg
+        .select(&data.0, &data.1, Some(reader), &tables)
+        .expect("a selection");
+    assert_eq!(sel, ["G", "O", "P"], "select is digest inequality");
+
+    // A base with no declaration at all, and a head that adds it and moves one source.
+    let bare = h.step(&[(lane_decl::DECL_PATH, None)], &[]);
+    let redeclared = h.step(
+        &[
+            (lane_decl::DECL_PATH, Some(DECL_FIXTURE)),
+            ("crates/core/src/inner.rs", Some("pub fn i() { 2; }\n")),
+        ],
+        &[],
+    );
+    assert!(
+        matches!(
+            dg.lanes(&redeclared.0, &tables, None),
+            Err(Error::Digest(_))
+        ),
+        "a tree with no declaration is not planned on its own"
+    );
+    // Red if the base stops being read with the head's entries: every lane would be selected.
+    let sel = dg
+        .select(&redeclared.0, &redeclared.1, Some(reader), &tables)
+        .expect("a selection");
+    assert!(
+        bare.1 == redeclared.0 && sel == ["C", "O", "W", "B", "P"],
+        "a base with no declaration selects only the lanes whose inputs differ: {sel:?}"
+    );
+    assert_eq!(
+        dg.digest(&redeclared.0, "G", Some(reader), Some(&redeclared.1))
+            .expect("a digest"),
+        d(&mut dg, &redeclared.1, "G"),
+        "a lane the base does not declare is read with the head's entry"
+    );
+    let got_base = dg
+        .lanes(&redeclared.0, &tables, Some(&redeclared.1))
+        .expect("the lane set");
+    let got_head = dg
+        .lanes(&redeclared.1, &tables, None)
+        .expect("the lane set");
+    assert_eq!(
+        ids(&got_base),
+        ids(&got_head),
+        "the base's lane set is read with the head's declaration"
+    );
+    let text = dg
+        .explain(&redeclared.0, &redeclared.1, "G", Some(reader))
+        .expect("an explanation");
+    assert!(
+        text.starts_with("G: not selected") && text.contains("read with"),
+        "explain says the base was read with the head's entry: {text}"
+    );
+    // Red if a base that declares the lane is read with the head's entry instead of its own.
+    let respec_text = DECL_FIXTURE.replace(
+        "class = \"D\"\ndecl = [\"docs/notes/**\"]",
+        "class = \"E\"\nreason = \"r\"\ndecl = [\"docs/notes/**\"]",
+    );
+    let respec = h.step(&[(lane_decl::DECL_PATH, Some(respec_text.as_str()))], &[]);
+    let sel = dg
+        .select(&respec.0, &respec.1, Some(reader), &tables)
+        .expect("a selection");
+    assert_eq!(
+        sel,
+        ["G", "O", "P"],
+        "a lane whose entry differs between the base and the head is selected"
+    );
+    let no_r = DECL_FIXTURE.replace(
+        "\n[[lane]]\nid = \"R\"\nfn = \"layer_r_graph\"\nclass = \"D\"\n",
+        "",
+    );
+    let partial = h.step(&[(lane_decl::DECL_PATH, Some(no_r.as_str()))], &[]);
+    let whole = h.step(&[(lane_decl::DECL_PATH, Some(DECL_FIXTURE))], &[]);
+    let sel = dg
+        .select(&whole.0, &whole.1, Some(reader), &tables)
+        .expect("a selection");
+    assert!(
+        no_r != DECL_FIXTURE && partial.1 == whole.0 && sel == ["O", "P"],
+        "a lane the base's declaration has no entry for is read with the head's: {sel:?}"
+    );
+    let undeclared_runci = RUNCI_FIXTURE.to_string() + "run_layer X layer_c_app || overall=1\n";
+    let undeclared_ci = CI_FIXTURE.to_string() + "      - run: bash scripts/run-ci.sh --layer X\n";
+    let undeclared = h.step(
+        &[
+            (RUNCI, Some(undeclared_runci.as_str())),
+            (WORKFLOW, Some(undeclared_ci.as_str())),
+        ],
+        &[],
+    );
+    assert!(
+        matches!(
+            dg.lanes(&undeclared.1, &tables, None),
+            Err(Error::Digest(_))
+        ),
+        "a lane with no declaration is not planned"
+    );
+    assert!(
+        matches!(
+            dg.digest(&undeclared.1, "X", Some(reader), None),
+            Err(Error::Digest(_))
+        ),
+        "a lane with no declaration is not digested"
+    );
+}
+
+#[test]
+fn digest_of_hashes_each_part_after_its_length() {
+    let rec = J::Dict(vec![
+        ("schema".into(), J::s(SCHEMA)),
+        (
+            "spec".into(),
+            J::Dict(vec![("b".into(), J::Int(1)), ("a".into(), J::s("\u{e9}"))]),
+        ),
+        ("env".into(), J::Dict(vec![])),
+        ("inputs".into(), J::List(vec![])),
+    ]);
+    // "wz-lane-digest/2" is 16 bytes; the canonical spec is {"a":"\u{e9}","b":1}, 18 bytes in UTF-8.
+    let mut h = Sha256::new();
+    h.update("16:wz-lane-digest/2".as_bytes());
+    h.update("18:{\"a\":\"\u{e9}\",\"b\":1}".as_bytes());
+    h.update("2:{}".as_bytes());
+    h.update("2:[]".as_bytes());
+    assert_eq!(digest_of(&rec), hex(&h.finalize()));
+    assert_eq!(split_id("C1:p"), ("C1".to_string(), Some("p".to_string())));
+    assert_eq!(split_id("C1:"), ("C1".to_string(), None));
+    assert_eq!(split_id("C1"), ("C1".to_string(), None));
+}
