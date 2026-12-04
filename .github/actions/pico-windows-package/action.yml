@@ -92,7 +92,7 @@ runs:
       run: |
         iface="$(powershell -NoProfile -Command "(Get-NetAdapter -InterfaceIndex (Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric | Select-Object -First 1).ifIndex).InterfaceGuid" | tr -d '\r')"
         echo "group interface: ${iface:-none}"
-        echo "WZ_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
+        echo "ZEXT_EXAMPLE_GROUP_IFACE=${iface}" >> "$GITHUB_ENV"
 
     - name: build the package
       shell: bash
@@ -128,7 +128,12 @@ runs:
               ;;
           esac
         fi
-        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}"
+        # The packager ships no licence of its own: the licence is its maker's input, and the packages
+        # these lanes make are the core's own, so they ship the core's.
+        licensed=(--license-file LICENSE --license-file LICENSE-COMMERCIAL.md --notice-name watching-zenoh
+                  --spdx-id "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial"
+                  --copyright "Copyright (c) 2026 newmassrael")
+        python scripts/lib/pico_windows_package.py --build "$WZ_PACKAGE_OUT" "${built_as[@]}" --arch "$WZ_PACKAGE_ARCH" --form "$WZ_PACKAGE_FORM" "${named[@]}" "${licensed[@]}"
 
     - name: the package's regression test (its zip, extracted, verified, compiled against and run)
       shell: bash

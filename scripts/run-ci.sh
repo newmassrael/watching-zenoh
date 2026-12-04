@@ -19390,8 +19390,13 @@ layer_c4b_facade_subset_matrix() {
 # (the facade selects a runtime; this crate IS one) and the facade-only
 # forwarding markers keyexpr-literal / transport-keepalive — the plane
 # extras are identical because they come from the shared map.
+#
+# The base also names the four features that put zenoh's own value in a behaviour policy's domain
+# (`local-subscriber`, `local-queryable`, `interest-future`, `interest-answer`), as the facade's
+# `runtime-tokio` does: they compile no code, and without them a session the tests open as zenoh's
+# would run as zenoh-pico's default build, which no subset here is about.
 _wz_runtime_tokio_coherent_subsets() {
-    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon"
+    local base="transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer"
     local name extra
     while IFS=$'\t' read -r name extra; do
         printf '%s\t%s\n' "$name" "$base${extra:+,$extra}"

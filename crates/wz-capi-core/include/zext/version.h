@@ -50,7 +50,7 @@ extern "C" {
  * answered by zext_version_info, below, whose description gives the check a
  * program makes at start-up. */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 15
+#define ZEXT_ABI_REVISION 16
 
 /* THE LAYOUT. A switch of zenoh-pico's that changes the size of a struct a
  * program allocates makes the library one arm of the header among several,
@@ -278,10 +278,10 @@ ZEXT_API z_result_t ZEXT_CALL zext_version_info(zext_version_info_t *out);
  * id this library does not know, 0 among them, answers false. A program that
  * a library of several builds may run under asks before it calls a door of a
  * capability, where a program that links one known build names the
- * capability's WZ_FEATURE_* macro at compile time instead. In a build with
+ * capability's ZEXT_FEATURE_* macro at compile time instead. In a build with
  * the capability-query capability (off in the MCU presets, on in the host
  * profiles that carry the extension doors). Since revision 11. */
-#if defined(WZ_FEATURE_CAPABILITY_QUERY) && WZ_FEATURE_CAPABILITY_QUERY == 1
+#if defined(ZEXT_FEATURE_CAPABILITY_QUERY) && ZEXT_FEATURE_CAPABILITY_QUERY == 1
 ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
 #endif
 
@@ -294,7 +294,7 @@ ZEXT_API bool ZEXT_CALL zext_capability_present(zext_capability_t cap);
  * tester holding a statement can tell whether this library is that build.
  * In a build with the conformance-digest capability (on in a build that
  * names nothing, off in the zenoh-pico preset). */
-#if defined(WZ_FEATURE_CONFORMANCE_DIGEST) && WZ_FEATURE_CONFORMANCE_DIGEST == 1
+#if defined(ZEXT_FEATURE_CONFORMANCE_DIGEST) && ZEXT_FEATURE_CONFORMANCE_DIGEST == 1
 ZEXT_API const char *ZEXT_CALL zext_conformance_digest(void);
 #endif
 

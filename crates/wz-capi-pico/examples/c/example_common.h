@@ -7,19 +7,17 @@
  * a callback and the program's own thread both touch.
  *
  * Each example is one translation unit that defines EXAMPLE_NAME and includes this file
- * after <zenoh-pico.h>. It is compiled against zenoh-pico's own headers for the host and
- * linked against the wz library in place of libzenohpico (scripts/pico-c-program.sh), so
- * what it shows is what a pico program sees. Every example ends with ex_finish(), whose
+ * after <zenoh-pico.h>. It is compiled against the package's headers and linked against
+ * its library in place of libzenohpico, so what it shows is what a pico program sees. Every example ends with ex_finish(), whose
  * status is 0 when every check held; the last line printed is the count either way.
  *
  * An example may state, in its leading comment, lines its run prints, one
- * " * expect-line: <line>" each; scripts/pico-c-program.sh and the Windows package's test
- * (scripts/lib/pico_windows_package.py --test) fail a run that exits 0 without printing each
- * as a whole line of its output.
+ * " * expect-line: <line>" each; the library's own test of its examples fails a run that
+ * exits 0 without printing each as a whole line of its output.
  */
 
-#ifndef WZ_EXAMPLE_COMMON_H
-#define WZ_EXAMPLE_COMMON_H
+#ifndef ZEXT_EXAMPLE_COMMON_H
+#define ZEXT_EXAMPLE_COMMON_H
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,4 +142,4 @@ static inline void ex_payload_text(const z_loaned_bytes_t *payload, char *out, s
     z_string_drop(z_string_move(&value));
 }
 
-#endif /* WZ_EXAMPLE_COMMON_H */
+#endif /* ZEXT_EXAMPLE_COMMON_H */

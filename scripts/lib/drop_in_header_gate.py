@@ -26,7 +26,7 @@ UPSTREAM  the functions zenoh-pico's own header declares at the pinned source
           thread switch changes which functions exist rather than adding some).
 EXT       the functions `crates/wz-capi-core/include/zext.h` declares through the `zext/`
           headers it includes (`ext_headers`), every one `zext_*`. Most of them stand under a
-          switch (`WZ_FEATURE_*`, `Z_FEATURE_*`) a program reads from the `zenoh-pico/config.h`
+          switch (`ZEXT_FEATURE_*`, `Z_FEATURE_*`) a program reads from the `zenoh-pico/config.h`
           it includes first, so the headers are read after each config.h an arm ships, as the ABI
           gate reads the arms (`capi_abi_baseline_gate.arms`), and once more after one that turns
           on every switch their text names: a declaration no arm ships yet is held too. Only the
@@ -327,7 +327,7 @@ def cmd_selftest() -> int:
         ext = root / "zext.h"
         ext.write_text("int zext_watch(void);\n", encoding="utf-8")
 
-        arm = {"the fixture arm": "#define WZ_FEATURE_GUARDED 0\n"}
+        arm = {"the fixture arm": "#define ZEXT_FEATURE_GUARDED 0\n"}
 
         def findings(drop_text: str, arms: dict[str, str] = arm) -> list[str]:
             drop_in.write_text(drop_text, encoding="utf-8")
@@ -370,16 +370,16 @@ def cmd_selftest() -> int:
                                    for name in ("wz_marked", "wz_marked_fn")])
         (root / "zext" / "api.h").unlink()
         (root / "zext").rmdir()
-        ext.write_text("#if defined(WZ_FEATURE_GUARDED) && WZ_FEATURE_GUARDED == 1\nint wz_guarded(void);\n"
+        ext.write_text("#if defined(ZEXT_FEATURE_GUARDED) && ZEXT_FEATURE_GUARDED == 1\nint wz_guarded(void);\n"
                        "#endif\nint zext_watch(void);\n", encoding="utf-8")
         expect("a declaration without the prefix under a guard no arm turns on is found with every switch on",
                findings(clean) == [f"zext.h declares wz_guarded, which is not zext_* (after {EVERY_SWITCH_ON})"])
         expect("the reading with every switch on turns on the switch the headers name",
-               every_switch_on(ext) == "#define WZ_FEATURE_GUARDED 1\n")
+               every_switch_on(ext) == "#define ZEXT_FEATURE_GUARDED 1\n")
         expect("each reading counts the functions it reads: the arm's one, every switch's two",
                check(pico, drop_in, ext, arm)[1] == {"the fixture arm": 1, EVERY_SWITCH_ON: 2})
         expect("a declaration without the prefix under a guard an arm turns on is found after that arm's config.h",
-               findings(clean, {**arm, "the arm that ships it": "#define WZ_FEATURE_GUARDED 1\n"})
+               findings(clean, {**arm, "the arm that ships it": "#define ZEXT_FEATURE_GUARDED 1\n"})
                == ["zext.h declares wz_guarded, which is not zext_* (after the arm that ships it)"])
         expect("no arm's config.h is a finding, not a pass",
                any("no arm's config.h" in f for f in findings(clean, {})))

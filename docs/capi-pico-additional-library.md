@@ -30,7 +30,17 @@ of the stack a door names only stateless libraries (`wz-app-frame`, the models a
 | Form | Libraries | How it is built |
 |---|---|---|
 | one library (the default) | `wz_capi_pico` | `wz-capi-pico` with the profile's features |
-| two libraries | `wz_capi_pico`, `wz_capi_pico_ext` | the core: `wz-capi-pico` with the same features, compiled with `--cfg wz_additional_apart`; the doors: `wz-capi-pico-ext` with the features of that list it declares |
+| two libraries | `wz_capi_pico`, `zext_pico` | the core: `wz-capi-pico` with the same features, compiled with `--cfg wz_additional_apart`; the doors: `wz-capi-pico-ext` with the features of that list it declares |
+
+The additional library's names follow the core's. Its cdylib target is `zext_pico`, a neutral
+word, the name it ships under when a package names none. Its imports from the core name the core
+by the name its build is given, `WZ_CAPI_PICO_CORE_NAME` (`wz_capi_pico` when none is given):
+on Windows each block of imports names the core's DLL itself (`raw-dylib`, written by
+`wz_cdylib_build::pico_core_imports`), and elsewhere the build links the core of that name
+(`WZ_CAPI_PICO_CORE_DIR`). A package that renames the core renames the additional library too:
+on Windows `scripts/lib/pico_windows_package.py --library NAME --ext-library NAME` links it again
+under its name, as the one library is, and on an ELF target `WZ_CAPI_PICO_EXT_NAME` gives it the
+SONAME of the name it is copied to.
 
 `wz_additional_apart` takes the door modules out of the core's crate root and nothing else: the
 extension interface stays, since the other library calls it. It is a cfg given to the core's own

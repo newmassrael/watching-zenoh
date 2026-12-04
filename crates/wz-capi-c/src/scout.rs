@@ -21,7 +21,9 @@ use std::net::SocketAddr;
 
 use wz_capi_core::runtime::config::scout_multicast_socket;
 use wz_capi_core::runtime::runtime_impl::TokioTime;
-use wz_capi_core::scouting::{run_scout, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT};
+use wz_capi_core::scouting::{
+    run_scout, ScoutAsk, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
+};
 use wz_session_core::session_zid::SessionZid;
 
 use crate::abi::{
@@ -564,38 +566,32 @@ pub unsafe extern "C" fn z_scout(
 
         // The scout's snapshot, resolved as an open resolves its own: the scout reads no node
         // document of its config, so the open's resolution of none.
-        let policy = wz_capi_core::open_plan::resolve_policy(None);
-        run_scout(
-            clock,
-            group.ip(),
-            group.port(),
-            what,
-            asker,
-            budget_ms,
-            &policy,
-            |hello| {
-                let Some(call) = user_call else {
-                    return;
-                };
-                let mut state = HelloState::new(
-                    z_id_t::from_wire(&hello.zid),
-                    hello
-                        .whatami
-                        .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
-                    hello.locators.clone(),
-                );
-                // Bound where it stays: the callback's argument is the state itself, the first word
-                // of which is its address (`crate::loan_at`).
-                state.bind();
-                let loaned = &state as *const HelloState as *mut z_loaned_hello_t;
-                // SAFETY: `call` is the C callback and `state` outlives it; the
-                // borrowed hello is valid only for its duration. An unwind across
-                // the C boundary is UB, so it is caught.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                    call(loaned, user_ctx);
-                }));
-            },
-        );
+        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
+        // What the window does beyond zenoh's scout is the scout's policies' to turn on, as the
+        // pico ABI's: off, it asks by the interfaces alone.
+        let ask = ScoutAsk::under((group.ip(), group.port()), what, asker, budget_ms, &policy);
+        run_scout(clock, ask, &policy, |hello| {
+            let Some(call) = user_call else {
+                return;
+            };
+            let mut state = HelloState::new(
+                z_id_t::from_wire(&hello.zid),
+                hello
+                    .whatami
+                    .map_or(Z_WHATAMI_PEER, |w| c_int::from(w.to_api())),
+                hello.locators.clone(),
+            );
+            // Bound where it stays: the callback's argument is the state itself, the first word
+            // of which is its address (`crate::loan_at`).
+            state.bind();
+            let loaned = &state as *const HelloState as *mut z_loaned_hello_t;
+            // SAFETY: `call` is the C callback and `state` outlives it; the
+            // borrowed hello is valid only for its duration. An unwind across
+            // the C boundary is UB, so it is caught.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                call(loaned, user_ctx);
+            }));
+        });
 
         run_drop();
         Z_OK
@@ -773,6 +769,27 @@ mod tests {
             z_hello_drop(std::ptr::null_mut());
             assert_eq!(z_string_array_len(std::ptr::null()), 0);
             assert!(z_string_array_get(std::ptr::null(), 0).is_null());
+        }
+    }
+
+    /// A scout of this ABI asks on the family wildcard with no interface to ask on, as zenoh-c's
+    /// `z_scout`, where the build's domain holds `scout-wildcard-ask` on and its environment
+    /// states nothing: it opens at zenoh-c's own value, not the declared default, which is
+    /// zenoh-pico's. A build without the capability holds only off. Turned red by a scout resolved
+    /// over the declared default rather than the ABI's original (`crate::session::STANDS_IN_FOR`).
+    #[test]
+    fn a_scout_asks_on_the_wildcard_as_zenoh_cs_where_the_build_holds_it() {
+        use wz_session_core::policy::{ScoutWildcardAsk, SessionPolicy};
+        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
+        let group = std::net::IpAddr::from([224, 0, 0, 224]);
+        let ask = ScoutAsk::under((group, 7446), 3, None, 100, &policy);
+        let holds_on = SessionPolicy::defaults()
+            .select_scout_wildcard_ask(ScoutWildcardAsk::On)
+            .is_ok();
+        #[cfg(not(feature = "scout-wildcard-ask"))]
+        assert!(!holds_on, "a build without the capability holds only off");
+        if !ScoutWildcardAsk::STATED {
+            assert_eq!(ask.wildcard, holds_on);
         }
     }
 }

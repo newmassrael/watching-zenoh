@@ -584,11 +584,11 @@ fn peer_init_params() -> SessionInitParams {
         initial_sn: 0,
         cookie: Vec::new(),
         tx_queue: wz::runtime_tokio::session_glue::TxQueueConf::of_snapshot(
-            &wz_session_core::policy::SessionPolicy::defaults(),
+            &wz_runtime_tokio_test_support::fixture_policy(),
             &wz_session_core::limits::SessionLimits::BUILD,
         ),
         link_rx: wz::runtime_tokio::session_glue::LinkRxConf::default(),
-        policy: wz_session_core::policy::SessionPolicy::defaults(),
+        policy: wz_runtime_tokio_test_support::fixture_policy(),
         limits: wz_session_core::limits::SessionLimits::BUILD,
         cookie_signing_key: SigningKey::new(vec![0xAB; 32]).expect("32 bytes").into(),
         region: None,

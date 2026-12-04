@@ -73,7 +73,7 @@ use wz_capi_port::ReadTaskStartRefused;
 #[cfg(any(feature = "engine-tokio", feature = "tls-mbedtls"))]
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::policy::{SessionPolicy, SnResolution};
+use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
 
@@ -400,13 +400,18 @@ pub(crate) fn resolve_snapshots(
     Ok((policy, limits))
 }
 
-/// The policies a session of this ABI opens under before its config states any: the build's, as
-/// no document reaches a build. The base a config's doors compose over ([`compose_snapshots`]) and
-/// the policy every region the build lays out when it is compiled is laid out under
-/// (`preset_shapes`), read in this one place so that a session whose config states no policy is
-/// of its region's shape.
-const fn opening_policy() -> SessionPolicy {
-    SessionPolicy::defaults()
+/// The upstream implementation this ABI stands in for: a session it opens starts from that
+/// implementation's own behaviour where the build and the config state nothing
+/// ([`SessionPolicy::of_original`]), so a plain build runs as zenoh-pico does.
+pub(crate) const STANDS_IN_FOR: Original = Original::ZenohPico;
+
+/// The policies a session of this ABI opens under before its config states any: zenoh-pico's own
+/// where the build states none, as no document reaches a build. The base a config's doors compose
+/// over ([`compose_snapshots`]) and the policy every region the build lays out when it is compiled
+/// is laid out under (`preset_shapes`), read in this one place so that a session whose config
+/// states no policy is of its region's shape.
+pub(crate) const fn opening_policy() -> SessionPolicy {
+    SessionPolicy::of_original(STANDS_IN_FOR)
 }
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,
@@ -488,7 +493,7 @@ mod opening_limits_tests {
 pub(crate) fn resolve_policy(
     policies: &PolicyStatements,
 ) -> Result<wz_session_core::policy_document::Resolved, ZResult> {
-    policies.compose(SessionPolicy::defaults())
+    policies.compose(opening_policy())
 }
 
 /// pico's transmit model and the width of the sequence numbers its handshake advertises, under

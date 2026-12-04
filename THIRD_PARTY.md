@@ -7,7 +7,7 @@ SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 Top-level register for third-party code carried inside this
 repo as git submodules under `vendor/`, and as plain copies of crates.io
-packages under `third-party/` (each with one changed arm and a `WZ-PATCH.md`).
+packages under `third-party/` (each with one changed arm and a `PATCH-NOTE.md`).
 Each entry records the
 upstream origin, the pinned commit, the upstream license, and
 the scope of use. Updating a vendor pin: bump the entry's
@@ -330,7 +330,7 @@ pinned revision for the generation-time policy.
 - **License**: MIT OR Apache-2.0 (`LICENSE-MIT` and `LICENSE-APACHE` are in the directory).
 - **Change**: three places in `src/sys/unix.rs`, each marked `WZ PATCH`: the TCP keep-alive idle
   time on QNX is taken for the io-pkt network stack only, because `libc` defines no such constant on
-  io-sock and the crate did not compile there. `third-party/socket2/WZ-PATCH.md` says what
+  io-sock and the crate did not compile there. `third-party/socket2/PATCH-NOTE.md` says what
   changes, what does not, and when to delete the directory.
 - **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
   workspace that uses socket2 (tokio's included) builds this copy; it is excluded from the workspace
@@ -343,7 +343,7 @@ pinned revision for the generation-time policy.
 - **License**: MIT OR Apache-2.0 (`LICENSE-MIT` and `LICENSE-APACHE` are in the directory).
 - **Change**: `src/unix.rs` and `build.rs`, each place marked `WZ PATCH`: the IPv4 TOS option
   (`IP_RECVTOS`), which `libc` does not declare for QNX, is defined as the io-sock headers give it
-  (68) and left out for the io-pkt stack, whose headers have none. `third-party/quinn-udp/WZ-PATCH.md`
+  (68) and left out for the io-pkt stack, whose headers have none. `third-party/quinn-udp/PATCH-NOTE.md`
   says what changes, what does not, and when to delete the directory.
 - **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
   workspace that uses quinn-udp (quinn through it) builds this copy; excluded from the workspace
@@ -358,7 +358,7 @@ pinned revision for the generation-time policy.
 - **Change**: `src/rand.rs`, marked `WZ PATCH`: `target_os = "nto"` joins the list of systems for
   which `SystemRandom` uses the `getrandom` crate, which reads `/dev/urandom` on QNX. Without it
   `SystemRandom` implements nothing on QNX and rustls does not compile there.
-  `third-party/ring/WZ-PATCH.md` says what changes, what does not, and when to delete the directory.
+  `third-party/ring/PATCH-NOTE.md` says what changes, what does not, and when to delete the directory.
 - **Scope of use**: selected by `[patch.crates-io]` in `crates/Cargo.toml`, so every crate of the
   workspace that uses ring (rustls and quinn through it) builds this copy; excluded from the
   workspace members, not published. Identical to upstream on every other target.

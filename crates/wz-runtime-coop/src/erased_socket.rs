@@ -144,6 +144,11 @@ pub struct SocketOps {
     lend_recv: LendRecv,
 }
 
+/// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
+/// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
+type LendRecv =
+    unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
+
 /// The socket of type `S` in `place`.
 ///
 /// # Safety

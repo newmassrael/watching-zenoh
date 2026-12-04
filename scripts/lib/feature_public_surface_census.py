@@ -483,7 +483,11 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
         "its open, which the pico ABI's `zext_config_set_key_set` hands it and `tests::key_set` "
         "runs; `link-peer` gates `LINK_PEER_CARRIED`, whether the engine's messages name the "
         "node at the far end of their link, which the pico ABI's link-peer doors read and "
-        "`tests::link_peer` asserts",
+        "`tests::link_peer` asserts; `node-clock` gates `NodeClockAsk`, `CoopEngine::node_clock` and "
+        "`OpenError::ClockRefused`, the session's node clock the open builds from the config's ask "
+        "and keeps in the engine's place, which the pico ABI's stampers borrow through the engine "
+        "and the crate's own `the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid` "
+        "and `an_open_whose_clock_bound_is_refused_opens_nothing` run",
         frozenset(
             {
                 "advanced-cache",
@@ -493,6 +497,7 @@ OFF_AXIS: dict[str, tuple[str, frozenset[str]]] = {
                 "key-set-closed",
                 "link-peer",
                 "listen",
+                "node-clock",
                 "query",
                 "queryable",
                 "raweth",

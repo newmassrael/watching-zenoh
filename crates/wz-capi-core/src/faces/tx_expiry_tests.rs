@@ -67,7 +67,7 @@ async fn kept_face() -> (SharedSession, EstablishedPair, Arc<StallLink>) {
     let shared = SharedSession::new(
         TokioTime::new(),
         [0x11; 16].into(),
-        SessionPolicy::defaults(),
+        SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
     )
     .expect("test host entropy");
     assert!(shared.face_up(LISTENER_FACE_STRIDE + 1, &face.resp_actions, false));
