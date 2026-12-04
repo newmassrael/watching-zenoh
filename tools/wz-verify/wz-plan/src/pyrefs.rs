@@ -878,7 +878,7 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Names {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) const READER: &str = "import argparse\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n\n\ndef audit() -> int:\n    return len((ROOT / \"scripts\" / \"run-ci.sh\").read_text().splitlines())\n\n\ndef main() -> int:\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--read\", action=\"store_true\")\n    ap.add_argument(\"--audit\", action=\"store_true\")\n    ap.add_argument(\"--lane\")\n    args = ap.parse_args()\n    if args.audit:\n        return audit()\n    return 0\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n";
