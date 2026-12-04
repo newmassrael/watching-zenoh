@@ -151,9 +151,9 @@ async fn wz_to_wz_over_quic_reaches_established_and_delivers_put() {
         let expect = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
+                assert_eq!(sample.keyexpr, KEYEXPR);
                 assert_eq!(
-                    sample.payload(),
+                    sample.payload,
                     &expect[..],
                     "the payload delivered over quic matches the Put byte-for-byte"
                 );

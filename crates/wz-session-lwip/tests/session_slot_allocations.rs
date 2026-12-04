@@ -536,7 +536,7 @@ fn application(actions: &Handle) -> (OnEvent, Arc<Seen>) {
                 counted.puts.fetch_add(1, Ordering::SeqCst);
                 counted
                     .bytes
-                    .fetch_add(sample.payload().len(), Ordering::SeqCst);
+                    .fetch_add(sample.payload.len(), Ordering::SeqCst);
             }),
         )
         .expect("register the subscriber");

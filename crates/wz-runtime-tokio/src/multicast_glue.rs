@@ -7049,7 +7049,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .subscribe("**", move |sample| {
-                    delivered.lock().unwrap().push(sample.keyexpr().to_owned());
+                    delivered.lock().unwrap().push(sample.keyexpr.to_owned());
                 })
                 .expect("no quota is stated on this table");
         }

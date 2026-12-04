@@ -263,8 +263,8 @@ async fn compressing_group_delivers_a_compressed_publish() {
         let expected = payload.clone();
         observer
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), &expected[..]);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, &expected[..]);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");
@@ -376,8 +376,8 @@ async fn qos_group_publish_qos_reaches_subscriber() {
         let fired = fired.clone();
         observer_b
             .subscribe(KEYEXPR, move |sample| {
-                assert_eq!(sample.keyexpr(), KEYEXPR);
-                assert_eq!(sample.payload(), PAYLOAD);
+                assert_eq!(sample.keyexpr, KEYEXPR);
+                assert_eq!(sample.payload, PAYLOAD);
                 fired.fetch_add(1, Ordering::SeqCst);
             })
             .expect("no quota is stated on this table");

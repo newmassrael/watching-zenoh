@@ -5509,7 +5509,7 @@ async fn run_peer_until(
                     "wz-ap-demo peer: config-write DENIED \
                      (adminspace.permissions.write=false; grant with --config-write-permit); \
                      ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::Malformed => {
                     log::warn!("wz-ap-demo peer: config-write acl-deny with empty payload; ignored")
@@ -5539,7 +5539,7 @@ async fn run_peer_until(
                 // this blames the ENCODING, which is upstream's own split.
                 AdminConfigWriteOutcome::NotUtf8 => log::error!(
                     "wz-ap-demo peer: config-write payload is not utf8; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // R2661 — the write is aimed at THIS space but puts a `**` where
                 // the space's format writes a one-chunk slot, so which chunks are
@@ -5550,7 +5550,7 @@ async fn run_peer_until(
                     "wz-ap-demo peer: config-write key addresses a SET of config spaces \
                      (`**` in the zid or whatami chunk), so its config sub-key is not \
                      determined; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // The bare `.../config` GET key the `/**` subscriber also matches.
                 AdminConfigWriteOutcome::NotAWrite => {}
@@ -7791,7 +7791,7 @@ async fn run_router_hat_until(
                 AdminConfigWriteOutcome::Denied => log::error!(
                     "wz-ap-demo router-hat: config-write on {} DENIED \
                          (adminspace.permissions.write is false)",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::Malformed => {
                     log::warn!("wz-ap-demo router-hat: config-write malformed payload; ignored")
@@ -7809,14 +7809,14 @@ async fn run_router_hat_until(
                 // R2660 — the ENCODING is refused, not the value.
                 AdminConfigWriteOutcome::NotUtf8 => log::error!(
                     "wz-ap-demo router-hat: config-write payload is not utf8; ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 // R2661 — aimed at this space, but with a `**` where the format
                 // writes a one-chunk slot; reported rather than silently dropped.
                 AdminConfigWriteOutcome::AmbiguousSpaceAddress => log::error!(
                     "wz-ap-demo router-hat: config-write key addresses a SET of config \
                          spaces (`**` in the zid or whatami chunk); ignored {}",
-                    sample.keyexpr()
+                    sample.keyexpr
                 ),
                 AdminConfigWriteOutcome::NotAWrite => {}
             }

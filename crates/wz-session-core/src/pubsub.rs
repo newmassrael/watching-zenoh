@@ -8948,7 +8948,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.encoding().is_some() {
+                if sample.encoding.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -8982,7 +8982,7 @@ mod tests {
         registry
             .register("demo/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.source_info().is_some() {
+                if sample.source_info.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9083,7 +9083,7 @@ mod tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.qos().is_some() {
+                if sample.qos.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9880,7 +9880,7 @@ mod metadata_decode_isolation_tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.timestamp().is_some() {
+                if sample.timestamp.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
@@ -9911,7 +9911,7 @@ mod metadata_decode_isolation_tests {
         registry
             .register("home/temp", move |sample| {
                 f.fetch_add(1, Ordering::SeqCst);
-                if sample.attachment().is_some() {
+                if sample.attachment.is_some() {
                     p.fetch_add(1, Ordering::SeqCst);
                 }
             })
