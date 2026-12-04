@@ -15,13 +15,10 @@ use core::ptr::addr_of_mut;
 use wz_link_lwip::LwipLink;
 use wz_runtime_coop::ip_link::{owned_link, OwnedLink};
 use wz_runtime_coop::link_cells::{CellRc, OneTask};
-use wz_runtime_coop::link_storage::{copied_receive, RxDrops};
 use wz_runtime_coop::session_drive::{
     LinkOpenError, LinkProto, Locator, OpenedLink, SessionDatagramLink, SessionLinks,
 };
-use wz_session_core::link::{
-    BoxedLinkDriver, LinkEnds, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant,
-};
+use wz_session_core::link::{BoxedLinkDriver, LinkEnds, LinkSendOutcome, TxSlot, TxSlotGrant};
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
 
@@ -34,23 +31,12 @@ use crate::links::{LwipLinks, StackHandle};
 pub struct LwipOwnedLink<L: Deref<Target = LwipLink>> {
     driver: LwipUdpDriver,
     link: L,
-    /// The datagrams the copying receive let go of for want of heap room, until the loop takes
-    /// them.
-    rx_drops: RxDrops,
 }
 
 impl<L: Deref<Target = LwipLink>> SessionDatagramLink for LwipOwnedLink<L> {
     fn service(&self) {
         self.link.poll_loopback();
         self.link.check_timeouts();
-    }
-
-    fn try_recv(&self) -> Option<RxFrame> {
-        copied_receive(self, &self.rx_drops)
-    }
-
-    fn take_rx_dropped(&self) -> usize {
-        self.rx_drops.take()
     }
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
@@ -71,7 +57,7 @@ impl<L: Deref<Target = LwipLink>> LwipOwnedLink<L> {
     ) -> Option<CellRc<Self>> {
         let claim = CellRc::<Self>::claim(None)?;
         // SAFETY: on `Ok` every field of the place is written once: the driver by `make`, checked
-        // to be the one in its place, then the lwIP link and the drops. On `Err` nothing of the
+        // to be the one in its place, then the lwIP link. On `Err` nothing of the
         // place was written by this maker, and what `make` wrote elsewhere stays its own.
         let made = unsafe {
             claim.try_made(|place| {
@@ -83,7 +69,6 @@ impl<L: Deref<Target = LwipLink>> LwipOwnedLink<L> {
                     return Err(());
                 }
                 addr_of_mut!((*at).link).write(link);
-                addr_of_mut!((*at).rx_drops).write(RxDrops::new());
                 Ok(())
             })
         };

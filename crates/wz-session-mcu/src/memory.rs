@@ -37,7 +37,7 @@ use wz_runtime_coop::session_drive::{
 };
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
-    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, RxFrame, TxSlot, TxSlotGrant,
+    BoxedLinkDriver, LinkDropCause, LinkEnds, LinkSendOutcome, TxSlot, TxSlotGrant,
     DEFAULT_LINK_MTU,
 };
 use wz_session_core::qos::Priority;
@@ -248,19 +248,25 @@ impl BoxedLinkDriver for MemoryEnd {
 impl SessionDatagramLink for MemoryEnd {
     fn service(&self) {}
 
-    fn try_recv(&self) -> Option<RxFrame> {
+    // The datagram is lent from the queue entry it arrived in, taken off the queue first: what
+    // the session sends while it reads pushes onto the queues too.
+    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
         loop {
-            let waiting = self
+            let Some(waiting) = self
                 .net
                 .queues
                 .borrow_mut()
-                .get_mut(&self.local)?
-                .pop_front()?;
+                .get_mut(&self.local)
+                .and_then(VecDeque::pop_front)
+            else {
+                return false;
+            };
             // The peer's datagrams only; the InitSyn that binds an acceptor is
             // how it learns its peer, and anyone else's is let go.
             let verdict = self.binding.admit(waiting.from, &waiting.bytes);
             if verdict.is_taken() {
-                return Some(RxFrame::new(waiting.bytes));
+                f(&waiting.bytes);
+                return true;
             }
         }
     }
@@ -346,8 +352,11 @@ mod tests {
     const HOST_A: [u8; 4] = [10, 0, 0, 1];
     const HOST_B: [u8; 4] = [10, 0, 0, 2];
 
-    fn frame_bytes(frame: Option<RxFrame>) -> Option<Vec<u8>> {
-        frame.map(|f| f.bytes.to_vec())
+    /// The next datagram `link` lends, copied out for the test to read.
+    fn lent<L: SessionDatagramLink + ?Sized>(link: &L) -> Option<Vec<u8>> {
+        let mut got = None;
+        link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
+        got
     }
 
     /// An `InitSyn` header and a byte of body: what binds an accepting end.
@@ -365,10 +374,7 @@ mod tests {
             .open_initiator(Locator::udp(SocketAddr::from((HOST_A, 7447))))
             .expect("open");
 
-        std::assert!(
-            frame_bytes(accepting.pump().try_recv()).is_none(),
-            "CONTROL: quiet"
-        );
+        std::assert!(lent(accepting.pump()).is_none(), "CONTROL: quiet");
         std::assert!(
             accepting.sink().link_endpoints().is_none(),
             "an acceptor has no link until a peer speaks"
@@ -379,7 +385,7 @@ mod tests {
             dialling.sink().send_blocking(SYN, Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
         let link = accepting
             .sink()
             .link_endpoints()
@@ -393,10 +399,7 @@ mod tests {
                 .send_blocking(b"world", Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(
-            frame_bytes(dialling.pump().try_recv()),
-            Some(b"world".to_vec())
-        );
+        std::assert_eq!(lent(dialling.pump()), Some(b"world".to_vec()));
     }
 
     /// An end the heap has no room for is refused as a network with no port left, and leaves the
@@ -450,7 +453,7 @@ mod tests {
             ),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
 
         let first = dialling.sink().tx_slot_acquire(1, Priority::Data);
         let second = dialling.sink().tx_slot_acquire(1, Priority::Data);
@@ -501,15 +504,15 @@ mod tests {
         };
         send(&stranger, b"early");
         send(&peer, SYN);
-        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
         std::assert_eq!(accepting.sink().peer(), Some(peer.sink().local()));
 
         send(&stranger, b"stray");
         send(&stranger, SYN);
-        std::assert!(frame_bytes(accepting.pump().try_recv()).is_none());
+        std::assert!(lent(accepting.pump()).is_none());
         send(&accepting, b"reply");
-        std::assert_eq!(frame_bytes(peer.pump().try_recv()), Some(b"reply".to_vec()));
-        std::assert!(frame_bytes(stranger.pump().try_recv()).is_none());
+        std::assert_eq!(lent(peer.pump()), Some(b"reply".to_vec()));
+        std::assert!(lent(stranger.pump()).is_none());
         std::assert_eq!(
             accepting.sink().foreign(),
             ForeignCounts {
@@ -565,7 +568,7 @@ mod tests {
             dialling.sink().send_blocking(SYN, Reliability::Reliable),
             LinkSendOutcome::Sent
         ));
-        std::assert_eq!(frame_bytes(accepting.pump().try_recv()), Some(SYN.to_vec()));
+        std::assert_eq!(lent(accepting.pump()), Some(SYN.to_vec()));
         let link = accepting
             .sink()
             .link_endpoints()

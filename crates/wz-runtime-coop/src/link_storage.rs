@@ -3,14 +3,13 @@
 
 //! The buffers a link of this crate takes when it opens: from the tables a session lays out in the
 //! memory it reserves when it opens ([`LinkTables`]), from the heap, or from a table the image
-//! declares; and the copying send and receive every link of this crate writes its byte entries
-//! by. What the buffers are, and the lending of outbound slots from them, is the regions' alone
+//! declares; and the copying send every link of this crate writes its byte entries by. What the buffers are, and the lending of outbound slots from them, is the regions' alone
 //! (`crate::link_region`: [`RxRegion`], [`TxRegion`]), written once whatever carries the frame.
 
 use core::cell::Cell;
 
 use wz_session_core::byte_cells::{CellFlag, CountedByteCells, LentByteCells};
-use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome};
+use wz_session_core::link::{BoxedLinkDriver, LinkDropCause, LinkSendOutcome, TxSlot, TxSlotGrant};
 
 #[cfg(feature = "session-unicast-accept")]
 use crate::link_region::PoolClaim;
@@ -22,10 +21,6 @@ use wz_session_core::reliability::Reliability;
 use crate::link_cells::CountKind;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::LinkOpenError;
-#[cfg(feature = "alloc")]
-use crate::session_drive::SessionDatagramLink;
-#[cfg(feature = "alloc")]
-use wz_session_core::link::RxFrame;
 
 /// The buffers a session's links take from the memory the session reserved when it opened: a pool
 /// of receive buffers the links share, and outbound storage, either a buffer for every link the
@@ -467,52 +462,6 @@ fn own_link_buffers<F: CellFlag>(
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub use wz_session_core::byte_cells::zeroed_bytes;
 
-/// The datagrams a link's copying receive let go of because the heap had no room for the copy
-/// ([`copied_receive`]), held by the link until its loop takes them for the session's receive
-/// drops ([`SessionDatagramLink::take_rx_dropped`]).
-#[cfg(feature = "alloc")]
-#[derive(Debug, Default)]
-pub struct RxDrops(Cell<usize>);
-
-#[cfg(feature = "alloc")]
-impl RxDrops {
-    /// None dropped.
-    pub const fn new() -> Self {
-        Self(Cell::new(0))
-    }
-
-    /// How many were dropped since the last take; none from here on.
-    pub fn take(&self) -> usize {
-        self.0.replace(0)
-    }
-
-    fn note(&self) {
-        self.0.set(self.0.get().saturating_add(1));
-    }
-}
-
-/// The next datagram `link` lends ([`SessionDatagramLink::recv_with`]) from where it holds it,
-/// copied out as a frame ([`SessionDatagramLink::try_recv`]): the copying receive of both links of
-/// this crate, written once over the link's table, so each kind of link carries a call here and
-/// not a second copy of its whole receive. A datagram the heap has no room to copy is counted in
-/// `drops`, the link's own.
-// Out of line: inlined into a link's own entry, the call through the table below would be made
-// directly and that link's receive copied in with it.
-#[cfg(feature = "alloc")]
-#[inline(never)]
-pub fn copied_receive(link: &dyn SessionDatagramLink, drops: &RxDrops) -> Option<RxFrame> {
-    let mut frame = None;
-    // A datagram the heap has no room to copy is dropped as a socket drops one it has no buffer
-    // for: lent once, it is gone, and the next receive reads the next one.
-    link.recv_with(
-        &mut |datagram| match wz_session_core::bounded::heap_copy(datagram) {
-            Some(copy) => frame = Some(RxFrame::new(copy)),
-            None => drops.note(),
-        },
-    );
-    frame
-}
-
 /// A frame of `bytes` sent by `link` as it sends a slot it lent: a slot asked for as the session
 /// asks for one ([`BoxedLinkDriver::tx_slot_acquire`]), the bytes copied into it behind its
 /// headroom, and the slot handed over ([`BoxedLinkDriver::tx_slot_send`]). The byte send of both
@@ -522,7 +471,8 @@ pub fn copied_receive(link: &dyn SessionDatagramLink, drops: &RxDrops) -> Option
 /// A frame for which the link has no slot free (every one out with the session, or held by frames
 /// its stream has not taken) is refused as a frame it lends no slot for, and one longer than a
 /// slot as oversize, its slot given back: a frame is never kept anywhere but in a slot.
-// Out of line for the reason `copied_receive` is.
+// Out of line: inlined into a link's own entry, the call through the table below would be made
+// directly and that link's send copied in with it.
 #[inline(never)]
 pub fn copied_send(
     link: &dyn BoxedLinkDriver,
@@ -533,12 +483,61 @@ pub fn copied_send(
     send_copied(link, bytes, reliability, priority)
 }
 
-/// [`copied_send`] over a link of the type `D`: the send of a stack's links that are one closed
-/// type (`crate::ip_link::IpLink`), which reaches the slot entries as that type's own, so no table
-/// of one of its variants is built for the send. One body wherever it is called from: the table's
-/// send above, and the closed type's.
+/// The slot entries a frame handed over as bytes is sent through ([`send_copied`]): every link's
+/// ([`BoxedLinkDriver`]), and each flow's a link body is made of
+/// (`crate::link_body::LinkBody`), which is no link of its own and answers them for the body.
+pub(crate) trait SlotLink {
+    /// [`BoxedLinkDriver::tx_slot_acquire`].
+    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant>;
+
+    /// [`BoxedLinkDriver::tx_slot_storage`].
+    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize);
+
+    /// [`BoxedLinkDriver::tx_slot_abort`].
+    fn tx_slot_abort(&self, slot: TxSlot);
+
+    /// [`BoxedLinkDriver::tx_slot_send`].
+    fn tx_slot_send(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome;
+}
+
+impl<D: BoxedLinkDriver + ?Sized> SlotLink for D {
+    fn tx_slot_acquire(&self, want: usize, priority: Priority) -> Option<TxSlotGrant> {
+        BoxedLinkDriver::tx_slot_acquire(self, want, priority)
+    }
+
+    fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+        BoxedLinkDriver::tx_slot_storage(self, slot)
+    }
+
+    fn tx_slot_abort(&self, slot: TxSlot) {
+        BoxedLinkDriver::tx_slot_abort(self, slot);
+    }
+
+    fn tx_slot_send(
+        &self,
+        slot: TxSlot,
+        start: usize,
+        len: usize,
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        BoxedLinkDriver::tx_slot_send(self, slot, start, len, reliability, priority)
+    }
+}
+
+/// [`copied_send`] over a link of the type `D`: the send of a link that is one closed type
+/// (`crate::link_body::LinkBody`), which reaches the slot entries as that type's own, so no table
+/// is built for the send, and of each flow it is made of. One body wherever it is called from: the
+/// table's send above, the closed type's and each flow's.
 #[inline]
-pub(crate) fn send_copied<D: BoxedLinkDriver + ?Sized>(
+pub(crate) fn send_copied<D: SlotLink + ?Sized>(
     link: &D,
     bytes: &[u8],
     reliability: Reliability,
@@ -1012,97 +1011,6 @@ pub(crate) mod tests {
         assert!(
             tables.claim().is_some(),
             "the storage given back on the other thread is claimed again"
-        );
-    }
-}
-
-#[cfg(all(test, feature = "alloc"))]
-mod copied_receive_tests {
-    use super::{copied_receive, RxDrops};
-    use crate::session_drive::SessionDatagramLink;
-    use alloc::vec;
-    use alloc::vec::Vec;
-    use core::cell::{Cell, RefCell};
-    use wz_session_core::link::RxFrame;
-
-    /// A link that lends what it was given, oldest first, and counts its lends.
-    struct Lending {
-        queued: RefCell<Vec<Vec<u8>>>,
-        lends: Cell<u32>,
-        drops: RxDrops,
-    }
-
-    impl SessionDatagramLink for Lending {
-        fn service(&self) {}
-
-        fn try_recv(&self) -> Option<RxFrame> {
-            copied_receive(self, &self.drops)
-        }
-
-        fn take_rx_dropped(&self) -> usize {
-            self.drops.take()
-        }
-
-        fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-            let mut queued = self.queued.borrow_mut();
-            if queued.is_empty() {
-                return false;
-            }
-            let datagram = queued.remove(0);
-            self.lends.set(self.lends.get() + 1);
-            f(&datagram);
-            true
-        }
-    }
-
-    /// The copying receive is the lending one, copied: each datagram once, in order, through one
-    /// lend each, and nothing once none is queued. Turned red by a copy that reads the link
-    /// another way than its lend, or keeps the frame it was lent.
-    #[test]
-    fn a_copied_receive_is_each_lent_datagram_once_and_nothing_once_none_is_queued() {
-        let link = Lending {
-            queued: RefCell::new(vec![b"first".to_vec(), b"second".to_vec()]),
-            lends: Cell::new(0),
-            drops: RxDrops::new(),
-        };
-        let first = link.try_recv().expect("the first datagram");
-        assert_eq!(&first.bytes[..], b"first");
-        assert!(
-            first.src.is_none(),
-            "a unicast link's frame names no source"
-        );
-        let second = link.try_recv().expect("the second datagram");
-        assert_eq!(&second.bytes[..], b"second");
-        assert!(link.try_recv().is_none(), "nothing is queued");
-        assert_eq!(link.lends.get(), 2, "one lend for each datagram");
-        assert_eq!(
-            link.take_rx_dropped(),
-            0,
-            "a datagram copied is not dropped"
-        );
-    }
-
-    /// A datagram the heap has no room to copy is lent once, dropped and counted once, and the next
-    /// one is copied when the heap has room again. Turned red by a copy made with `to_vec`, which
-    /// ends the process on the refusal, or by the refusal arm of `copied_receive` not counting.
-    #[cfg(not(feature = "session-slot"))]
-    #[test]
-    fn a_datagram_the_heap_has_no_room_to_copy_is_dropped() {
-        let link = Lending {
-            queued: RefCell::new(vec![b"dropped".to_vec(), b"kept".to_vec()]),
-            lends: Cell::new(0),
-            drops: RxDrops::new(),
-        };
-        assert!(crate::table_tests::refused(|| link.try_recv()).is_none());
-        assert_eq!(link.lends.get(), 1, "the datagram was lent");
-        assert_eq!(link.take_rx_dropped(), 1, "the dropped datagram is counted");
-        assert_eq!(link.take_rx_dropped(), 0, "a take empties the count");
-        let kept = link.try_recv().expect("the next datagram");
-        assert_eq!(&kept.bytes[..], b"kept");
-        assert_eq!(
-            link.take_rx_dropped(),
-            0,
-            "the copied datagram is not counted"
         );
     }
 }

@@ -86,8 +86,9 @@ use crate::group_transport::{
     GroupBuffer, GroupOpen, GroupReceive, GroupRx, GroupSend, GroupSource, GroupTransport,
     SplitGroup,
 };
-use crate::ip_link::{owned_open_opened, OwnedLink};
+use crate::ip_link::{owned_open_opened, BodyOf, OwnedLink};
 use crate::ip_stack::heap_link;
+use crate::link_body::LinkBody;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
@@ -1732,9 +1733,11 @@ impl LinkMaking {
     where
         N::Flag: HoldsSocket<AppDatagramSocket>,
     {
-        let link =
-            heap_link::<_, N>(cells, datagram_ends_fit(&socket, Some(peer)))?.made(|place| {
-                self.datagram(place.write(DatagramFlow::<P, _>::initiator_in(socket, peer, rx, tx)))
+        let link = heap_link::<BodyOf<N, P>, N>(cells, datagram_ends_fit(&socket, Some(peer)))?
+            .made(|place| {
+                LinkBody::datagram_in(place, |flow| {
+                    self.datagram(flow.write(DatagramFlow::initiator_in(socket, peer, rx, tx)))
+                })
             })?;
         Ok(owned_open_opened(link))
     }
@@ -1752,8 +1755,12 @@ impl LinkMaking {
     where
         N::Flag: HoldsSocket<AppStreamSocket>,
     {
-        let link = heap_link::<_, N>(cells, stream_ends_fit(&stream))?
-            .made(|place| self.stream(StreamFlow::<P, _>::over_in(place, stream, rx, tx)))?;
+        let link =
+            heap_link::<BodyOf<N, P>, N>(cells, stream_ends_fit(&stream))?.made(|place| {
+                LinkBody::stream_in(place, |flow| {
+                    self.stream(StreamFlow::over_in(flow, stream, rx, tx))
+                })
+            })?;
         Ok(owned_open_opened(link))
     }
 }
@@ -1996,11 +2003,8 @@ where
         self.lent = tables;
     }
 
-    /// The larger cell of these links' two: a datagram link's and a stream link's.
-    const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
-        CellRc::<DatagramFlow<P, <N as CountKind>::Flag>>::cell_bytes(),
-        CellRc::<StreamFlow<P, <N as CountKind>::Flag>>::cell_bytes(),
-    );
+    /// The cell of these links, a datagram link's and a stream link's alike: the body both are.
+    const LINK_CELL_BYTES: usize = CellRc::<BodyOf<N, P>>::cell_bytes();
 
     /// Every link opened from now on, and every one a listener opened after this takes, is placed
     /// through `cells`.
@@ -4126,7 +4130,7 @@ mod tests {
                 ),
                 "the pump reads the link its sink owns"
             );
-            assert!(opened.pump().try_recv().is_none());
+            assert!(!opened.pump().recv_with(&mut |_| {}));
         }
     }
 

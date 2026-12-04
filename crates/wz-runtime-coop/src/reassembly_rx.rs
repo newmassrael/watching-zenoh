@@ -121,7 +121,7 @@ pub fn mcu_reassembly_in<'a>(
     )
 }
 
-/// How many chains of one link's copying receive are staged at once in buffers its session lent:
+/// How many chains of one link's receive are staged at once in buffers its session lent:
 /// the chains the per-peer quota admits, since a unicast link carries one peer. It is also how many
 /// buffers the session's one table holds, which its links share, each claimed when a chain's first
 /// fragment arrives: one for each reliability a peer has a chain open in, as zenoh-pico keeps one

@@ -41,7 +41,7 @@ use wz_runtime_coop::{ClockSource, CoopRuntime, CoopTime};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::entropy::{EntropySource, EntropyUnavailable};
 use wz_session_core::limits::SessionLimits;
-use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, RxFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
 use wz_session_core::observer::ApplicationLayerObserver;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reliability::Reliability;
@@ -101,8 +101,12 @@ impl Feed {
 impl SessionDatagramLink for Feed {
     fn service(&self) {}
 
-    fn try_recv(&self) -> Option<RxFrame> {
-        self.0.borrow_mut().pop_front().map(RxFrame::new)
+    fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        let Some(datagram) = self.0.borrow_mut().pop_front() else {
+            return false;
+        };
+        f(&datagram);
+        true
     }
 }
 
