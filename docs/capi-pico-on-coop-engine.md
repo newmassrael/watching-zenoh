@@ -713,9 +713,9 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
   The proof: `tests::listen::`, five tests of the engine against itself over loopback. A listener
   with no face is open and states its port; two clients publish and the listener's subscriber
   hears both; one get from the listener is one leg for each face and ends with both Finals; a
-  client that goes takes its face and the other goes on. A connection past `max_faces`, one past
-  `accept_pending` and one that never speaks are each closed, with a control that the same
-  connection is kept inside the bound.
+  client that goes takes its face and the other goes on. A connection past `max_faces` and one
+  that never speaks are each closed, with a control that the same connection is kept inside the
+  bound; one past `accept_pending` waits on its port, untaken, until a handshake ends.
 - **L4. The ABI. Done.** pico's `z_open(listen)` and `mode=peer` run on the cooperative engine.
   Each decision of the step:
   - `peer` selects no engine (`peer = ["scout", "wz-capi-core?/peer", "wz-capi-coop?/listen"]`):

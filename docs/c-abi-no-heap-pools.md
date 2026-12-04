@@ -256,8 +256,10 @@ admission registry, reconnect state, the handshake's cookie and signing key, the
 - Lifetime: `z_open` to `z_close`; the arena is returned when the session is closed and no
   object lent from it is held (a sample loaned to a callback is not held past it).
 - Exhausted: `z_open` answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY` when the arena cannot be reserved,
-  having dialled nothing; a connection past MAX_FACES or MAX_ACCEPT_PENDING is closed unread, as
-  `a_connection_past_max_faces_is_closed_unread` holds today.
+  having dialled nothing; a connection past MAX_FACES is closed unread, as
+  `a_connection_past_max_faces_is_closed_unread` holds, and one past MAX_ACCEPT_PENDING is not
+  taken off its port: it waits in the stack's queue of connections until a handshake ends, as
+  `a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends` holds.
 
 ### 4.7 Batch buffers and links
 
