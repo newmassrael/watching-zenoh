@@ -571,7 +571,7 @@ LICENSE_FILE_RE = re.compile(r"^(licen[cs]e|copying|copyright|notice|unlicense)(
 # A directory of licence texts (the REUSE layout).
 LICENSE_DIRS = ("LICENSES",)
 # A copy of a crates.io package carried under `third-party/` with one changed arm says how here.
-PATCH_NOTE = "WZ-PATCH.md"
+PATCH_NOTE = "PATCH-NOTE.md"
 CRATES_IO_SOURCES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
 # Zip timestamps cannot be earlier than this.
 ZIP_EPOCH_FLOOR = 315532800  # 1980-01-01T00:00:00Z

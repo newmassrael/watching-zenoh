@@ -680,7 +680,7 @@ the owner approves each use; steps 5 and 6 begin there.
    `-Z build-std` for a row whose `std` is `build-std`; four crates.io packages are carried
    as copies under `third-party/` (socket2 and tokio for the io-sock constants, ring for
    an entropy source it lacks on QNX, quinn-udp for `IP_RECVTOS`), each with a
-   `WZ-PATCH.md` that says what changes and when to delete it; `wz-capi-pico` has a QNX
+   `PATCH-NOTE.md` that says what changes and when to delete it; `wz-capi-pico` has a QNX
    row for the pthread sizes, measured with the SDP's compiler (`pthread_t` 4 B,
    `pthread_attr_t` 104 B, mutex and condvar 8 B each, the same on both stacks), declares
    `strftime` itself and reads `/dev/urandom`, since the SDP has no `getrandom`, and
