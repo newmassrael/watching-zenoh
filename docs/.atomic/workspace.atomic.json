@@ -13098,6 +13098,25 @@
       "carry_forward_bullets": [
         "None."
       ]
+    },
+    "Round 4922": {
+      "decision_summary": "Land the base the rest of the gate port builds on, and with it the Rust lane planner the queue returned for a conflict with the gate port: one reader of a tree in wz-corpus for both a commit and a work tree (one git cat-file --batch), the shared readers moved there from wz-plan (shell, YAML, a Python 3.12 parser, Python re and json semantics) with lazily memoized views of cargo metadata per argument set, TOML and JSON; a registry of gates with no shared list (one file per gate under wz-verify/src/gates, found by build.rs), a Gate that takes its script's own argv and exits with its code; and wz-verify parity, which runs a gate's Python script and its port on the same arguments and compares stdout, stderr and exit code byte for byte. The Python stays the authority until a gate's parity holds; PORTING.md lists the 265 scripts the run-ci.sh and pre-push wiring calls, with what each reads.",
+      "changes_bullets": [
+        "wz-corpus: one tree reader, the shared readers, memoized metadata views",
+        "wz-plan: the lane planner, reading through wz-corpus",
+        "wz-verify: a registry of gates by file, each run with its script's argv",
+        "wz-verify: parity of a gate against its script, one gate or all",
+        "tools/wz-verify/PORTING.md: how to port a gate, and the work list"
+      ],
+      "verification_bullets": [
+        "On this tree: wz-verify parity --all, both ported gates equal to their scripts (stdout, stderr, exit), and limit_read_gate --list equal; lane_digest --lanes and --check and gate_ledger plan --mode changed byte-equal between Python and wz-plan; cargo test of wz-corpus (62) and wz-verify (46) pass whole, wz-plan's 15 lib tests by name. Every lane runs once after the landing."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "Not yet decided in code: Python json's exact integers and NaN against serde_json, strict UTF-8 of cargo metadata output, and a format check that reaches the gate files build.rs declares (cargo fmt does not follow them). The wiring still calls the Python gates and planner; it switches gate by gate as parity holds."
+      ]
     }
   },
   "inventory_entries": {
