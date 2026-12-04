@@ -520,6 +520,44 @@ fn an_on_use_rooms_place_is_made_at_its_faces_first_hold() {
     }
 }
 
+/// A face keeps its place while it is up, and a publish dropped on a set read at one mark is sent
+/// to the faces that held their places then and are not in it: one it was dropped on, and one
+/// that takes a freed place after the drop, are passed over, as a transport that opened after a
+/// publish is not sent it. A face that holds no place is named as every face, which drops the
+/// publish on all. Turned red by a place reused without its mark, or a face with no place the set
+/// leaves out.
+#[cfg(all(
+    wz_one_lock,
+    feature = "tx-held-wait",
+    any(feature = "listen", feature = "group")
+))]
+#[test]
+fn a_face_that_takes_a_place_after_a_drop_is_not_sent_it() {
+    let answers = Answers::default();
+    let rooms = rooms(&answers);
+    rooms.hold(0, answers.face(10, false));
+    rooms.hold(1, answers.face(20, true));
+    let Room::Congested(dropped) = rooms.within(1_000) else {
+        panic!("the first face is congested");
+    };
+    assert!(rooms.skips(&dropped, 0), "the face it was dropped on");
+    assert!(!rooms.skips(&dropped, 1), "a face with room is sent it");
+    rooms.forget(0);
+    rooms.hold(0, answers.face(30, true));
+    assert!(
+        rooms.skips(&dropped, 0),
+        "the face that took the first face's place came after the drop"
+    );
+    assert!(
+        !rooms.skips(&rooms.dropped_on(1), 0),
+        "CONTROL: a set read now owes it"
+    );
+    assert!(
+        rooms.dropped_on(9).is_every(),
+        "a face with no place is every face"
+    );
+}
+
 /// The session's counters are its links': puts it sent on the link it holds are counted there and
 /// reported through the engine, and a session that dropped nothing reports no drop. Run in the
 /// simulated world under each seed of its list.

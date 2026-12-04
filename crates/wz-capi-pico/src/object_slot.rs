@@ -1877,6 +1877,7 @@ mod tests {
             let shape = PlanShape::dial_only(
                 wz_session_core::caps::MAX_STATIC_CONNECT,
                 pico_unicast_batch(&limits),
+                &wz_session_core::policy::SessionPolicy::defaults(),
             );
             let rows = ArenaPlan::planned(shape, &limits)
                 .expect("a client of the opening limits lays out")
@@ -1902,6 +1903,7 @@ mod tests {
         let shape = PlanShape::dial_only(
             wz_session_core::caps::MAX_STATIC_CONNECT,
             pico_unicast_batch(&limits),
+            &wz_session_core::policy::SessionPolicy::defaults(),
         );
         let rows = ArenaPlan::planned(shape, &limits)
             .expect("a client of the opening limits lays out")
