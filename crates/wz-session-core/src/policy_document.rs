@@ -71,7 +71,7 @@ use crate::limits::{
     RuntimeLimits, SessionLimits, CAPACITY_LIMITS, RUNTIME_LIMITS, RUNTIME_LIMIT_COUNT,
     SESSION_LIMITS, SESSION_LIMIT_COUNT,
 };
-use crate::policy::{KeyWireForm, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
+use crate::policy::{KeyWireForm, Original, SessionPolicy, POLICIES, POLICY_COUNT, PROFILES};
 use crate::policy_binding::{
     Binding, LimitKind, PolicyEntry, PolicyValue, Scope, SelectError, ValueSet,
 };
@@ -151,7 +151,8 @@ impl DocumentTransport {
 /// Where a policy's value in a snapshot came from: the layer that stated it last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// The snapshot the resolution started from, the build defaults: no layer stated it.
+    /// The snapshot the resolution started from, the build defaults or an original's own
+    /// ([`Resolved::over_original`]): no layer stated it.
     BuildDefault,
     /// The named profile, by its id.
     Profile(&'static str),
@@ -569,6 +570,23 @@ impl Resolved {
             provenance: Provenance::build_defaults(),
             limits: ResolvedLimits::unchanged(SessionLimits::defaults(), RuntimeLimits::defaults()),
         }
+    }
+
+    /// This resolution as though it started from the snapshot an ABI that stands in for
+    /// `original` opens from ([`SessionPolicy::of_original`]) rather than the build defaults:
+    /// each value no layer stated is that original's own, and each value a layer stated stays.
+    /// How such an ABI reads a document that a reader shared with every ABI resolved over the
+    /// build defaults; the provenance is unchanged, no layer having stated anything more.
+    pub fn over_original(self, original: Original) -> Self {
+        let mut policy = SessionPolicy::of_original(original);
+        for (entry, origin) in self.provenance.iter() {
+            if origin != Origin::BuildDefault {
+                let kept = entry.select(&mut policy, entry.value_in(&self.policy));
+                // A stated value was admitted by the same domain when its layer stated it.
+                debug_assert!(kept.is_ok(), "{}: a stated value is kept", entry.id());
+            }
+        }
+        Self { policy, ..self }
     }
 }
 
@@ -3467,6 +3485,54 @@ mod tests {
                 assert_eq!(kept, build, "{limit}");
             }
         }
+    }
+
+    /// A resolution read over an original's own snapshot takes that original's value of each
+    /// policy no layer stated, and keeps each value a layer stated, with where it came from:
+    /// zenoh-pico's `handshake-cookie` where the build's domain holds it, and the value an open
+    /// states over it. Turned red by an `over_original` that keeps the build defaults, or that
+    /// writes the original's value over a stated one.
+    #[test]
+    fn a_resolution_over_an_original_takes_its_own_value_where_no_layer_stated_one() {
+        use crate::policy::HandshakeCookie;
+        for original in [Original::Zenoh, Original::ZenohC, Original::ZenohPico] {
+            assert_eq!(
+                Resolved::unchanged(SessionPolicy::defaults())
+                    .over_original(original)
+                    .policy,
+                SessionPolicy::of_original(original),
+                "{}",
+                original.id()
+            );
+        }
+        let own = SessionPolicy::of_original(Original::ZenohPico).handshake_cookie();
+        let other = <HandshakeCookie as PolicyValue>::ALL
+            .iter()
+            .copied()
+            .find(|value| *value != own && HandshakeCookie::DOMAIN.contains(*value));
+        let Some(other) = other else {
+            // The build's domain holds one value, which both snapshots open at.
+            assert_eq!(own, HandshakeCookie::DEFAULT);
+            return;
+        };
+        let stated = [Statement::new("handshake-cookie", other.id())];
+        let overrides = Overrides {
+            profile: None,
+            statements: Stated::Read(&stated),
+            limits: StatedLimits::Read(&[]),
+        };
+        let resolved = resolve_under(SessionPolicy::defaults(), overrides).expect("allowed");
+        let over = resolved.over_original(Original::ZenohPico);
+        assert_eq!(
+            over.policy.handshake_cookie(),
+            other,
+            "a stated value stays"
+        );
+        assert_eq!(over.provenance, resolved.provenance);
+        assert_eq!(
+            over.provenance.origin("handshake-cookie"),
+            Some(Origin::Api)
+        );
     }
 
     /// The resolution written into the snapshots answers what `resolve_under` answers for a

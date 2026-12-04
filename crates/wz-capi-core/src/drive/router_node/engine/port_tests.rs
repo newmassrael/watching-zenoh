@@ -103,6 +103,7 @@ fn plan_stating(
         whatami,
         StatedEndpoints { connect, listen },
         Some(&document),
+        wz_runtime_tokio::policy::Original::ZenohC,
     )
     .expect("a document a session opens on")
 }

@@ -566,7 +566,7 @@ pub unsafe extern "C" fn z_scout(
 
         // The scout's snapshot, resolved as an open resolves its own: the scout reads no node
         // document of its config, so the open's resolution of none.
-        let policy = wz_capi_core::open_plan::resolve_policy(None);
+        let policy = wz_capi_core::open_plan::resolve_policy(None, crate::session::STANDS_IN_FOR);
         // What the window does beyond zenoh's scout is the scout's policies' to turn on, as the
         // pico ABI's: off, it asks by the interfaces alone.
         let ask = ScoutAsk::under((group.ip(), group.port()), what, asker, budget_ms, &policy);

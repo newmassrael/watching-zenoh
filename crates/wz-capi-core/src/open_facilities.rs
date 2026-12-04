@@ -59,7 +59,12 @@ mod tests {
         };
         let mode = role.to_str();
         let document = format!("{{ mode: \"{mode}\", {document} }}");
-        match OpenPlan::resolve(role, stated, Some(&document)) {
+        match OpenPlan::resolve(
+            role,
+            stated,
+            Some(&document),
+            wz_runtime_tokio::policy::Original::ZenohC,
+        ) {
             Ok(plan) => plan,
             Err(refusal) => panic!("the plan was refused: {refusal:?}"),
         }
